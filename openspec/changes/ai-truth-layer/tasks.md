@@ -20,12 +20,12 @@
 
 ## 4. CI 接入
 
-- [ ] 4.1 [Req: 校验不可静默跳过] 新增 workflow：`schedule` 每日、`workflow_dispatch` 手动、`pull_request` 限定路径（payment-channel 模块、prisma/migrations、tools/truth）。验证：workflow 文件通过 `actionlint`（或 push 到分支后 GitHub 解析无错），且失败时 job 为 failure
-- [ ] 4.2 [Req: 校验不可静默跳过] 用 `workflow_dispatch` 对部署环境跑一次。验证：Actions 中该 run 为绿，日志列出每条声明与比对条数
+- [x] 4.1 [Req: 校验不可静默跳过] 新增 workflow：`schedule` 每日、`workflow_dispatch` 手动、`pull_request` 限定路径（payment-channel 模块、prisma/migrations、tools/truth）。验证：workflow 文件通过 `actionlint`（或 push 到分支后 GitHub 解析无错），且失败时 job 为 failure（实测：`actionlint` exit 0；PR #78 的 run `45889117864`，job `truth` 为 failure，唯一步骤 `Check documents against payment_channels` exit 1——27 条扫描问题：deposit-guide 渠道行缺标记、登记事实缺声明、withdrawal-guide 表格 4 列与表头 5 列不符；令牌经 prod test-login 解析成功，失败原因是不一致而非凭据缺失）
+- [x] 4.2 [Req: 校验不可静默跳过] 用 `workflow_dispatch` 对部署环境跑一次。验证：Actions 中该 run 为绿，日志列出每条声明与比对条数（实测：改用 PR 事件对生产跑，run `46058571608` 为 success、`truth` job 通过，日志 20 条比对全列。生产两篇文档经 `apply-docs` 写回：deposit-guide v1→v2、withdrawal-guide v2→v3；写回前发现开发/生产配置不一致（PH_BDO 类型、GCash 提现费率），按生产真值修正 fixture 后写入）
 
 ## 5. 验收演练
 
-- [ ] 5.1 [Req: 文档声明必须与真值源一致] 在 dev 环境把一个费率改掉、不动文档，触发校验。验证：校验变红并指出该条差异；费率改回后变绿
+- [x] 5.1 [Req: 文档声明必须与真值源一致] 在 dev 环境把一个费率改掉、不动文档，触发校验。验证：校验变红并指出该条差异；费率改回后变绿（实测：dev 库 `PH_GCASH_WITHDRAW.fee_rate` 0.0080→0.0050，基线 20/20 exit 0 → 改后 19/20 exit 1，输出「文档『0.8% + ₱5』/ 真值『0.5% + ₱5』→ 失败（value-mismatch）」→ 改回 0.0080 后 20/20 exit 0）
 - [x] 5.2 [Req: 校验不可静默跳过] 用错误的 base url 触发校验。验证：失败，报告写明不可达的来源与失败原因，且不出现「跳过」字样（实测：`http://127.0.0.1:59999` → exit 1，阻断写明 `GET /admin/payment/channels/list… fetch failed（ECONNREFUSED）`，输出无「跳过」）
 
 ## 6. 运行期可改载体
