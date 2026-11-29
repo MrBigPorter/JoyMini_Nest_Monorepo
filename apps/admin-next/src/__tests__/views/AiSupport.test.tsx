@@ -177,8 +177,11 @@ describe('AiSupportPage', () => {
 
     await waitFor(() => expect(mockClaim).toHaveBeenCalledWith('conv-1'));
     expect(confirmSpy).toHaveBeenCalled();
-    expect(screen.getByRole('status').textContent).toContain(
-      '已认领会话 conv-1',
+    // 提示由状态更新异步渲染，CI 上比本地慢，需等到出现再断言。
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain(
+        '已认领会话 conv-1',
+      ),
     );
     expect(historyRefresh).toHaveBeenCalled();
     expect(queueRefresh).toHaveBeenCalled();
@@ -197,8 +200,10 @@ describe('AiSupportPage', () => {
     );
     expect(promptSpy).toHaveBeenCalled();
     expect(confirmSpy).toHaveBeenCalled();
-    expect(screen.getByRole('status').textContent).toContain(
-      '已关闭会话 conv-1',
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain(
+        '已关闭会话 conv-1',
+      ),
     );
     expect(historyRefresh).toHaveBeenCalled();
     expect(queueRefresh).toHaveBeenCalled();
