@@ -32,7 +32,8 @@
 
 | 项 | 状态 | 卡点 / 下一步 |
 |---|---|---|
-| `ai-action-card-contract` 归档 | 34/34，待 archive | 2026-11-29 完成 8.4（待归档）。按用户批准的正交覆盖执行：成功列真机点击，过期/重放/越权由兑现/抽奖/地址/提现代表动作承载；OTP 错误、OTP 过期、未携带 OTP 全覆盖。结果见 `handoff/action-card-regression.md`。新发现：D1 `update_address` 局部更新会把 `is_default` 清零；观察：卡片事件偶发未达真机、终态错误后按钮仍可点、OTP 未完成时 DB 停在 CONFIRMED。下一步：`openspec archive ai-action-card-contract` |
+| `ai-action-card-contract` 归档 | 34/34，待 archive | 2026-11-29 完成 8.4（待归档）。按用户批准的正交覆盖执行：成功列真机点击，过期/重放/越权由兑现/抽奖/地址/提现代表动作承载；OTP 错误、OTP 过期、未携带 OTP 全覆盖。结果见 `handoff/action-card-regression.md`。下一步：`openspec archive ai-action-card-contract` |
+| 确认卡回归遗留（4 项，2026-11-29 记录） | 待修 / 待定 | ① **D1 真缺陷**：`update_address` 局部更新把 `is_default` 从 1 清零（[address.service.ts:156](../apps/api/src/client/address/address.service.ts#L156)、[:193](../apps/api/src/client/address/address.service.ts#L193)）；② OTP 未完成时 DB 停在 CONFIRMED，cron 只扫 CONFIRM_CREATED（[ai-action-lifecycle.service.ts:190](../apps/api/src/client/ai-customer/ai-action-lifecycle.service.ts#L190)）；③ 终态错误后确认按钮仍可点（Flutter `ai_confirm_card.dart:365`、`chat_view_model.dart:481`）；④ `ai_confirm` 只发一次不可重放，客户端不读历史 `confirm_card` meta，丢事件后无法恢复。详见 `handoff/action-card-regression.md` 观察 2/4/5 |
 | `admin-ai-governance-console` 2.6 | 19/20 | 「配额在线修改」在 tasks.md 明确为非目标，不算欠账 |
 | 两周补齐计划 M5 / M6 剩余 | 待做 | M5：`/ai-ops/reports` 无趋势/运营看板；M6 剩余：软删、队列错误、未注册 `human_support` |
 | 仓库收尾 | 未做 | 5 个本地提交未推送（`7cdec139`/`ab6685e3`/`371eeb71`/`f9335d84`/`0c2f42a3`），工作区干净；`.worktrees/kb-regression-eval-token` 残留 worktree（`b8e4c1dc`） |
