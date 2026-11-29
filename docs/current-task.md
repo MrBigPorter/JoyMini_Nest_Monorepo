@@ -1,6 +1,6 @@
 # Current Task — 两周补齐计划（生产化 + 岗位就绪）
 
-> 更新: 2026-11-25（M3–M6 状态已按代码事实校正；此后以 `openspec list` 为唯一状态源）
+> 更新: 2026-11-30（M3–M6 按代码与归档事实校正；实时状态以 `openspec list` 与 `openspec/changes/archive/` 为准）
 > 依据: [#85 生产化差距审计](./AI-joymini/85-生产化差距审计与企业上线清单.md)、[#86 岗位匹配度与路线图](./AI-joymini/86-岗位匹配度评估与两周补齐路线图.md)
 > 当前得分: **≈79 / 100**（2026-11-20 按 #86 §10 逐维重评）
 
@@ -13,36 +13,37 @@
 
 ---
 
-## 当前进度（2026-11-27 夜）：`ai-truth-layer` 13/15
+## 当前进度（2026-11-30）：全部 change 已归档，剩 1 条人工验收 + 生产配置风险
 
-> 分支 `feat/ai-truth-layer`（已推上游）；PR **#78**（base `main`，故意开着的红灯即 4.1 证据）。
-> 状态源仍是 `openspec/changes/ai-truth-layer/tasks.md`，本节只记「明天从哪接」。
+> 状态源：`openspec list` + `openspec/changes/archive/`。本节只记「现在还剩什么、卡在哪」。
+> 分支 `feat/ai-truth-layer`：4 个本地提交未推送；2026-11-30 的归档改动未提交。
 
-**已完成（10 项 + 6.x 两项）**：登记/扫描/取值/比对/CLI 全套 `tools/truth/`；dev 环境 20/20 绿、两篇 guide v3/v4；回滚演练（v4→v3 红、切回绿）；错误 base url 失败；提示词字面量守卫（6.1/6.2，dev 7 个生效版本 0 处字面量；prod 零生效版本不判失败）；workflow + actionlint exit 0。
+### 已完成（已归档，可签字）
 
-**4.1 已勾**（`tasks.md:23`）：PR #78 的 run `45889117864`，job `truth` = failure，唯一步骤 `Check documents against payment_channels` exit 1 —— 27 条真实不一致（deposit-guide 缺标记 / 登记事实缺声明 / withdrawal-guide 4 列 vs 表头 5 列）。令牌走 prod test-login 解析成功，说明红在不一致而不是凭据。
-
-**剩两项，都等人**：
-
-| 任务 | 卡点 | 需要你做什么 |
+| change | 归档 | 结果 |
 |---|---|---|
-| 4.2 对部署环境跑绿 | prod 两篇 guide 未迁移；workflow 还不在 `main`（`schedule`/`dispatch` 需默认分支） | 给「主机 + 路径 + 变量 + 命令」授权跑 `apply-docs.mjs`，其余我跑 |
-| 5.1 改费率演练 | RBAC 403 `finance_management:update_payment_channel` | 管理端手改一次费率，或授权本地 SUPER_ADMIN 签名 |
+| `ai-truth-layer` | 2026-11-28 | 15/15。4.2 run `46058571608` 绿、prod 两篇 guide 写回（v1→v2 / v2→v3）；5.1 费率 0.0080→0.0050 变红、改回变绿；PR #78 合并 `acd306c9`，main 六条 workflow 全绿，生产 health `commitSha=acd306c9…` |
+| `kb-regression-gate` | 2026-11-30 | 32/32。7.1 用生产全量 run `46038789689` 收口（记录 `cmwz8m7px03ddpd1qhor6t8rn`，scope=full、指纹/快照/stable 齐全）；7.3 enforce/advisory 双演练完成；spec 已同步 |
+| `fix-ai-coupon-claim-correctness` | 2026-11-30 | 35/35。App 空列表验收：有券 3 张正常展开 → 券过期后券区整块消失、无红屏，nginx 日志 `claimable` 200 且响应 559B→85B（`data:[]`）→ 还原后重现；spec 新建 `ai-customer/coupon-claim`、`coupon/claimable-coupons` |
+| `eval-console-ops` / `quality-console-trust` / `eval-run-integrity` / `ai-quality-loop-contract` | 2026-11-25/26 | 全部归档 |
 
-**PR #78 另两个红灯是 main 存量噪声，别追**：`check`/Lint 是 `apps/admin-next` 102 个 prettier 错误；`eval-contract` 是 `ERR_MODULE_NOT_FOUND: socket.io-client`（`tools/eval/e2e/client.mjs`）。同一 main 提交 `b4c2b9f2` 的 run `45551413373` 同样两条红。本分支未碰这两处。
+### 未完成
 
-**`kb-regression-gate` 门禁演练（同日完成）**：enforce run `46038941022` —— test-login 现换令牌成功（仓库无 `EVAL_ADMIN_TOKEN` secret），证据端点 200，14/15 项 PASS，唯一 FAIL 是 `scope`（子集 run `cmwz80lro0303pd1qeqavrpsz`），`build`/`deploy` skipped。advisory run `46043104874` —— 同一 run、同样 FAIL，但只打 warning，`build`/`deploy` 成功并真实部署。7.3 收口；5.1 收口；`kb-regression-gate` 剩 7.1。7.1 的全量 run `46038789689` 已成功（记录 `cmwz8m7px03ddpd1qhor6t8rn`，scope=full，238/240），但 `knowledgeFingerprint`/`knowledgeSnapshot`/`stable` 需从证据端点或 prod 控制台读取。
+| 项 | 状态 | 卡点 / 下一步 |
+|---|---|---|
+| `ai-action-card-contract` 8.4 | 33/34 | 手工回归矩阵：7 动作 × {成功, 过期, 重放, 越权}，提现加 {OTP 错误, OTP 过期, 未带 OTP}；需真机逐条点，结果记到 `handoff/` 回归清单 |
+| `admin-ai-governance-console` 2.6 | 19/20 | 「配额在线修改」在 tasks.md 明确为非目标，不算欠账 |
+| 生产 `AI_EVAL_ENABLED` | 未修 | 用有效 SUPER_ADMIN token 实测 `/v1/admin/ai-eval/runs/:id/evidence` → 403「AI eval is disabled」；`deploy-backend.yml` 的 eval-evidence 门禁会因此变红。修复需生产 env 授权（主机 + 路径 + 变量 + 命令） |
+| 两周补齐计划 M5 / M6 剩余 | 待做 | M5：`/ai-ops/reports` 无趋势/运营看板；M6 剩余：软删、队列错误、未注册 `human_support` |
+| 仓库收尾 | 未做 | 4 个本地提交未推送（`7cdec139`/`ab6685e3`/`371eeb71`/`f9335d84`）+ 2026-11-30 归档改动未提交；`.worktrees/kb-regression-eval-token` 残留 worktree（`b8e4c1dc`） |
+| 本地环境清理 | 未做 | `coupons_bak` 备份表可删；`make tunnel` 隧道仍开着（dev-api 公网可见），不用时 `make tunnel-kill` |
 
-**工作区未提交**：`openspec/changes/ai-truth-layer/tasks.md`（4.1 勾选）+ `openspec/changes/kb-regression-gate/tasks.md`（4.5 勾选）+ 本节。
-
-**明天复跑命令**
+**状态核对命令**
 
 ```bash
-node --test tools/truth/*.test.mjs                       # 83 条
-node --test tools/truth/check.test.mjs                   # CLI 20 条
-actionlint .github/workflows/truth-consistency.yml
-TRUTH_ADMIN_TOKEN=… node tools/truth/check.mjs --base-url http://127.0.0.1:3000/api/v1
-openspec validate "ai-truth-layer" --strict
+openspec list --json
+git log --oneline @{u}..HEAD
+git worktree list
 ```
 
 ---
@@ -63,14 +64,14 @@ openspec validate "ai-truth-layer" --strict
 | M2a | 关键词自动生效（`autoKeywords`、回滚、审计） | ✅ 2026-11-23（含端到端） |
 | M2b | 示例/golden 人工审核 API + `/knowledge/candidates` | ✅ 2026-11-23（后端 + 前端） |
 | M3 | 合成评测集 + RAG 报告 API/UI | ✅ 2026-11-24（评测控制台 `/ai-ops/quality`：数据集 / 运行 / 证据 / KB 回归） |
-| M4 | 评测 CI 闸门 + 语料指纹 + 基线治理 | ✅ 主体 2026-11-24（`d380dcb3`；`kb-regression-gate` 28/32，剩 QA 全量 run 7.1 与门禁演练 7.3） |
+| M4 | 评测 CI 闸门 + 语料指纹 + 基线治理 | ✅ 2026-11-30（`d380dcb3`；`kb-regression-gate` 32/32 已归档，7.1 生产全量 run、7.3 门禁演练均收口） |
 | M5 | 可观测与运营趋势 | 待做（`/ai-ops/reports` 只有每日抽样报告，无趋势 / 运营看板） |
 | M6 | 既有缺陷修复（元数据 PATCH、软删、队列错误、未注册标签） | 🟡 部分：PATCH 正文已收口；软删、队列错误、未注册 `human_support` 未做 |
 
 **2026-11-25 状态校正（此前 M3–M6 标「待做」已失实）**
 
 - 状态源迁移：`openspec/specs/` 是系统行为契约，`openspec/changes/<name>/tasks.md` 是任务清单；本文件只保留历史进展叙述，不再作为实时状态。
-- 当前 in-progress change（`openspec list`）：`kb-regression-gate` 28/32、`admin-ai-governance-console` 19/20、`fix-ai-coupon-claim-correctness` 34/35、`ai-action-card-contract` 33/34；另有 4 个 0 任务的 AI 质量台 change（`eval-console-ops` / `quality-console-trust` / `eval-run-integrity` / `ai-quality-loop-contract`，未提交）。
+- 当前 in-progress change（2026-11-30）：`ai-action-card-contract` 33/34、`admin-ai-governance-console` 19/20（2.6 非目标）；其余（`kb-regression-gate`、`fix-ai-coupon-claim-correctness`、`ai-truth-layer`、4 个 AI 质量台 change）均已归档。
 - AI 质量台 2026-11-25 静态审计见 [`docs/system-review/2026-11-25-ai-quality-console-audit.md`](./system-review/2026-11-25-ai-quality-console-audit.md)；P0（删用例级联删证据、内部 run 无快照、启动竞态）按新流程走上面 4 个 L2 change，不直接开修。
 - 入口规则：新需求先走 `/req-gate`（分级 → 边界四问 → WHAT 简报 → openspec-propose），已合并进 `main`（`942f216b`）。
 
