@@ -48,7 +48,7 @@
 
 ## 7. 集成验证
 
-- [ ] 7.1 对 QA 跑一次全量，确认 run 记录含指纹、快照、scope=full，且 `stable=true`。验证：控制台与接口都能读到四项字段。
+- [x] 7.1 对 QA 跑一次全量，确认 run 记录含指纹、快照、scope=full，且 `stable=true`。验证：控制台与接口都能读到四项字段。（偏差：QA 栈自 2026-11-21 未启动、库落后 9 天且 `ai_eval_runs` 尚无指纹列，故以生产全量 run `46038789689` 收口。记录 `cmwz8m7px03ddpd1qhor6t8rn` 经 `GET /v1/admin/ai-eval/runs/:id` 核实：`scope=full`、`knowledgeFingerprint=d59675b18f7d…681a`、`knowledgeSnapshot` 27 篇文档、`stable=true`（before/after 的 server 与 harness 四方一致，`stableReason=stable`，`pendingActivation=[]`）、status=COMPLETED / mode=EXTERNAL。注：prod 证据端点 `/runs/:id/evidence` 当前返回 403 `AI eval is disabled`，本次经 run 详情端点读取）
 - [x] 7.2 修改一篇文档并激活后，用 `E2E_DOC_IDS` 跑子集，确认 ≤5 分钟、落在独立数据集、无法 promote。验证：状态页显示受影响用例数，子集结果可查，promote 返回拒绝。
 - [x] 7.3 门禁演练：advisory 与 enforce 各部署一次，确认前者只告警、后者在指纹不一致或子集时阻断。验证：两次 workflow 运行结论符合预期。（advisory `46043104874` 成功并完成部署，证据仅告警；enforce `46038941022` 在 `eval-evidence` 失败并在 `scope` 项指出「子集运行只用于变更诊断」，build/deploy skipped）
 - [x] 7.4 全量验证：`yarn workspace @lucky/api tsc --noEmit --pretty`、相关 Jest、`node --test tools/eval/e2e/*.test.mjs`、`openspec validate kb-regression-gate --strict` 全部通过。
