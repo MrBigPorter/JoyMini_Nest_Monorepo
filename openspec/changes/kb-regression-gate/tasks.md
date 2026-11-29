@@ -32,11 +32,11 @@
 - [x] 4.2 实现 `evaluateRunEvidence()` 纯函数与 `GET /v1/admin/ai-eval/runs/:id/evidence`：校验完成状态、EXTERNAL、全量、稳定、指纹等于当前、无待激活、判官错误率、执行数完整、harness 失败率。验证：Jest 覆盖通过、子集、不稳定、指纹不一致、大量跳过五条。
 - [x] 4.3 管理端 `ai-ops/quality` 回归测试区增加语料指纹卡片、变更文档列表、受影响用例数、未覆盖文档与「复制子集命令」。验证：`yarn workspace @lucky/admin-next tsc --noEmit` 通过；手动确认三种状态文案正确。
 - [x] 4.4 管理端增加证据查看入口，逐项展示校验结果与不通过原因。验证：用一次真实 run 打开详情，通过/不通过两种状态都有可读文案。
-- [ ] 4.5 新增 `.github/workflows/eval-regression.yml`（仅 `workflow_dispatch`，输入 doc_ids/scope/base_url/ref，`concurrency=1`），上传报告 artifact。验证：在测试分支手动触发一次子集运行，artifact 可在 Actions 页面下载。
+- [x] 4.5 新增 `.github/workflows/eval-regression.yml`（仅 `workflow_dispatch`，输入 doc_ids/scope/base_url/ref，`concurrency=1`），上传报告 artifact。验证：在测试分支手动触发一次子集运行，artifact 可在 Actions 页面下载（实测：run `46037123561` success，`deposit-guide` 子集 4 条 / 42 秒，评测记录 `cmwz80lro0303pd1qeqavrpsz`、指纹 `e2d9147345d1`（与全量 `41df5b4c3c58` 不同）；artifact `eval-regression-46037123561-subset` 本地下载成功。差异：workflow 已进默认分支，故在 `main` 触发而非测试分支；`base_run_id` 仅用于选例，未写入报告产物）
 
 ## 5. 部署门禁与流程文档
 
-- [ ] 5.1 `deploy-backend.yml` 在 quality 之后增加 `eval-evidence` job，run id 来源为 `workflow_dispatch.eval_run_id` 或提交信息 `Eval-Run: <id>`；`EVAL_GATE_MODE` 默认 advisory。验证：advisory 下用不通过的 run 部署只告警；enforce 下同 run 部署失败并指向证据端点。
+- [x] 5.1 `deploy-backend.yml` 在 quality 之后增加 `eval-evidence` job，run id 来源为 `workflow_dispatch.eval_run_id` 或提交信息 `Eval-Run: <id>`；`EVAL_GATE_MODE` 默认 advisory。验证：advisory 下用不通过的 run 部署只告警；enforce 下同 run 部署失败并指向证据端点。（实测同 run `cmwz80lro0303pd1qeqavrpsz`：advisory run `46043104874` 证据 `scope=subset` FAIL、job success、build/deploy 均成功；enforce run `46038941022` job failure，build/deploy skipped。令牌由 `Resolve eval admin token` 走 prod test-login 现换，仓库无 `EVAL_ADMIN_TOKEN` secret）
 - [x] 5.2 新增 `docs/release-checklist.md`：列出必须跑全量的条件（知识库内容或激活版本变化、prompt/意图/检索/embedding/切片变化、判官或 metric 版本变化、距上次全量超过 7 天、生产发版前、promote 前）与人工核验项（引用抽样 ≥3 条、变更段落已核对、QA 与生产指纹对比）。验证：逐条给出可执行命令或页面入口，链接有效。
 - [x] 5.3 更新 `tools/eval/e2e/README.md` 与 `METRICS.md`：记录 `E2E_DOC_IDS`、`E2E_SCOPE`、指纹字段、证据规则与子集不可 promote。验证：文档中的命令可照抄执行。
 
@@ -50,7 +50,7 @@
 
 - [ ] 7.1 对 QA 跑一次全量，确认 run 记录含指纹、快照、scope=full，且 `stable=true`。验证：控制台与接口都能读到四项字段。
 - [x] 7.2 修改一篇文档并激活后，用 `E2E_DOC_IDS` 跑子集，确认 ≤5 分钟、落在独立数据集、无法 promote。验证：状态页显示受影响用例数，子集结果可查，promote 返回拒绝。
-- [ ] 7.3 门禁演练：advisory 与 enforce 各部署一次，确认前者只告警、后者在指纹不一致或子集时阻断。验证：两次 workflow 运行结论符合预期。
+- [x] 7.3 门禁演练：advisory 与 enforce 各部署一次，确认前者只告警、后者在指纹不一致或子集时阻断。验证：两次 workflow 运行结论符合预期。（advisory `46043104874` 成功并完成部署，证据仅告警；enforce `46038941022` 在 `eval-evidence` 失败并在 `scope` 项指出「子集运行只用于变更诊断」，build/deploy skipped）
 - [x] 7.4 全量验证：`yarn workspace @lucky/api tsc --noEmit --pretty`、相关 Jest、`node --test tools/eval/e2e/*.test.mjs`、`openspec validate kb-regression-gate --strict` 全部通过。
 
 ## Workflow follow-up
