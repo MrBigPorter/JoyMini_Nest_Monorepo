@@ -935,7 +935,8 @@ describe('AiQualityPage', () => {
         expectedVersion: 3,
       }),
     );
-    expect(screen.getByText('已认领，负责人是你')).toBeTruthy();
+    // 提示由状态更新异步渲染，CI 上比本地慢，需等到出现再断言。
+    expect(await screen.findByText('已认领，负责人是你')).toBeTruthy();
   });
 
   it('takes over a row claimed by another admin with takeOver=true', async () => {
@@ -960,7 +961,7 @@ describe('AiQualityPage', () => {
         takeOver: true,
       }),
     );
-    expect(screen.getByText('已接手，负责人是你')).toBeTruthy();
+    expect(await screen.findByText('已接手，负责人是你')).toBeTruthy();
   });
 
   it('disables the claim button when the current admin already owns the row', () => {
@@ -1227,7 +1228,7 @@ describe('AiQualityPage', () => {
     );
     // 逐条语义收口到服务端：前端不再并发发 PATCH，模型答错不会进数组。
     expect(mockUpdateFeedback).not.toHaveBeenCalled();
-    expect(screen.getByText('已批量排除 2 条服务故障')).toBeTruthy();
+    expect(await screen.findByText('已批量排除 2 条服务故障')).toBeTruthy();
   });
 
   it('batch exclude surfaces per-item skipped reasons', async () => {
@@ -1307,7 +1308,7 @@ describe('AiQualityPage', () => {
     );
     expect(mockAddCases).not.toHaveBeenCalled();
     expect(mockUpdateFeedback).not.toHaveBeenCalled();
-    expect(screen.getByText('已加入回归评测集')).toBeTruthy();
+    expect(await screen.findByText('已加入回归评测集')).toBeTruthy();
     expect(refresh).toHaveBeenCalled();
   });
 
