@@ -32,7 +32,7 @@
 
 | 项 | 状态 | 卡点 / 下一步 |
 |---|---|---|
-| `ai-action-card-contract` 8.4 | 33/34 | 手工回归矩阵：7 动作 × {成功, 过期, 重放, 越权}，提现加 {OTP 错误, OTP 过期, 未带 OTP}；需真机逐条点，结果记到 `handoff/` 回归清单 |
+| `ai-action-card-contract` 归档 | 34/34，待 archive | 2026-11-29 完成 8.4（待归档）。按用户批准的正交覆盖执行：成功列真机点击，过期/重放/越权由兑现/抽奖/地址/提现代表动作承载；OTP 错误、OTP 过期、未携带 OTP 全覆盖。结果见 `handoff/action-card-regression.md`。新发现：D1 `update_address` 局部更新会把 `is_default` 清零；观察：卡片事件偶发未达真机、终态错误后按钮仍可点、OTP 未完成时 DB 停在 CONFIRMED。下一步：`openspec archive ai-action-card-contract` |
 | `admin-ai-governance-console` 2.6 | 19/20 | 「配额在线修改」在 tasks.md 明确为非目标，不算欠账 |
 | 两周补齐计划 M5 / M6 剩余 | 待做 | M5：`/ai-ops/reports` 无趋势/运营看板；M6 剩余：软删、队列错误、未注册 `human_support` |
 | 仓库收尾 | 未做 | 5 个本地提交未推送（`7cdec139`/`ab6685e3`/`371eeb71`/`f9335d84`/`0c2f42a3`），工作区干净；`.worktrees/kb-regression-eval-token` 残留 worktree（`b8e4c1dc`） |
@@ -71,7 +71,7 @@ git worktree list
 **2026-11-25 状态校正（此前 M3–M6 标「待做」已失实）**
 
 - 状态源迁移：`openspec/specs/` 是系统行为契约，`openspec/changes/<name>/tasks.md` 是任务清单；本文件只保留历史进展叙述，不再作为实时状态。
-- 当前 in-progress change（2026-11-30）：`ai-action-card-contract` 33/34、`admin-ai-governance-console` 19/20（2.6 非目标）；其余（`kb-regression-gate`、`fix-ai-coupon-claim-correctness`、`ai-truth-layer`、4 个 AI 质量台 change）均已归档。
+- 当前 in-progress change（2026-11-30）：`ai-action-card-contract` 34/34（8.4 已完成，待归档）、`admin-ai-governance-console` 19/20（2.6 非目标）；其余（`kb-regression-gate`、`fix-ai-coupon-claim-correctness`、`ai-truth-layer`、4 个 AI 质量台 change）均已归档。
 - AI 质量台 2026-11-25 静态审计见 [`docs/system-review/2026-11-25-ai-quality-console-audit.md`](./system-review/2026-11-25-ai-quality-console-audit.md)；P0（删用例级联删证据、内部 run 无快照、启动竞态）按新流程走上面 4 个 L2 change，不直接开修。
 - 入口规则：新需求先走 `/req-gate`（分级 → 边界四问 → WHAT 简报 → openspec-propose），已合并进 `main`（`942f216b`）。
 
