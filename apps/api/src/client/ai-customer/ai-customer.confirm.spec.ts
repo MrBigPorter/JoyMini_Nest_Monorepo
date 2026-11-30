@@ -42,6 +42,7 @@ function makeService() {
     clearPendingExecution: jest.fn(async () => undefined),
     peekPendingExecution: jest.fn(async (): Promise<any> => null),
     popPendingExecution: jest.fn(async (): Promise<any> => null),
+    refreshPendingExecution: jest.fn(async () => true),
   };
   const lifecycle = {
     createConfirm: jest.fn(async () => ({
@@ -52,6 +53,7 @@ function makeService() {
     markExecuted: jest.fn(async () => undefined),
     attachResult: jest.fn(async () => undefined),
     markFailed: jest.fn(async () => undefined),
+    markExpiredIfConfirmed: jest.fn(async () => undefined),
     markCancelled: jest.fn(async () => undefined),
     markTransferred: jest.fn(async () => undefined),
     expireForConversation: jest.fn(async () => 0),
@@ -562,20 +564,88 @@ describe('resendWithdrawOtp · 重新发送验证码', () => {
     expect(otp.request).not.toHaveBeenCalled();
   });
 
-  it('有待执行任务：重新发送并返回新的过期时间', async () => {
-    const { service, confirm, otp } = makeService();
+  it('有待执行任务：预检 → 发码 → DB 续期 → Redis 续期，顺序固定', async () => {
+    const { service, confirm, otp, prisma } = makeService();
     confirm.peekPendingExecution.mockResolvedValue(
       payload('withdraw', { amount: 100 }),
     );
+    prisma.aiActionRequest.findFirst.mockResolvedValue({ id: 'act-1' });
 
     const result = await service.resendWithdrawOtp('u1');
 
+    expect(prisma.aiActionRequest.findFirst).toHaveBeenCalledWith({
+      where: { id: 'act-1', status: 'CONFIRMED' },
+      select: { id: true },
+    });
     expect(otp.request).toHaveBeenCalledWith(
       expect.objectContaining({ phone: '09990000000' }),
     );
+
+    const updateArgs = prisma.aiActionRequest.updateMany.mock.calls[0][0];
+    expect(updateArgs.where).toEqual({ id: 'act-1', status: 'CONFIRMED' });
+    expect(updateArgs.data.expiresAt).toBeInstanceOf(Date);
+
+    const otpTtlSec = Number(process.env.OTP_TTL_SECONDS) || 300;
+    expect(confirm.refreshPendingExecution).toHaveBeenCalledWith(
+      'u1',
+      otpTtlSec + 30,
+    );
+    expect(prisma.aiActionRequest.findFirst.mock.invocationCallOrder[0]).toBeLessThan(
+      otp.request.mock.invocationCallOrder[0],
+    );
+    expect(otp.request.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.aiActionRequest.updateMany.mock.invocationCallOrder[0],
+    );
+    expect(
+      prisma.aiActionRequest.updateMany.mock.invocationCallOrder[0],
+    ).toBeLessThan(confirm.refreshPendingExecution.mock.invocationCallOrder[0]);
+
     expect(result.sent).toBe(true);
     expect(result.otpExpiresAt).toBeGreaterThan(Date.now());
     expect(confirm.peekPendingExecution).toHaveBeenCalledWith('u1');
+  });
+
+  it('预检发现行已终态：清任务并 400，不发码', async () => {
+    const { service, confirm, otp, prisma } = makeService();
+    confirm.peekPendingExecution.mockResolvedValue(
+      payload('withdraw', { amount: 100 }),
+    );
+    prisma.aiActionRequest.findFirst.mockResolvedValue(null);
+
+    await expect(service.resendWithdrawOtp('u1')).rejects.toThrow(
+      'Pending withdraw action expired, please try again',
+    );
+    expect(otp.request).not.toHaveBeenCalled();
+    expect(confirm.clearPendingExecution).toHaveBeenCalledWith('u1');
+  });
+
+  it('发码后 DB CAS 输给取消/过期：清任务并 400，不续 Redis', async () => {
+    const { service, confirm, otp, prisma } = makeService();
+    confirm.peekPendingExecution.mockResolvedValue(
+      payload('withdraw', { amount: 100 }),
+    );
+    prisma.aiActionRequest.findFirst.mockResolvedValue({ id: 'act-1' });
+    prisma.aiActionRequest.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.resendWithdrawOtp('u1')).rejects.toThrow(
+      'Pending withdraw action expired, please try again',
+    );
+    expect(otp.request).toHaveBeenCalledTimes(1);
+    expect(confirm.clearPendingExecution).toHaveBeenCalledWith('u1');
+    expect(confirm.refreshPendingExecution).not.toHaveBeenCalled();
+  });
+
+  it('发码失败：直接抛错，不延长 DB 与 Redis 任何窗口', async () => {
+    const { service, confirm, otp, prisma } = makeService();
+    confirm.peekPendingExecution.mockResolvedValue(
+      payload('withdraw', { amount: 100 }),
+    );
+    prisma.aiActionRequest.findFirst.mockResolvedValue({ id: 'act-1' });
+    otp.request.mockRejectedValue(new Error('sms down'));
+
+    await expect(service.resendWithdrawOtp('u1')).rejects.toThrow('sms down');
+    expect(prisma.aiActionRequest.updateMany).not.toHaveBeenCalled();
+    expect(confirm.refreshPendingExecution).not.toHaveBeenCalled();
   });
 });
 
@@ -647,6 +717,35 @@ describe('handlePendingActionConfirmation · 文字确认', () => {
     expect(publish).toHaveBeenCalledWith(
       expect.anything(),
       expect.stringContaining('已过期'),
+    );
+  });
+
+  it('过期 CONFIRMED + “确认”：回复验证码已过期，不再提示输入', async () => {
+    const { service, actionContext } = makeService();
+    actionContext.loadLatest.mockResolvedValue({
+      requestId: 'act-1',
+      action: 'withdraw',
+      status: 'CONFIRMED',
+      summary: {},
+      params: { amount: 100, channelId: 5, account: '0917', accountName: 'P' },
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
+      expired: true,
+    });
+    const publish = jest
+      .spyOn(service as any, 'publishDeterministicReply')
+      .mockResolvedValue(undefined);
+
+    const handled = await (service as any).handlePendingActionConfirmation({
+      userId: 'u1',
+      conversationId: 'c1',
+      message: '确认',
+      startedAt: Date.now(),
+    });
+
+    expect(handled).toBe(true);
+    expect(publish).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining('验证码已过期'),
     );
   });
 
@@ -1091,22 +1190,26 @@ describe('confirmAction · OTP 窗口', () => {
     );
   });
 
-  it('非 OTP 动作不延长 expiresAt', async () => {
+  it('非 OTP 动作写入执行租约，让截止线覆盖在途执行', async () => {
     const { service, confirm, prisma } = makeService();
     confirm.consume.mockResolvedValue(
       payload('claim_coupon', { couponId: 'coupon-1' }),
     );
+    const before = Date.now();
 
     await (service as any).confirmAction('tok', 'u1');
 
     const updateArgs = prisma.aiActionRequest.updateMany.mock.calls[0][0];
-    expect(updateArgs.data.expiresAt).toBeUndefined();
+    expect(updateArgs.data.expiresAt).toBeInstanceOf(Date);
+    expect(updateArgs.data.expiresAt.getTime()).toBeGreaterThanOrEqual(
+      before + 60_000,
+    );
   });
 });
 
 describe('confirmWithdrawOtp · DB 终态', () => {
   it('转人工后（DB 已非 CONFIRMED）输码也不执行', async () => {
-    const { service, confirm, prisma, wallet } = makeService();
+    const { service, confirm, prisma, wallet, lifecycle } = makeService();
     const pendingPayload = {
       ...payload('withdraw', {
         amount: 100,
@@ -1124,6 +1227,34 @@ describe('confirmWithdrawOtp · DB 终态', () => {
       'Confirm request expired or already handled',
     );
     expect(wallet.applyWithdrawVerified).not.toHaveBeenCalled();
+    expect(lifecycle.markExpiredIfConfirmed).toHaveBeenCalledWith(
+      'act-1',
+      'otp not verified before action expiry',
+    );
+    expect(lifecycle.markFailed).not.toHaveBeenCalled();
+  });
+
+  it('验码通过后业务执行失败仍记 FAILED，不误标过期', async () => {
+    const { service, confirm, prisma, wallet, lifecycle } = makeService();
+    const pendingPayload = {
+      ...payload('withdraw', {
+        amount: 100,
+        channelId: 5,
+        account: '09171234567',
+        accountName: 'Porter',
+      }),
+      conversationId: 'c1',
+    };
+    confirm.peekPendingExecution.mockResolvedValue(pendingPayload);
+    confirm.popPendingExecution.mockResolvedValue(pendingPayload);
+    prisma.aiActionRequest.updateMany.mockResolvedValue({ count: 1 });
+    wallet.applyWithdrawVerified.mockRejectedValue(new Error('insufficient'));
+
+    await expect(service.confirmWithdrawOtp('999999', 'u1')).rejects.toThrow(
+      'insufficient',
+    );
+    expect(lifecycle.markFailed).toHaveBeenCalledWith('act-1', 'insufficient');
+    expect(lifecycle.markExpiredIfConfirmed).not.toHaveBeenCalled();
   });
 });
 
@@ -1218,6 +1349,37 @@ describe('handleOtpInChat · 聊天框输验证码', () => {
     });
 
     expect(handled).toBe(false);
+  });
+
+  it('过期 CONFIRMED 时 6 位数字不进验码，回复过期提示', async () => {
+    const { service, actionContext } = makeService();
+    actionContext.loadLatest.mockResolvedValue({
+      requestId: 'act-1',
+      action: 'withdraw',
+      status: 'CONFIRMED',
+      summary: {},
+      params: {},
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
+      expired: true,
+    });
+    const verify = jest.spyOn(service as any, 'confirmWithdrawOtp');
+    const publish = jest
+      .spyOn(service as any, 'publishDeterministicReply')
+      .mockResolvedValue(undefined);
+
+    const handled = await (service as any).handleOtpInChat({
+      userId: 'u1',
+      conversationId: 'c1',
+      message: '123456',
+      startedAt: Date.now(),
+    });
+
+    expect(handled).toBe(true);
+    expect(verify).not.toHaveBeenCalled();
+    expect(publish).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining('验证码已过期'),
+    );
   });
 
   it('验证码错误时给出可读提示，不进入 graph', async () => {

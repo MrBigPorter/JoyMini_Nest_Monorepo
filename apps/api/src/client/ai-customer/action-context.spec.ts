@@ -64,6 +64,39 @@ describe('AiActionContextService', () => {
     expect(ctx?.expired).toBe(false);
   });
 
+  it('已确认但过了截止时间的 CONFIRMED 同样标记过期', async () => {
+    const prisma = makePrisma();
+    prisma.aiActionRequest.findFirst.mockResolvedValue({
+      id: 'a1',
+      action: 'withdraw',
+      status: 'CONFIRMED',
+      summary: {},
+      expiresAt: new Date(Date.now() - 1000),
+    });
+    const service = new AiActionContextService(prisma as any);
+
+    const ctx = await service.loadLatest('c1');
+
+    expect(ctx?.status).toBe('CONFIRMED');
+    expect(ctx?.expired).toBe(true);
+  });
+
+  it('未到期的 CONFIRMED 不标记过期', async () => {
+    const prisma = makePrisma();
+    prisma.aiActionRequest.findFirst.mockResolvedValue({
+      id: 'a1',
+      action: 'withdraw',
+      status: 'CONFIRMED',
+      summary: {},
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const service = new AiActionContextService(prisma as any);
+
+    const ctx = await service.loadLatest('c1');
+
+    expect(ctx?.expired).toBe(false);
+  });
+
   it('读取失败 fail-open 返回 null', async () => {
     const prisma = makePrisma();
     prisma.aiActionRequest.findFirst.mockRejectedValue(new Error('db down'));

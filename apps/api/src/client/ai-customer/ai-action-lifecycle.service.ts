@@ -120,6 +120,17 @@ export class AiActionLifecycleService {
     );
   }
 
+  /** 等待 OTP 期间被取消/超时：只回收仍为 CONFIRMED 的行，绝不覆盖其他终态。 */
+  async markExpiredIfConfirmed(id?: string | null, error?: string): Promise<void> {
+    if (!id) return;
+    await this.updateStatus(
+      id,
+      'EXPIRED',
+      { error: error?.slice(0, 500) ?? 'expired before execution' },
+      ['CONFIRMED'],
+    );
+  }
+
   async markFailed(id?: string | null, error?: string): Promise<void> {
     if (!id) return;
     await this.updateStatus(
@@ -187,28 +198,44 @@ export class AiActionLifecycleService {
     return result.count;
   }
 
-  /** 每分钟兜底：token 已过期的卡片标记 EXPIRED。 */
+  /**
+   * 每分钟兜底：把已过截止时间的动作统一收口。
+   *
+   * 两种前置状态分开扫，是为了保留可区分的失败原因：
+   *   - CONFIRM_CREATED：用户没点确认，卡片令牌过期；
+   *   - CONFIRMED：点了确认但没在 OTP 窗口内完成执行。
+   */
   @Cron(CronExpression.EVERY_MINUTE)
   async expireDue(): Promise<void> {
     try {
-      const result = await this.prisma.aiActionRequest.updateMany({
-        where: {
-          status: 'CONFIRM_CREATED',
-          expiresAt: { lt: new Date() },
-        },
-        data: { status: 'EXPIRED', error: 'confirm token expired' },
-      });
-      if (result.count > 0) {
-        incCounter(
-          'ai_action_total',
-          { action: '*', result: 'expired' },
-          result.count,
-        );
-        this.logger.log(`[action-lifecycle] expired ${result.count} card(s)`);
-      }
+      await this.sweepExpired('CONFIRM_CREATED', 'confirm token expired');
+      await this.sweepExpired(
+        'CONFIRMED',
+        'confirmed but not completed before expiry',
+      );
     } catch (err: any) {
       this.logger.warn(
         `[action-lifecycle] expireDue failed: ${err?.message ?? err}`,
+      );
+    }
+  }
+
+  private async sweepExpired(
+    status: 'CONFIRM_CREATED' | 'CONFIRMED',
+    error: string,
+  ): Promise<void> {
+    const result = await this.prisma.aiActionRequest.updateMany({
+      where: { status, expiresAt: { lt: new Date() } },
+      data: { status: 'EXPIRED', error },
+    });
+    if (result.count > 0) {
+      incCounter(
+        'ai_action_total',
+        { action: '*', result: 'expired' },
+        result.count,
+      );
+      this.logger.log(
+        `[action-lifecycle] expired ${status} × ${result.count}`,
       );
     }
   }

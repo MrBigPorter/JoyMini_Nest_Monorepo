@@ -17,7 +17,7 @@ import { CONFIRM_TOKEN_TTL_SEC } from './ai-action.constants';
 
 const TOKEN_PREFIX = 'ai:confirm:';
 /** 待执行任务有效期：用户要去看短信、输码，必须 ≥ OTP 有效期，多留 30s 缓冲 */
-const PENDING_TTL_SEC = (Number(process.env.OTP_TTL_SECONDS) || 300) + 30;
+export const PENDING_TTL_SEC = (Number(process.env.OTP_TTL_SECONDS) || 300) + 30;
 
 /**
  * 原子「校验归属 + 删除」。
@@ -117,6 +117,19 @@ export class AiActionConfirmService {
   /** 发码失败等场景回滚暂存，避免用户被一个永远等不到的验证码卡住。 */
   async clearPendingExecution(userId: string): Promise<void> {
     await this.redisService.del(`${this.PENDING_KEY}${userId}`);
+  }
+
+  /**
+   * 重发验证码后同步续期待执行任务。
+   *
+   * 用 EXPIRE 而不是 SET：key 已被 pop/取消删除时返回 false，
+   * 绝不把已经终结的任务重新「复活」成一个可执行单。
+   */
+  async refreshPendingExecution(
+    userId: string,
+    ttlSec: number = PENDING_TTL_SEC,
+  ): Promise<boolean> {
+    return this.redisService.expire(`${this.PENDING_KEY}${userId}`, ttlSec);
   }
 
   /**

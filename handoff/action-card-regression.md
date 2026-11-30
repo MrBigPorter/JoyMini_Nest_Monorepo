@@ -43,8 +43,8 @@
 | 7 | withdraw | OTP 错误 | `000000` | **401** `Invalid code`（code 40100） | CONFIRMED 保持 | pending 保留；订单/余额不变 | PASS（实际码与计划文案不同） | 见「口径偏差」 |
 | 7 | withdraw | OTP 重放 | 成功后再次提交 | 400 `No pending withdraw action found` | EXECUTED 不变 | pending key 已删；无第二张单 | PASS | — |
 | 8 | redeem_code | 过期 | 生成卡后 61s 用 token 打 confirm | 400 `Confirm token invalid or expired` | EXPIRED（cron 18:43:00 扫掉） | 无券 | PASS | `cmx26qrym003eph45bsduafto` |
-| 9 | withdraw W2 | OTP 过期 | A confirm 后不输码；+305s 提交正确码 | 400 `OTP Expired`（code 11002） | CONFIRMED 保持 | pending 存活；无提现单；余额不变 | PASS | `cmx27e00p00c2ph45mbjhn3z1` |
-| 9 | withdraw W2 | pending 过期 | +335s 再提交 | 400 `No pending withdraw action found` | **CONFIRMED**（cron 只扫 CONFIRM_CREATED） | pending 已删；无第二张单；余额不变 | PASS（DB 终态见观察 5） | 同上 |
+| 9 | withdraw W2 | OTP 过期 | A confirm 后不输码；+305s 提交正确码 | 400 `OTP Expired`（code 11002） | CONFIRMED（未到 DB 截止线，正确） | pending 存活；无提现单；余额不变 | PASS | `cmx27e00p00c2ph45mbjhn3z1` |
+| 9 | withdraw W2 | pending 过期 | +335s 再提交 | 400 `No pending withdraw action found` | CONFIRMED（修复前观测；修复后一个 cron 周期内转 EXPIRED） | pending 已删；无第二张单；余额不变 | PASS（修复后终态见观察 5） | 同上 |
 | 9 | withdraw | 未携带 OTP（聊天入口） | `/confirm/otp` 空 body | 400 `code must be a string`（code 10002） | 未变 | 无 | PASS | — |
 | 9 | withdraw | 未携带 OTP（直连 App 入口） | `/wallet/withdraw/apply` 不带 `otpCode` | 被 `WITHDRAW_OTP_ENFORCE=true` 拒绝 | — | 无 | PASS（由单测覆盖） | `client-wallet.service.spec.ts:53-57` |
 | 10 | withdraw | 过期 | 生成后未确认 | — | EXPIRED `confirm token expired` | 无提现单 | PASS（expiry 共享代码） | `cmx27995z00a3ph45ltbmv4v6` |
@@ -79,10 +79,15 @@
 - 影响：用户会误以为可以重试，反复点击只会收到同样 400；不影响服务端一致性与副作用。
 - 处理：本次仅记录，未改客户端代码。
 
-### 观察 5：提现 OTP 未完成时 DB 终态停在 CONFIRMED
+### 观察 5：提现 OTP 未完成时 DB 终态停在 CONFIRMED（已修复）
 
-- `/confirm` 成功后行进入 `CONFIRMED`；OTP 过期、pending 过期后行仍为 `CONFIRMED`，不会自动转终态——`expireDue` 只扫 `CONFIRM_CREATED`（[ai-action-lifecycle.service.ts:190](../../apps/api/src/client/ai-customer/ai-action-lifecycle.service.ts#L190)）。
-- 影响：审计视角会看到一条永久 CONFIRMED 的提现请求；实际执行有 pending key（330s）+ OTP 双重闸门兜底，不会误执行。本次按实际观察记录，未改代码。
+- 原问题：`/confirm` 成功后行进入 `CONFIRMED`；OTP 过期、pending 过期后行仍为 `CONFIRMED`，不会自动转终态——`expireDue` 只扫 `CONFIRM_CREATED`（[ai-action-lifecycle.service.ts:190](../../apps/api/src/client/ai-customer/ai-action-lifecycle.service.ts#L190)）。审计视角会看到一条永久 CONFIRMED 的提现请求；实际执行有 pending key（330s）+ OTP 双重闸门兜底，不会误执行。
+- 修复（2026-12-01，change `ai-action-confirmed-terminal-state`）：
+  - `expireDue` 拆成两次扫描，同时收口 `CONFIRM_CREATED` 与 `CONFIRMED`（错误摘要分别为 `confirm token expired` / `confirmed but not completed before expiry`）；
+  - 确认时所有动作都写 `expiresAt`：OTP 动作 = OTP_TTL + 30s，非 OTP 动作 = 60s 执行租约，避免 cron 误杀在途执行；
+  - 重发验证码按「预检 → 发码 → DB 续期 → Redis EXPIRE」同步三处窗口；
+  - 读取侧 `expired` 覆盖 `CONFIRMED`，文字「确认」与聊天 6 位数字对过期行直接回复过期，不再进入验码。
+- 结果：过期的 `CONFIRMED` 会在一个 cron 周期内转为 `EXPIRED`；历史积压行由上线后首次扫描自动收口。下方矩阵第 9 组保留修复前的原始观测，备注已补充修复后语义。
 
 ### 口径偏差
 
