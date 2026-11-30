@@ -1,6 +1,6 @@
 # Current Task — 两周补齐计划（生产化 + 岗位就绪）
 
-> 更新: 2026-11-25（M3–M6 状态已按代码事实校正；此后以 `openspec list` 为唯一状态源）
+> 更新: 2026-11-30（M3–M6 按代码与归档事实校正；实时状态以 `openspec list` 与 `openspec/changes/archive/` 为准）
 > 依据: [#85 生产化差距审计](./AI-joymini/85-生产化差距审计与企业上线清单.md)、[#86 岗位匹配度与路线图](./AI-joymini/86-岗位匹配度评估与两周补齐路线图.md)
 > 当前得分: **≈79 / 100**（2026-11-20 按 #86 §10 逐维重评）
 
@@ -10,6 +10,42 @@
 
 **先建度量，再改代码。**
 每个修复都要能说出一句话：「这条改动把 X 指标从 A 提到 B」。没有数字的改动，在面试里等于没做。
+
+---
+
+## 当前进度（2026-11-30）：全部 change 已归档，剩 1 条人工验收（生产 eval 开关已开）
+
+> 状态源：`openspec list` + `openspec/changes/archive/`。本节只记「现在还剩什么、卡在哪」。
+> 分支 `feat/ai-truth-layer`：9 个本地提交未推送；工作区干净（仅 `.worktrees/` 未跟踪）。
+
+### 已完成（已归档，可签字）
+
+| change | 归档 | 结果 |
+|---|---|---|
+| `ai-truth-layer` | 2026-11-28 | 15/15。4.2 run `46058571608` 绿、prod 两篇 guide 写回（v1→v2 / v2→v3）；5.1 费率 0.0080→0.0050 变红、改回变绿；PR #78 合并 `acd306c9`，main 六条 workflow 全绿，生产 health `commitSha=acd306c9…` |
+| `kb-regression-gate` | 2026-11-30 | 32/32。7.1 用生产全量 run `46038789689` 收口（记录 `cmwz8m7px03ddpd1qhor6t8rn`，scope=full、指纹/快照/stable 齐全）；7.3 enforce/advisory 双演练完成；spec 已同步 |
+| `fix-ai-coupon-claim-correctness` | 2026-11-30 | 35/35。App 空列表验收：有券 3 张正常展开 → 券过期后券区整块消失、无红屏，nginx 日志 `claimable` 200 且响应 559B→85B（`data:[]`）→ 还原后重现；spec 新建 `ai-customer/coupon-claim`、`coupon/claimable-coupons` |
+| `ai-action-card-contract` | 2026-11-30 | 34/34。8.4 按用户批准的正交覆盖执行（成功列真机点击，过期/重放/越权由代表性动作承载；OTP 错误/过期/未携带全覆盖），结果见 `handoff/action-card-regression.md`；spec 新建 `ai-customer/action-confirmation`（10 条 Requirement）。发现 1 个地址更新缺陷 + 3 项客户端/生命周期观察，转入「确认卡回归遗留」 |
+| `eval-console-ops` / `quality-console-trust` / `eval-run-integrity` / `ai-quality-loop-contract` | 2026-11-25/26 | 全部归档 |
+| —（生产配置，非 change） | 2026-11-30 | 生产 `AI_EVAL_ENABLED=true` 已开（源站 `129.121.97.120`，Cloudflare 橙云直连）；备份 `deploy/.env.prod.bak-20261129175646`，重建 backend 后 `features.evalEnabled=true`、`runs/cmwz8m7…/evidence` 从 403 → **200**（响应体 `ok:false` 仅因该 run 语料指纹过期，属预期）。注意：`docker compose up backend` 连带重建了 db/redis（volume 保留、Redis 临时状态清空） |
+
+### 未完成
+
+| 项 | 状态 | 卡点 / 下一步 |
+|---|---|---|
+| 确认卡回归遗留（4 项，2026-11-29 记录） | 待修 / 待定 | ① **D1 真缺陷**：`update_address` 局部更新把 `is_default` 从 1 清零（[address.service.ts:156](../apps/api/src/client/address/address.service.ts#L156)、[:193](../apps/api/src/client/address/address.service.ts#L193)）；② OTP 未完成时 DB 停在 CONFIRMED，cron 只扫 CONFIRM_CREATED（[ai-action-lifecycle.service.ts:190](../apps/api/src/client/ai-customer/ai-action-lifecycle.service.ts#L190)）；③ 终态错误后确认按钮仍可点（Flutter `ai_confirm_card.dart:365`、`chat_view_model.dart:481`）；④ `ai_confirm` 只发一次不可重放，客户端不读历史 `confirm_card` meta，丢事件后无法恢复。详见 `handoff/action-card-regression.md` 观察 2/4/5 |
+| `admin-ai-governance-console` 2.6 | 19/20 | 「配额在线修改」在 tasks.md 明确为非目标，不算欠账 |
+| 两周补齐计划 M5 / M6 剩余 | 待做 | M5：`/ai-ops/reports` 无趋势/运营看板；M6 剩余：软删、队列错误、未注册 `human_support` |
+| 仓库收尾 | 未做 | 9 个本地提交未推送（最新 `fc278d9a`…），工作区干净；`.worktrees/kb-regression-eval-token` 残留 worktree（`b8e4c1dc`） |
+| 本地环境清理 | 未做 | `coupons_bak` 备份表可删；`make tunnel` 隧道仍开着（dev-api 公网可见），不用时 `make tunnel-kill` |
+
+**状态核对命令**
+
+```bash
+openspec list --json
+git log --oneline @{u}..HEAD
+git worktree list
+```
 
 ---
 
@@ -29,14 +65,14 @@
 | M2a | 关键词自动生效（`autoKeywords`、回滚、审计） | ✅ 2026-11-23（含端到端） |
 | M2b | 示例/golden 人工审核 API + `/knowledge/candidates` | ✅ 2026-11-23（后端 + 前端） |
 | M3 | 合成评测集 + RAG 报告 API/UI | ✅ 2026-11-24（评测控制台 `/ai-ops/quality`：数据集 / 运行 / 证据 / KB 回归） |
-| M4 | 评测 CI 闸门 + 语料指纹 + 基线治理 | ✅ 主体 2026-11-24（`d380dcb3`；`kb-regression-gate` 28/32，剩 QA 全量 run 7.1 与门禁演练 7.3） |
+| M4 | 评测 CI 闸门 + 语料指纹 + 基线治理 | ✅ 2026-11-30（`d380dcb3`；`kb-regression-gate` 32/32 已归档，7.1 生产全量 run、7.3 门禁演练均收口） |
 | M5 | 可观测与运营趋势 | 待做（`/ai-ops/reports` 只有每日抽样报告，无趋势 / 运营看板） |
 | M6 | 既有缺陷修复（元数据 PATCH、软删、队列错误、未注册标签） | 🟡 部分：PATCH 正文已收口；软删、队列错误、未注册 `human_support` 未做 |
 
 **2026-11-25 状态校正（此前 M3–M6 标「待做」已失实）**
 
 - 状态源迁移：`openspec/specs/` 是系统行为契约，`openspec/changes/<name>/tasks.md` 是任务清单；本文件只保留历史进展叙述，不再作为实时状态。
-- 当前 in-progress change（`openspec list`）：`kb-regression-gate` 28/32、`admin-ai-governance-console` 19/20、`fix-ai-coupon-claim-correctness` 34/35、`ai-action-card-contract` 33/34；另有 4 个 0 任务的 AI 质量台 change（`eval-console-ops` / `quality-console-trust` / `eval-run-integrity` / `ai-quality-loop-contract`，未提交）。
+- 当前 in-progress change（2026-11-30）：`admin-ai-governance-console` 19/20（2.6 非目标）；其余（`ai-action-card-contract`、`kb-regression-gate`、`fix-ai-coupon-claim-correctness`、`ai-truth-layer`、4 个 AI 质量台 change）均已归档。
 - AI 质量台 2026-11-25 静态审计见 [`docs/system-review/2026-11-25-ai-quality-console-audit.md`](./system-review/2026-11-25-ai-quality-console-audit.md)；P0（删用例级联删证据、内部 run 无快照、启动竞态）按新流程走上面 4 个 L2 change，不直接开修。
 - 入口规则：新需求先走 `/req-gate`（分级 → 边界四问 → WHAT 简报 → openspec-propose），已合并进 `main`（`942f216b`）。
 

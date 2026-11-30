@@ -152,9 +152,11 @@ export class AddressService {
 
     return this.prismaService.$transaction(async (ctx) => {
       try {
-        // If isDefault is true, set all other addresses to false
-        const isDefault = dto.isDefault ? 1 : 0;
-        if (dto.isDefault) {
+        // 只有显式 true/false 才改默认标记；undefined 表示「本次不动」，
+        // 不能被兜底成 0 —— AI 卡片只带联系人/电话时就是 undefined。
+        const isDefault =
+          dto.isDefault === undefined ? undefined : dto.isDefault ? 1 : 0;
+        if (dto.isDefault === 1) {
           // set all other addresses to false first
           await ctx.userAddress.updateMany({
             where: {
@@ -190,7 +192,7 @@ export class AddressService {
             postalCode: dto.postalCode ?? geo.postalCode,
             fullAddress: dto.fullAddress,
             label: dto.label,
-            isDefault: isDefault,
+            ...(isDefault === undefined ? {} : { isDefault }),
           },
         });
       } catch (error: unknown) {

@@ -219,5 +219,5 @@ git commit -m "fix(ai): default own-coupon lookup to unused coupons"
 - [x] T1-5 领券原子扣减测试保持绿色（`coupon.service.spec.ts`「原子扣减（T1-5）」6 条全绿，2026-11-24）
 - [x] T1-6 每人限领并发/顺序探针保持绿色（同 spec「已达每人限领上限」「必须先扣库存、后查已领」两条全绿）
 - [x] 兑码（redeemCode）路径不受影响（`coupon-tools.spec.ts` 覆盖 redeemCode；2026-11-24 回归通过）
-- [ ] App 领券中心空列表无异常（需 App 端验证，后端未改动该接口返回结构）
+- [x] App 领券中心空列表无异常（2026-11-30 实测，Flutter Web @ Chrome，商品详情券区：有券时 3 张正常展开；本地券全部过期后券区整块消失、无红屏，nginx 日志 `GET /api/v1/client/coupons/claimable` 返回 200 且响应体 559B→85B（`data:[]`）；从 `coupons_bak` 还原后券区重现）
 - [x] 提现/存款流程不受影响（wallet 相关 spec 44 条全绿，2026-11-24）

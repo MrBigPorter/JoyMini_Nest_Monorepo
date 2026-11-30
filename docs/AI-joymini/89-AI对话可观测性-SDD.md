@@ -203,7 +203,7 @@ sum(count_over_time({container="lucky-backend-prod"} | json | stage="chat.done" 
 
 - Loki 保留 10 天，超过后自动删除；需要长期留存要改 infra-platform 配置（不在本期范围）。
 - Promtail 的 `positions.yaml` 在 `/tmp`，容器重启后可能重读部分日志，产生少量重复行——对按 traceId 查询无影响。
-- 生产主机上同时存在两个 `lucky-backend-prod` 容器（`129.121.97.120` 与 `107.175.53.104` 各一套），需确认哪个是真正对外服务的生产环境；本文默认 `129.121.97.120`。若实际不是，查询时把 `container` 换成实际主机上的容器名即可，字段契约不变。
+- 生产后端容器为 `lucky-backend-prod`（主机 `129.121.97.120`）。若容器名变化，查询时把 `container` 换成实际容器名即可，字段契约不变。
 
 ---
 
