@@ -1,4 +1,4 @@
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, UnauthorizedException, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AiCustomerController } from '@api/client/ai-customer/ai-customer.controller';
@@ -65,6 +65,7 @@ function makeServiceEnv() {
   const prisma = {
     aiActionRequest: {
       updateMany: jest.fn(async () => ({ count: 1 })),
+      findMany: jest.fn(async (): Promise<any[]> => []),
     },
     chatMessage: { create: jest.fn(), findFirst: jest.fn() },
     chatMember: { findMany: jest.fn(async () => []) },
@@ -115,7 +116,7 @@ function makeServiceEnv() {
     unused(), // AiActionContextService
   );
 
-  return { service, confirm, prisma, lifecycle, coupon, gateway };
+  return { service, confirm, prisma, lifecycle, coupon, gateway, redis };
 }
 
 describe('POST /ai/customer/confirm (e2e)', () => {
@@ -137,13 +138,20 @@ describe('POST /ai/customer/confirm (e2e)', () => {
       .overrideGuard(JwtAuthGuard)
       .useValue({
         canActivate: (ctx: any) => {
-          ctx.switchToHttp().getRequest().user = { userId: USER_ID };
+          const req = ctx.switchToHttp().getRequest();
+          // 用显式 header 模拟未登录，验证守卫确实拦在 controller 之前。
+          if (req.headers['x-no-auth']) {
+            throw new UnauthorizedException();
+          }
+          req.user = { userId: USER_ID };
           return true;
         },
       })
       .compile();
 
     app = moduleRef.createNestApplication();
+    // 与 main.ts 对齐：查询 DTO 的必填校验依赖全局 ValidationPipe。
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true }));
     await app.init();
   });
 
@@ -221,5 +229,157 @@ describe('POST /ai/customer/confirm (e2e)', () => {
       'Unknown confirm action: not_in_catalog',
     );
     expect(env.coupon.claimCoupon).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /ai/customer/confirm/pending (e2e)', () => {
+  let app: INestApplication;
+  let env: ReturnType<typeof makeServiceEnv>;
+
+  const row = (overrides: Record<string, any> = {}) => ({
+    id: 'act-1',
+    userId: USER_ID,
+    conversationId: 'c1',
+    action: 'claim_coupon',
+    status: 'CONFIRM_CREATED',
+    params: { couponId: 'coupon-1', secret: 'raw-param' },
+    summary: {
+      action: 'claim_coupon',
+      couponId: 'coupon-1',
+      couponName: 'Big Spender',
+    },
+    expiresAt: new Date(Date.now() + 30_000),
+    createdAt: new Date(),
+    ...overrides,
+  });
+
+  beforeEach(async () => {
+    env = makeServiceEnv();
+    jest.spyOn(env.service, 'onModuleInit').mockResolvedValue(undefined);
+    const moduleRef = await Test.createTestingModule({
+      controllers: [AiCustomerController],
+      providers: [
+        { provide: AiCustomerService, useValue: env.service },
+        { provide: SseRateLimiterService, useValue: {} },
+        { provide: StreamReservationStore, useValue: {} },
+      ],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({
+        canActivate: (ctx: any) => {
+          const req = ctx.switchToHttp().getRequest();
+          if (req.headers['x-no-auth']) {
+            throw new UnauthorizedException();
+          }
+          req.user = { userId: USER_ID };
+          return true;
+        },
+      })
+      .compile();
+
+    app = moduleRef.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ whitelist: true }));
+    await app.init();
+  });
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  it('未认证 → 401', async () => {
+    await request(app.getHttpServer())
+      .get('/ai/customer/confirm/pending')
+      .query({ conversationId: 'c1' })
+      .set('x-no-auth', '1')
+      .expect(401);
+  });
+
+  it('缺 conversationId → 400', async () => {
+    await request(app.getHttpServer())
+      .get('/ai/customer/confirm/pending')
+      .expect(400);
+  });
+
+  it('没有未完成动作 → 200 且 pending 为空', async () => {
+    const res = await request(app.getHttpServer())
+      .get('/ai/customer/confirm/pending')
+      .query({ conversationId: 'c1' })
+      .expect(200);
+
+    expect(res.body).toEqual({ pending: null });
+  });
+
+  it('CONFIRM_CREATED 行 → 重签令牌，响应不含服务端执行参数', async () => {
+    env.prisma.aiActionRequest.findMany.mockResolvedValue([row()]);
+
+    const res = await request(app.getHttpServer())
+      .get('/ai/customer/confirm/pending')
+      .query({ conversationId: 'c1' })
+      .expect(200);
+
+    expect(res.body.pending).toEqual(
+      expect.objectContaining({
+        status: 'CONFIRM_CREATED',
+        requestId: 'act-1',
+        action: 'claim_coupon',
+        confirmToken: 'e2e-confirm-token',
+        fields: [{ label: '优惠券', value: 'Big Spender' }],
+      }),
+    );
+    expect(res.body.pending).not.toHaveProperty('params');
+    expect(JSON.stringify(res.body)).not.toContain('raw-param');
+    // 续期写在签令牌之前：谓词限定同一行且仍可确认。
+    expect(env.prisma.aiActionRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 'act-1',
+          status: 'CONFIRM_CREATED',
+        }),
+      }),
+    );
+  });
+
+  it('查询按当前用户与会话限定', async () => {
+    env.prisma.aiActionRequest.findMany.mockResolvedValue([]);
+
+    await request(app.getHttpServer())
+      .get('/ai/customer/confirm/pending')
+      .query({ conversationId: 'c1' })
+      .expect(200);
+
+    expect(env.prisma.aiActionRequest.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          userId: USER_ID,
+          conversationId: 'c1',
+        }),
+      }),
+    );
+  });
+
+  it('CONFIRMED 待输码 → 无令牌，带验证码截止时间', async () => {
+    const expiresAt = new Date(Date.now() + 200_000);
+    env.prisma.aiActionRequest.findMany.mockResolvedValue([
+      row({ action: 'withdraw', status: 'CONFIRMED', expiresAt }),
+    ]);
+    env.redis.store.set(
+      `ai:confirm:pending:${USER_ID}`,
+      JSON.stringify({ action: 'withdraw', requestId: 'act-1' }),
+    );
+
+    const res = await request(app.getHttpServer())
+      .get('/ai/customer/confirm/pending')
+      .query({ conversationId: 'c1' })
+      .expect(200);
+
+    expect(res.body.pending).toEqual(
+      expect.objectContaining({
+        status: 'CONFIRMED',
+        requestId: 'act-1',
+        needsOtp: true,
+        otpExpiresAt: expiresAt.getTime(),
+      }),
+    );
+    expect(res.body.pending).not.toHaveProperty('confirmToken');
   });
 });

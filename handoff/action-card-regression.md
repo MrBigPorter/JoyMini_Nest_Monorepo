@@ -68,6 +68,13 @@
 
 3 张卡在真机上未出现（delete×2、withdraw×1；服务器侧卡片行、令牌、持久化消息均已生成），第四张（delete）在同一条件下正常收到并点击成功。排查：`dispatchToUser` 发往 `user_<userId>` 私有房间，客户端 `_onAiEvent` 对 `ai_confirm` 无会话过滤；未发现服务端代码路径差异。判断为客户端 socket 事件丢失（事件只发一次、无补偿拉取），属已存在的客户端鲁棒性问题，建议后续在客户端断线重连/进入聊天页时补拉待确认动作。本次未改客户端代码。
 
+- 修复（2026-12-01，change `ai-confirm-card-recovery`）：
+  - 新增拉取式恢复端点 `GET /ai/customer/confirm/pending?conversationId=`，按「本会话 + 本用户 + 未过截止线」返回未完成动作；
+  - `CONFIRM_CREATED` 在同一 DB 行上先续期 `expiresAt`、再重签令牌（不新建动作行，响应不含执行参数）；`CONFIRMED` 返回待输码态与验证码截止时间，不签发新令牌；`CONFIRMED` 优先于更新的 `CONFIRM_CREATED`；
+  - 客户端 `ChatEventHandler` 在进入会话与 socket 重连时各补拉一次（失败只记日志），`ChatViewModel.applyRecoveredPending` 以「活卡不覆盖」去重，`CONFIRMED` 直接进入输码态；取消恢复出的待输码卡时携带 `requestId`；
+  - 同时修复终态覆盖隐患：`markFailed` 不再允许从 `EXECUTED` 迁移，确认 CAS 失败只回收仍为 `CONFIRM_CREATED` 的过期行；恢复重签后同一动作存在多份令牌时也只执行一次。
+- 结果：丢事件 / 重进会话后卡片可恢复并能正常确认；历史消息里的 `meta.kind='confirm_card'` 卡片仍不回溯重建，用户重新发起即可。
+
 ### 观察 3：本地 dev 的固定 OTP 不是字面 `999999`
 
 `OTPService` 取码顺序是 `OTP_FIXED_CODE ?? OTP_DEV_CODE ?? '999999'`（[otp.service.ts:60](../../apps/api/src/client/otp/otp.service.ts#L60)）。本机容器设置了 `OTP_DEV_CODE`，因此实际固定码不是 `999999`；用错码提交会得到 401 `Invalid code`，且计入 5 次尝试上限。测试时按运行时环境变量取码，未在文档中记录码值。

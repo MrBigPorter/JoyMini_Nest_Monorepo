@@ -34,7 +34,7 @@
 
 | 项 | 状态 | 卡点 / 下一步 |
 |---|---|---|
-| 确认卡回归遗留（3 项；D1 已修，2026-11-29 记录） | 2 项待修 | ① **D1 已修复并上线（2026-12-01）**：`update_address` 局部更新不再写未提供的 `is_default`；3 条单测覆盖 undefined/1/0，PR #79 合并，生产 `commitSha=1d2a22a1`；② **已修复（2026-12-01，change `ai-action-confirmed-terminal-state`，待评审归档）**：`expireDue` 同时收口 `CONFIRM_CREATED` 与 `CONFIRMED`，确认时所有动作统一写 `expiresAt`（OTP=OTP_TTL+30s，非 OTP=60s 执行租约），重发验证码同步续期 DB/Redis，读侧 `expired` 覆盖 `CONFIRMED`；③ 终态错误后确认按钮仍可点——Flutter 修复已在 PR #39（`d673657e`），但分支与 main 分叉冲突、用户暂缓合并；④ `ai_confirm` 只发一次不可重放，客户端不读历史 `confirm_card` meta，丢事件后无法恢复。详见 `handoff/action-card-regression.md` 观察 2/4/5 |
+| 确认卡回归遗留（4 项；D1 已修，2026-11-29 记录） | ③ 待合并 | ① **D1 已修复并上线（2026-12-01）**：`update_address` 局部更新不再写未提供的 `is_default`；3 条单测覆盖 undefined/1/0，PR #79 合并，生产 `commitSha=1d2a22a1`；② **已修复（2026-12-01，change `ai-action-confirmed-terminal-state`，待评审归档）**：`expireDue` 同时收口 `CONFIRM_CREATED` 与 `CONFIRMED`，确认时所有动作统一写 `expiresAt`（OTP=OTP_TTL+30s，非 OTP=60s 执行租约），重发验证码同步续期 DB/Redis，读侧 `expired` 覆盖 `CONFIRMED`；③ 终态错误后确认按钮仍可点——Flutter 修复已在 PR #39（`d673657e`），但分支与 main 分叉冲突、用户暂缓合并；④ **已实现待评审（2026-12-01，change `ai-confirm-card-recovery`）**：新增 `GET /ai/customer/confirm/pending` 拉取式恢复（`CONFIRM_CREATED` 同行重签、`CONFIRMED` 返回待输码态），客户端进会话/重连补拉并去重，取消待输码卡带 `requestId`；同时收紧终态覆盖（`markFailed` 不再从 `EXECUTED` 迁移）；服务端单测/e2e、Flutter 测试与 `tsc`/`openspec validate` 均通过，Flutter 改动在堆叠分支 `feat/ai-confirm-card-recovery`（基于 PR #39 分支），尚未推送/建 PR。详见 `handoff/action-card-regression.md` 观察 2/4/5 |
 | `admin-ai-governance-console` 2.6 | 19/20 | 「配额在线修改」在 tasks.md 明确为非目标，不算欠账 |
 | 两周补齐计划 M5 / M6 剩余 | 待做 | M5：`/ai-ops/reports` 无趋势/运营看板；M6 剩余：软删、队列错误、未注册 `human_support` |
 | 仓库收尾 | 未做 | 无未推送提交（PR #79 已合并）；`.worktrees/kb-regression-eval-token` 残留 worktree（`b8e4c1dc`，分支未合并） |

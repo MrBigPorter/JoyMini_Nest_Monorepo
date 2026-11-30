@@ -31,7 +31,10 @@ import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service'
 import { AiMemoryService } from '@api/common/ai/ai-memory.service';
 import { LlmUsageCollector } from '@api/common/ai/usage-collector';
 import { AiActionConfirmService } from './ai-action-confirm.service';
-import { EXECUTION_LEASE_SEC } from './ai-action.constants';
+import {
+  CONFIRM_TOKEN_TTL_SEC,
+  EXECUTION_LEASE_SEC,
+} from './ai-action.constants';
 import { isOtpCode, isShortAffirmation } from './confirmation-intent';
 import {
   describeClaimRejection,
@@ -2514,6 +2517,109 @@ export class AiCustomerService implements OnModuleDestroy {
       }
       throw err;
     }
+  }
+
+  /**
+   * 恢复本会话未完成的确认动作（拉取式补偿）。
+   *
+   * ai_confirm 事件只发一次且只进用户私有房间；用户不在聊天页或事件在途
+   * 丢失时，令牌 60 秒后消失，卡片没有任何找回路径。客户端进入会话 /
+   * socket 重连时拉取这里：
+   *   - CONFIRM_CREATED：先 CAS 续期 DB 截止线，再在同一动作行上重签令牌；
+   *   - CONFIRMED：已确认、待输码，只返回待输码态，不重签令牌。
+   * 响应绝不包含 params（里面有完整收款账号），展示字段由 summary 重建。
+   */
+  async getPendingConfirm(userId: string, conversationId: string) {
+    const rows = await this.prismaService.aiActionRequest.findMany({
+      where: {
+        conversationId,
+        userId,
+        status: { in: ['CONFIRM_CREATED', 'CONFIRMED'] },
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 2,
+    });
+    if (rows.length === 0) return { pending: null };
+
+    // OTP 窗口错过不可重来，新卡片还能让 AI 重新发起：CONFIRMED 优先。
+    // 同状态取最新（findMany 已按 createdAt 倒序）。
+    const row = rows.find((item) => item.status === 'CONFIRMED') ?? rows[0];
+
+    const entry = getCatalogEntryByAction(row.action);
+    if (!entry) {
+      this.logger.warn(
+        `[confirm/pending] unknown action in row=${row.id}: ${row.action}`,
+      );
+      return { pending: null };
+    }
+
+    const actionMeta = getConfirmActionMeta(row.action);
+    // summary 是建卡时由同一目录渲染的展示参数，掩码幂等，可安全二次渲染。
+    const summary = (row.summary as Record<string, any> | null) ?? {};
+    const base = {
+      conversationId,
+      requestId: row.id,
+      action: row.action,
+      title: actionMeta?.title ?? row.action,
+      fields: entry.buildFields(summary),
+      summary,
+      needsOtp: entry.needsOtp,
+    };
+
+    if (row.status === 'CONFIRMED') {
+      // 只有需要验码的动作会停在 CONFIRMED，且必须与当前用户的待执行任务
+      // 对得上；否则任务已被消费/覆盖，交给 cron 收口。
+      if (!entry.needsOtp) return { pending: null };
+      const pendingExec =
+        await this.aiActionConfirmService.peekPendingExecution(userId);
+      if (!pendingExec || pendingExec.requestId !== row.id) {
+        return { pending: null };
+      }
+      return {
+        pending: {
+          ...base,
+          status: 'CONFIRMED' as const,
+          // 与其他确认响应保持一致：线上传 epoch ms，而不是 Date 的 ISO 串，
+          // 客户端可直接与本地时钟比较做倒计时。
+          otpExpiresAt: row.expiresAt?.getTime() ?? 0,
+        },
+      };
+    }
+
+    // CONFIRM_CREATED：先续期 DB 截止线，再签令牌。顺序不可反，否则会出现
+    // 「令牌有效但行已过截止线」，确认入口的 CAS 会拒绝一张看起来还能点的卡。
+    const renewedExpiresAt = new Date(
+      Date.now() + CONFIRM_TOKEN_TTL_SEC * 1000,
+    );
+    const renewed = await this.prismaService.aiActionRequest.updateMany({
+      where: {
+        id: row.id,
+        status: 'CONFIRM_CREATED',
+        expiresAt: { gt: new Date() },
+      },
+      data: { expiresAt: renewedExpiresAt },
+    });
+    // 并发确认 / 刚过期：不返回半张卡片，让客户端下次再拉。
+    if (renewed.count !== 1) return { pending: null };
+
+    const { token, expiresAt } = await this.aiActionConfirmService.generate(
+      userId,
+      row.action,
+      (row.params as Record<string, any> | null) ?? {},
+      summary,
+      row.id,
+      conversationId,
+    );
+    incCounter('ai_action_total', { action: row.action, result: 'reissued' });
+    return {
+      pending: {
+        ...base,
+        status: 'CONFIRM_CREATED' as const,
+        confirmToken: token,
+        expiresAt,
+      },
+    };
   }
 
   /**
