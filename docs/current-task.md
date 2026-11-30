@@ -1,6 +1,6 @@
 # Current Task — 两周补齐计划（生产化 + 岗位就绪）
 
-> 更新: 2026-12-01（`ai-action-confirmed-terminal-state` 实现完成；实时状态以 `openspec list` 与 `openspec/changes/archive/` 为准）
+> 更新: 2026-12-01（`admin-ai-governance-console` 与 `ai-action-confirmed-terminal-state` 已归档；PR #82 待合并；实时状态以 `openspec list` 与 `openspec/changes/archive/` 为准）
 > 依据: [#85 生产化差距审计](./AI-joymini/85-生产化差距审计与企业上线清单.md)、[#86 岗位匹配度与路线图](./AI-joymini/86-岗位匹配度评估与两周补齐路线图.md)
 > 当前得分: **≈79 / 100**（2026-11-20 按 #86 §10 逐维重评）
 
@@ -13,10 +13,10 @@
 
 ---
 
-## 当前进度（2026-12-01）：`ai-action-confirmed-terminal-state` 实现完成待评审；另剩 1 条人工验收（生产 eval 开关已开）
+## 当前进度（2026-12-01）：无进行中的 change；PR #82（确认卡恢复）待合并
 
 > 状态源：`openspec list` + `openspec/changes/archive/`。本节只记「现在还剩什么、卡在哪」。
-> 分支 `feat/ai-truth-layer`：PR #79 已合并；当前工作区含 `ai-action-confirmed-terminal-state` 的未提交改动。生产 `commitSha=1d2a22a1`、health `ok:true`（2026-12-01）。
+> PR #79 / #80 / #81 已合并；PR #82（`ai-confirm-card-recovery`）待合并。生产 `commitSha=1d2a22a1`、health `ok:true`（2026-12-01）。
 
 ### 已完成（已归档，可签字）
 
@@ -26,6 +26,8 @@
 | `kb-regression-gate` | 2026-11-30 | 32/32。7.1 用生产全量 run `46038789689` 收口（记录 `cmwz8m7px03ddpd1qhor6t8rn`，scope=full、指纹/快照/stable 齐全）；7.3 enforce/advisory 双演练完成；spec 已同步 |
 | `fix-ai-coupon-claim-correctness` | 2026-11-30 | 35/35。App 空列表验收：有券 3 张正常展开 → 券过期后券区整块消失、无红屏，nginx 日志 `claimable` 200 且响应 559B→85B（`data:[]`）→ 还原后重现；spec 新建 `ai-customer/coupon-claim`、`coupon/claimable-coupons` |
 | `ai-action-card-contract` | 2026-11-30 | 34/34。8.4 按用户批准的正交覆盖执行（成功列真机点击，过期/重放/越权由代表性动作承载；OTP 错误/过期/未携带全覆盖），结果见 `handoff/action-card-regression.md`；spec 新建 `ai-customer/action-confirmation`（10 条 Requirement）。发现 1 个地址更新缺陷 + 3 项客户端/生命周期观察，转入「确认卡回归遗留」 |
+| `admin-ai-governance-console` | 2026-12-01 | 19/20（2.6「配额在线修改」在 tasks.md 明确为非目标）；12 条 Requirement 同步到 `admin-ai/flow-governance`、`admin-ai/memory-admin`、`admin-ai/usage`；实现 PR #73 |
+| `ai-action-confirmed-terminal-state` | 2026-12-01 | 13/13；代码 PR #80，归档 PR #81；主 spec 新增 3 条 Requirement（已确认动作在截止时间后落终态、重发验证码同步续期、读取侧与截止时间一致） |
 | —（缺陷修复，非 change） | 2026-12-01 | D1 地址默认标记清零：修复 + 3 条单测，PR #79 合并（CI check/e2e/eval-contract 全绿），Deploy Backend `46461242362` 成功，生产 health `commitSha=1d2a22a1`、`ok:true` |
 | `eval-console-ops` / `quality-console-trust` / `eval-run-integrity` / `ai-quality-loop-contract` | 2026-11-25/26 | 全部归档 |
 | —（生产配置，非 change） | 2026-11-30 | 生产 `AI_EVAL_ENABLED=true` 已开（源站 `129.121.97.120`，Cloudflare 橙云直连）；备份 `deploy/.env.prod.bak-20261129175646`，重建 backend 后 `features.evalEnabled=true`、`runs/cmwz8m7…/evidence` 从 403 → **200**（响应体 `ok:false` 仅因该 run 语料指纹过期，属预期）。注意：`docker compose up backend` 连带重建了 db/redis（volume 保留、Redis 临时状态清空） |
@@ -34,8 +36,7 @@
 
 | 项 | 状态 | 卡点 / 下一步 |
 |---|---|---|
-| 确认卡回归遗留（4 项；D1 已修，2026-11-29 记录） | ③ 待合并 | ① **D1 已修复并上线（2026-12-01）**：`update_address` 局部更新不再写未提供的 `is_default`；3 条单测覆盖 undefined/1/0，PR #79 合并，生产 `commitSha=1d2a22a1`；② **已修复（2026-12-01，change `ai-action-confirmed-terminal-state`，待评审归档）**：`expireDue` 同时收口 `CONFIRM_CREATED` 与 `CONFIRMED`，确认时所有动作统一写 `expiresAt`（OTP=OTP_TTL+30s，非 OTP=60s 执行租约），重发验证码同步续期 DB/Redis，读侧 `expired` 覆盖 `CONFIRMED`；③ 终态错误后确认按钮仍可点——Flutter 修复已在 PR #39（`d673657e`），但分支与 main 分叉冲突、用户暂缓合并；④ **已实现待评审（2026-12-01，change `ai-confirm-card-recovery`）**：新增 `GET /ai/customer/confirm/pending` 拉取式恢复（`CONFIRM_CREATED` 同行重签、`CONFIRMED` 返回待输码态），客户端进会话/重连补拉并去重，取消待输码卡带 `requestId`；同时收紧终态覆盖（`markFailed` 不再从 `EXECUTED` 迁移）；服务端单测/e2e、Flutter 测试与 `tsc`/`openspec validate` 均通过，Flutter 改动在堆叠分支 `feat/ai-confirm-card-recovery`（基于 PR #39 分支），尚未推送/建 PR。详见 `handoff/action-card-regression.md` 观察 2/4/5 |
-| `admin-ai-governance-console` 2.6 | 19/20 | 「配额在线修改」在 tasks.md 明确为非目标，不算欠账 |
+| 确认卡回归遗留（仅剩 2 项） | ③④ 待合并 | ① D1 地址默认标记清零已修复上线（PR #79）；② 确认后未完成动作的终态收口已修复并归档（`ai-action-confirmed-terminal-state`，PR #80 / #81）；③ 终态错误后确认按钮仍可点——Flutter 修复在 Flutter 仓库 PR #39（`d673657e`），与 main 分叉冲突，暂缓合并；④ `ai_confirm` 丢事件不可恢复——已实现（`ai-confirm-card-recovery`：服务端恢复端点 + 客户端进会话/重连补拉），代码在 PR #82，待合并。详见 `handoff/action-card-regression.md` 观察 2/4/5 |
 | 两周补齐计划 M5 / M6 剩余 | 待做 | M5：`/ai-ops/reports` 无趋势/运营看板；M6 剩余：软删、队列错误、未注册 `human_support` |
 | 仓库收尾 | 未做 | 无未推送提交（PR #79 已合并）；`.worktrees/kb-regression-eval-token` 残留 worktree（`b8e4c1dc`，分支未合并） |
 | 本地环境清理 | 未做 | `coupons_bak` 备份表可删；`make tunnel` 已随上个会话结束停止（无 cloudflared 进程，dev-api 公网隧道当前关闭） |
@@ -73,7 +74,7 @@ git worktree list
 **2026-11-25 状态校正（此前 M3–M6 标「待做」已失实）**
 
 - 状态源迁移：`openspec/specs/` 是系统行为契约，`openspec/changes/<name>/tasks.md` 是任务清单；本文件只保留历史进展叙述，不再作为实时状态。
-- 当前 in-progress change（2026-11-30）：`admin-ai-governance-console` 19/20（2.6 非目标）；其余（`ai-action-card-contract`、`kb-regression-gate`、`fix-ai-coupon-claim-correctness`、`ai-truth-layer`、4 个 AI 质量台 change）均已归档。
+- 当前无进行中的 change（2026-12-01 归档 `admin-ai-governance-console` 与 `ai-action-confirmed-terminal-state`）；待合并的只有 PR #82（`ai-confirm-card-recovery` 代码）。其余 change 均已归档。
 - AI 质量台 2026-11-25 静态审计见 [`docs/system-review/2026-11-25-ai-quality-console-audit.md`](./system-review/2026-11-25-ai-quality-console-audit.md)；P0（删用例级联删证据、内部 run 无快照、启动竞态）按新流程走上面 4 个 L2 change，不直接开修。
 - 入口规则：新需求先走 `/req-gate`（分级 → 边界四问 → WHAT 简报 → openspec-propose），已合并进 `main`（`942f216b`）。
 
