@@ -75,3 +75,84 @@ describe('AddressService.delete', () => {
     ).rejects.toThrow(BadRequestException);
   });
 });
+
+/**
+ * 锁住「局部更新」的边界：AI 确认卡只带联系人/电话时，
+ * 请求里没有 isDefault —— 它必须表示「不改」，而不是被兜底成 0。
+ */
+describe('AddressService.update 默认地址标记', () => {
+  let prisma: {
+    $transaction: jest.Mock;
+    userAddress: {
+      updateMany: jest.Mock;
+      update: jest.Mock;
+    };
+  };
+  let region: { validateAndGetGeoInfo: jest.Mock };
+  let service: AddressService;
+
+  const baseDto = {
+    contactName: 'A',
+    phone: '0917',
+    provinceId: 1,
+    cityId: 2,
+    barangayId: 3,
+    fullAddress: 'F',
+  };
+
+  beforeEach(() => {
+    prisma = {
+      $transaction: jest.fn(async (cb: (ctx: typeof prisma) => unknown) =>
+        cb(prisma),
+      ),
+      userAddress: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        update: jest.fn().mockResolvedValue({ addressId: 'addr-1' }),
+      },
+    };
+    region = {
+      validateAndGetGeoInfo: jest.fn().mockResolvedValue({
+        province: 'P',
+        city: 'C',
+        barangay: 'B',
+        postalCode: '1000',
+      }),
+    };
+    service = new AddressService(prisma as any, region as any);
+  });
+
+  it('未提供 isDefault 时不写该字段，也不重置其他地址的默认标记', async () => {
+    await service.update('user-A', 'addr-1', baseDto as any);
+
+    const data = prisma.userAddress.update.mock.calls[0][0].data;
+    expect(data).not.toHaveProperty('isDefault');
+    expect(prisma.userAddress.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('isDefault=1 时先清空其他地址，再把自己置为 1', async () => {
+    await service.update('user-A', 'addr-1', {
+      ...baseDto,
+      isDefault: 1,
+    } as any);
+
+    expect(prisma.userAddress.updateMany).toHaveBeenCalledWith({
+      where: {
+        userId: 'user-A',
+        addressId: { not: 'addr-1' },
+        isDefault: 1,
+      },
+      data: { isDefault: 0 },
+    });
+    expect(prisma.userAddress.update.mock.calls[0][0].data.isDefault).toBe(1);
+  });
+
+  it('isDefault=0 时只把自己置为 0，不动其他地址', async () => {
+    await service.update('user-A', 'addr-1', {
+      ...baseDto,
+      isDefault: 0,
+    } as any);
+
+    expect(prisma.userAddress.updateMany).not.toHaveBeenCalled();
+    expect(prisma.userAddress.update.mock.calls[0][0].data.isDefault).toBe(0);
+  });
+});
