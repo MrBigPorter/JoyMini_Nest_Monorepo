@@ -21,6 +21,7 @@ function makeRedis() {
     ),
     del: jest.fn(async () => 1),
     eval: jest.fn(),
+    expire: jest.fn(async () => true),
   };
 }
 
@@ -87,6 +88,17 @@ describe('AiActionConfirmService · 确认凭证', () => {
       });
 
       expect(staged).toBe(false);
+    });
+  });
+
+  describe('重发续期：只用 EXPIRE，不复活已终结的任务', () => {
+    it('续期 pending 的 TTL 并透传 false', async () => {
+      redis.expire.mockResolvedValue(false);
+
+      const refreshed = await service.refreshPendingExecution('u1', 330);
+
+      expect(redis.expire).toHaveBeenCalledWith('ai:confirm:pending:u1', 330);
+      expect(refreshed).toBe(false);
     });
   });
 

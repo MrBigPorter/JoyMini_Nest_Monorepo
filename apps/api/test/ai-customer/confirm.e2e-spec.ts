@@ -74,6 +74,8 @@ function makeServiceEnv() {
     markConfirmed: jest.fn(async () => undefined),
     markExecuted: jest.fn(async () => undefined),
     markFailed: jest.fn(async () => undefined),
+    markFailedAfterExecution: jest.fn(async () => undefined),
+    markExpiredIfCreated: jest.fn(async () => undefined),
     markCancelled: jest.fn(async () => undefined),
   };
   const gateway = {

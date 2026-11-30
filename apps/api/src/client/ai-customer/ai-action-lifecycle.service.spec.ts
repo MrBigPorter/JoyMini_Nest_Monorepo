@@ -54,16 +54,47 @@ describe('AiActionLifecycleService', () => {
     );
   });
 
-  it('失败写 FAILED 与错误摘要', async () => {
+  it('失败写 FAILED 与错误摘要，且不覆盖已执行终态', async () => {
     const { service, prisma } = makeService();
     await service.markFailed('act-1', 'coupon sold out');
 
     expect(prisma.aiActionRequest.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
+        where: {
+          id: 'act-1',
+          status: { in: ['CONFIRM_CREATED', 'CONFIRMED'] },
+        },
         data: expect.objectContaining({
           status: 'FAILED',
           error: 'coupon sold out',
         }),
+      }),
+    );
+  });
+
+  it('执行认领后业务失败：只允许 EXECUTED 回写 FAILED', async () => {
+    const { service, prisma } = makeService();
+    await service.markFailedAfterExecution('act-1', 'wallet timeout');
+
+    expect(prisma.aiActionRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'act-1', status: { in: ['EXECUTED'] } },
+        data: { status: 'FAILED', error: 'wallet timeout' },
+      }),
+    );
+  });
+
+  it('确认 CAS 失败只回收 CONFIRM_CREATED 的过期行', async () => {
+    const { service, prisma } = makeService();
+    await service.markExpiredIfCreated('act-1', 'expired or handled');
+
+    expect(prisma.aiActionRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'act-1', status: { in: ['CONFIRM_CREATED'] } },
+        data: {
+          status: 'EXPIRED',
+          error: 'expired or handled',
+        },
       }),
     );
   });
@@ -98,18 +129,58 @@ describe('AiActionLifecycleService', () => {
     );
   });
 
-  it('定时任务只过期已到期的卡片', async () => {
+  it('定时任务同时收口未确认卡片与已确认未完成动作', async () => {
     const { service, prisma } = makeService();
     await service.expireDue();
 
-    expect(prisma.aiActionRequest.updateMany).toHaveBeenCalledWith(
+    expect(prisma.aiActionRequest.updateMany).toHaveBeenNthCalledWith(
+      1,
       expect.objectContaining({
-        where: expect.objectContaining({
-          status: 'CONFIRM_CREATED',
-          expiresAt: { lt: expect.any(Date) },
-        }),
+        where: { status: 'CONFIRM_CREATED', expiresAt: { lt: expect.any(Date) } },
+        data: { status: 'EXPIRED', error: 'confirm token expired' },
       }),
     );
+    expect(prisma.aiActionRequest.updateMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: { status: 'CONFIRMED', expiresAt: { lt: expect.any(Date) } },
+        data: {
+          status: 'EXPIRED',
+          error: 'confirmed but not completed before expiry',
+        },
+      }),
+    );
+  });
+
+  it('扫描只认两个前置状态与已过截止时间，不碰其他终态', async () => {
+    const { service, prisma } = makeService();
+    await service.expireDue();
+
+    const calls = prisma.aiActionRequest.updateMany.mock.calls as any[][];
+    expect(calls).toHaveLength(2);
+    expect(calls.map(([arg]) => arg.where.status)).toEqual([
+      'CONFIRM_CREATED',
+      'CONFIRMED',
+    ]);
+    for (const [arg] of calls) {
+      expect(arg.where.expiresAt).toEqual({ lt: expect.any(Date) });
+    }
+  });
+
+  it('markExpiredIfConfirmed 只从 CONFIRMED 迁移', async () => {
+    const { service, prisma } = makeService();
+    await service.markExpiredIfConfirmed(
+      'act-1',
+      'otp not verified before action expiry',
+    );
+
+    expect(prisma.aiActionRequest.updateMany).toHaveBeenCalledWith({
+      where: { id: 'act-1', status: { in: ['CONFIRMED'] } },
+      data: {
+        status: 'EXPIRED',
+        error: 'otp not verified before action expiry',
+      },
+    });
   });
 });
 

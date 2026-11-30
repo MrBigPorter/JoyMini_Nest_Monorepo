@@ -121,8 +121,10 @@ export class AiActionContextService {
       if (!row) return null;
 
       const expiresAt = row.expiresAt ? new Date(row.expiresAt) : null;
+      // CONFIRMED 也必须参与过期判断：等待输码的动作过了截止线，
+      // 与未点确认的卡片一样不可再执行，提示词/闸门都要看到同一个事实。
       const expired =
-        row.status === 'CONFIRM_CREATED' &&
+        (row.status === 'CONFIRM_CREATED' || row.status === 'CONFIRMED') &&
         expiresAt != null &&
         expiresAt.getTime() <= Date.now();
 
