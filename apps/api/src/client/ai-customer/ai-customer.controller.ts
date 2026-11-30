@@ -6,6 +6,7 @@ import {
   Post,
   Body,
   Param,
+  Query,
   Req,
   UseGuards,
   HttpCode,
@@ -33,6 +34,7 @@ import { RealIP } from '@api/common/decorators/real-ip.decorator';
 import { CurrentDevice } from '@api/common/decorators/http.decorators';
 import { ConfirmActionDto } from './dto/confirm-action.dto';
 import { ConfirmOtpDto } from './dto/confirm-otp.dto';
+import { PendingConfirmQueryDto } from './dto/pending-confirm.dto';
 
 @ApiTags('AI Customer')
 @Controller('ai/customer')
@@ -289,6 +291,30 @@ export class AiCustomerController {
     @CurrentUserId() userId: string,
   ) {
     return this.aiCustomerService.confirmAction(dto.token, userId);
+  }
+
+  /**
+   * 恢复本会话未完成的确认动作（拉取式补偿）。
+   *
+   * `ai_confirm` 事件只发一次且只进用户私有房间，事件丢失后客户端没有任何
+   * 补偿路径。进入会话 / socket 重连时拉取：未确认的卡片重签令牌，
+   * 已确认待输码的返回待输码态。
+   */
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Recover a pending AI confirm action for a conversation',
+  })
+  @Get('confirm/pending')
+  async getPendingConfirm(
+    @Query() query: PendingConfirmQueryDto,
+    @CurrentUserId() userId: string,
+  ) {
+    return this.aiCustomerService.getPendingConfirm(
+      userId,
+      query.conversationId,
+    );
   }
 
   /**

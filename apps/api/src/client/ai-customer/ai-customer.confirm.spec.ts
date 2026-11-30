@@ -21,6 +21,7 @@ function makeService() {
     conversation: { update: jest.fn() },
     aiActionRequest: {
       findFirst: jest.fn(),
+      findMany: jest.fn(async (): Promise<any[]> => []),
       updateMany: jest.fn(async (_args: any = {}) => ({ count: 1 })),
     },
     coupon: { findUnique: jest.fn() },
@@ -859,6 +860,33 @@ describe('confirmAction · DB 权威 CAS', () => {
     expect(gateway.dispatchToUser).toHaveBeenCalledTimes(1);
   });
 
+  it('重签后两份令牌并存：只执行一次，迟到的确认不改写终态', async () => {
+    const { service, confirm, prisma, lifecycle, coupon, gateway } =
+      makeService();
+    confirm.consume
+      .mockResolvedValueOnce(payload('claim_coupon', { couponId: 'coupon-1' }))
+      .mockResolvedValueOnce(payload('claim_coupon', { couponId: 'coupon-1' }));
+    prisma.aiActionRequest.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+
+    await service.confirmAction('token-1', 'u1');
+    await expect(service.confirmAction('token-2', 'u1')).rejects.toThrow(
+      'Confirm request expired or already handled',
+    );
+
+    // 第二份令牌迟到：执行一次，且只回收仍为 CONFIRM_CREATED 的行。
+    expect(coupon.claimCoupon).toHaveBeenCalledTimes(1);
+    expect(lifecycle.markExecuted).toHaveBeenCalledTimes(1);
+    expect(lifecycle.markFailed).not.toHaveBeenCalled();
+    expect(lifecycle.markExpiredIfCreated).toHaveBeenCalledWith(
+      'act-1',
+      'Confirm request expired or already handled',
+    );
+    // 成功与失败结果各投递一次：CAS 分支不再额外重复。
+    expect(gateway.dispatchToUser).toHaveBeenCalledTimes(2);
+  });
+
   it('两个并发确认只有一个拿到 CAS', async () => {
     const { service, confirm, prisma } = makeService();
     confirm.consume.mockResolvedValue(
@@ -1495,6 +1523,154 @@ describe('confirmAction · 领券错误中文化', () => {
       expect.objectContaining({
         success: false,
         message: expect.stringContaining('已过期'),
+      }),
+    );
+  });
+});
+
+describe('getPendingConfirm · 拉取式恢复', () => {
+  const row = (overrides: Record<string, any> = {}) => ({
+    id: 'act-1',
+    userId: 'u1',
+    conversationId: 'c1',
+    action: 'claim_coupon',
+    status: 'CONFIRM_CREATED',
+    params: { couponId: 'coupon-1' },
+    summary: { action: 'claim_coupon', couponId: 'coupon-1' },
+    expiresAt: new Date(Date.now() + 30_000),
+    createdAt: new Date(),
+    ...overrides,
+  });
+
+  it('无未完成动作返回空', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiActionRequest.findMany.mockResolvedValue([]);
+
+    await expect(service.getPendingConfirm('u1', 'c1')).resolves.toEqual({
+      pending: null,
+    });
+  });
+
+  it('CONFIRM_CREATED：先续期再重签，响应不含执行参数', async () => {
+    const { service, prisma, confirm } = makeService();
+    prisma.aiActionRequest.findMany.mockResolvedValue([row()]);
+    const before = Date.now();
+
+    const result = await service.getPendingConfirm('u1', 'c1');
+
+    // 续期谓词：同一行、仍 CONFIRM_CREATED、截止线未过。
+    const renewArgs = prisma.aiActionRequest.updateMany.mock.calls[0][0];
+    expect(renewArgs.where).toEqual(
+      expect.objectContaining({
+        id: 'act-1',
+        status: 'CONFIRM_CREATED',
+        expiresAt: { gt: expect.any(Date) },
+      }),
+    );
+    expect(renewArgs.data.expiresAt.getTime()).toBeGreaterThanOrEqual(
+      before + 60_000,
+    );
+    // 重签用行上的 params/summary/requestId，签出当前用户与会话。
+    expect(confirm.generate).toHaveBeenCalledWith(
+      'u1',
+      'claim_coupon',
+      { couponId: 'coupon-1' },
+      { action: 'claim_coupon', couponId: 'coupon-1' },
+      'act-1',
+      'c1',
+    );
+    expect(result.pending).toEqual(
+      expect.objectContaining({
+        status: 'CONFIRM_CREATED',
+        requestId: 'act-1',
+        action: 'claim_coupon',
+        confirmToken: 'token-1',
+        needsOtp: false,
+      }),
+    );
+    expect(result.pending).not.toHaveProperty('params');
+  });
+
+  it('续期 CAS 输给并发确认：返回空且不签令牌', async () => {
+    const { service, prisma, confirm } = makeService();
+    prisma.aiActionRequest.findMany.mockResolvedValue([row()]);
+    prisma.aiActionRequest.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.getPendingConfirm('u1', 'c1')).resolves.toEqual({
+      pending: null,
+    });
+    expect(confirm.generate).not.toHaveBeenCalled();
+  });
+
+  it('CONFIRMED + 待执行任务匹配：返回待输码态且不签令牌', async () => {
+    const { service, prisma, confirm } = makeService();
+    const expiresAt = new Date(Date.now() + 200_000);
+    prisma.aiActionRequest.findMany.mockResolvedValue([
+      row({ action: 'withdraw', status: 'CONFIRMED', expiresAt }),
+    ]);
+    confirm.peekPendingExecution.mockResolvedValue({ requestId: 'act-1' });
+
+    const result = await service.getPendingConfirm('u1', 'c1');
+
+    expect(result.pending).toEqual(
+      expect.objectContaining({
+        status: 'CONFIRMED',
+        requestId: 'act-1',
+        needsOtp: true,
+        otpExpiresAt: expiresAt.getTime(),
+      }),
+    );
+    expect(result.pending).not.toHaveProperty('confirmToken');
+    expect(confirm.generate).not.toHaveBeenCalled();
+    expect(prisma.aiActionRequest.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('CONFIRMED 但待执行任务缺失或 requestId 不匹配：返回空', async () => {
+    const { service, prisma, confirm } = makeService();
+    prisma.aiActionRequest.findMany.mockResolvedValue([
+      row({ action: 'withdraw', status: 'CONFIRMED' }),
+    ]);
+
+    confirm.peekPendingExecution.mockResolvedValueOnce(null);
+    await expect(service.getPendingConfirm('u1', 'c1')).resolves.toEqual({
+      pending: null,
+    });
+
+    confirm.peekPendingExecution.mockResolvedValueOnce({ requestId: 'other' });
+    await expect(service.getPendingConfirm('u1', 'c1')).resolves.toEqual({
+      pending: null,
+    });
+  });
+
+  it('CONFIRMED 优先于更新的 CONFIRM_CREATED', async () => {
+    const { service, prisma, confirm } = makeService();
+    prisma.aiActionRequest.findMany.mockResolvedValue([
+      row({ id: 'act-new', status: 'CONFIRM_CREATED' }),
+      row({ id: 'act-otp', action: 'withdraw', status: 'CONFIRMED' }),
+    ]);
+    confirm.peekPendingExecution.mockResolvedValue({ requestId: 'act-otp' });
+
+    const result = await service.getPendingConfirm('u1', 'c1');
+
+    expect(result.pending).toEqual(
+      expect.objectContaining({ status: 'CONFIRMED', requestId: 'act-otp' }),
+    );
+  });
+
+  it('查询按用户与会话限定，且只看未过截止线的行', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiActionRequest.findMany.mockResolvedValue([]);
+
+    await service.getPendingConfirm('u1', 'c1');
+
+    expect(prisma.aiActionRequest.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          conversationId: 'c1',
+          userId: 'u1',
+          status: { in: ['CONFIRM_CREATED', 'CONFIRMED'] },
+          expiresAt: { gt: expect.any(Date) },
+        }),
       }),
     );
   });

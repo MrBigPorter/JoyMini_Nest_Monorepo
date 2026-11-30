@@ -54,9 +54,16 @@ export class AiActionLifecycleService {
           select: { id: true, expiresAt: true },
         });
         if (existing) {
+          // 复用同一张卡片时同步续期：令牌会按新的 TTL 重签，
+          // DB 截止线必须跟着延长，否则卡片看起来还能点、确认却被 CAS 拒绝。
+          const renewed = await this.prisma.aiActionRequest.updateMany({
+            where: { id: existing.id, status: 'CONFIRM_CREATED' },
+            data: { expiresAt },
+          });
           return {
             id: existing.id,
-            expiresAt: existing.expiresAt ?? expiresAt,
+            expiresAt:
+              renewed.count === 1 ? expiresAt : (existing.expiresAt ?? expiresAt),
           };
         }
       }

@@ -39,6 +39,37 @@ describe('AiActionLifecycleService', () => {
     );
   });
 
+  it('同 messageId 复用卡片时同步续期并返回新截止时间', async () => {
+    const { service, prisma } = makeService();
+    const oldExpiry = new Date(Date.now() + 1_000);
+    prisma.aiActionRequest.findFirst.mockResolvedValueOnce({
+      id: 'act-1',
+      expiresAt: oldExpiry,
+    } as any);
+    const before = Date.now();
+
+    const result = await service.createConfirm({
+      conversationId: 'c1',
+      userId: 'u1',
+      messageId: 'm1',
+      action: 'claim_coupon',
+      params: { couponId: 'coupon-1' },
+      summary: { name: 'Big Spender' },
+    });
+
+    expect(prisma.aiActionRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'act-1', status: 'CONFIRM_CREATED' },
+        data: { expiresAt: expect.any(Date) },
+      }),
+    );
+    expect(prisma.aiActionRequest.create).not.toHaveBeenCalled();
+    expect(result?.id).toBe('act-1');
+    expect(result!.expiresAt.getTime()).toBeGreaterThanOrEqual(
+      before + 60_000,
+    );
+  });
+
   it('执行成功写 EXECUTED 与结果', async () => {
     const { service, prisma } = makeService();
     await service.markExecuted('act-1', { ok: true });
