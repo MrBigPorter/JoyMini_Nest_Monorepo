@@ -53,6 +53,8 @@ function makeService() {
     markExecuted: jest.fn(async () => undefined),
     attachResult: jest.fn(async () => undefined),
     markFailed: jest.fn(async () => undefined),
+    markFailedAfterExecution: jest.fn(async () => undefined),
+    markExpiredIfCreated: jest.fn(async () => undefined),
     markExpiredIfConfirmed: jest.fn(async () => undefined),
     markCancelled: jest.fn(async () => undefined),
     markTransferred: jest.fn(async () => undefined),
@@ -832,8 +834,8 @@ describe('guardCompletionClaims · 发布事实闸门', () => {
 });
 
 describe('confirmAction · DB 权威 CAS', () => {
-  it('DB 已 EXPIRED 时即使令牌有效也拒绝执行', async () => {
-    const { service, confirm, prisma, lifecycle } = makeService();
+  it('DB 已 EXPIRED 时即使令牌有效也拒绝执行，且只回收 CONFIRM_CREATED 行', async () => {
+    const { service, confirm, prisma, lifecycle, gateway } = makeService();
     confirm.consume.mockResolvedValue(
       payload('claim_coupon', { couponId: 'coupon-1' }),
     );
@@ -847,7 +849,14 @@ describe('confirmAction · DB 权威 CAS', () => {
       'Confirm request expired or already handled',
     );
     expect(execute).not.toHaveBeenCalled();
-    expect(lifecycle.markFailed).toHaveBeenCalled();
+    // CAS 失败不能盲写 FAILED：并发赢家可能已 CONFIRMED/EXECUTED。
+    expect(lifecycle.markExpiredIfCreated).toHaveBeenCalledWith(
+      'act-1',
+      'Confirm request expired or already handled',
+    );
+    expect(lifecycle.markFailed).not.toHaveBeenCalled();
+    // 终态收口与结果事件都只能发一次（CAS 分支不再自行投递）。
+    expect(gateway.dispatchToUser).toHaveBeenCalledTimes(1);
   });
 
   it('两个并发确认只有一个拿到 CAS', async () => {
@@ -1253,7 +1262,10 @@ describe('confirmWithdrawOtp · DB 终态', () => {
     await expect(service.confirmWithdrawOtp('999999', 'u1')).rejects.toThrow(
       'insufficient',
     );
-    expect(lifecycle.markFailed).toHaveBeenCalledWith('act-1', 'insufficient');
+    expect(lifecycle.markFailedAfterExecution).toHaveBeenCalledWith(
+      'act-1',
+      'insufficient',
+    );
     expect(lifecycle.markExpiredIfConfirmed).not.toHaveBeenCalled();
   });
 });

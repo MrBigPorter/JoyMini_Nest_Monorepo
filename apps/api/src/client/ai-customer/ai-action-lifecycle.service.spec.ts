@@ -54,16 +54,47 @@ describe('AiActionLifecycleService', () => {
     );
   });
 
-  it('失败写 FAILED 与错误摘要', async () => {
+  it('失败写 FAILED 与错误摘要，且不覆盖已执行终态', async () => {
     const { service, prisma } = makeService();
     await service.markFailed('act-1', 'coupon sold out');
 
     expect(prisma.aiActionRequest.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
+        where: {
+          id: 'act-1',
+          status: { in: ['CONFIRM_CREATED', 'CONFIRMED'] },
+        },
         data: expect.objectContaining({
           status: 'FAILED',
           error: 'coupon sold out',
         }),
+      }),
+    );
+  });
+
+  it('执行认领后业务失败：只允许 EXECUTED 回写 FAILED', async () => {
+    const { service, prisma } = makeService();
+    await service.markFailedAfterExecution('act-1', 'wallet timeout');
+
+    expect(prisma.aiActionRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'act-1', status: { in: ['EXECUTED'] } },
+        data: { status: 'FAILED', error: 'wallet timeout' },
+      }),
+    );
+  });
+
+  it('确认 CAS 失败只回收 CONFIRM_CREATED 的过期行', async () => {
+    const { service, prisma } = makeService();
+    await service.markExpiredIfCreated('act-1', 'expired or handled');
+
+    expect(prisma.aiActionRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'act-1', status: { in: ['CONFIRM_CREATED'] } },
+        data: {
+          status: 'EXPIRED',
+          error: 'expired or handled',
+        },
       }),
     );
   });

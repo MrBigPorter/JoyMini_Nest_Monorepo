@@ -2433,17 +2433,19 @@ export class AiCustomerService implements OnModuleDestroy {
       throw new BadRequestException(message);
     }
 
+    let casFailed = false;
     try {
       // 执行权威在 DB：令牌只是一把钥匙，必须对应一条仍可确认的动作记录。
       // CAS 同时挡住「DB 已 EXPIRED/TRANSFERRED」与「两个并发确认」。
       if (!requestId) {
+        casFailed = true;
         throw new BadRequestException(
           'Confirm request expired or already handled',
         );
       }
       // expiresAt 是这条记录「此后再也不会变更状态」的唯一截止线，确认时统一续期：
       //   - 提现等 OTP 动作：OTP 有效期 + 30s，留出输码时间；
-      //   - 非 OTP 动作：60s 执行租约（正常执行为毫秒级，只为兜底进程崩溃的孤儿行）。
+      //   - 非 OTP 动作：执行租约（正常执行为毫秒级，只为兜底进程崩溃的孤儿行）。
       // 若只把旧值留在「点按窗口」，cron 扫 CONFIRMED 时会误杀在途执行。
       const confirmedAt = Date.now();
       const confirmedData: Prisma.AiActionRequestUpdateManyMutationInput = {
@@ -2467,11 +2469,10 @@ export class AiCustomerService implements OnModuleDestroy {
         data: confirmedData,
       });
       if (cas.count !== 1) {
-        const message = 'Confirm request expired or already handled';
-        await this.actionLifecycle?.markFailed(requestId, message);
-        incCounter('ai_action_total', { action, result: 'failed' });
-        this.emitActionResult(payload, false, message);
-        throw new BadRequestException(message);
+        casFailed = true;
+        throw new BadRequestException(
+          'Confirm request expired or already handled',
+        );
       }
 
       const result = await entry.execute({
@@ -2498,8 +2499,15 @@ export class AiCustomerService implements OnModuleDestroy {
       // 审计继续记原始英文错误；用户只看到中文可读结果。
       const userMessage =
         action === 'claim_coupon' ? localizeClaimError(message) : message;
-      await this.actionLifecycle?.markFailed(requestId, message);
-      incCounter('ai_action_total', { action, result: 'failed' });
+      // CAS 失败只回收仍为 CONFIRM_CREATED 的过期行：并发赢家可能已
+      // CONFIRMED/EXECUTED，不能把它的终态改写成失败。其余错误照常 FAILED。
+      if (casFailed) {
+        await this.actionLifecycle?.markExpiredIfCreated(requestId, message);
+        incCounter('ai_action_total', { action, result: 'expired' });
+      } else {
+        await this.actionLifecycle?.markFailed(requestId, message);
+        incCounter('ai_action_total', { action, result: 'failed' });
+      }
       this.emitActionResult(payload, false, userMessage);
       if (userMessage !== message) {
         throw new BadRequestException(userMessage);
@@ -2879,6 +2887,7 @@ export class AiCustomerService implements OnModuleDestroy {
       throw new BadRequestException(`Invalid withdraw parameters: ${detail}`);
     }
     let casFailed = false;
+    let executionClaimed = false;
     try {
       // 执行前再确认 DB 仍是 CONFIRMED：转人工/过期后即使是合法 OTP 也不能执行。
       if (!consumed.requestId) {
@@ -2902,6 +2911,8 @@ export class AiCustomerService implements OnModuleDestroy {
           'Confirm request expired or already handled',
         );
       }
+      // 行已由本次尝试认领到 EXECUTED，后续业务失败才允许 EXECUTED → FAILED。
+      executionClaimed = true;
 
       // OTP 已在上方核销：直接调用唯一执行点，不再重复验码。
       const result = await this.clientWalletService.applyWithdrawVerified(
@@ -2923,6 +2934,12 @@ export class AiCustomerService implements OnModuleDestroy {
         await this.actionLifecycle?.markExpiredIfConfirmed(
           consumed.requestId,
           'otp not verified before action expiry',
+        );
+      } else if (executionClaimed) {
+        // 行已由本次尝试认领为 EXECUTED：业务调用失败是真实失败终态。
+        await this.actionLifecycle?.markFailedAfterExecution(
+          consumed.requestId,
+          message,
         );
       } else {
         await this.actionLifecycle?.markFailed(consumed.requestId, message);

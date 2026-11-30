@@ -131,13 +131,56 @@ export class AiActionLifecycleService {
     );
   }
 
+  /**
+   * 尚未执行的确认/执行失败。
+   *
+   * 来源不含 EXECUTED：已执行是终态，迟到的失败回写不得改写审计结果。
+   */
   async markFailed(id?: string | null, error?: string): Promise<void> {
     if (!id) return;
     await this.updateStatus(
       id,
       'FAILED',
       { error: error?.slice(0, 500) ?? 'unknown error' },
-      ['CONFIRM_CREATED', 'CONFIRMED', 'EXECUTED'],
+      ['CONFIRM_CREATED', 'CONFIRMED'],
+    );
+  }
+
+  /**
+   * 执行阶段已认领（EXECUTED）后业务调用失败。
+   *
+   * 只允许同一次执行尝试回写：来源限定 EXECUTED，与 markFailed 分开，
+   * 避免迟到/重复请求借通用失败迁移改写已执行终态。
+   */
+  async markFailedAfterExecution(
+    id?: string | null,
+    error?: string,
+  ): Promise<void> {
+    if (!id) return;
+    await this.updateStatus(
+      id,
+      'FAILED',
+      { error: error?.slice(0, 500) ?? 'unknown error' },
+      ['EXECUTED'],
+    );
+  }
+
+  /**
+   * 确认 CAS 失败后的收口：只回收仍未确认的过期行。
+   *
+   * CAS 失败只可能是「状态已变」（并发赢家，不能碰）或「截止线已过」。
+   * 前者可能已 CONFIRMED/EXECUTED，凭来源列表自然跳过；后者才写 EXPIRED。
+   */
+  async markExpiredIfCreated(
+    id?: string | null,
+    error?: string,
+  ): Promise<void> {
+    if (!id) return;
+    await this.updateStatus(
+      id,
+      'EXPIRED',
+      { error: error?.slice(0, 500) ?? 'expired before confirmation' },
+      ['CONFIRM_CREATED'],
     );
   }
 
