@@ -23,9 +23,7 @@ vi.mock('recharts', () => {
   );
   return {
     ResponsiveContainer: Container,
-    LineChart: ({
-      children,
-    }: React.PropsWithChildren<{ data?: unknown }>) => (
+    LineChart: ({ children }: React.PropsWithChildren<{ data?: unknown }>) => (
       <div data-testid="line-chart">{children}</div>
     ),
     CartesianGrid: () => null,
@@ -122,9 +120,7 @@ describe('EvalTrendChart', () => {
   it('没有报告时给出空态', () => {
     mockUseRequest.mockReturnValue(makeRequest([]));
     render(<EvalTrendChart />);
-    expect(
-      screen.getByText('窗口内还没有可用的评测报告'),
-    ).toBeInTheDocument();
+    expect(screen.getByText('窗口内还没有可用的评测报告')).toBeInTheDocument();
   });
 
   it('样本不足的运行标注出来', () => {

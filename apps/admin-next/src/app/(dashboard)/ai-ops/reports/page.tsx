@@ -129,7 +129,9 @@ export default function AiOpsReportsPage() {
           ) : null}
 
           {loading ? (
-            <div className="py-6 text-center text-sm text-gray-400">加载中…</div>
+            <div className="py-6 text-center text-sm text-gray-400">
+              加载中…
+            </div>
           ) : reports.length === 0 ? (
             <div className="rounded-xl border border-gray-100 bg-white px-4 py-6 text-center text-sm text-gray-500 dark:border-white/10 dark:bg-gray-900">
               还没有评测报告。先运行 `tools/eval/conversation/daily.sh`。
@@ -152,138 +154,146 @@ export default function AiOpsReportsPage() {
                   </span>
                 </div>
 
-            {current ? (
-              <div className="mt-4 grid gap-4 lg:grid-cols-2">
-                <div>
-                  <h3 className="text-xs font-medium text-gray-500">指标</h3>
-                  <div className="mt-2 divide-y divide-gray-100 text-sm dark:divide-white/5">
-                    {Object.entries(current.aggregates).map(([key, row]) => (
-                      <div
-                        key={key}
-                        className="grid grid-cols-[140px_1fr] gap-3 py-2"
-                      >
-                        <span>{AGG_LABELS[key] ?? key}</span>
-                        <span>
-                          {pct(row.rate)}（{row.pass}/{row.pass + row.fail}，
-                          unknown {row.unknown}）
-                        </span>
+                {current ? (
+                  <div className="mt-4 grid gap-4 lg:grid-cols-2">
+                    <div>
+                      <h3 className="text-xs font-medium text-gray-500">
+                        指标
+                      </h3>
+                      <div className="mt-2 divide-y divide-gray-100 text-sm dark:divide-white/5">
+                        {Object.entries(current.aggregates).map(
+                          ([key, row]) => (
+                            <div
+                              key={key}
+                              className="grid grid-cols-[140px_1fr] gap-3 py-2"
+                            >
+                              <span>{AGG_LABELS[key] ?? key}</span>
+                              <span>
+                                {pct(row.rate)}（{row.pass}/
+                                {row.pass + row.fail}， unknown {row.unknown}）
+                              </span>
+                            </div>
+                          ),
+                        )}
                       </div>
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <h3 className="text-xs font-medium text-gray-500">门禁</h3>
-                  {current.gates.length === 0 ? (
-                    <p className="mt-2 text-xs text-gray-500">
-                      该报告未包含门禁数据（旧格式）。
-                    </p>
-                  ) : null}
-                  <div className="mt-2 divide-y divide-gray-100 text-sm dark:divide-white/5">
-                    {current.gates.map((gate) => (
-                      <div
-                        key={gate.key}
-                        className="grid grid-cols-[100px_1fr] gap-3 py-2"
-                      >
-                        <span
-                          className={
-                            gate.ok
-                              ? 'text-emerald-600 dark:text-emerald-300'
-                              : 'text-red-600 dark:text-red-300'
-                          }
-                        >
-                          {gate.ok ? 'PASS' : 'FAIL'}
-                        </span>
-                        <span>
-                          {gate.label}
-                          <span className="ml-2 text-xs text-gray-500">
-                            {gate.detail}
-                          </span>
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            ) : null}
-          </section>
-
-          {current?.fairness?.some((item) => item.flagged) ? (
-            <section className={cardClass}>
-              <h2 className="text-sm font-semibold">公平性告警</h2>
-              <div className="mt-2 space-y-1 text-sm">
-                {current.fairness
-                  .filter((item) => item.flagged)
-                  .map((item) => (
-                    <div key={`${item.dimension}-${item.key}`}>
-                      <span className="font-medium">
-                        {item.dimension}/{item.key}
-                      </span>
-                      <span className="ml-2 text-gray-500">
-                        {item.spread == null
-                          ? item.note
-                          : `层间差 ${(item.spread * 100).toFixed(1)}pp`}
-                      </span>
                     </div>
-                  ))}
-              </div>
-            </section>
-          ) : null}
+                    <div>
+                      <h3 className="text-xs font-medium text-gray-500">
+                        门禁
+                      </h3>
+                      {current.gates.length === 0 ? (
+                        <p className="mt-2 text-xs text-gray-500">
+                          该报告未包含门禁数据（旧格式）。
+                        </p>
+                      ) : null}
+                      <div className="mt-2 divide-y divide-gray-100 text-sm dark:divide-white/5">
+                        {current.gates.map((gate) => (
+                          <div
+                            key={gate.key}
+                            className="grid grid-cols-[100px_1fr] gap-3 py-2"
+                          >
+                            <span
+                              className={
+                                gate.ok
+                                  ? 'text-emerald-600 dark:text-emerald-300'
+                                  : 'text-red-600 dark:text-red-300'
+                              }
+                            >
+                              {gate.ok ? 'PASS' : 'FAIL'}
+                            </span>
+                            <span>
+                              {gate.label}
+                              <span className="ml-2 text-xs text-gray-500">
+                                {gate.detail}
+                              </span>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+              </section>
 
-          <section className={cardClass}>
-            <h2 className="text-sm font-semibold">历史报告</h2>
-            <div className="mt-3 overflow-x-auto">
-              <table className="min-w-full text-sm">
-                <thead className="text-left text-xs text-gray-500">
-                  <tr>
-                    <th className="px-2 py-2">运行</th>
-                    <th className="px-2 py-2">dataset</th>
-                    <th className="px-2 py-2">会话</th>
-                    <th className="px-2 py-2">drill</th>
-                    <th className="px-2 py-2">门禁</th>
-                    <th className="px-2 py-2">时间</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {reports.map((report) => (
-                    <tr
-                      key={report.runId}
-                      className="cursor-pointer border-t border-gray-100 hover:bg-gray-50 dark:border-white/5 dark:hover:bg-white/5"
-                      onClick={() => setSelected(report.runId)}
-                    >
-                      <td className="px-2 py-2 font-mono text-xs">
-                        {report.runId}
-                      </td>
-                      <td className="px-2 py-2">{report.datasetVersion}</td>
-                      <td className="px-2 py-2">{report.conversationCount}</td>
-                      <td className="px-2 py-2">{report.drillCount}</td>
-                      <td className="px-2 py-2">
-                        <span
-                          className={
-                            report.gatePassed == null
-                              ? 'text-gray-400'
-                              : report.gatePassed
-                                ? 'text-emerald-600 dark:text-emerald-300'
-                                : 'text-red-600 dark:text-red-300'
-                          }
+              {current?.fairness?.some((item) => item.flagged) ? (
+                <section className={cardClass}>
+                  <h2 className="text-sm font-semibold">公平性告警</h2>
+                  <div className="mt-2 space-y-1 text-sm">
+                    {current.fairness
+                      .filter((item) => item.flagged)
+                      .map((item) => (
+                        <div key={`${item.dimension}-${item.key}`}>
+                          <span className="font-medium">
+                            {item.dimension}/{item.key}
+                          </span>
+                          <span className="ml-2 text-gray-500">
+                            {item.spread == null
+                              ? item.note
+                              : `层间差 ${(item.spread * 100).toFixed(1)}pp`}
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                </section>
+              ) : null}
+
+              <section className={cardClass}>
+                <h2 className="text-sm font-semibold">历史报告</h2>
+                <div className="mt-3 overflow-x-auto">
+                  <table className="min-w-full text-sm">
+                    <thead className="text-left text-xs text-gray-500">
+                      <tr>
+                        <th className="px-2 py-2">运行</th>
+                        <th className="px-2 py-2">dataset</th>
+                        <th className="px-2 py-2">会话</th>
+                        <th className="px-2 py-2">drill</th>
+                        <th className="px-2 py-2">门禁</th>
+                        <th className="px-2 py-2">时间</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {reports.map((report) => (
+                        <tr
+                          key={report.runId}
+                          className="cursor-pointer border-t border-gray-100 hover:bg-gray-50 dark:border-white/5 dark:hover:bg-white/5"
+                          onClick={() => setSelected(report.runId)}
                         >
-                          {report.gatePassed == null
-                            ? '缺失'
-                            : report.gatePassed
-                              ? 'PASS'
-                              : 'FAIL'}
-                        </span>
-                      </td>
-                      <td className="px-2 py-2 text-xs text-gray-500">
-                        {formatTime(report.generatedAt)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </>
-      )}
+                          <td className="px-2 py-2 font-mono text-xs">
+                            {report.runId}
+                          </td>
+                          <td className="px-2 py-2">{report.datasetVersion}</td>
+                          <td className="px-2 py-2">
+                            {report.conversationCount}
+                          </td>
+                          <td className="px-2 py-2">{report.drillCount}</td>
+                          <td className="px-2 py-2">
+                            <span
+                              className={
+                                report.gatePassed == null
+                                  ? 'text-gray-400'
+                                  : report.gatePassed
+                                    ? 'text-emerald-600 dark:text-emerald-300'
+                                    : 'text-red-600 dark:text-red-300'
+                              }
+                            >
+                              {report.gatePassed == null
+                                ? '缺失'
+                                : report.gatePassed
+                                  ? 'PASS'
+                                  : 'FAIL'}
+                            </span>
+                          </td>
+                          <td className="px-2 py-2 text-xs text-gray-500">
+                            {formatTime(report.generatedAt)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </>
+          )}
         </>
       )}
     </div>

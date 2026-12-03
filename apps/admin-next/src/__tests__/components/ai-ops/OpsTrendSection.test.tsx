@@ -23,19 +23,13 @@ vi.mock('recharts', () => {
   );
   return {
     ResponsiveContainer: Container,
-    AreaChart: ({
-      children,
-    }: React.PropsWithChildren<{ data?: unknown }>) => (
+    AreaChart: ({ children }: React.PropsWithChildren<{ data?: unknown }>) => (
       <div data-testid="area-chart">{children}</div>
     ),
-    LineChart: ({
-      children,
-    }: React.PropsWithChildren<{ data?: unknown }>) => (
+    LineChart: ({ children }: React.PropsWithChildren<{ data?: unknown }>) => (
       <div data-testid="line-chart">{children}</div>
     ),
-    BarChart: ({
-      children,
-    }: React.PropsWithChildren<{ data?: unknown }>) => (
+    BarChart: ({ children }: React.PropsWithChildren<{ data?: unknown }>) => (
       <div data-testid="bar-chart">{children}</div>
     ),
     CartesianGrid: () => null,
