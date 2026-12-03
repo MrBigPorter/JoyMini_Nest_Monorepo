@@ -18,6 +18,8 @@ import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { AiEvalJudgeService } from './ai-eval-judge.service';
+import { KbRegressionTriggerService } from './kb-regression-trigger.service';
+import { RealIP } from '@api/common/decorators/real-ip.decorator';
 import { AiEvalJudgeAttemptService } from './ai-eval-judge-attempt.service';
 import { JudgeTaskDto } from './dto/judge-task.dto';
 import { JudgeAttemptQueryDto } from './dto/judge-attempt.dto';
@@ -51,6 +53,7 @@ export class AiEvalController {
     private readonly judgeService: AiEvalJudgeService,
     private readonly datasetService: AiEvalDatasetService,
     private readonly attemptService: AiEvalJudgeAttemptService,
+    private readonly triggerService: KbRegressionTriggerService,
   ) {}
 
   /**
@@ -75,6 +78,31 @@ export class AiEvalController {
   async getKbRegressionStatus() {
     this.assertEnabled();
     return this.datasetService.getKbRegressionStatus();
+  }
+
+  /** 一键触发的开关状态与最近记录（只读）。 */
+  @Get('kb-regression/trigger')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: '知识库回归触发状态与历史' })
+  async getKbRegressionTrigger() {
+    this.assertEnabled();
+    return this.triggerService.summary();
+  }
+
+  /**
+   * 一键触发子集回归。
+   * 运行参数全部由服务端派生，请求体不参与计算。
+   */
+  @Post('kb-regression/trigger')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: '触发一次知识库子集回归' })
+  async triggerKbRegression(
+    @CurrentUserId() adminId: string,
+    @RealIP() requestIp?: string,
+  ) {
+    this.assertEnabled();
+    return this.triggerService.trigger({ adminId, requestIp });
   }
 
   @Get('datasets')

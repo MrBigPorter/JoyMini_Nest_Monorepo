@@ -122,6 +122,43 @@ node tools/eval/e2e/rejudge.mjs tools/eval/e2e/reports/<run>/detail.json --with-
 | `AI_EVAL_RUN_STALE_MS` | `1800000`（30 分钟） | 内部 run 心跳空闲超过该毫秒数由清扫任务标 `FAILED`；EXTERNAL 固定 24 小时 |
 | `AI_EVAL_JUDGE_FAILURE_CIRCUIT` | `5` | 连续判官失败达到该次数即整单 `FAILED`，summary 保留已判分计数 |
 
+### 管理端一键触发（子集）
+
+管理端「AI 运营 → 质量 → 回归测试 → 知识库回归」卡片的「运行子集回归」由 API 直接
+`workflow_dispatch` 现有 `eval-regression.yml`，只做子集。触发参数全部由服务端从回归状态
+派生，客户端传入的 docId / baseRunId / repo / ref / baseUrl 一律忽略。
+
+API 容器变量：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `EVAL_TRIGGER_ENABLED` | 关闭 | `true` 时允许派发，并通过 `/v1/admin/ai-ops/features` 暴露 `evalTriggerEnabled`；关闭时卡片不渲染按钮，保留 shell 命令 / Actions 链接降级入口 |
+| `EVAL_TARGET_API_BASE_URL` | — | 子集目标 API 基址，如 `https://api.joyminis.com/api`；缺失时触发返回 503 |
+| `EVAL_TRIGGER_REPO` | `MrBigPorter/JoyMini_Nest_Monorepo` | 目标仓库，`owner/repo` |
+| `EVAL_TRIGGER_REF` | `main` | 触发与运行查询使用的 ref |
+| `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` | — | GitHub App 身份；与下面的私钥三者缺一不可 |
+| `GITHUB_APP_PRIVATE_KEY_BASE64` | — | App 私钥 `.pem` 的 base64 单行 |
+| `GITHUB_ACTIONS_TOKEN` | — | 可选，细粒度 PAT 兜底；设置后优先于 App |
+
+**GitHub App 创建与安装**：GitHub → Settings → Developer settings → GitHub Apps → New GitHub App，
+只安装到本仓库；权限仅 `Actions: write` + `Metadata: read`。安装后记录 App ID 与 Installation ID；
+在 App 页面生成私钥，转成单行 base64 写入 `GITHUB_APP_PRIVATE_KEY_BASE64`：
+
+```bash
+base64 -i github-app-private-key.pem | tr -d '\n'
+```
+
+**轮换**：在 GitHub App 页面生成新私钥 → 更新 API 容器环境变量 → 重启 API → 回页面删除旧私钥。
+安装 token 由 API 签 JWT 自动换发，缓存到过期前 5 分钟，无需手工维护；轮换期间已缓存的 token
+仍可继续使用，最多 1 小时。
+
+**状态与保留**：`PENDING → DISPATCHED → RUNNING → SUCCEEDED / FAILED`。每分钟同步一次；
+派发后 5 分钟仍拿不到 run id 标失败，超过 2 小时标失败；终态行保留 180 天后清理。
+同一目标同时只允许一个在途触发（数据库唯一约束 `activeKey`），重复触发返回 409 并给出在途运行链接。
+
+**回退**：`EVAL_TRIGGER_ENABLED=false` 立即禁用接口与按钮，已派发的 GitHub 运行不受影响；
+也可随时在 GitHub 侧吊销 App 安装或删除私钥。
+
 ## 语料指纹、子集与发布证据
 
 ### 语料指纹

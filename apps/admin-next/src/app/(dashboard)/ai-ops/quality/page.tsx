@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useRequest } from 'ahooks';
 import { Button } from '@repo/ui';
 import { aiOpsApi, aiQualityApi, chatApi, knowledgeApi } from '@/api';
+import { isLocalAdmin } from '@/api/http';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -48,6 +49,8 @@ import type {
   EvalDataset,
   EvalRun,
   KbRegressionStatus,
+  KbRegressionTriggerResult,
+  KbRegressionTriggerSummary,
   RunEvidence,
 } from '@/type/types';
 
@@ -1960,6 +1963,27 @@ const KB_CHANGE_LABELS: Record<string, string> = {
   content_changed: '内容变化',
 };
 
+const KB_TRIGGER_STATUS_LABELS: Record<string, string> = {
+  PENDING: '待派发',
+  DISPATCHED: '已派发',
+  RUNNING: '运行中',
+  SUCCEEDED: '已完成',
+  FAILED: '失败',
+};
+
+/** 自动触发关闭时，远程面板的降级入口。 */
+const EVAL_REGRESSION_ACTIONS_URL =
+  'https://github.com/MrBigPorter/JoyMini_Nest_Monorepo/actions/workflows/eval-regression.yml';
+
+function kbTriggerErrorMessage(err: any): string {
+  // 后端全局异常过滤器只透传 message；409 的在途运行链接已内联在 message 里。
+  const body = err?.response?.data ?? err?.data;
+  const message = body?.message ?? body?.error ?? err?.message;
+  if (Array.isArray(message)) return message.join('；');
+  if (typeof message === 'string' && message.trim()) return message;
+  return '触发失败，请重试';
+}
+
 /**
  * 回归状态卡：当前语料 vs 上次全量快照。
  *
@@ -1971,7 +1995,28 @@ function KbRegressionCard() {
     aiQualityApi.kbRegressionStatus,
   );
   const status = data as KbRegressionStatus | undefined;
+  const role = useAiOpsRole();
+  const { data: featuresData } = useRequest(aiOpsApi.getFeatures);
+  // 自动触发关闭时保留降级入口：本地给 shell 命令，远程给 Actions 链接。
+  const triggerEnabled = featuresData?.evalTriggerEnabled === true;
+  const canTrigger =
+    (role === 'SUPER_ADMIN' || role === 'ADMIN') && triggerEnabled;
+  const localAdmin = isLocalAdmin();
+
+  const { data: triggerData, refresh: refreshTrigger } = useRequest(
+    aiQualityApi.kbRegressionTrigger,
+  );
+  const trigger = triggerData as KbRegressionTriggerSummary | undefined;
+  const active = trigger?.active ?? null;
+  const lastFinished = trigger?.recent?.find(
+    (item) => item.status === 'SUCCEEDED' || item.status === 'FAILED',
+  );
+
   const [copyState, setCopyState] = useState('');
+  const [triggering, setTriggering] = useState(false);
+  const [triggerNotice, setTriggerNotice] = useState('');
+  const [triggerError, setTriggerError] = useState('');
+  const lastActiveId = useRef<string | null>(null);
 
   // 状态来自后端实时计算；旧版本/缺字段时按空处理，避免整页白屏。
   const changedDocs = status?.changedDocs ?? [];
@@ -1992,6 +2037,12 @@ function KbRegressionCard() {
           'node tools/eval/e2e/run.mjs',
         ].join(' ')
       : '';
+  const canDeriveRun = Boolean(
+    status?.baseline &&
+    changedDocIds.length > 0 &&
+    pendingActivation.length === 0 &&
+    (status?.affectedCaseCount ?? 0) > 0,
+  );
 
   const copyCommand = async () => {
     if (!subsetCommand) return;
@@ -2000,6 +2051,60 @@ function KbRegressionCard() {
       setCopyState('已复制子集命令');
     } catch {
       setCopyState('浏览器阻止了复制，请手动选择命令复制');
+    }
+  };
+
+  // 派发后每 10 秒拉一次状态；终态（active 归空）自动停止。
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => {
+      refreshTrigger();
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, [active?.id, active?.status, refreshTrigger]);
+
+  // 在途触发结束：刷新回归状态，让「最近子集运行」回显。
+  useEffect(() => {
+    if (active?.id) {
+      lastActiveId.current = active.id;
+      return;
+    }
+    if (lastActiveId.current) {
+      lastActiveId.current = null;
+      refresh();
+    }
+  }, [active?.id, refresh]);
+
+  const runSubset = async () => {
+    if (!canTrigger || !canDeriveRun || !status?.baseline || triggering) return;
+    const confirmed = window.confirm(
+      [
+        '确认运行子集回归？',
+        '',
+        `变更文档：${changedDocIds.length} 篇`,
+        `受影响用例：${status.affectedCaseCount} 条`,
+        '',
+        '会在目标环境真实注册 4 个测试账号并消耗 AI 配额，GitHub 运行约 3–5 分钟。',
+      ].join('\n'),
+    );
+    if (!confirmed) return;
+
+    setTriggering(true);
+    setTriggerNotice('');
+    setTriggerError('');
+    try {
+      const result: KbRegressionTriggerResult =
+        await aiQualityApi.triggerKbRegression();
+      setTriggerNotice(
+        result.githubRunUrl
+          ? `已派发：${result.githubRunUrl}`
+          : '已派发，正在关联 GitHub 运行…',
+      );
+      refreshTrigger();
+    } catch (err: any) {
+      setTriggerError(kbTriggerErrorMessage(err));
+    } finally {
+      setTriggering(false);
     }
   };
 
@@ -2139,24 +2244,121 @@ function KbRegressionCard() {
             </div>
           ) : null}
 
-          {subsetCommand ? (
-            <div>
-              <div className="mb-1 flex flex-wrap items-center gap-2">
-                <span className="text-xs font-medium text-gray-500">
-                  复制子集命令（在仓库根目录执行）
-                </span>
-                <Button size="sm" variant="outline" onClick={copyCommand}>
-                  复制子集命令
+          {triggerEnabled ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  onClick={runSubset}
+                  disabled={!canTrigger || !canDeriveRun || triggering}
+                >
+                  {triggering ? '派发中…' : '运行子集回归'}
                 </Button>
-                {copyState ? (
-                  <span className="text-xs text-gray-500">{copyState}</span>
+                {!canTrigger && (role === 'SUPER_ADMIN' || role === 'ADMIN') ? (
+                  <span className="text-xs text-gray-500">自动触发未开启</span>
+                ) : !canTrigger ? (
+                  <span className="text-xs text-gray-500">
+                    只读角色仅可查看结果
+                  </span>
+                ) : null}
+                {triggerNotice ? (
+                  <span className="text-xs text-emerald-600">
+                    {triggerNotice}
+                  </span>
                 ) : null}
               </div>
-              <pre className="overflow-x-auto rounded-lg bg-gray-50 p-2 text-xs dark:bg-gray-800">
-                {subsetCommand}
-              </pre>
+              {canTrigger && !canDeriveRun ? (
+                <div className="text-xs text-gray-500">
+                  运行参数尚不完整：需要全量基线、变更文档、用例覆盖，且无待激活文档。
+                </div>
+              ) : null}
+              {triggerError ? (
+                <div className="text-xs text-red-600">{triggerError}</div>
+              ) : null}
+              {active ? (
+                <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-800 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>
+                      子集回归：
+                      {KB_TRIGGER_STATUS_LABELS[active.status] ?? active.status}
+                    </span>
+                    {active.githubRunUrl ? (
+                      <a
+                        className="underline"
+                        href={active.githubRunUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        查看 GitHub 运行
+                      </a>
+                    ) : (
+                      <span className="text-gray-500">
+                        等待关联 GitHub 运行…
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 text-gray-500">
+                    操作人 {active.requestedBy} · 目标 {active.targetApiBaseUrl}{' '}
+                    · 派发 {new Date(active.createdAt).toLocaleString()}
+                  </div>
+                </div>
+              ) : lastFinished ? (
+                <div className="text-xs text-gray-500">
+                  上次触发：
+                  {KB_TRIGGER_STATUS_LABELS[lastFinished.status] ??
+                    lastFinished.status}
+                  {lastFinished.finishedAt
+                    ? ` · ${new Date(lastFinished.finishedAt).toLocaleString()}`
+                    : ''}
+                  {lastFinished.githubRunUrl ? (
+                    <>
+                      {' · '}
+                      <a
+                        className="underline"
+                        href={lastFinished.githubRunUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        查看运行
+                      </a>
+                    </>
+                  ) : null}
+                  {lastFinished.error ? ` · ${lastFinished.error}` : null}
+                </div>
+              ) : null}
             </div>
-          ) : null}
+          ) : localAdmin ? (
+            subsetCommand ? (
+              <div>
+                <div className="mb-1 flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-gray-500">
+                    复制子集命令（在仓库根目录执行）
+                  </span>
+                  <Button size="sm" variant="outline" onClick={copyCommand}>
+                    复制子集命令
+                  </Button>
+                  {copyState ? (
+                    <span className="text-xs text-gray-500">{copyState}</span>
+                  ) : null}
+                </div>
+                <pre className="overflow-x-auto rounded-lg bg-gray-50 p-2 text-xs dark:bg-gray-800">
+                  {subsetCommand}
+                </pre>
+              </div>
+            ) : null
+          ) : (
+            <div className="rounded-lg border border-gray-200 p-3 text-xs text-gray-600 dark:border-white/10 dark:text-gray-400">
+              自动触发未开启。请在 GitHub Actions 手动触发子集回归：
+              <a
+                className="ml-1 underline"
+                href={EVAL_REGRESSION_ACTIONS_URL}
+                target="_blank"
+                rel="noreferrer"
+              >
+                打开 eval-regression
+              </a>
+            </div>
+          )}
 
           {status.lastSubsetRun ? (
             <div className="text-xs text-gray-500">

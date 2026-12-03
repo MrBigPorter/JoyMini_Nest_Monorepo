@@ -2627,6 +2627,46 @@ model AiEvalJudgeAttempt {
   @@map("ai_eval_judge_attempts")
 }
 
+/**
+ * 管理端一键触发知识库回归的请求与状态。
+ *
+ * 与 ai_eval_runs 分开：触发记录在 harness 真正拉起运行之前就存在，
+ * 且需要承载“同一目标同时只有一个在途”的锁（active_key 唯一约束）。
+ */
+model EvalTriggerRequest {
+  id       String @id @default(cuid()) @db.VarChar(32)
+  /// PENDING | DISPATCHED | RUNNING | SUCCEEDED | FAILED
+  status   String @default("PENDING") @db.VarChar(16)
+  /// 当前只做子集
+  scope    String @default("subset") @db.VarChar(8)
+  /// 服务端从回归状态派生的 docId 列表
+  docIds   String[] @map("doc_ids")
+  /// 全量基线 run id，服务端派生
+  baseRunId String @map("base_run_id") @db.VarChar(32)
+  /// 用例类别，服务端固定 knowledge,multi
+  kinds    String[]
+  /// 本次派发的目标 API 基址，服务端配置派生
+  targetApiBaseUrl String @map("target_api_base_url") @db.VarChar(255)
+  /// 触发时的语料指纹，便于对账
+  fingerprint String @db.VarChar(64)
+  /// 触发管理员 id
+  requestedBy String @map("requested_by") @db.VarChar(32)
+  githubRunId  String? @map("github_run_id") @db.VarChar(32)
+  githubRunUrl String? @map("github_run_url") @db.Text
+  /// 失败原因（截断后）
+  error        String? @db.VarChar(500)
+  /// 在途占位：等于目标基址时有在途触发；终态必须置 null
+  activeKey    String? @unique @map("active_key") @db.VarChar(255)
+  createdAt    DateTime  @default(now()) @map("created_at")
+  dispatchedAt DateTime? @map("dispatched_at")
+  finishedAt   DateTime? @map("finished_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  @@index([targetApiBaseUrl, createdAt])
+  @@index([status, createdAt])
+  @@map("eval_trigger_requests")
+}
+
 model AiEvalResult {
   id                String   @id @default(cuid()) @db.VarChar(32)
   runId             String   @map("run_id") @db.VarChar(32)

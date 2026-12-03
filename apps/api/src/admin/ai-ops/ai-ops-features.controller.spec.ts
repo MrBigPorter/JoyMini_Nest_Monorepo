@@ -9,6 +9,7 @@ import { AiOpsFeaturesController } from './ai-ops-features.controller';
 describe('AiOpsFeaturesController', () => {
   const originalFeedback = process.env.AI_FEEDBACK_UI_ENABLED;
   const originalEval = process.env.AI_EVAL_ENABLED;
+  const originalTrigger = process.env.EVAL_TRIGGER_ENABLED;
   const originalNodeEnv = env.NODE_ENV;
 
   afterEach(() => {
@@ -17,31 +18,37 @@ describe('AiOpsFeaturesController', () => {
     else process.env.AI_FEEDBACK_UI_ENABLED = originalFeedback;
     if (originalEval === undefined) delete process.env.AI_EVAL_ENABLED;
     else process.env.AI_EVAL_ENABLED = originalEval;
+    if (originalTrigger === undefined) delete process.env.EVAL_TRIGGER_ENABLED;
+    else process.env.EVAL_TRIGGER_ENABLED = originalTrigger;
     if (originalNodeEnv === undefined) delete env.NODE_ENV;
     else env.NODE_ENV = originalNodeEnv;
   });
 
-  it('返回反馈与评测开关', () => {
+  it('返回反馈、评测与一键触发开关', () => {
     process.env.AI_FEEDBACK_UI_ENABLED = 'true';
     process.env.AI_EVAL_ENABLED = 'false';
+    process.env.EVAL_TRIGGER_ENABLED = 'true';
     env.NODE_ENV = 'production';
     const controller = new AiOpsFeaturesController();
 
     expect(controller.features()).toEqual({
       feedbackUiEnabled: true,
       evalEnabled: false,
+      evalTriggerEnabled: true,
     });
   });
 
-  it('开发环境视为评测启用', () => {
+  it('开发环境视为评测启用，但一键触发仍需显式开启', () => {
     process.env.AI_FEEDBACK_UI_ENABLED = 'false';
     delete process.env.AI_EVAL_ENABLED;
+    delete process.env.EVAL_TRIGGER_ENABLED;
     env.NODE_ENV = 'development';
     const controller = new AiOpsFeaturesController();
 
     expect(controller.features()).toEqual({
       feedbackUiEnabled: false,
       evalEnabled: true,
+      evalTriggerEnabled: false,
     });
   });
 
