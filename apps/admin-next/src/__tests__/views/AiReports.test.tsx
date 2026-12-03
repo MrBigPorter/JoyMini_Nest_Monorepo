@@ -1,6 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import {
   makeUseRequest,
   PageHeaderMock,
@@ -27,6 +27,14 @@ vi.mock('@/components/scaffold/PageHeader', () => ({
   PageHeader: PageHeaderMock,
 }));
 
+vi.mock('@/components/ai-ops/trends/EvalTrendChart', () => ({
+  EvalTrendChart: () => <div data-testid="eval-trend">评测趋势占位</div>,
+}));
+
+vi.mock('@/components/ai-ops/trends/OpsTrendSection', () => ({
+  OpsTrendSection: () => <div data-testid="ops-trend">运营趋势占位</div>,
+}));
+
 vi.mock('@repo/ui', () => repoUiMock);
 
 import AiReportsPage from '@/app/(dashboard)/ai-ops/reports/page';
@@ -38,6 +46,8 @@ const report = {
   generatedAt: '2026-11-21T10:00:00.000Z',
   mode: 'advisory',
   gatePassed: false,
+  schema: 'v1' as const,
+  judgeVersion: 'judge-v1',
   conversationCount: 30,
   drillCount: 2,
   aggregates: {
@@ -64,7 +74,7 @@ describe('AiReportsPage', () => {
     mockUseRequest.mockReturnValue(makeUseRequest([report]));
     render(<AiReportsPage />);
 
-    expect(screen.getByText('评测报告')).toBeInTheDocument();
+    expect(screen.getByText('评测与运营')).toBeInTheDocument();
     expect(screen.getByText(/门禁 FAIL/)).toBeInTheDocument();
     expect(screen.getAllByText('语言一致').length).toBeGreaterThan(0);
     expect(screen.getAllByText(/96.7%/).length).toBeGreaterThan(0);
@@ -77,6 +87,34 @@ describe('AiReportsPage', () => {
     expect(
       screen.getByText('该报告未包含门禁数据（旧格式）。'),
     ).toBeInTheDocument();
+  });
+
+  it('gatePassed 缺失显示「门禁数据缺失」，不显示 FAIL', () => {
+    mockUseRequest.mockReturnValue(
+      makeUseRequest([{ ...report, gatePassed: null, gates: [] }]),
+    );
+    render(<AiReportsPage />);
+
+    expect(screen.getByText(/门禁数据缺失/)).toBeInTheDocument();
+    expect(screen.queryByText(/门禁 FAIL/)).not.toBeInTheDocument();
+    expect(screen.getAllByText('缺失').length).toBeGreaterThan(0);
+  });
+
+  it('默认展示评测 tab，切到运营 tab 展示运营趋势', () => {
+    mockUseRequest.mockReturnValue(makeUseRequest([report]));
+    render(<AiReportsPage />);
+
+    expect(screen.getByTestId('eval-trend')).toBeInTheDocument();
+    expect(screen.queryByTestId('ops-trend')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: '运营' }));
+
+    expect(screen.getByTestId('ops-trend')).toBeInTheDocument();
+    expect(screen.queryByTestId('eval-trend')).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '运营' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
   });
 
   it('无权限时显示提示', () => {

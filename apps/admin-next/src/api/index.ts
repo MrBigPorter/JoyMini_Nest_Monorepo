@@ -1633,6 +1633,18 @@ export const aiOpsApi = {
     http.get<import('@/type/types').AiEvalReportSummary | null>(
       '/v1/admin/ai-eval/reports/latest',
     ),
+  /** GET /v1/admin/ai-eval/reports/trend — 评测运行指标趋势 */
+  getEvalReportTrend: (days = 30) =>
+    http.get<import('@/type/types').AiEvalReportTrendPoint[]>(
+      '/v1/admin/ai-eval/reports/trend',
+      { days },
+    ),
+  /** GET /v1/admin/ai-ops/trends — 运营指标日快照趋势 */
+  getOpsTrends: (days = 30) =>
+    http.get<import('@/type/types').AiOpsTrendResponse>(
+      '/v1/admin/ai-ops/trends',
+      { days },
+    ),
   /** POST /v1/admin/ai-analysis/runs — 跑一个 UTC 日窗口 */
   runAnalysis: (date?: string) =>
     http.post<import('@/type/types').AiAnalysisRunRow>(

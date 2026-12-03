@@ -5,6 +5,8 @@ import { useRequest } from 'ahooks';
 import { aiOpsApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
+import { EvalTrendChart } from '@/components/ai-ops/trends/EvalTrendChart';
+import { OpsTrendSection } from '@/components/ai-ops/trends/OpsTrendSection';
 import { canReadEvalReports, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import type { AiEvalReportSummary } from '@/type/types';
 
@@ -29,9 +31,32 @@ function formatTime(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
+type ReportsTab = 'eval' | 'ops';
+
+/** 旧格式报告没有 gatePassed：显示缺失，绝不当作 FAIL。 */
+function gateText(gatePassed: boolean | null): string {
+  if (gatePassed == null) return '门禁数据缺失';
+  return gatePassed ? '门禁 PASS' : '门禁 FAIL';
+}
+
+function gateClass(gatePassed: boolean | null): string {
+  if (gatePassed == null) {
+    return 'rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-500 dark:bg-white/10 dark:text-gray-300';
+  }
+  return gatePassed
+    ? 'rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+    : 'rounded-full bg-red-100 px-2.5 py-1 text-xs font-medium text-red-700 dark:bg-red-500/15 dark:text-red-300';
+}
+
+const TABS: Array<{ key: ReportsTab; label: string }> = [
+  { key: 'eval', label: '评测' },
+  { key: 'ops', label: '运营' },
+];
+
 export default function AiOpsReportsPage() {
   const role = useAiOpsRole();
   const allowed = canReadEvalReports(role);
+  const [tab, setTab] = useState<ReportsTab>('eval');
   const [selected, setSelected] = useState<string | null>(null);
 
   const { data, loading, error, refresh } = useRequest(
@@ -63,46 +88,69 @@ export default function AiOpsReportsPage() {
   return (
     <div className="space-y-5 p-4">
       <PageHeader
-        title="评测报告"
-        description="定时抽样评测的门禁、指标与公平性；数据来自每日 JSON 报告"
+        title="评测与运营"
+        description="评测门禁与运行趋势 + 运营指标每日快照；数据只呈现完整 UTC 日"
       />
 
-      {error ? (
-        <AiErrorBanner
-          message="读取评测报告失败，请稍后重试。"
-          onRetry={() => void refresh()}
-        />
-      ) : null}
+      <div
+        className="inline-flex rounded-xl border border-gray-100 bg-white p-1 dark:border-white/10 dark:bg-gray-900"
+        role="tablist"
+        aria-label="报告类型"
+      >
+        {TABS.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.key}
+            onClick={() => setTab(item.key)}
+            className={`rounded-lg px-4 py-1.5 text-sm font-medium transition-colors ${
+              tab === item.key
+                ? 'bg-primary-500 text-white'
+                : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-white/10'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
 
-      {loading ? (
-        <div className="py-6 text-center text-sm text-gray-400">加载中…</div>
-      ) : reports.length === 0 ? (
-        <div className="rounded-xl border border-gray-100 bg-white px-4 py-6 text-center text-sm text-gray-500 dark:border-white/10 dark:bg-gray-900">
-          还没有评测报告。先运行 `tools/eval/conversation/daily.sh`。
-        </div>
+      {tab === 'ops' ? (
+        <OpsTrendSection />
       ) : (
         <>
-          <section className={cardClass}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-semibold">最新报告</h2>
-                <p className="mt-1 text-xs text-gray-500">
-                  {current
-                    ? `${current.runId} · dataset ${current.datasetVersion} · ${formatTime(current.generatedAt)}`
-                    : '—'}
-                </p>
-              </div>
-              <span
-                className={
-                  current?.gatePassed
-                    ? 'rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                    : 'rounded-full bg-red-100 px-2.5 py-1 text-xs font-medium text-red-700 dark:bg-red-500/15 dark:text-red-300'
-                }
-              >
-                {current?.gatePassed ? '门禁 PASS' : '门禁 FAIL'} ·{' '}
-                {current?.mode ?? 'advisory'}
-              </span>
+          <EvalTrendChart />
+
+          {error ? (
+            <AiErrorBanner
+              message="读取评测报告失败，请稍后重试。"
+              onRetry={() => void refresh()}
+            />
+          ) : null}
+
+          {loading ? (
+            <div className="py-6 text-center text-sm text-gray-400">加载中…</div>
+          ) : reports.length === 0 ? (
+            <div className="rounded-xl border border-gray-100 bg-white px-4 py-6 text-center text-sm text-gray-500 dark:border-white/10 dark:bg-gray-900">
+              还没有评测报告。先运行 `tools/eval/conversation/daily.sh`。
             </div>
+          ) : (
+            <>
+              <section className={cardClass}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold">最新报告</h2>
+                    <p className="mt-1 text-xs text-gray-500">
+                      {current
+                        ? `${current.runId} · dataset ${current.datasetVersion} · ${formatTime(current.generatedAt)}`
+                        : '—'}
+                    </p>
+                  </div>
+                  <span className={gateClass(current?.gatePassed ?? null)}>
+                    {gateText(current?.gatePassed ?? null)} ·{' '}
+                    {current?.mode ?? 'advisory'}
+                  </span>
+                </div>
 
             {current ? (
               <div className="mt-4 grid gap-4 lg:grid-cols-2">
@@ -211,12 +259,18 @@ export default function AiOpsReportsPage() {
                       <td className="px-2 py-2">
                         <span
                           className={
-                            report.gatePassed
-                              ? 'text-emerald-600 dark:text-emerald-300'
-                              : 'text-red-600 dark:text-red-300'
+                            report.gatePassed == null
+                              ? 'text-gray-400'
+                              : report.gatePassed
+                                ? 'text-emerald-600 dark:text-emerald-300'
+                                : 'text-red-600 dark:text-red-300'
                           }
                         >
-                          {report.gatePassed ? 'PASS' : 'FAIL'}
+                          {report.gatePassed == null
+                            ? '缺失'
+                            : report.gatePassed
+                              ? 'PASS'
+                              : 'FAIL'}
                         </span>
                       </td>
                       <td className="px-2 py-2 text-xs text-gray-500">
@@ -228,6 +282,8 @@ export default function AiOpsReportsPage() {
               </table>
             </div>
           </section>
+        </>
+      )}
         </>
       )}
     </div>

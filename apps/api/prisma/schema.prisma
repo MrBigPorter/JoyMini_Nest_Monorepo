@@ -1234,6 +1234,8 @@ model Conversation {
   updatedAt DateTime @updatedAt
 
   @@index([type, handlerId, handlerAssignedAt], map: "idx_conv_support_queue")
+  @@index([createdAt], map: "idx_conv_created")
+  @@index([transferredAt], map: "idx_conv_transferred")
 }
 
 enum ConversationType {
@@ -2193,6 +2195,28 @@ model AiUsageDaily {
   @@map("ai_usage_daily")
 }
 
+/// 运营指标按 UTC 日的快照长表。
+/// 同一天重算会整体替换（delete + create），(day, metric, dimension, dimensionValue) 保证幂等。
+/// value 为 null 表示分母为 0；numerator/denominator 保留可复算证据。
+model AiOpsMetricDaily {
+  id             String   @id @default(cuid()) @db.VarChar(32)
+  day            DateTime @db.Date
+  metric         String   @db.VarChar(48)
+  dimension      String   @default("ALL") @db.VarChar(16)
+  dimensionValue String   @default("ALL") @map("dimension_value") @db.VarChar(50)
+  numerator      Int
+  denominator    Int
+  value          Float?
+  sampleSize     Int      @map("sample_size")
+  meta           Json?
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@unique([day, metric, dimension, dimensionValue])
+  @@index([day, metric])
+  @@map("ai_ops_metric_daily")
+}
+
 /// 翻译任务日志
 model TranslationJob {
   id          String    @id @default(cuid()) @db.VarChar(32)
@@ -2445,22 +2469,22 @@ model AiAnswerFeedback {
   metadata Json?
 
   /// 运营归因：MODEL_ERROR | SERVICE_ERROR | EXPECTED_TRANSFER | UNEXPECTED_TRANSFER | USER_ABANDONED | REPEATED_QUESTION | UNKNOWN
-  failureKind      String? @map("failure_kind") @db.VarChar(32)
+  failureKind      String?   @map("failure_kind") @db.VarChar(32)
   /// 处理结论：OPEN | CONFIRMED | EXCLUDED | ADDED_TO_EVAL | FIXED_PENDING_VERIFY | CLOSED
-  resolution       String? @db.VarChar(24)
+  resolution       String?   @db.VarChar(24)
   /// 待验用例被下一轮运行判失败的时间；随后验证通过关闭时清空
   regressedAt      DateTime? @map("regressed_at")
   /// 当前负责人
-  ownerAdminId     String? @map("owner_admin_id") @db.VarChar(32)
+  ownerAdminId     String?   @map("owner_admin_id") @db.VarChar(32)
   /// 认领者与认领时间：与处理完成正交，认领不改 reviewStatus
   claimedBy        String?   @map("claimed_by") @db.VarChar(32)
   claimedAt        DateTime? @map("claimed_at")
   /// 乐观锁版本：每次分诊写入 +1；并发提交用版本条件更新检测冲突
   version          Int       @default(0)
   /// 已转成的评测用例
-  linkedEvalCaseId String? @map("linked_eval_case_id") @db.VarChar(32)
+  linkedEvalCaseId String?   @map("linked_eval_case_id") @db.VarChar(32)
   /// 关联的 trace（Phase 2 启用）
-  traceId          String? @map("trace_id") @db.VarChar(32)
+  traceId          String?   @map("trace_id") @db.VarChar(32)
 
   /// PENDING | REVIEWED | IGNORED
   reviewStatus String    @default("PENDING") @map("review_status") @db.VarChar(16)
@@ -2561,8 +2585,8 @@ model AiEvalRun {
   startedAt            DateTime  @default(now()) @map("started_at")
   finishedAt           DateTime? @map("finished_at")
 
-  dataset AiEvalDataset  @relation(fields: [datasetId], references: [id], onDelete: Cascade)
-  results AiEvalResult[]
+  dataset       AiEvalDataset        @relation(fields: [datasetId], references: [id], onDelete: Cascade)
+  results       AiEvalResult[]
   judgeAttempts AiEvalJudgeAttempt[]
 
   @@index([datasetId, startedAt])
@@ -2572,7 +2596,6 @@ model AiEvalRun {
 
 /**
  * 判官尝试留痕（eval-ingestion-hardening D3）。
- *
  * 独立成表而不是给 ai_eval_results 加列：结果行会被 getRun() 无差别
  * 返回给所有角色，且按保留期清理只能逐行置空。这里按时间批量删除。
  */
@@ -2900,5 +2923,6 @@ model AiActionRequest {
 
   @@index([conversationId, createdAt], map: "idx_ai_action_conv")
   @@index([status, expiresAt], map: "idx_ai_action_status_expiry")
+  @@index([status, updatedAt], map: "idx_ai_action_status_updated")
   @@map("ai_action_requests")
 }

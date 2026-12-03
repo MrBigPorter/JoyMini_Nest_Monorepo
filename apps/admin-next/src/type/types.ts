@@ -2818,8 +2818,10 @@ export interface AiEvalReportSummary {
   runId: string;
   datasetVersion: string;
   generatedAt: string;
-  mode: string;
-  gatePassed: boolean;
+  mode: string | null;
+  gatePassed: boolean | null;
+  schema: 'legacy' | 'v1';
+  judgeVersion: string | null;
   conversationCount: number;
   drillCount: number;
   aggregates: Record<
@@ -2834,6 +2836,48 @@ export interface AiEvalReportSummary {
     flagged: boolean;
     note: string;
   }>;
+}
+
+export type AiOpsMetricUnit = 'count' | 'ratio' | 'ms' | 'second';
+
+export interface AiOpsSeriesPoint {
+  date: string;
+  value: number | null;
+  numerator: number;
+  denominator: number;
+  sampleSize: number;
+}
+
+export interface AiOpsSeries {
+  key: string;
+  label: string;
+  unit: AiOpsMetricUnit;
+  dimension: 'ALL' | 'intent';
+  points: AiOpsSeriesPoint[];
+}
+
+export interface AiOpsTrendResponse {
+  days: number;
+  timezone: 'UTC';
+  generatedAt: string;
+  daysWithData: number;
+  series: AiOpsSeries[];
+}
+
+export interface AiEvalReportTrendPoint {
+  runId: string;
+  generatedAt: string;
+  datasetVersion: string;
+  mode: string | null;
+  schema: 'legacy' | 'v1';
+  gatePassed: boolean | null;
+  conversationCount: number;
+  aggregates: Record<
+    string,
+    { pass: number; fail: number; unknown: number; rate: number | null }
+  >;
+  comparable: boolean;
+  incomparableReasons: string[];
 }
 
 export interface AiAnnotationLabels {
