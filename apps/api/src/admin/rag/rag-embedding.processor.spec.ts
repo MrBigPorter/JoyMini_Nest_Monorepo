@@ -7,127 +7,141 @@ jest.mock('@api/client/ai-customer/knowledge/kb-version.service', () => ({
   KbVersionService: class {},
 }));
 
+interface EmbedResult {
+  successCount: number;
+  failCount: number;
+  errors: { chunkIndex: number; reason: string }[];
+  durationMs: number;
+}
+
 /**
- * N-6：向量化部分失败时的状态语义。
+ * 任务 5.1：处理状态必须如实反映进度。
  *
- * 锁住两个行为，防止以后改回「失败只 warn、状态照样 indexed」：
- *   1. 有 chunk 失败 → 抛异常（交给 BullMQ 退避重试），且不写 indexed
- *   2. 全部成功 → 才允许写 indexed
+ *   - 已删/不存在文档 → 任务 no-op
+ *   - 全部 chunk 向量化成功 → 先写 embedded，激活成功后才写 indexed
+ *   - 激活失败 → 持久化 activate 失败，状态留在 embedded，不重跑向量化
+ *   - 向量化失败 → 只在最后一次重试落库原因
  */
-describe('RagEmbeddingProcessor 状态语义（N-6）', () => {
-  /** 构造一个最小可用的 BullMQ Job（只用到 id / data / opts / attemptsMade） */
-  const makeJob = (attemptsMade = 0) =>
+describe('RagEmbeddingProcessor 状态语义', () => {
+  const ok = (): EmbedResult => ({
+    successCount: 3,
+    failCount: 0,
+    errors: [],
+    durationMs: 10,
+  });
+
+  const makeJob = (attemptsMade = 0, data: Record<string, unknown> = {}) =>
     ({
       id: 'job-1',
-      data: { documentId: 'doc-1' },
+      data: { documentId: 'doc-1', ...data },
       opts: { attempts: 3 },
       attemptsMade,
     }) as any;
 
-  /** 用 mock 替代 RagEmbeddingService 和 PrismaService，不需要 Nest 容器 */
-  const makeProcessor = (result: {
-    successCount: number;
-    failCount: number;
-    errors: { chunkIndex: number; reason: string }[];
-    durationMs: number;
-  }) => {
+  const makeProcessor = (
+    opts: {
+      result?: EmbedResult;
+      doc?: { version: number; deletedAt: Date | null } | null;
+      activate?: jest.Mock;
+    } = {},
+  ) => {
     const embedding = {
-      embedDocument: jest.fn().mockResolvedValue(result),
+      embedDocument: jest.fn().mockResolvedValue(opts.result ?? ok()),
     };
     const prisma = {
       knowledgeDocument: {
-        update: jest.fn().mockResolvedValue({}),
-        findUnique: jest.fn().mockResolvedValue({ version: 3 }),
+        findUnique: jest
+          .fn()
+          .mockResolvedValue(
+            opts.doc === undefined ? { version: 3, deletedAt: null } : opts.doc,
+          ),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
     const kbVersion = {
-      activate: jest.fn().mockResolvedValue({ switched: true }),
+      activate:
+        opts.activate ?? jest.fn().mockResolvedValue({ switched: true }),
     };
     const processor = new RagEmbeddingProcessor(
       embedding as any,
       prisma as any,
       kbVersion as any,
     );
-    return { processor, prisma, kbVersion };
+    return { processor, prisma, kbVersion, embedding };
   };
 
-  it('有失败 chunk：抛出异常，且不写 indexed', async () => {
+  const statusWrites = (prisma: any) =>
+    prisma.knowledgeDocument.updateMany.mock.calls.map(
+      ([args]: any[]) => args.data.processStatus,
+    );
+
+  it('文档已被删除：任务直接 no-op，不向量化、不改状态', async () => {
+    const { processor, prisma, embedding } = makeProcessor({
+      doc: { version: 3, deletedAt: new Date() },
+    });
+
+    await processor.process(makeJob());
+
+    expect(embedding.embedDocument).not.toHaveBeenCalled();
+    expect(prisma.knowledgeDocument.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('文档不存在：任务直接 no-op', async () => {
+    const { processor, embedding } = makeProcessor({ doc: null });
+
+    await processor.process(makeJob());
+
+    expect(embedding.embedDocument).not.toHaveBeenCalled();
+  });
+
+  it('有失败 chunk：抛异常交给重试，不写任何完成状态', async () => {
     const { processor, prisma } = makeProcessor({
-      successCount: 2,
-      failCount: 1,
-      errors: [{ chunkIndex: 3, reason: '429 rate limited' }],
-      durationMs: 10,
+      result: {
+        successCount: 2,
+        failCount: 1,
+        errors: [{ chunkIndex: 3, reason: '429 rate limited' }],
+        durationMs: 10,
+      },
     });
 
     await expect(processor.process(makeJob())).rejects.toThrow(
       '1 chunk(s) failed embedding for doc-1',
     );
 
-    // 关键断言：状态更新一次都不能发生
-    expect(prisma.knowledgeDocument.update).not.toHaveBeenCalled();
+    expect(prisma.knowledgeDocument.updateMany).not.toHaveBeenCalled();
   });
 
-  it('全部成功：标记 indexed', async () => {
-    const { processor, prisma } = makeProcessor({
-      successCount: 3,
-      failCount: 0,
-      errors: [],
-      durationMs: 10,
-    });
+  it('全部成功：先记 embedded，激活成功后记 indexed 并清空失败字段', async () => {
+    const { processor, prisma } = makeProcessor();
 
     await processor.process(makeJob());
 
-    expect(prisma.knowledgeDocument.update).toHaveBeenCalledWith({
-      where: { id: 'doc-1' },
-      data: { processStatus: 'indexed' },
+    const calls = prisma.knowledgeDocument.updateMany.mock.calls;
+    expect(calls[0][0]).toEqual({
+      where: { id: 'doc-1', deletedAt: null },
+      data: { processStatus: 'embedded' },
+    });
+    expect(calls[1][0].data).toMatchObject({
+      processStatus: 'indexed',
+      processError: null,
+      processFailedAt: null,
+      processFailedStage: null,
+      processAttempts: 0,
     });
   });
 
-  it('带 targetVersion：成功后尝试切换对外版本', async () => {
-    const { processor, kbVersion } = makeProcessor({
-      successCount: 3,
-      failCount: 0,
-      errors: [],
-      durationMs: 10,
-    });
+  it('带 targetVersion：成功后尝试切换指定的对外版本', async () => {
+    const { processor, kbVersion } = makeProcessor();
 
-    await processor.process({
-      ...makeJob(),
-      data: { documentId: 'doc-1', targetVersion: 4 },
-    } as any);
+    await processor.process(makeJob(0, { targetVersion: 4 }));
 
     expect(kbVersion.activate).toHaveBeenCalledWith('doc-1', 4, {
       trigger: 'upload',
     });
   });
 
-  it('切换被门挡下：任务本身仍算成功（旧版本继续服务）', async () => {
-    const { processor, kbVersion } = makeProcessor({
-      successCount: 3,
-      failCount: 0,
-      errors: [],
-      durationMs: 10,
-    });
-    kbVersion.activate.mockResolvedValue({
-      switched: false,
-      reason: 'chunks-not-ready',
-    });
-
-    await expect(
-      processor.process({
-        ...makeJob(),
-        data: { documentId: 'doc-1', targetVersion: 4 },
-      } as any),
-    ).resolves.toBeUndefined();
-  });
-
   it('不带 targetVersion（reindex/updateContent 等老路径）：用文档当前版本激活', async () => {
-    const { processor, kbVersion } = makeProcessor({
-      successCount: 3,
-      failCount: 0,
-      errors: [],
-      durationMs: 10,
-    });
+    const { processor, kbVersion } = makeProcessor();
 
     await processor.process(makeJob());
 
@@ -136,5 +150,61 @@ describe('RagEmbeddingProcessor 状态语义（N-6）', () => {
     expect(kbVersion.activate).toHaveBeenCalledWith('doc-1', 3, {
       trigger: 'upload',
     });
+  });
+
+  it('切换被门挡下：状态留 embedded，持久化 activate 失败，任务不抛', async () => {
+    const { processor, prisma } = makeProcessor({
+      activate: jest.fn().mockResolvedValue({
+        switched: false,
+        reason: 'chunks-not-ready',
+      }),
+    });
+
+    await expect(processor.process(makeJob())).resolves.toBeUndefined();
+
+    expect(statusWrites(prisma)).toEqual(['embedded']);
+    const [, failure] = prisma.knowledgeDocument.updateMany.mock.calls;
+    expect(failure[0].data).toMatchObject({
+      processFailedStage: 'activate',
+      processAttempts: { increment: 1 },
+    });
+    expect(failure[0].data.processError).toContain('chunks-not-ready');
+  });
+
+  it('切换抛错：同样只记 activate 失败，不抛给 BullMQ 重跑向量化', async () => {
+    const { processor, prisma } = makeProcessor({
+      activate: jest.fn().mockRejectedValue(new Error('meili down')),
+    });
+
+    await expect(processor.process(makeJob())).resolves.toBeUndefined();
+
+    expect(statusWrites(prisma)).toEqual(['embedded']);
+    expect(
+      prisma.knowledgeDocument.updateMany.mock.calls[1][0].data,
+    ).toMatchObject({
+      processFailedStage: 'activate',
+      processError: 'meili down',
+    });
+  });
+
+  it('onFailed 非最后一次尝试：只记日志，不落库', async () => {
+    const { processor, prisma } = makeProcessor();
+
+    await processor.onFailed(makeJob(1), new Error('boom'));
+
+    expect(prisma.knowledgeDocument.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('onFailed 最后一次尝试：持久化 embedding 失败并截断原因', async () => {
+    const { processor, prisma } = makeProcessor();
+    const longMessage = 'x'.repeat(800);
+
+    await processor.onFailed(makeJob(3), new Error(longMessage));
+
+    const [args] = prisma.knowledgeDocument.updateMany.mock.calls[0];
+    expect(args.where).toEqual({ id: 'doc-1', deletedAt: null });
+    expect(args.data.processFailedStage).toBe('embedding');
+    expect(args.data.processError).toHaveLength(500);
+    expect(args.data.processAttempts).toEqual({ increment: 1 });
   });
 });

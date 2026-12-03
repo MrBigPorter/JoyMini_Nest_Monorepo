@@ -3,10 +3,13 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { OperationLogService } from '../operation-log/operation-log.service';
 import { UpdateRagDocDto } from './dto/update-rag-doc.dto';
 import { QueryRagDocDto } from './dto/query-rag-doc.dto';
 import { CreateRagDocDto } from '@api/admin/rag/dto/create-rag-doc.dto';
@@ -100,6 +103,7 @@ export class RagService {
     private readonly knowledgeDomainService: KnowledgeDomainService,
     @InjectQueue(RAG_EMBEDDING_QUEUE)
     private readonly ragEmbeddingQueue: Queue,
+    private readonly operationLog: OperationLogService,
   ) {}
 
   /** 直接建/改文档时也跑同一套解析质量检查，避免分数只在上传时更新。 */
@@ -121,6 +125,21 @@ export class RagService {
   }
 
   async create(dto: CreateRagDocDto) {
+    // docId + locale 是业务唯一键。撞键时给 409 + 可执行提示，
+    // 不让 Prisma 的 P2002 冒成 500；已删文档提示恢复或走上传覆盖。
+    const locale = dto.locale ?? 'en';
+    const existing = await this.prisma.knowledgeDocument.findUnique({
+      where: { docId_locale: { docId: dto.docId, locale } },
+      select: { id: true, deletedAt: true },
+    });
+    if (existing) {
+      throw new ConflictException(
+        existing.deletedAt
+          ? `文档 ${dto.docId}(${locale}) 已存在且位于回收站，请恢复该文档或通过上传覆盖`
+          : `文档 ${dto.docId}(${locale}) 已存在，如需更新请使用编辑或上传`,
+      );
+    }
+
     const domain = await this.knowledgeDomainService.resolve(dto.domain);
     return this.prisma.knowledgeDocument.create({
       data: {
@@ -129,7 +148,7 @@ export class RagService {
         domain,
         docId: dto.docId,
         keywords: dto.keywords,
-        locale: dto.locale ?? 'en',
+        locale,
         contentType: dto.contentType ?? 'policy',
         priority: dto.priority ?? 'P2',
         content: dto.content,
@@ -151,12 +170,17 @@ export class RagService {
       search,
       priority,
       isActive,
+      status = 'active',
     } = query;
     const where: any = {};
 
     if (domain) where.domain = domain;
     if (priority) where.priority = priority;
     if (isActive !== undefined) where.isActive = isActive;
+    // 默认只读未删除文档；回收站视图只看 deletedAt 非空，all 不过滤。
+    // isActive 仍只表示启停，不参与删除判定。
+    if (status === 'active') where.deletedAt = null;
+    else if (status === 'deleted') where.deletedAt = { not: null };
     if (search) {
       where.OR = [
         { title: { contains: search, mode: 'insensitive' } },
@@ -177,11 +201,18 @@ export class RagService {
     return { page, pageSize, total, list };
   }
 
-  async getById(id: string) {
+  /**
+   * 默认只返回未删除文档；回收站里的文档对普通读取等同于不存在。
+   * `includeDeleted` 仅供恢复/清理等明确需要触达已删行的路径使用。
+   */
+  async getById(id: string, opts: { includeDeleted?: boolean } = {}) {
     const doc = await this.prisma.knowledgeDocument.findUnique({
       where: { id },
     });
     if (!doc) throw new NotFoundException(`Document ${id} not found`);
+    if (doc.deletedAt && !opts.includeDeleted) {
+      throw new NotFoundException(`Document ${id} 已被删除，请先恢复`);
+    }
     return doc;
   }
 
@@ -218,30 +249,157 @@ export class RagService {
     });
   }
 
-  async delete(id: string) {
-    const doc = await this.getById(id);
+  /**
+   * 软删除：只写 deletedAt，保留分块、候选、运行与黄金数据。
+   *
+   * 顺序是「数据库先标删除，再 best-effort 清 Meili」：
+   * 数据库是权威存储，标记一旦写入就立即对列表与检索生效；
+   * Meili 删除是异步任务，失败只告警、不回滚，检索侧读时会兜底过滤。
+   */
+  async delete(id: string, adminId?: string | null) {
+    const doc = await this.getById(id, { includeDeleted: true });
 
-    // 1. 同步删除 Meilisearch 中的 chunks
+    // 幂等：已删直接返回，不刷新删除时间。
+    if (doc.deletedAt) return doc;
+
+    const deleted = await this.prisma.knowledgeDocument.update({
+      where: { id },
+      data: { deletedAt: new Date() },
+    });
+
     await this.deleteMeilisearchChunks(id);
 
-    // 2. 物理删除文档（CASCADE 会自动删除关联的 chunks 和向量）。
-    //    生成流水线的三张表没有 FK 级联，硬删文档后必须显式清理，
-    //    否则 run/候选/合成用例会变成永不回收的孤儿行。
-    await this.prisma.$transaction([
-      this.prisma.kbGenerationCandidate.deleteMany({
-        where: { documentId: id },
-      }),
-      this.prisma.kbGenerationRun.deleteMany({ where: { documentId: id } }),
-      this.prisma.kbSyntheticGolden.deleteMany({ where: { documentId: id } }),
-      this.prisma.knowledgeDocument.delete({ where: { id } }),
-    ]);
+    await this.writeOperationLog(
+      adminId,
+      'delete',
+      `软删除文档 ${doc.docId}(${doc.locale}) id=${doc.id}`,
+    );
 
-    return doc;
+    return deleted;
   }
 
-  async getDomains(): Promise<string[]> {
+  /**
+   * 从回收站恢复：清删除标记与失败字段，状态回到 chunked，再入队重建索引。
+   *
+   * 目标版本取最后已激活版本（activeVersion > 0），避免把尚未通过版本门禁的
+   * 最新版本直接推上线；只有从未激活过时才退回 version。
+   */
+  async restore(id: string, adminId?: string | null) {
+    const doc = await this.getById(id, { includeDeleted: true });
+    if (!doc.deletedAt) {
+      return { document: doc, reindexQueued: false };
+    }
+
+    const targetVersion =
+      doc.activeVersion > 0 ? doc.activeVersion : doc.version;
+
+    const restored = await this.prisma.knowledgeDocument.update({
+      where: { id },
+      data: {
+        deletedAt: null,
+        processStatus: 'chunked',
+        processError: null,
+        processFailedAt: null,
+        processFailedStage: null,
+        processAttempts: 0,
+      },
+    });
+
+    // 入队失败不抛 500：文档已经恢复，失败状态可观察、可重试。
+    let reindexQueued = false;
+    try {
+      await this.ragEmbeddingQueue.add('embed', {
+        documentId: id,
+        force: true,
+        targetVersion,
+        trigger: 'reindex',
+      });
+      reindexQueued = true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(
+        `[restore] Failed to submit embedding job for ${id}: ${message}`,
+      );
+      await this.markProcessFailure(id, 'enqueue', message);
+    }
+
+    await this.writeOperationLog(
+      adminId,
+      'restore',
+      `恢复文档 ${doc.docId}(${doc.locale}) id=${doc.id} targetVersion=${targetVersion}`,
+    );
+
+    return { document: restored, reindexQueued };
+  }
+
+  /**
+   * 持久化处理失败：截断原因（不写堆栈/凭据）、记录阶段与时间，次数 +1。
+   * 带 `deletedAt: null` 条件，已删文档的异步任务自然 no-op。
+   */
+  private async markProcessFailure(
+    documentId: string,
+    stage: 'enqueue' | 'embedding' | 'activate',
+    message: string,
+  ): Promise<void> {
+    await this.prisma.knowledgeDocument.updateMany({
+      where: { id: documentId, deletedAt: null },
+      data: {
+        processError: message.slice(0, 500),
+        processFailedAt: new Date(),
+        processFailedStage: stage,
+        processAttempts: { increment: 1 },
+      },
+    });
+  }
+
+  /** 成功入队：上一次的失败记录已不代表当前状态，清掉再交给队列重试。 */
+  private async clearProcessFailure(documentId: string): Promise<void> {
+    await this.prisma.knowledgeDocument.updateMany({
+      where: { id: documentId, deletedAt: null },
+      data: {
+        processError: null,
+        processFailedAt: null,
+        processFailedStage: null,
+        processAttempts: 0,
+      },
+    });
+  }
+
+  /** 操作日志失败不应影响主流程，只告警。 */
+  private async writeOperationLog(
+    adminId: string | null | undefined,
+    action: 'delete' | 'restore' | 'purge',
+    details: string,
+  ): Promise<void> {
+    try {
+      await this.operationLog.log({
+        adminId: adminId ?? 'system',
+        adminName: adminId ?? 'system',
+        module: 'knowledge-base',
+        action,
+        details,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(`Failed to write operation log (${action}): ${message}`);
+    }
+  }
+
+  /**
+   * 域列表跟随列表的状态筛选：回收站视图也要能按域过滤，
+   * 否则「只有已删文档的域」会在回收站里消失。
+   */
+  async getDomains(
+    status: 'active' | 'deleted' | 'all' = 'active',
+  ): Promise<string[]> {
+    const where: Prisma.KnowledgeDocumentWhereInput =
+      status === 'deleted'
+        ? { deletedAt: { not: null } }
+        : status === 'all'
+          ? {}
+          : { isActive: true, deletedAt: null };
     const result = await this.prisma.knowledgeDocument.findMany({
-      where: { isActive: true },
+      where,
       select: { domain: true },
       distinct: ['domain'],
     });
@@ -254,7 +412,8 @@ export class RagService {
    */
   async getQualityStats(): Promise<QualityStats> {
     const docs = await this.prisma.knowledgeDocument.findMany({
-      where: { isActive: true },
+      // 回收站文档不参与质量统计，否则已删文档仍会拉低平均分。
+      where: { isActive: true, deletedAt: null },
       select: {
         id: true,
         title: true,
@@ -283,7 +442,12 @@ export class RagService {
 
     // 解析质量只统计有四项检查明细快照的文档：没有快照就如实算「未采集」，
     // 不能拿 qualityScore 反推 passed，也不能把缺失当成 0。
-    const parseQuality = { collected: 0, passed: 0, failed: 0, notCollected: 0 };
+    const parseQuality = {
+      collected: 0,
+      passed: 0,
+      failed: 0,
+      notCollected: 0,
+    };
 
     for (const doc of docs) {
       const score = doc.qualityScore;
@@ -364,7 +528,9 @@ export class RagService {
    * 把库里的 JSONB 快照还原成四项检查；缺任何一项都算未采集（null）。
    * 旧数据没有这一列，页面据此显示「未采集」而不是 0。
    */
-  private parseChecksOf(raw: Prisma.JsonValue | null): ParseChecksSnapshot | null {
+  private parseChecksOf(
+    raw: Prisma.JsonValue | null,
+  ): ParseChecksSnapshot | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const record = raw as Record<string, unknown>;
     const snapshot = {} as ParseChecksSnapshot;
@@ -419,8 +585,9 @@ export class RagService {
       },
     });
 
-    const versions = [...new Set(chunks.map((chunk) => chunk.documentVersion))]
-      .sort((a, b) => b - a);
+    const versions = [
+      ...new Set(chunks.map((chunk) => chunk.documentVersion)),
+    ].sort((a, b) => b - a);
     const currentVersion = versions[0] ?? null;
     const previousVersion = versions[1] ?? null;
     const empty = {
@@ -447,9 +614,9 @@ export class RagService {
     }
     const current = byVersion.get(currentVersion)!;
     const previous = byVersion.get(previousVersion)!;
-    const indexes = [
-      ...new Set([...current.keys(), ...previous.keys()]),
-    ].sort((a, b) => a - b);
+    const indexes = [...new Set([...current.keys(), ...previous.keys()])].sort(
+      (a, b) => a - b,
+    );
 
     const summary = { ...empty };
     const changes = indexes.map((chunkIndex) => {
@@ -478,7 +645,8 @@ export class RagService {
    */
   async getChunksByDocId(docId: string, locale = 'en') {
     const doc = await this.prisma.knowledgeDocument.findFirst({
-      where: { docId, locale, isActive: true },
+      // 回收站文档的 chunk 不作为判官输入。
+      where: { docId, locale, isActive: true, deletedAt: null },
       select: { id: true, title: true, docId: true },
       orderBy: { updatedAt: 'desc' },
     });
@@ -504,10 +672,7 @@ export class RagService {
     // 1. 只删当前版本在 Meilisearch 的条目，旧版本留给回滚与读请求。
     //    删全量会让保留期内本可回滚的旧版本在搜索侧直接消失。
     //    失败时直接抛出：先删 Meili 再删 PG，抛在这里还没有破坏任何一侧。
-    await this.meilisearchService.deleteChunkVersion(
-      documentId,
-      doc.version,
-    );
+    await this.meilisearchService.deleteChunkVersion(documentId, doc.version);
 
     // 2. 只删除 PostgreSQL 中当前版本的 chunks
     await this.prisma.documentChunk.deleteMany({
@@ -540,6 +705,8 @@ export class RagService {
         force: true,
         trigger: 'reindex',
       });
+      // 入队成功不代表向量化完成，状态由 processor 在真实完成后推进。
+      await this.clearProcessFailure(documentId);
       this.logger.log(
         `Submitted reindex embedding job for document ${documentId} (${chunks.length} chunks)`,
       );
@@ -547,6 +714,11 @@ export class RagService {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(
         `Failed to submit reindex embedding job for document ${documentId}: ${message}`,
+      );
+      // 队列不可用必须让调用方知道：新分块已写入但没有向量，文档暂时不可检索。
+      await this.markProcessFailure(documentId, 'enqueue', message);
+      throw new ServiceUnavailableException(
+        `Failed to submit reindex job: ${message}`,
       );
     }
 
@@ -617,22 +789,28 @@ export class RagService {
 
   /**
    * 执行向量化步骤: chunked → embedded
-   * 提交 BullMQ 任务异步处理
+   *
+   * 只负责「提交任务」。embedded 必须等 processor 真正向量化完成再写，
+   * 入队成功就写状态会让页面把排队中的文档显示为已完成。
    */
   async processStepEmbed(documentId: string): Promise<void> {
+    // 已删/不存在直接拒绝，不把回收站文档重新投进队列。
+    await this.getById(documentId);
+
     try {
       await this.ragEmbeddingQueue.add('embed', {
         documentId,
         force: true,
         trigger: 'manual',
       });
-      // 任务提交成功后才更新状态
-      await this.updateStatus(documentId, 'embedded');
+      await this.clearProcessFailure(documentId);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(`Failed to submit embedding job: ${message}`);
-      throw new BadRequestException(
-        `Failed to start embedding: ${message}. Make sure Ollama is running.`,
+      // 入队失败是本次操作的最终结果，必须落在文档上，不能只留在日志里。
+      await this.markProcessFailure(documentId, 'enqueue', message);
+      throw new ServiceUnavailableException(
+        `Failed to start embedding: ${message}`,
       );
     }
   }
@@ -671,7 +849,18 @@ export class RagService {
     try {
       // 按 documentId 过滤一次删完（缺陷 B）：不再先查 PG 拿 chunk id 再逐条删。
       // 逐条删有个隐患——如果 PG 里的 chunk 已经先被删掉，就查不到 id、一条也删不掉。
-      await this.meilisearchService.deleteChunksByDocument(documentId);
+      const deleted =
+        await this.meilisearchService.deleteChunksByDocument(documentId);
+
+      if (!deleted) {
+        // client 不可用：DB 已删、Meili 没清。检索侧按 documentId 读时过滤兜底，
+        // 这里只记录，不阻断删除。
+        this.logger.warn(
+          `Meilisearch unavailable; chunks of ${documentId} not deleted ` +
+            `(retrieval will filter them by document liveness)`,
+        );
+        return;
+      }
 
       this.logger.log(
         `Deleted all chunks from Meilisearch for document ${documentId}`,
@@ -701,7 +890,8 @@ export class RagService {
     failed: number;
   }> {
     const docs = await this.prisma.knowledgeDocument.findMany({
-      where: { isActive: true },
+      // 回收站文档不参与全量重建。
+      where: { isActive: true, deletedAt: null },
       select: { id: true, title: true },
     });
 
@@ -836,6 +1026,7 @@ export class RagService {
         targetVersion: updated.version,
         trigger: 'manual',
       });
+      await this.clearProcessFailure(documentId);
       this.logger.log(
         `[updateContent] Submitted embedding job for ${documentId} (v${updated.version})`,
       );
@@ -844,6 +1035,13 @@ export class RagService {
       this.logger.error(
         `[updateContent] Failed to submit embedding job: ${message}`,
       );
+      // 正文已落库、分块已写入，不能因为队列不可用把编辑整体判失败；
+      // 但必须把失败写进文档，让页面能提示"已保存，索引失败"。
+      await this.markProcessFailure(documentId, 'enqueue', message);
+      updated.processError = message.slice(0, 500);
+      updated.processFailedAt = new Date();
+      updated.processFailedStage = 'enqueue';
+      updated.processAttempts += 1;
     }
 
     return updated;

@@ -10,9 +10,11 @@ import { RagEmbeddingService } from './rag-embedding.service';
 import { RagEmbeddingQueueModule } from './rag-embedding-queue.module';
 import { RagQualityService } from './rag-quality.service';
 import { RagVersionPurgeTask } from './rag-version-purge.task';
+import { RagRecycleService } from './rag-recycle.service';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import { RagFaithfulnessService } from './rag-faithfulness.service';
 import { KnowledgeDomainService } from './knowledge-domain.service';
+import { OperationLogModule } from '../operation-log/operation-log.module';
 
 @Module({
   imports: [
@@ -20,6 +22,8 @@ import { KnowledgeDomainService } from './knowledge-domain.service';
     RagEmbeddingQueueModule,
     UploadModule,
     CorpusFingerprintModule,
+    // 删除/恢复写操作日志，记录操作人。
+    OperationLogModule,
   ],
   controllers: [RagController],
   providers: [
@@ -29,6 +33,7 @@ import { KnowledgeDomainService } from './knowledge-domain.service';
     RagEmbeddingService,
     RagQualityService,
     RagVersionPurgeTask,
+    RagRecycleService,
     // 管理端检索调试/评测用；AiService / MeilisearchService 是全局模块
     RagRetrievalService,
     RagFaithfulnessService,

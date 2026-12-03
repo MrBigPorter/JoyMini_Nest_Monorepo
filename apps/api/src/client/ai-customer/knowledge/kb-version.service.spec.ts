@@ -169,6 +169,25 @@ describe('KbVersionService（Task 6）', () => {
     ]);
     expect(prisma.knowledgeDocument.updateMany).not.toHaveBeenCalled();
   });
+
+  it('已删文档拒绝激活与回滚：不翻标记、不写版本', async () => {
+    const { service, prisma, meilisearch } = build({ total: 2, ready: 2 });
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      id: 'doc_1',
+      version: 4,
+      activeVersion: 3,
+      deletedAt: new Date(),
+    });
+
+    const activateResult = await service.activate('doc_1', 4);
+    expect(activateResult).toEqual({ switched: false, reason: 'deleted' });
+
+    const rollbackResult = await service.rollback('doc_1', 2);
+    expect(rollbackResult).toEqual({ switched: false, reason: 'deleted' });
+
+    expect(meilisearch.setChunkActiveFlags).not.toHaveBeenCalled();
+    expect(prisma.knowledgeDocument.updateMany).not.toHaveBeenCalled();
+  });
 });
 
 /**
@@ -219,7 +238,11 @@ describe('KbVersionService.purgeStaleVersions（Task 7）', () => {
 
     expect(prisma.knowledgeDocument.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { activeVersionAt: { lt: expect.any(Date) } },
+        // 回收站文档保留全部分块，不在这里提前清旧版本。
+        where: {
+          activeVersionAt: { lt: expect.any(Date) },
+          deletedAt: null,
+        },
       }),
     );
     expect(prisma.documentChunk.deleteMany).toHaveBeenCalledWith({

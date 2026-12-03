@@ -28,7 +28,10 @@ function readQaEnv(): Record<string, string> {
 }
 
 const ENV = readQaEnv();
-for (const [key, value] of Object.entries(ENV)) process.env[key] = value;
+// 显式传入的环境变量优先：QA 栈 DATABASE_URL 可能与 qa/.env.qa 漂移。
+for (const [key, value] of Object.entries(ENV)) {
+  if (process.env[key] === undefined) process.env[key] = value;
+}
 
 const API_BASE = (ENV.QA_API_URL ?? 'http://127.0.0.1:4102/api').replace(
   /\/$/,
@@ -187,19 +190,14 @@ describe('Quick Wins 1 — SLA snapshot bucket', () => {
 
 describe('Quick Wins 1 — knowledge quality', () => {
   it('table/list/emoji docs score 100 and truncation stays for real truncation', async () => {
-    const stats = await api(
-      'GET',
-      '/v1/admin/rag/documents/quality-stats',
-    );
+    const stats = await api('GET', '/v1/admin/rag/documents/quality-stats');
     expect(stats.status).toBe(200);
     expect(stats.data).toMatchObject({
       total: 10,
       flagged: 5,
       byScore: { excellent: 5, good: 5, fair: 0, suspicious: 0 },
     });
-    expect(stats.data.needReview).toBeGreaterThanOrEqual(
-      stats.data.flagged,
-    );
+    expect(stats.data.needReview).toBeGreaterThanOrEqual(stats.data.flagged);
     expect(stats.data.needReview).toBeGreaterThan(0);
     expect(stats.data.recentFlags.length).toBe(5);
 
@@ -248,9 +246,13 @@ describe('Quick Wins 1 — knowledge quality', () => {
     expect(before.data.flagged).toBe(5);
     expect(before.data.total).toBe(11);
 
-    const patched = await api('PATCH', `/v1/admin/rag/documents/${id}`, {
-      content: truncatedContent,
-    });
+    const patched = await api(
+      'PATCH',
+      `/v1/admin/rag/documents/${id}/content`,
+      {
+        content: truncatedContent,
+      },
+    );
     expect(patched.status).toBe(200);
     expect(patched.data.qualityScore).toBe(75);
     expect(patched.data.qualityFlags).toContain('truncation');
@@ -259,9 +261,13 @@ describe('Quick Wins 1 — knowledge quality', () => {
     expect(afterBad.data.flagged).toBe(6);
     expect(afterBad.data.needReview).toBeGreaterThanOrEqual(6);
 
-    const restored = await api('PATCH', `/v1/admin/rag/documents/${id}`, {
-      content: goodContent,
-    });
+    const restored = await api(
+      'PATCH',
+      `/v1/admin/rag/documents/${id}/content`,
+      {
+        content: goodContent,
+      },
+    );
     expect(restored.data.qualityScore).toBe(100);
     expect(restored.data.qualityFlags).toBeNull();
 
