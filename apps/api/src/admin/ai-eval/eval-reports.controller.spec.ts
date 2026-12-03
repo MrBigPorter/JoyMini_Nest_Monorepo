@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/unbound-method -- 测试里把原型方法当值传给 Reflect.getMetadata，不存在 this 绑定风险 */
 import { Role } from '@lucky/shared';
 import { ROLES_KEY } from '../auth/roles.decorator';
 import { EvalReportsController } from './eval-reports.controller';
@@ -17,7 +18,9 @@ describe('EvalReportsController', () => {
       latest: jest.fn().mockResolvedValue(null),
       trend: jest.fn().mockResolvedValue([]),
     };
-    controller = new EvalReportsController(service as unknown as EvalReportsService);
+    controller = new EvalReportsController(
+      service as unknown as EvalReportsService,
+    );
   });
 
   it('trend 把 days 字符串转成数字后交给 service', async () => {
