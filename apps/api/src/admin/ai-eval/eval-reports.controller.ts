@@ -25,4 +25,11 @@ export class EvalReportsController {
   latest() {
     return this.service.latest();
   }
+
+  @Get('trend')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @ApiOperation({ summary: '评测运行指标趋势（按生成的 UTC 时间升序）' })
+  trend(@Query('days') days?: string) {
+    return this.service.trend(days ? parseInt(days, 10) : 30);
+  }
 }

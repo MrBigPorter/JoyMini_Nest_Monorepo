@@ -31,7 +31,7 @@ import { IntentExamplesModule } from '@api/admin/intent-examples/intent-examples
 import { IntentDomainsModule } from '@api/admin/intent-domains/intent-domains.module';
 import { KbGenerationModule } from '@api/admin/kb-generation/kb-generation.module';
 import { AiFeedbackModule } from '@api/admin/ai-feedback/ai-feedback.module';
-import { AiOpsFeaturesModule } from '@api/admin/ai-ops/ai-ops-features.module';
+import { AiOpsModule } from '@api/admin/ai-ops/ai-ops.module';
 import { AiAnalysisModule } from '@api/admin/ai-analysis/ai-analysis.module';
 import { AiEvalModule } from '@api/admin/ai-eval/ai-eval.module';
 import { HealthModule } from '@api/admin/services/health.module';
@@ -77,7 +77,7 @@ import { AiContextAdminModule } from '@api/admin/ai-context/ai-context.module';
     IntentDomainsModule,
     KbGenerationModule,
     AiFeedbackModule,
-    AiOpsFeaturesModule,
+    AiOpsModule,
     AiAnalysisModule,
     AiEvalModule,
     HealthModule,

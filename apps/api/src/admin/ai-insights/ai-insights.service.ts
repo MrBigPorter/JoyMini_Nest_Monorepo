@@ -1,12 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { ConversationType } from '@prisma/client';
+import {
+  AI_CONVERSATION_TYPES,
+  handoffDenominatorWhere,
+  handoffNumeratorWhere,
+} from '@api/common/ai/handoff-rate';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { QueryInsightsDto } from './dto/query-insights.dto';
-
-/** 洞察指标只统计这两类会话，GROUP/DIRECT 不进分母。 */
-const AI_CONVERSATION_TYPES = {
-  in: [ConversationType.SUPPORT, ConversationType.AI],
-};
 
 /**
  * 114 §8 的率都基于 AiAnswerFeedback.failureKind（Batch 1–5 已落库）：
@@ -78,20 +77,13 @@ export class AiInsightsService {
       // 会话会被算进来；同时按会话类型过滤，GROUP/DIRECT 不参与。
       this.prisma.conversation.groupBy({
         by: ['transferReason'],
-        where: {
-          type: AI_CONVERSATION_TYPES,
-          transferredAt: range,
-          transferReason: { not: null },
-        },
+        where: handoffNumeratorWhere(range),
         _count: { id: true },
       }),
       // 分母：窗口内创建、或窗口内发生转人工的 SUPPORT/AI 会话。
       // 这样窗口前创建、窗口内转人工的会话既在分子也在分母，转人工率不会 > 1。
       this.prisma.conversation.count({
-        where: {
-          type: AI_CONVERSATION_TYPES,
-          OR: [{ createdAt: range }, { transferredAt: range }],
-        },
+        where: handoffDenominatorWhere(range),
       }),
       // 可行动反馈 = 显式负反馈 ∪ SERVICE_ERROR（113 §9.1 / 114 §4.3）。
       // 不额外限制 resolution：已关闭的故障仍属于本期可行动集合，否则

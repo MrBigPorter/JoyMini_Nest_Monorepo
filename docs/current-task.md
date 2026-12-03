@@ -1,6 +1,6 @@
 # Current Task — 两周补齐计划（生产化 + 岗位就绪）
 
-> 更新: 2026-12-01（三个 change 均已归档，main 无活跃 change；Flutter PR #41 已合并、#39/#40 已关闭；实时状态以 `openspec list` 与 `openspec/changes/archive/` 为准）
+> 更新: 2026-12-04（`ai-ops-trends` 已归档并推 PR #83，main 无活跃 change；实时状态以 `openspec list` 与 `openspec/changes/archive/` 为准）
 > 依据: [#85 生产化差距审计](./AI-joymini/85-生产化差距审计与企业上线清单.md)、[#86 岗位匹配度与路线图](./AI-joymini/86-岗位匹配度评估与两周补齐路线图.md)
 > 当前得分: **≈79 / 100**（2026-11-20 按 #86 §10 逐维重评）
 
@@ -13,10 +13,10 @@
 
 ---
 
-## 当前进度（2026-12-01）：main 无活跃 change；Flutter 客户端已由 PR #41 合入
+## 当前进度（2026-12-04）：main 无活跃 change；`ai-ops-trends` 已归档，代码 PR #83 待合并
 
 > 状态源：`openspec list` + `openspec/changes/archive/`。本节只记「现在还剩什么、卡在哪」。
-> monorepo PR #79 / #80 / #81 / #82 已合并；Flutter 仓库 PR #41（确认卡恢复 + 终态覆盖，从 #39/#40 抽取 chat 提交并基于 main/#38 解冲突）已合并 `3e82b8d6`，原 PR #39 / #40 已关闭。生产 `commitSha=1d2a22a1`、health `ok:true`（2026-12-01）。
+> monorepo PR #79 / #80 / #81 / #82 已合并，PR #83（`feat/ai-ops-trends`）待合并；Flutter 仓库 PR #41 已合并 `3e82b8d6`，原 PR #39 / #40 已关闭。生产 `commitSha=1d2a22a1`、health `ok:true`（2026-12-01）。
 
 ### 已完成（已归档，可签字）
 
@@ -29,6 +29,7 @@
 | `admin-ai-governance-console` | 2026-12-01 | 19/20（2.6「配额在线修改」在 tasks.md 明确为非目标）；12 条 Requirement 同步到 `admin-ai/flow-governance`、`admin-ai/memory-admin`、`admin-ai/usage`；实现 PR #73 |
 | `ai-action-confirmed-terminal-state` | 2026-12-01 | 13/13；代码 PR #80，归档 PR #81；主 spec 新增 3 条 Requirement（已确认动作在截止时间后落终态、重发验证码同步续期、读取侧与截止时间一致） |
 | `ai-confirm-card-recovery` | 2026-12-01 | 17/17；代码 PR #82，归档同日；主 spec 新增「确认卡片必须可从服务端恢复」，并修改「确认操作必须防重复提交」补多令牌并存场景；客户端补拉随 Flutter PR #41 合入 `3e82b8d6`（从 #39/#40 抽取，仅 chat 文件） |
+| `ai-ops-trends` | 2026-12-04 | 20/20；代码 PR #83（`feat/ai-ops-trends`，待合并）；新增 `AiOpsMetricDaily` 每日 UTC 快照 + `/admin/ai-ops/trends` + `/admin/ai-eval/reports/trend`；`/ai-ops/reports` 重构为「评测 / 运营」双 tab；修复报告服务日目录读取、`generatedAt` 排序、旧格式门禁误判；主 spec 新建 `admin-ai/ops-trends`（6 条 Requirement） |
 | —（Flutter 客户端，非 change） | 2026-12-01 | 确认卡回归 ③④ 客户端闭环：终态错误置 `expired` + 拉取式恢复/去重，抽取为 PR #41 合入 `3e82b8d6`；`dart analyze` 0 error、`flutter test` 145/145；原 PR #39 / #40 已关闭 |
 | —（缺陷修复，非 change） | 2026-12-01 | D1 地址默认标记清零：修复 + 3 条单测，PR #79 合并（CI check/e2e/eval-contract 全绿），Deploy Backend `46461242362` 成功，生产 health `commitSha=1d2a22a1`、`ok:true` |
 | `eval-console-ops` / `quality-console-trust` / `eval-run-integrity` / `ai-quality-loop-contract` | 2026-11-25/26 | 全部归档 |
@@ -38,8 +39,8 @@
 
 | 项 | 状态 | 卡点 / 下一步 |
 |---|---|---|
-| 两周补齐计划 M5 / M6 剩余 | 待做 | M5：`/ai-ops/reports` 无趋势/运营看板；M6 剩余：软删、队列错误、未注册 `human_support` |
-| 仓库收尾 | 未做 | 无未推送提交（PR #79 / #82 已合并）；`.worktrees/kb-regression-eval-token` 残留 worktree（`b8e4c1dc`，分支未合并） |
+| 两周补齐计划 M6 剩余 | 待做 | 软删、队列错误、未注册 `human_support`（M5 已由 `ai-ops-trends` 收口） |
+| 仓库收尾 | 待合并 | PR #83（`feat/ai-ops-trends`）待评审合并；`.worktrees/kb-regression-eval-token` 残留 worktree（`b8e4c1dc`，分支未合并） |
 | 本地环境清理 | 未做 | `coupons_bak` 备份表可删；`make tunnel` 已随上个会话结束停止（无 cloudflared 进程，dev-api 公网隧道当前关闭） |
 
 **状态核对命令**
@@ -69,7 +70,7 @@ git worktree list
 | M2b | 示例/golden 人工审核 API + `/knowledge/candidates` | ✅ 2026-11-23（后端 + 前端） |
 | M3 | 合成评测集 + RAG 报告 API/UI | ✅ 2026-11-24（评测控制台 `/ai-ops/quality`：数据集 / 运行 / 证据 / KB 回归） |
 | M4 | 评测 CI 闸门 + 语料指纹 + 基线治理 | ✅ 2026-11-30（`d380dcb3`；`kb-regression-gate` 32/32 已归档，7.1 生产全量 run、7.3 门禁演练均收口） |
-| M5 | 可观测与运营趋势 | 待做（`/ai-ops/reports` 只有每日抽样报告，无趋势 / 运营看板） |
+| M5 | 可观测与运营趋势 | ✅ 2026-12-04（`ai-ops-trends` 20/20 已归档，代码 PR #83 待合并；快照从上线开始积累，不回溯历史） |
 | M6 | 既有缺陷修复（元数据 PATCH、软删、队列错误、未注册标签） | 🟡 部分：PATCH 正文已收口；软删、队列错误、未注册 `human_support` 未做 |
 
 **2026-11-25 状态校正（此前 M3–M6 标「待做」已失实）**
