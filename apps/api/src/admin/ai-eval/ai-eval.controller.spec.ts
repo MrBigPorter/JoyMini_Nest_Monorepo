@@ -147,14 +147,32 @@ function createController() {
       items: [],
     }),
   };
+  const triggerService = {
+    trigger: jest.fn().mockResolvedValue({
+      id: 'trigger-1',
+      status: 'DISPATCHED',
+      targetApiBaseUrl: 'https://api.example.com/api',
+      githubRunId: '42',
+      githubRunUrl: 'https://github.com/org/repo/actions/runs/42',
+      createdAt: new Date('2026-12-04T10:00:00Z'),
+    }),
+    summary: jest.fn().mockResolvedValue({
+      enabled: true,
+      targetApiBaseUrl: 'https://api.example.com/api',
+      active: null,
+      recent: [],
+    }),
+  };
 
   return {
     datasetService,
     attemptService,
+    triggerService,
     controller: new AiEvalController(
       judgeService as any,
       datasetService as any,
       attemptService as any,
+      triggerService as any,
     ),
   };
 }
@@ -481,11 +499,7 @@ describe('AiEvalController 回归用例可解释', () => {
       baselineRunId: 'run-1',
     });
 
-    const admin: any = await controller.getRunDiff(
-      'run-2',
-      {},
-      Role.ADMIN,
-    );
+    const admin: any = await controller.getRunDiff('run-2', {}, Role.ADMIN);
     expect(admin.classes.fixed[0].question).toBe('qa_eval_question_secret');
   });
 });
@@ -544,6 +558,77 @@ describe('AiEvalController 判官尝试留痕', () => {
   });
 });
 
+describe('AiEvalController 知识库回归触发', () => {
+  const originalEvalFlag = process.env.AI_EVAL_ENABLED;
+
+  beforeAll(() => {
+    process.env.AI_EVAL_ENABLED = 'true';
+  });
+
+  afterAll(() => {
+    if (originalEvalFlag === undefined) delete process.env.AI_EVAL_ENABLED;
+    else process.env.AI_EVAL_ENABLED = originalEvalFlag;
+  });
+
+  it('触发接口仅允许 SUPER_ADMIN / ADMIN，读取接口允许 VIEWER', () => {
+    const triggerRoles = Reflect.getMetadata(
+      ROLES_KEY,
+      AiEvalController.prototype.triggerKbRegression,
+    ) as Role[];
+    expect(triggerRoles).toEqual(
+      expect.arrayContaining([Role.SUPER_ADMIN, Role.ADMIN]),
+    );
+    expect(triggerRoles).not.toContain(Role.VIEWER);
+    expect(triggerRoles).not.toContain(Role.EDITOR);
+
+    const statusRoles = Reflect.getMetadata(
+      ROLES_KEY,
+      AiEvalController.prototype.getKbRegressionTrigger,
+    ) as Role[];
+    expect(statusRoles).toContain(Role.VIEWER);
+  });
+
+  it('派发成功返回 202 并透传操作人与请求 IP', async () => {
+    const { controller, triggerService } = createController();
+
+    const result = await controller.triggerKbRegression('admin-1', '1.2.3.4');
+
+    expect(
+      Reflect.getMetadata(
+        '__httpCode__',
+        AiEvalController.prototype.triggerKbRegression,
+      ),
+    ).toBe(202);
+    expect(triggerService.trigger).toHaveBeenCalledWith({
+      adminId: 'admin-1',
+      requestIp: '1.2.3.4',
+    });
+    expect(result).toMatchObject({ id: 'trigger-1', status: 'DISPATCHED' });
+  });
+
+  it('评测开关关闭时拒绝触发，且不调用触发服务', async () => {
+    const { controller, triggerService } = createController();
+    process.env.AI_EVAL_ENABLED = 'false';
+    try {
+      await expect(
+        controller.triggerKbRegression('admin-1'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(triggerService.trigger).not.toHaveBeenCalled();
+    } finally {
+      process.env.AI_EVAL_ENABLED = 'true';
+    }
+  });
+
+  it('读取触发状态走 summary()', async () => {
+    const { controller, triggerService } = createController();
+
+    const result = await controller.getKbRegressionTrigger();
+
+    expect(triggerService.summary).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ enabled: true, recent: [] });
+  });
+});
+
 describe('AiEvalController 判官校准', () => {
   it('校准端点允许 VIEWER 读取', () => {
     const roles = Reflect.getMetadata(
@@ -581,7 +666,10 @@ describe('AiEvalController 判官校准', () => {
       note: '一致率只用于评估判官口径，不进入任何指标或发布证据。',
     });
 
-    const viewer: any = await controller.getRunCalibration('run-1', Role.VIEWER);
+    const viewer: any = await controller.getRunCalibration(
+      'run-1',
+      Role.VIEWER,
+    );
 
     expect(viewer.n).toBe(22);
     expect(viewer.disagreements[0].question).toBeNull();

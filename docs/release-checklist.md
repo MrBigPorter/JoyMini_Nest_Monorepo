@@ -37,7 +37,22 @@
 1. 打开管理端 `AI 运营 → 质量 → 回归测试`，确认状态是「有变更」而不是「已覆盖」。
 2. 记录卡片上的**语料指纹**、变更文档列表、受影响用例数。
 3. 若有未覆盖的变更文档（没有对应用例），先决定：补用例，或记录「无需覆盖」的理由。
-4. 复制页面给出的子集命令，或手动执行（`E2E_BASE_RUN_ID` 填卡片上的「上次全量」run id）：
+4. 触发子集回归。首选管理端一键触发；开关关闭或需要手工重跑时走下面的回退方式。
+
+   **一键触发（`EVAL_TRIGGER_ENABLED=true`，卡片出现「运行子集回归」按钮）**：确认成本提示后点击，参数由服务端从回归状态派生，页面会显示「已派发 → 运行中 → 已完成/失败」并给出 GitHub 运行链接。完成后结果仍由「最近子集运行」回显。
+
+   **回退：GitHub Actions / `gh`**（开关关闭、GitHub 派发失败或需要指定分支时）：
+
+   ```bash
+   gh workflow run eval-regression.yml \
+     -f scope=subset \
+     -f doc_ids="<docId1>,<docId2>" \
+     -f base_run_id="<上次全量 run id>" \
+     -f kinds=knowledge,multi \
+     -f base_url="https://api.joyminis.com/api"
+   ```
+
+   **回退：本地仓库执行**（`E2E_BASE_RUN_ID` 填卡片上的「上次全量」run id）：
 
    ```bash
    E2E_SCOPE=subset \
@@ -46,6 +61,8 @@
    E2E_KINDS=knowledge,multi \
    node tools/eval/e2e/run.mjs
    ```
+
+   > 一键触发的常见响应：400 = 无基线 / 无变更 / 有待激活文档 / 受影响用例为 0；409 = 已有在途运行（卡片给出链接）；429 = 5 分钟内刚成功过；502 = GitHub 派发失败，本次已标失败，可立即重试。配置与 GitHub App 轮换见 `tools/eval/e2e/README.md` 的「管理端一键触发（子集）」。
 
 5. 运行结束（目标 ≤5 分钟）后，在控制台查看：
    - 子集结果落在独立的 `e2e:<指纹>` 数据集
@@ -151,4 +168,4 @@ node tools/eval/e2e/run.mjs
 - 不把子集结果当基线，不用子集通过代替发版前全量。
 - 不用「大量跳过后的高通过率」作为证据。
 - 不手工修改证据结论，不跳过 `enforce` 门禁。
-- 不把 GitHub 凭据放进生产 API 或前端环境变量。
+- 不把 GitHub 凭据放进前端或 admin 环境变量；凭据只放后端 API 进程（见 `tools/eval/e2e/README.md` 的服务端变量）。

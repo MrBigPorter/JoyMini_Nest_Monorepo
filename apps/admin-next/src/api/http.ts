@@ -36,6 +36,26 @@ export class ForbiddenError extends Error {
   }
 }
 
+/**
+ * 当前管理端真正请求的 API 基址。
+ * 浏览器端走同源 `/api`；SSR 走内部地址。页面据此区分本地/远程面板。
+ */
+export function getApiBaseUrl(): string {
+  return typeof window === 'undefined'
+    ? process.env.INTERNAL_API_URL ||
+        process.env.API_BASE_URL ||
+        'http://localhost:3000/api'
+    : process.env.NEXT_PUBLIC_API_BASE_URL || '/api';
+}
+
+/** 面板是否运行在本机（本地开发/本地预览）。 */
+export function isLocalAdmin(): boolean {
+  if (typeof window === 'undefined') {
+    return /localhost|127\.0\.0\.1/.test(getApiBaseUrl());
+  }
+  return ['localhost', '127.0.0.1'].includes(window.location.hostname);
+}
+
 class HttpClient {
   private readonly instance: AxiosInstance;
   private requestQueue = new Set<string>();
@@ -65,13 +85,7 @@ class HttpClient {
   };
 
   constructor() {
-    // 在SSR环境下，需要使用完整的URL
-    const baseURL =
-      typeof window === 'undefined'
-        ? process.env.INTERNAL_API_URL ||
-          process.env.API_BASE_URL ||
-          'http://localhost:3000/api'
-        : process.env.NEXT_PUBLIC_API_BASE_URL || '/api';
+    const baseURL = getApiBaseUrl();
 
     this.instance = axios.create({
       baseURL,

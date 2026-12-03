@@ -24,6 +24,7 @@ export class AiOpsFeaturesController {
       evalEnabled:
         process.env.AI_EVAL_ENABLED === 'true' ||
         process.env.NODE_ENV === 'development',
+      evalTriggerEnabled: process.env.EVAL_TRIGGER_ENABLED === 'true',
     };
   }
 }
