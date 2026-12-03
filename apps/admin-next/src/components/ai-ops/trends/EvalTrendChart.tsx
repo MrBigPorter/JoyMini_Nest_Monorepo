@@ -55,9 +55,7 @@ export function buildEvalChartData(
   return points.map((point) => ({
     label: shortTime(point.generatedAt),
     runId: point.runId,
-    value: point.comparable
-      ? (point.aggregates?.[metric]?.rate ?? null)
-      : null,
+    value: point.comparable ? (point.aggregates?.[metric]?.rate ?? null) : null,
   }));
 }
 
@@ -81,7 +79,9 @@ export function EvalTrendChart() {
     }
     const list = [...keys];
     if (list.length === 0) return ['answered'];
-    return list.includes('answered') ? ['answered', ...list.filter((k) => k !== 'answered')] : list;
+    return list.includes('answered')
+      ? ['answered', ...list.filter((k) => k !== 'answered')]
+      : list;
   }, [points]);
 
   const activeMetric = metrics.includes(metric) ? metric : metrics[0];
@@ -198,7 +198,9 @@ export function EvalTrendChart() {
                           </span>
                         ) : null}
                       </td>
-                      <td className={`px-2 py-1 ${gateClass(point.gatePassed)}`}>
+                      <td
+                        className={`px-2 py-1 ${gateClass(point.gatePassed)}`}
+                      >
                         {gateLabel(point.gatePassed)}
                       </td>
                       <td className="px-2 py-1">

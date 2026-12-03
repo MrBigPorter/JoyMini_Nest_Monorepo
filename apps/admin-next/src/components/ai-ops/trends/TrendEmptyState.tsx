@@ -15,9 +15,7 @@ export function TrendEmptyState({
   return (
     <div className="rounded-xl border border-dashed border-gray-200 bg-white px-4 py-8 text-center dark:border-white/10 dark:bg-gray-900">
       <p className="text-sm text-gray-600 dark:text-gray-300">{title}</p>
-      {hint ? (
-        <p className="mt-1 text-xs text-gray-400">{hint}</p>
-      ) : null}
+      {hint ? <p className="mt-1 text-xs text-gray-400">{hint}</p> : null}
     </div>
   );
 }

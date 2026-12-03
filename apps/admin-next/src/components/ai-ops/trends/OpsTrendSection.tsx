@@ -95,7 +95,10 @@ export function formatMetricValue(
 }
 
 /** 比例类样本 <20、延迟类 <30 的点只作参考。 */
-export function isLowSample(unit: AiOpsMetricUnit, sampleSize: number): boolean {
+export function isLowSample(
+  unit: AiOpsMetricUnit,
+  sampleSize: number,
+): boolean {
   if (unit === 'ratio') return sampleSize < 20;
   if (unit === 'ms') return sampleSize < 30;
   return false;
@@ -280,10 +283,7 @@ function IntentBreakdown({ series }: { series: AiOpsSeries[] }) {
   );
 }
 
-function seriesByKey(
-  series: AiOpsSeries[],
-  keys: string[],
-): AiOpsSeries[] {
+function seriesByKey(series: AiOpsSeries[], keys: string[]): AiOpsSeries[] {
   return keys
     .map((key) => series.find((item) => item.key === key))
     .filter((item): item is AiOpsSeries => item !== undefined);
@@ -299,10 +299,7 @@ export function OpsTrendSection() {
   const response = data as AiOpsTrendResponse | undefined;
   const series = response?.series ?? [];
   const rows = useMemo(() => buildChartRows(series), [series]);
-  const volume = seriesByKey(series, [
-    'session_volume',
-    'session_volume_sim',
-  ]);
+  const volume = seriesByKey(series, ['session_volume', 'session_volume_sim']);
   const usage = seriesByKey(series, ['token_total', 'request_count']);
   const rates = seriesByKey(series, ['handoff_rate', 'action_success_rate']);
   const feedbackKinds = seriesByKey(series, [
