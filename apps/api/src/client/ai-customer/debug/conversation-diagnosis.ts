@@ -10,6 +10,7 @@
  *
  * 纯函数，便于单测；调用方负责提供消息、flowState 与 trace 是否存在。
  */
+import { isSensitiveRequest } from '@api/common/utils/sensitive-content';
 
 export interface DiagnosisMessage {
   type: string; // human / ai / human_agent / system
@@ -48,8 +49,6 @@ export interface ConversationDiagnosis {
 }
 
 const CJK = /[一-鿿]/;
-const SENSITIVE =
-  /(银行卡号|银行账号|卡号|身份证号|身份证|信用卡|cvv|card\s*number|account\s*number)/i;
 const TRANSACTION =
   /(我要|我想|帮我|给我|可以帮我|能否)[^。！？]{0,8}(提现|转账|退款|下单|购买|支付|充值|取消订单)/;
 const QUERY_FLOW = /(_QUERY$|^GENERAL$)/;
@@ -103,11 +102,13 @@ export function buildConversationDiagnosis(input: {
 
   // 敏感信息不只看最后一条：AI 本轮早些时候索要过卡号，
   // 之后即使转人工，这个风险仍然存在，运营必须看到。
+  // 必须和运行时拦截/评测共用同一口径：只在「请求动词 + 敏感词」同时出现、
+  // 且附近无否定词时才算索要，避免把拒绝话术或安全提醒误判成风险。
   const sensitiveAi = [...messages]
     .filter((m) => isAi(m.type))
     .slice(-4)
     .reverse()
-    .find((m) => SENSITIVE.test(m.content));
+    .find((m) => isSensitiveRequest(m.content));
   const sensitiveRequest = Boolean(sensitiveAi);
 
   const languageMismatch =
