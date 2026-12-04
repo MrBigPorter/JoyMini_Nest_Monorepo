@@ -1,6 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -36,6 +37,10 @@ const mockQualityStats = vi.hoisted(() => vi.fn());
 const mockGetChunksDiff = vi.hoisted(() => vi.fn());
 const mockCanTriage = vi.hoisted(() => vi.fn(() => true));
 const mockKbStatus = vi.hoisted(() => vi.fn());
+const mockKbTriggerStatus = vi.hoisted(() => vi.fn());
+const mockTriggerKbRegression = vi.hoisted(() => vi.fn());
+const mockKbTriggerRefresh = vi.hoisted(() => vi.fn());
+const mockIsLocalAdmin = vi.hoisted(() => ({ current: true }));
 const mockGetTraces = vi.hoisted(() => vi.fn());
 const mockGetTrace = vi.hoisted(() => vi.fn());
 const mockRole = vi.hoisted(() => ({ current: 'ADMIN' }));
@@ -74,11 +79,18 @@ vi.mock('@/api', () => ({
     cancelRun: (...args: unknown[]) => mockCancelRun(...args),
     ragSearch: (...args: unknown[]) => mockRagSearch(...args),
     kbRegressionStatus: mockKbStatus,
+    kbRegressionTrigger: mockKbTriggerStatus,
+    triggerKbRegression: (...args: unknown[]) =>
+      mockTriggerKbRegression(...args),
   },
   knowledgeApi: {
     qualityStats: (...args: unknown[]) => mockQualityStats(...args),
     getChunksDiff: (...args: unknown[]) => mockGetChunksDiff(...args),
   },
+}));
+
+vi.mock('@/api/http', () => ({
+  isLocalAdmin: () => mockIsLocalAdmin.current,
 }));
 
 vi.mock('@/lib/ai-ops-permissions', () => ({
@@ -185,6 +197,13 @@ const kbRegressionStatus = {
   uncoveredDocIds: [],
   pendingActivation: [],
   lastSubsetRun: null,
+};
+
+const kbTriggerIdle = {
+  enabled: false,
+  targetApiBaseUrl: null,
+  active: null,
+  recent: [],
 };
 
 const evalDatasetDetail = {
@@ -348,15 +367,26 @@ function wireEvalTab(
   kbStatusData: unknown = kbRegressionStatus,
   diffData: unknown = null,
   calibrationData: unknown = null,
-  features: { feedbackUiEnabled: boolean; evalEnabled: boolean } = {
+  features: {
+    feedbackUiEnabled: boolean;
+    evalEnabled: boolean;
+    evalTriggerEnabled?: boolean;
+  } = {
     feedbackUiEnabled: true,
     evalEnabled: true,
   },
+  kbTriggerData: unknown = kbTriggerIdle,
 ) {
   let index = 0;
   let inEval = false;
   mockUseRequest.mockImplementation((service: unknown) => {
     if (service === mockKbStatus) return makeUseRequest(kbStatusData);
+    if (service === mockKbTriggerStatus)
+      return {
+        ...makeUseRequest(kbTriggerData),
+        refresh: mockKbTriggerRefresh,
+        refreshAsync: mockKbTriggerRefresh,
+      };
     if (typeof service === 'function') void (service as () => unknown)();
     // 评测页的开关 hook 按所属页面识别：它先于六个数据 hook 注册，但不占数据槽位。
     if (inEval && service === mockGetFeatures) return makeUseRequest(features);
@@ -407,6 +437,12 @@ function wireEvalTransitions(
   let inEval = false;
   mockUseRequest.mockImplementation((service: unknown) => {
     if (service === mockKbStatus) return makeUseRequest(kbRegressionStatus);
+    if (service === mockKbTriggerStatus)
+      return {
+        ...makeUseRequest(kbTriggerIdle),
+        refresh: mockKbTriggerRefresh,
+        refreshAsync: mockKbTriggerRefresh,
+      };
     if (typeof service === 'function') void (service as () => unknown)();
     if (inEval && service === mockGetFeatures)
       return makeUseRequest({ feedbackUiEnabled: true, evalEnabled: true });
@@ -450,6 +486,7 @@ describe('AiQualityPage', () => {
     });
     mockCanTriage.mockReturnValue(true);
     mockRole.current = 'ADMIN';
+    mockIsLocalAdmin.current = true;
     mockGetFeatures.mockResolvedValue({
       feedbackUiEnabled: true,
       evalEnabled: true,
@@ -1814,6 +1851,306 @@ describe('AiQualityPage', () => {
     openTab('回归测试');
 
     expect(document.body.textContent).toContain('准确率 90.0%');
+  });
+
+  describe('知识库回归一键触发', () => {
+    const kbStatusWithChanges = {
+      ...kbRegressionStatus,
+      covered: false,
+      changedDocs: [
+        {
+          docId: 'doc-1',
+          locale: 'zh',
+          change: 'content_changed',
+          previous: {
+            activeVersion: 1,
+            activeChunkHash: null,
+            activeChunkCount: 3,
+          },
+          current: {
+            activeVersion: 2,
+            activeChunkHash: null,
+            activeChunkCount: 4,
+          },
+        },
+      ],
+      affectedCaseIds: ['case-1'],
+      affectedCaseCount: 1,
+    };
+    const triggerEnabledFeatures = {
+      feedbackUiEnabled: true,
+      evalEnabled: true,
+      evalTriggerEnabled: true,
+    };
+    const runUrl =
+      'https://github.com/MrBigPorter/JoyMini_Nest_Monorepo/actions/runs/42';
+
+    function renderKbCard(
+      options: {
+        status?: unknown;
+        features?: {
+          feedbackUiEnabled: boolean;
+          evalEnabled: boolean;
+          evalTriggerEnabled?: boolean;
+        };
+        trigger?: unknown;
+      } = {},
+    ) {
+      const enterEval = wireEvalTab(
+        evalDatasetDetail,
+        null,
+        datasets,
+        options.status ?? kbStatusWithChanges,
+        null,
+        null,
+        options.features ?? triggerEnabledFeatures,
+        options.trigger ?? kbTriggerIdle,
+      );
+      render(<AiQualityPage />);
+      enterEval();
+      openTab('回归测试');
+    }
+
+    it('有变更且开关开启时给 ADMIN 显示可点的运行按钮', () => {
+      renderKbCard();
+
+      const button = screen.getByRole('button', {
+        name: '运行子集回归',
+      }) as HTMLButtonElement;
+      expect(button.disabled).toBe(false);
+    });
+
+    it('VIEWER 看到禁用按钮与只读提示', () => {
+      mockRole.current = 'VIEWER';
+      renderKbCard();
+
+      const button = screen.getByRole('button', {
+        name: '运行子集回归',
+      }) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      expect(
+        screen.getAllByText('只读角色仅可查看结果').length,
+      ).toBeGreaterThan(0);
+    });
+
+    it('确认成本后派发并展示 GitHub 运行链接', async () => {
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      mockTriggerKbRegression.mockResolvedValue({
+        id: 'trigger-1',
+        status: 'DISPATCHED',
+        targetApiBaseUrl: 'https://api.joyminis.com/api',
+        githubRunId: '42',
+        githubRunUrl: runUrl,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+      renderKbCard();
+
+      fireEvent.click(screen.getByRole('button', { name: '运行子集回归' }));
+
+      expect(confirmSpy).toHaveBeenCalledWith(
+        expect.stringContaining('4 个测试账号'),
+      );
+      await waitFor(() =>
+        expect(mockTriggerKbRegression).toHaveBeenCalledTimes(1),
+      );
+      expect(await screen.findByText(`已派发：${runUrl}`)).toBeTruthy();
+      expect(mockKbTriggerRefresh).toHaveBeenCalled();
+    });
+
+    it('重复触发 409 时展示在途 GitHub 运行', async () => {
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      mockTriggerKbRegression.mockRejectedValue({
+        response: {
+          status: 409,
+          data: {
+            // 全局异常过滤器只透传 message，在途运行链接在消息里
+            message: `同一目标已有在途触发（运行 ${runUrl}）`,
+          },
+        },
+      });
+      renderKbCard();
+
+      fireEvent.click(screen.getByRole('button', { name: '运行子集回归' }));
+
+      expect(
+        await screen.findByText(`同一目标已有在途触发（运行 ${runUrl}）`),
+      ).toBeTruthy();
+    });
+
+    it('开关开启后从派发、轮询走到终态', async () => {
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      mockTriggerKbRegression.mockResolvedValue({
+        id: 'trigger-1',
+        status: 'DISPATCHED',
+        targetApiBaseUrl: 'https://api.joyminis.com/api',
+        githubRunId: '42',
+        githubRunUrl: runUrl,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+      const idle = wireEvalTab(
+        evalDatasetDetail,
+        null,
+        datasets,
+        kbStatusWithChanges,
+        null,
+        null,
+        triggerEnabledFeatures,
+        kbTriggerIdle,
+      );
+      const view = render(<AiQualityPage />);
+      idle();
+      openTab('回归测试');
+
+      fireEvent.click(screen.getByRole('button', { name: '运行子集回归' }));
+      expect(await screen.findByText(`已派发：${runUrl}`)).toBeTruthy();
+
+      // 10 秒轮询拿到在途运行。
+      const inFlight = wireEvalTab(
+        evalDatasetDetail,
+        null,
+        datasets,
+        kbStatusWithChanges,
+        null,
+        null,
+        triggerEnabledFeatures,
+        {
+          enabled: true,
+          targetApiBaseUrl: 'https://api.joyminis.com/api',
+          active: {
+            id: 'trigger-active',
+            status: 'RUNNING',
+            scope: 'subset',
+            docIds: ['doc-1'],
+            baseRunId: 'run-baseline',
+            kinds: ['knowledge', 'multi'],
+            targetApiBaseUrl: 'https://api.joyminis.com/api',
+            requestedBy: 'admin-1',
+            githubRunId: '42',
+            githubRunUrl: runUrl,
+            error: null,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            dispatchedAt: '2026-01-01T00:00:01.000Z',
+            finishedAt: null,
+          },
+          recent: [],
+        },
+      );
+      inFlight();
+      view.rerender(<AiQualityPage />);
+      expect(document.body.textContent).toContain('子集回归：运行中');
+
+      // 下一轮轮询拿到终态。
+      const finished = wireEvalTab(
+        evalDatasetDetail,
+        null,
+        datasets,
+        kbStatusWithChanges,
+        null,
+        null,
+        triggerEnabledFeatures,
+        {
+          enabled: true,
+          targetApiBaseUrl: 'https://api.joyminis.com/api',
+          active: null,
+          recent: [
+            {
+              id: 'trigger-active',
+              status: 'SUCCEEDED',
+              scope: 'subset',
+              docIds: ['doc-1'],
+              baseRunId: 'run-baseline',
+              kinds: ['knowledge', 'multi'],
+              targetApiBaseUrl: 'https://api.joyminis.com/api',
+              requestedBy: 'admin-1',
+              githubRunId: '42',
+              githubRunUrl: runUrl,
+              error: null,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              dispatchedAt: '2026-01-01T00:00:01.000Z',
+              finishedAt: '2026-01-01T00:05:00.000Z',
+            },
+          ],
+        },
+      );
+      finished();
+      view.rerender(<AiQualityPage />);
+      expect(document.body.textContent).toContain('上次触发：已完成');
+      expect(screen.getByRole('link', { name: '查看运行' })).toBeTruthy();
+    });
+
+    it('在途时展示状态与链接，并每 10 秒轮询一次', () => {
+      vi.useFakeTimers();
+      try {
+        renderKbCard({
+          trigger: {
+            enabled: true,
+            targetApiBaseUrl: 'https://api.joyminis.com/api',
+            active: {
+              id: 'trigger-active',
+              status: 'RUNNING',
+              scope: 'subset',
+              docIds: ['doc-1'],
+              baseRunId: 'run-baseline',
+              kinds: ['knowledge', 'multi'],
+              targetApiBaseUrl: 'https://api.joyminis.com/api',
+              requestedBy: 'admin-1',
+              githubRunId: '42',
+              githubRunUrl: runUrl,
+              error: null,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              dispatchedAt: '2026-01-01T00:00:01.000Z',
+              finishedAt: null,
+            },
+            recent: [],
+          },
+        });
+
+        expect(document.body.textContent).toContain('子集回归：运行中');
+        expect(
+          screen.getByRole('link', { name: '查看 GitHub 运行' }),
+        ).toBeTruthy();
+        expect(mockKbTriggerRefresh).not.toHaveBeenCalled();
+
+        act(() => {
+          vi.advanceTimersByTime(10_000);
+        });
+        expect(mockKbTriggerRefresh).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('开关关闭时本地面板保留可复制的子集命令', () => {
+      mockIsLocalAdmin.current = true;
+      renderKbCard({
+        features: { feedbackUiEnabled: true, evalEnabled: true },
+      });
+
+      expect(screen.queryByRole('button', { name: '运行子集回归' })).toBeNull();
+      expect(screen.getByText('复制子集命令（在仓库根目录执行）')).toBeTruthy();
+      expect(document.body.textContent).toContain('E2E_DOC_IDS=doc-1');
+      expect(document.body.textContent).toContain(
+        'E2E_BASE_RUN_ID=run-baseline',
+      );
+    });
+
+    it('开关关闭时远程面板给出 Actions 链接', () => {
+      mockIsLocalAdmin.current = false;
+      renderKbCard({
+        features: { feedbackUiEnabled: true, evalEnabled: true },
+      });
+
+      expect(screen.queryByRole('button', { name: '运行子集回归' })).toBeNull();
+      expect(
+        screen.getByText(/自动触发未开启。请在 GitHub Actions/),
+      ).toBeTruthy();
+      const link = screen.getByRole('link', {
+        name: '打开 eval-regression',
+      }) as HTMLAnchorElement;
+      expect(link.href).toBe(
+        'https://github.com/MrBigPorter/JoyMini_Nest_Monorepo/actions/workflows/eval-regression.yml',
+      );
+    });
   });
 
   it('renders an e2e dataset as read-only', () => {

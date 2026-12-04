@@ -1442,6 +1442,8 @@ export interface AiAnalysisRunRow {
 export interface AiOpsFeatures {
   feedbackUiEnabled: boolean;
   evalEnabled: boolean;
+  /** 管理端一键触发子集回归；旧后端没有该字段时按关闭处理。 */
+  evalTriggerEnabled?: boolean;
 }
 
 export interface AiFeedbackSummary {
@@ -2433,6 +2435,40 @@ export interface KbRegressionStatus {
     stable: boolean | null;
     summary: Record<string, any> | null;
   } | null;
+}
+
+/** 一次管理端触发的子集回归记录（服务端状态机）。 */
+export interface KbRegressionTriggerView {
+  id: string;
+  status: 'PENDING' | 'DISPATCHED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+  scope: string;
+  docIds: string[];
+  baseRunId: string;
+  kinds: string[];
+  targetApiBaseUrl: string;
+  requestedBy: string;
+  githubRunId: string | null;
+  githubRunUrl: string | null;
+  error: string | null;
+  createdAt: string;
+  dispatchedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface KbRegressionTriggerSummary {
+  enabled: boolean;
+  targetApiBaseUrl: string | null;
+  active: KbRegressionTriggerView | null;
+  recent: KbRegressionTriggerView[];
+}
+
+export interface KbRegressionTriggerResult {
+  id: string;
+  status: KbRegressionTriggerView['status'];
+  targetApiBaseUrl: string;
+  githubRunId: string | null;
+  githubRunUrl: string | null;
+  createdAt: string;
 }
 
 export interface RunEvidenceCheck {

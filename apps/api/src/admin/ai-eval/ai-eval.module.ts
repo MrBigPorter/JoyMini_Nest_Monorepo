@@ -4,6 +4,7 @@ import { AiCustomerModule } from '@api/client/ai-customer/ai-customer.module';
 import { AiCustomerService } from '@api/client/ai-customer/ai-customer.service';
 import { CorpusFingerprintModule } from '@api/common/knowledge/corpus-fingerprint.module';
 import { RedisLockModule } from '@api/common/redis/redis-lock.module';
+import { OperationLogModule } from '../operation-log/operation-log.module';
 import { AiEvalController } from './ai-eval.controller';
 import { EvalReportsController } from './eval-reports.controller';
 import { AnnotationQueueController } from './annotation-queue.controller';
@@ -19,6 +20,9 @@ import { AiEvalProcessor } from './ai-eval.processor';
 import { AiEvalRunSweepTask } from './ai-eval-run-sweep.task';
 import { AiEvalJudgeAttemptService } from './ai-eval-judge-attempt.service';
 import { AiEvalJudgeAttemptRetentionTask } from './ai-eval-judge-attempt-retention.task';
+import { GithubActionsClient } from './github-actions.client';
+import { KbRegressionTriggerService } from './kb-regression-trigger.service';
+import { KbRegressionTriggerTask } from './kb-regression-trigger.task';
 
 @Module({
   // LIVE 模式直接复用真实客服 graph；AiCustomerModule 在 AppModule 中已是单例。
@@ -26,6 +30,7 @@ import { AiEvalJudgeAttemptRetentionTask } from './ai-eval-judge-attempt-retenti
     AiCustomerModule,
     CorpusFingerprintModule,
     RedisLockModule,
+    OperationLogModule,
     BullModule.registerQueue({ name: AI_EVAL_QUEUE }),
   ],
   controllers: [
@@ -43,6 +48,9 @@ import { AiEvalJudgeAttemptRetentionTask } from './ai-eval-judge-attempt-retenti
     AiEvalRunSweepTask,
     AiEvalJudgeAttemptService,
     AiEvalJudgeAttemptRetentionTask,
+    GithubActionsClient,
+    KbRegressionTriggerService,
+    KbRegressionTriggerTask,
     {
       provide: AI_EVAL_LIVE_AI,
       useFactory: (aiCustomer: AiCustomerService) => aiCustomer,

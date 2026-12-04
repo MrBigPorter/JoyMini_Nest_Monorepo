@@ -223,7 +223,7 @@ export class AnnotationQueueService {
   /** 工作表文件名只允许简单名字，避免通过查询参数读到目录外文件。 */
   private async resolveWorksheet(
     name?: string,
-  ): Promise<{ name: string; path: string }> {
+  ): Promise<{ name: string; path: string } | null> {
     if (name) {
       if (!this.worksheetNamePattern.test(name)) {
         throw new NotFoundException('Invalid annotation worksheet name');
@@ -244,9 +244,7 @@ export class AnnotationQueueService {
     const names = (await this.listWorksheets()).filter((n) =>
       /^worksheet-\d{4}-\d{2}-\d{2}\.jsonl$/.test(n),
     );
-    if (names.length === 0) {
-      throw new NotFoundException('No annotation worksheet found');
-    }
+    if (names.length === 0) return null;
     const last = names[names.length - 1];
     return { name: last, path: join(this.dir, last) };
   }

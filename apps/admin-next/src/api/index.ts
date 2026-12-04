@@ -1964,6 +1964,15 @@ export const aiQualityApi = {
     http.get<import('@/type/types').KbRegressionStatus>(
       '/v1/admin/ai-eval/kb-regression/status',
     ),
+  kbRegressionTrigger: () =>
+    http.get<import('@/type/types').KbRegressionTriggerSummary>(
+      '/v1/admin/ai-eval/kb-regression/trigger',
+    ),
+  triggerKbRegression: () =>
+    http.post<import('@/type/types').KbRegressionTriggerResult>(
+      '/v1/admin/ai-eval/kb-regression/trigger',
+      {},
+    ),
   getRunEvidence: (id: string) =>
     http.get<import('@/type/types').RunEvidence>(
       `/v1/admin/ai-eval/runs/${id}/evidence`,

@@ -122,6 +122,33 @@ describe('AnnotationQueueService · 工作表选择', () => {
       'worksheet-smoke-2026-11-21.jsonl',
     ]);
   });
+
+  it('工作表目录不存在时（生产未打包本地工作表）返回空列表而不是 500', async () => {
+    (service as any).dir = join(dir, 'missing');
+
+    await expect(service.listWorksheets()).resolves.toEqual([]);
+  });
+
+  it('工作表目录不存在时队列回退生产样本，不再返回空态', async () => {
+    (service as any).dir = join(dir, 'missing');
+
+    const result = await service.queue('admin-1', 'pending');
+
+    expect(result).toMatchObject({ rows: [], total: 0, done: 0 });
+    expect(result.meta.source).toBe('production');
+  });
+
+  it('工作表目录不存在时保存返回 404 而不是 500', async () => {
+    (service as any).dir = join(dir, 'missing');
+
+    await expect(
+      service.save('admin-1', 'prod', 1, {
+        correctness: 'solved',
+        comment: '',
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.aiEvalAnnotation.upsert).not.toHaveBeenCalled();
+  });
 });
 
 describe('AnnotationQueueService · 落库', () => {
