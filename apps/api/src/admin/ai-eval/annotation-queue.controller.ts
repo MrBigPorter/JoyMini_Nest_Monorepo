@@ -15,7 +15,19 @@ import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUserId } from '@api/common/decorators/user.decorator';
 import { AnnotationQueueService } from './annotation-queue.service';
+import type {
+  AnnotationSourceMode,
+  AnnotationTraffic,
+} from './annotation-queue.service';
 import { UpdateAnnotationDto } from './dto/update-annotation.dto';
+
+function sourceMode(value?: string): AnnotationSourceMode {
+  return value === 'production' || value === 'worksheet' ? value : 'auto';
+}
+
+function trafficMode(value?: string): AnnotationTraffic {
+  return value === 'real' || value === 'sim' ? value : 'all';
+}
 
 @ApiTags('Admin - AI Annotation Queue')
 @Controller('admin/ai-eval/annotations')
@@ -30,10 +42,15 @@ export class AnnotationQueueController {
     @CurrentUserId() adminId: string,
     @Query('status') status?: string,
     @Query('worksheet') worksheet?: string,
+    @Query('source') source?: string,
+    @Query('traffic') traffic?: string,
   ) {
     const normalized =
       status === 'pending' || status === 'done' ? status : 'all';
-    return this.service.queue(adminId, normalized, worksheet);
+    return this.service.queue(adminId, normalized, worksheet, {
+      source: sourceMode(source),
+      traffic: trafficMode(traffic),
+    });
   }
 
   @Get('worksheets')
@@ -49,8 +66,15 @@ export class AnnotationQueueController {
   async export(
     @CurrentUserId() adminId: string,
     @Query('worksheet') worksheet?: string,
+    @Query('source') source?: string,
+    @Query('traffic') traffic?: string,
   ) {
-    return { jsonl: await this.service.exportJsonl(adminId, worksheet) };
+    return {
+      jsonl: await this.service.exportJsonl(adminId, worksheet, {
+        source: sourceMode(source),
+        traffic: trafficMode(traffic),
+      }),
+    };
   }
 
   @Patch(':caseId/:turn')
@@ -62,6 +86,8 @@ export class AnnotationQueueController {
     @Param('turn', ParseIntPipe) turn: number,
     @Body() dto: UpdateAnnotationDto,
     @Query('worksheet') worksheet?: string,
+    @Query('source') source?: string,
+    @Query('traffic') traffic?: string,
   ) {
     return this.service.save(
       adminId,
@@ -71,7 +97,12 @@ export class AnnotationQueueController {
         correctness: dto.correctness ?? null,
         comment: dto.comment ?? '',
       },
-      { worksheet, guidelineVersion: dto.guidelineVersion },
+      {
+        worksheet,
+        guidelineVersion: dto.guidelineVersion,
+        source: sourceMode(source),
+        traffic: trafficMode(traffic),
+      },
     );
   }
 }

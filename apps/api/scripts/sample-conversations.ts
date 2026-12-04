@@ -3,53 +3,28 @@
  *
  * 用法（在 apps/api 下）：
  *   ../../node_modules/.bin/tsx --env-file=.env scripts/sample-conversations.ts \
- *     --date 2026-11-21 --limit 30 --sources sim --seed 42
+ *     --date=2026-11-21 --limit=30 --sources=sim --seed=42
  *
- * 规则：
+ * 规则（与服务端队列共用 `production-sampling.ts`）：
  * - 只取 SUPPORT 会话，窗口为 UTC [date, date+1)
- * - 排除 drill（死信演练/__CHAOS__）、空会话、少于 2 条消息
+ * - 排除 drill（死信演练/__CHAOS__）、空会话、少于 2 条消息、重复首问、unknown 语言
  * - 按 language × outcome 分层轮转抽样，seed 可复现
  * - sim 通过 conversation.aiMetadata.trafficSource 标记，默认只抽 real
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PrismaClient } from '@prisma/client';
-import { detectLanguage } from '../src/admin/ai-eval/evaluators/deterministic';
+import {
+  buildCandidates,
+  seedForDate,
+  stratifiedSelect,
+} from '../src/admin/ai-eval/production-sampling';
 
 const prisma = new PrismaClient();
-
-interface Candidate {
-  conversationId: string;
-  source: 'real' | 'sim';
-  language: 'zh' | 'en' | 'mixed';
-  intent: string;
-  outcome: 'success' | 'failure';
-  messageCount: number;
-  firstUser: string;
-}
 
 function argValue(args: string[], name: string): string | undefined {
   const prefix = `--${name}=`;
   return args.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
-}
-
-function mulberry32(seed: number) {
-  return () => {
-    seed |= 0;
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function shuffle<T>(items: T[], random: () => number): T[] {
-  const copy = [...items];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
 }
 
 async function main() {
@@ -62,10 +37,7 @@ async function main() {
     .split(',')
     .map((item) => item.trim())
     .filter(Boolean);
-  const seed = Number(
-    argValue(args, 'seed') ??
-      [...date].reduce((sum, ch) => sum + ch.charCodeAt(0), 0),
-  );
+  const seed = Number(argValue(args, 'seed') ?? seedForDate(date));
   const includeDrill = args.includes('--include-drill');
   const root = resolve(__dirname, '../../..');
   const outPath = resolve(
@@ -155,61 +127,21 @@ async function main() {
     }
   }
 
-  const candidates: Candidate[] = [];
-  const seenFirstUser = new Set<string>();
-  for (const conversation of conversations) {
-    const messageCount =
-      messageCountByConversation.get(conversation.id) ??
-      conversation._count.messages;
-    if (messageCount < 2) continue;
-    if (!includeDrill && drillIds.has(conversation.id)) continue;
-
-    const firstUser = firstUserByConversation.get(conversation.id) ?? '';
-    if (!firstUser.trim()) continue;
-    const dedupeKey = firstUser.replace(/\s+/g, '').toLowerCase();
-    if (seenFirstUser.has(dedupeKey)) continue;
-    seenFirstUser.add(dedupeKey);
-
-    const rawIntent = intentByConversation.get(conversation.id) ?? 'general';
-    const intent =
-      rawIntent === 'lucky-draw' ? 'lucky' : rawIntent;
-    const allowedIntents = [
-      'order',
-      'wallet',
-      'coupon',
-      'product',
-      'user',
-      'kyc',
-      'lucky',
-      'rag',
-      'general',
-    ];
-    const normalizedIntent = allowedIntents.includes(intent) ? intent : 'general';
-
-    const metadata = (conversation.aiMetadata ?? {}) as Record<string, unknown>;
-    const source: Candidate['source'] =
-      metadata.trafficSource === 'simulation_support_v1' ? 'sim' : 'real';
-    if (!sources.includes(source)) continue;
-
-    const language = detectLanguage(firstUser);
-    if (language === 'unknown') continue;
-
-    const hasFeedback = (feedbackByConversation.get(conversation.id) ?? 0) > 0;
-    const outcome: Candidate['outcome'] =
-      conversation.handlerId === 'awaiting_human' || hasFeedback
-        ? 'failure'
-        : 'success';
-
-    candidates.push({
-      conversationId: conversation.id,
-      source,
-      language,
-      intent: normalizedIntent,
-      outcome,
-      messageCount,
-      firstUser,
-    });
-  }
+  const candidates = buildCandidates({
+    conversations: conversations.map((conversation) => ({
+      id: conversation.id,
+      handlerId: conversation.handlerId,
+      aiMetadata: conversation.aiMetadata,
+      messageCount:
+        messageCountByConversation.get(conversation.id) ??
+        conversation._count.messages,
+      firstUser: firstUserByConversation.get(conversation.id) ?? '',
+    })),
+    drillConversationIds: drillIds,
+    feedbackCounts: feedbackByConversation,
+    latestIntentByConversation: intentByConversation,
+    includeDrill,
+  }).filter((candidate) => sources.includes(candidate.source));
 
   if (candidates.length === 0) {
     console.log(
@@ -218,30 +150,19 @@ async function main() {
     return;
   }
 
-  const random = mulberry32(seed);
-  const groups = new Map<string, Candidate[]>();
-  for (const candidate of candidates) {
-    const key = `${candidate.language}|${candidate.outcome}`;
-    groups.set(key, [...(groups.get(key) ?? []), candidate]);
-  }
-  const groupKeys = [...groups.keys()].sort();
-  for (const key of groupKeys) {
-    groups.set(key, shuffle(groups.get(key) ?? [], random));
-  }
+  const selected = stratifiedSelect(candidates, { limit, seed });
 
-  const strataSummary = groupKeys
-    .map((key) => `${key}:${(groups.get(key) ?? []).length}`)
+  const strataSummary = [
+    ...new Set(candidates.map((c) => `${c.language}|${c.outcome}`)),
+  ]
+    .sort()
+    .map(
+      (key) =>
+        `${key}:${
+          candidates.filter((c) => `${c.language}|${c.outcome}` === key).length
+        }`,
+    )
     .join(', ');
-
-  const selected: Candidate[] = [];
-  let cursor = 0;
-  while (selected.length < Math.min(limit, candidates.length)) {
-    const key = groupKeys[cursor % groupKeys.length];
-    const bucket = groups.get(key) ?? [];
-    if (bucket.length > 0) selected.push(bucket.shift()!);
-    cursor += 1;
-    if (groupKeys.every((item) => (groups.get(item) ?? []).length === 0)) break;
-  }
 
   const datasetVersion = `${versionDate}.1`;
   const usedIds = new Set<string>();
