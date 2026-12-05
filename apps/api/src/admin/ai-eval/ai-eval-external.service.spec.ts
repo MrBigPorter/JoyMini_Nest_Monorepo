@@ -704,6 +704,176 @@ describe('AiEvalDatasetService external runs', () => {
     expect(summary.coverage).toBeNull();
   });
 
+  it('全部判官尝试失败时 summary 标 judgeUnavailable，准确率为 null', async () => {
+    const { service } = makeService();
+
+    const summary = await (service as any).buildExternalSummary(
+      {
+        id: 'run-ext-1',
+        baselineRunId: null,
+        datasetSnapshot: { hash: 'fp1234', cases: [] },
+        codeVersion: 'sha-abc',
+        gateMode: 'shadow',
+        judgeSpecVersion: 'v2',
+        metricSpecVersion: '3',
+      },
+      [
+        {
+          caseId: 'q1',
+          answerVerdict: 'judge_error',
+          judgeErrorKind: 'output_format',
+          reason: 'not json',
+        },
+        {
+          caseId: 'q2',
+          answerVerdict: 'judge_error',
+          judgeErrorKind: 'network',
+          reason: 'ECONNREFUSED',
+        },
+      ],
+    );
+
+    expect(summary.judgeUnavailable).toBe(true);
+    expect(summary.accuracy).toBeNull();
+    expect(summary.judgedCases).toBe(0);
+    // 整体不可用仍然计入判官失败率，不能被吞掉。
+    expect(summary.judgeErrorRate).toBe(1);
+  });
+
+  it('逐条失败但仍有有效判分时 judgeUnavailable=false', async () => {
+    const { service } = makeService();
+
+    const summary = await (service as any).buildExternalSummary(
+      {
+        id: 'run-ext-1',
+        baselineRunId: null,
+        datasetSnapshot: { hash: 'fp1234', cases: [] },
+        codeVersion: 'sha-abc',
+        gateMode: 'shadow',
+        judgeSpecVersion: 'v2',
+        metricSpecVersion: '3',
+      },
+      [
+        { caseId: 'q1', answerVerdict: 'correct', reason: 'ok' },
+        {
+          caseId: 'q2',
+          answerVerdict: 'judge_error',
+          judgeErrorKind: 'output_format',
+          reason: 'not json',
+        },
+      ],
+    );
+
+    expect(summary.judgeUnavailable).toBe(false);
+    expect(summary.accuracy).toBe(1);
+  });
+
+  it('全部 not_applicable / harness 不算判官不可用', async () => {
+    const { service } = makeService();
+
+    const summary = await (service as any).buildExternalSummary(
+      {
+        id: 'run-ext-1',
+        baselineRunId: null,
+        datasetSnapshot: { hash: 'fp1234', cases: [] },
+        codeVersion: 'sha-abc',
+        gateMode: 'shadow',
+        judgeSpecVersion: 'v2',
+        metricSpecVersion: '3',
+      },
+      [
+        {
+          caseId: 'q1',
+          answerVerdict: 'judge_error',
+          judgeErrorKind: 'not_applicable',
+          reason: 'task only',
+        },
+        {
+          caseId: 'q2',
+          answerVerdict: 'judge_error',
+          judgeErrorKind: 'harness',
+          reason: 'harness_skipped',
+        },
+      ],
+    );
+
+    // 这两类没有调用过判官，不能误报成「判官挂了」。
+    expect(summary.judgeUnavailable).toBe(false);
+    expect(summary.accuracy).toBeNull();
+  });
+
+  it('全部判官尝试失败时 run 收尾为 FAILED，结果行照常落库', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeExternalRun());
+
+    await service.ingestExternalResults('run-ext-1', {
+      cases: [
+        {
+          caseId: 'q1',
+          answerVerdict: 'judge_error',
+          judgeErrorKind: 'output_format',
+          reason: 'not json',
+          grounding: 'kb',
+        },
+        {
+          caseId: 'q2',
+          answerVerdict: 'judge_error',
+          judgeErrorKind: 'output_format',
+          reason: 'not json',
+          grounding: 'kb',
+        },
+        {
+          caseId: 'q3',
+          answerVerdict: 'judge_error',
+          judgeErrorKind: 'network',
+          reason: 'ECONNREFUSED',
+          grounding: 'kb',
+        },
+      ],
+    });
+
+    expect(prisma.aiEvalResult.createMany.mock.calls[0][0].data).toHaveLength(
+      3,
+    );
+    const update = prisma.aiEvalRun.update.mock.calls[0][0].data;
+    expect(update.status).toBe('FAILED');
+    expect(update.summary.judgeUnavailable).toBe(true);
+    expect(update.summary.accuracy).toBeNull();
+  });
+
+  it('判官仍有有效判分时 run 收尾仍为 COMPLETED', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeExternalRun());
+
+    await service.ingestExternalResults('run-ext-1', {
+      cases: [
+        {
+          caseId: 'q1',
+          answerVerdict: 'correct',
+          reason: 'ok',
+          grounding: 'kb',
+        },
+        {
+          caseId: 'q2',
+          answerVerdict: 'incorrect',
+          reason: 'no',
+          grounding: 'kb',
+        },
+        {
+          caseId: 'q3',
+          answerVerdict: 'judge_error',
+          judgeErrorKind: 'timeout',
+          reason: 'judge timeout',
+          grounding: 'kb',
+        },
+      ],
+    });
+
+    const update = prisma.aiEvalRun.update.mock.calls[0][0].data;
+    expect(update.status).toBe('COMPLETED');
+    expect(update.summary.judgeUnavailable).toBe(false);
+  });
+
   it('judge_error 缺少错误类型时拒绝', async () => {
     const { service, prisma } = makeService();
     prisma.aiEvalRun.findUnique.mockResolvedValue(makeExternalRun());

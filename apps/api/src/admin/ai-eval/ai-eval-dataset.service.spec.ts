@@ -262,6 +262,31 @@ describe('AiEvalDatasetService', () => {
     });
   });
 
+  it('判官网络不可达时记为 judge_error(network)，不落 0 分', async () => {
+    const { service, prisma, judge } = makeService();
+    const cases = [makeCase('c1', '怎么退款', '历史回答')];
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeRun('STORED', cases));
+    judge.judge.mockRejectedValue(
+      new Error('connect ECONNREFUSED 127.0.0.1:443'),
+    );
+
+    await (service as any).executeRun('run-1');
+
+    const attempts = prisma.aiEvalJudgeAttempt.createMany.mock.calls[0][0].data;
+    expect(attempts[0]).toMatchObject({
+      caseId: 'c1',
+      outcome: 'call_error',
+      errorKind: 'network',
+    });
+    const result = prisma.aiEvalResult.create.mock.calls[0][0].data;
+    expect(result).toMatchObject({
+      verdict: null,
+      score: null,
+      judgeErrorKind: 'network',
+      reason: expect.stringContaining('judge_error'),
+    });
+  });
+
   it('尝试留痕写入失败只告警，判分与运行状态不变', async () => {
     const { service, prisma, judge } = makeService();
     const cases = [makeCase('c1', '怎么退款', '历史回答')];
@@ -1424,6 +1449,37 @@ describe('AiEvalDatasetService', () => {
       solved: 1,
       judgeErrors: 5,
       // 整单因判官整体不可用而失败，类别要能落库，而不是只剩一段错误文本。
+      failureCategory: 'judge_unavailable',
+    });
+  });
+
+  it('全部用例判官失败且未触发连续熔断时，同样落 FAILED', async () => {
+    const { service, prisma, judge } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      makeRun('STORED', [
+        makeCase('c1', 'q1', 'a1'),
+        makeCase('c2', 'q2', 'a2'),
+      ]),
+    );
+    judge.judge.mockRejectedValue(
+      new JudgeFailureError('output_format', 'not json'),
+    );
+
+    await service.executeRun('run-1');
+
+    const updated = prisma.aiEvalRun.updateMany.mock.calls
+      .map(([arg]: any[]) => arg)
+      .filter((arg: any) => arg?.data?.status);
+    const failed = updated.find((arg: any) => arg.data.status === 'FAILED');
+    expect(failed).toBeTruthy();
+    expect(
+      updated.some((arg: any) => arg.data.status === 'COMPLETED'),
+    ).toBe(false);
+    expect(failed.data.summary).toMatchObject({
+      total: 2,
+      judged: 0,
+      judgeErrors: 2,
+      judgeUnavailable: true,
       failureCategory: 'judge_unavailable',
     });
   });

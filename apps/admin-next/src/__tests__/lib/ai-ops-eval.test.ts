@@ -3,6 +3,8 @@ import {
   evalAccuracyText,
   evalDeltaText,
   evalHeadline,
+  evalJudgeStatus,
+  evalJudgeStatusText,
   evalPassRateText,
   evalPercentText,
   evalRateText,
@@ -61,5 +63,37 @@ describe('ai-ops-eval 展示口径', () => {
     expect(evalDeltaText(0.05)).toBe('+5.0%');
     expect(evalDeltaText(-0.02)).toBe('-2.0%');
     expect(evalDeltaText(null)).toBe('-');
+  });
+
+  it('判官状态：新运行读标志位，正常与不可用不混淆', () => {
+    expect(evalJudgeStatus({ judgeUnavailable: true })).toBe('unavailable');
+    expect(evalJudgeStatus({ judgeUnavailable: false })).toBe('ok');
+    expect(evalJudgeStatus({ judgeUnavailable: false, judged: 0 })).toBe('ok');
+    expect(evalJudgeStatusText('unavailable')).toBe('判官不可用');
+    expect(evalJudgeStatusText('ok')).toBe('判官正常');
+  });
+
+  it('判官状态：旧运行没有标志位时按计数推断「未记录」', () => {
+    // 外部旧运行：一条都没判成，且确实有判官失败。
+    expect(
+      evalJudgeStatus({
+        mode: 'EXTERNAL',
+        judgedCases: 0,
+        judgeErrorKinds: [{ kind: 'output_format', count: 250 }],
+      }),
+    ).toBe('unrecorded');
+    // 全部 harness / not_applicable 不进判官失败，不能误报。
+    expect(
+      evalJudgeStatus({
+        mode: 'EXTERNAL',
+        judgedCases: 0,
+        judgeErrorKinds: [],
+      }),
+    ).toBe('ok');
+    // 内部旧运行：judged=0 且有 judgeErrors。
+    expect(evalJudgeStatus({ judged: 0, judgeErrors: 2 })).toBe('unrecorded');
+    expect(evalJudgeStatus({ judged: 0, judgeErrors: 0 })).toBe('ok');
+    expect(evalJudgeStatus({ judged: 3, judgeErrors: 1 })).toBe('ok');
+    expect(evalJudgeStatusText('unrecorded')).toBe('判官状态未记录');
   });
 });

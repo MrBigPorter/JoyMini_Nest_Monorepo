@@ -114,13 +114,17 @@ describe('judge-input-spec', () => {
     expect(resolveJudgeDocIds(undefined, undefined)).toEqual([]);
   });
 
-  it('判官错误五类归档', () => {
+  it('判官错误六类归档', () => {
     expect(classifyJudgeError('429 Too Many Requests')).toBe('rate_limit');
     expect(classifyJudgeError(new Error('judge timed out after 30s'))).toBe(
       'timeout',
     );
     expect(classifyJudgeError({ response: { status: 401 } })).toBe('auth');
     expect(classifyJudgeError('blocked by content policy')).toBe('policy');
+    expect(
+      classifyJudgeError(new Error('connect ECONNREFUSED 127.0.0.1:443')),
+    ).toBe('network');
+    expect(classifyJudgeError({ response: { status: 503 } })).toBe('network');
     expect(classifyJudgeError('unparseable output')).toBe('output_format');
   });
 });

@@ -68,3 +68,38 @@ export function evalRateText(
     ? percentText(run.summary?.accuracy)
     : percentText(run?.summary?.passRate);
 }
+
+export type EvalJudgeStatus = 'ok' | 'unavailable' | 'unrecorded';
+
+/**
+ * 判官是否整体不可用。三态而不是布尔：
+ * - 新运行读 `summary.judgeUnavailable`；
+ * - 旧运行没有该字段时，只有「已判 0 条且确有判官失败」才标 `unrecorded`。
+ *   当时也可能真不可用，但没有证据，不能替历史运行下「不可用」的结论。
+ */
+export function evalJudgeStatus(summary?: EvalSummary): EvalJudgeStatus {
+  if (!summary) return 'ok';
+  if (summary.judgeUnavailable === true) return 'unavailable';
+  if (summary.judgeUnavailable === false) return 'ok';
+
+  const judged =
+    typeof summary.judgedCases === 'number'
+      ? summary.judgedCases
+      : typeof summary.judged === 'number'
+        ? summary.judged
+        : null;
+  if (judged === null || judged > 0) return 'ok';
+
+  const judgeFailed =
+    summary.mode === 'EXTERNAL'
+      ? Array.isArray(summary.judgeErrorKinds) &&
+        summary.judgeErrorKinds.length > 0
+      : typeof summary.judgeErrors === 'number' && summary.judgeErrors > 0;
+  return judgeFailed ? 'unrecorded' : 'ok';
+}
+
+export function evalJudgeStatusText(status: EvalJudgeStatus): string {
+  if (status === 'unavailable') return '判官不可用';
+  if (status === 'unrecorded') return '判官状态未记录';
+  return '判官正常';
+}

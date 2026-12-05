@@ -61,6 +61,7 @@ export type JudgeErrorKind =
   | 'auth'
   | 'rate_limit'
   | 'timeout'
+  | 'network'
   | 'output_format'
   | 'policy'
   /** 没有可判的输入（本轮没来源）；不是判官失败，也不该算回答错误。 */
@@ -290,5 +291,13 @@ export function classifyJudgeError(error: unknown): JudgeErrorKind {
     return 'auth';
   if (/policy|content.?filter|safety|blocked|moderation/.test(text))
     return 'policy';
+  // 网络不可达与 5xx 不是格式问题：换 key 也不会变好，必须显式归为
+  // network，让运营能区分「判官挂了」和「判官输出不符合约定」。
+  if (
+    /econnrefused|enotfound|econnreset|eai_again|network|socket|fetch failed|5\d\d/.test(
+      text,
+    )
+  )
+    return 'network';
   return 'output_format';
 }

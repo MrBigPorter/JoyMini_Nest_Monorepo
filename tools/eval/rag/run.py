@@ -383,6 +383,30 @@ def main() -> int:
     positives = [row for row in rows if row["sourceType"] != "negative"]
     negatives = [row for row in rows if row["sourceType"] == "negative"]
 
+    # 运行有效性：行含 error 即为请求失败。全部失败时指标全是 0，
+    # 那不是「命中率 0%」，是「这次根本没测成」——必须显式区分，
+    # 否则全 403 的报告会被当成发布证据。
+    failed_count = sum(1 for row in rows if row.get("error"))
+    valid_count = len(rows) - failed_count
+    if not rows:
+        valid = False
+        valid_reason = "题集为空，没有可评估样本"
+    elif valid_count == 0:
+        valid = False
+        first_error = next(
+            (row["error"] for row in rows if row.get("error")), "未知错误"
+        )
+        valid_reason = (
+            f"全部 {len(rows)} 条请求失败，未获得任何有效样本"
+            f"（首个错误：{first_error}）"
+        )
+    elif failed_count:
+        valid = True
+        valid_reason = f"{failed_count}/{len(rows)} 条请求失败，其余样本有效"
+    else:
+        valid = True
+        valid_reason = "全部请求成功"
+
     global_metrics = summarize(positives, "globalRank", "latencyMs")
     domain_metrics = summarize(positives, "domainRank", "domainLatencyMs")
     no_rerank_metrics = (
@@ -432,6 +456,11 @@ def main() -> int:
         "golden_file": str(args.golden),
         "topk": args.topk,
         "total": len(rows),
+        # 报告自证有效性；valid=false 的运行不得作为发布证据
+        "valid": valid,
+        "validReason": valid_reason,
+        "validCount": valid_count,
+        "failedCount": failed_count,
         "versions": version_snapshot(Path(args.golden)),
         "global": global_metrics,
         "domain_filtered": domain_metrics,
@@ -505,6 +534,9 @@ def main() -> int:
             f"({pct(negative_metrics['falsePositiveRate'] or 0)})"
         )
     print(f"\nreport: {report_path}")
+    if not valid:
+        print(f"❌ 运行无效：{valid_reason}", file=sys.stderr)
+        return 2
     return 0
 
 
