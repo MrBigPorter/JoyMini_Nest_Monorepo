@@ -2670,7 +2670,9 @@ describe('AiQualityPage', () => {
     await waitFor(() =>
       expect(mockCancelRun).toHaveBeenCalledWith('running-run'),
     );
-    expect(screen.getByText('已取消本次运行')).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByText('已取消本次运行')).toBeTruthy(),
+    );
   });
 
   const runningRun = {
