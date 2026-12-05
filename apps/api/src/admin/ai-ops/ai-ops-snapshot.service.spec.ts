@@ -6,18 +6,19 @@ import { AiOpsSnapshotService } from './ai-ops-snapshot.service';
  * 「落库行」两件事：
  * - 每个指标是否用了正确的分子/分母口径；
  * - 分母为 0 是否写 null 而不是 0；
- * - 模拟流量是否被排除并单列；
+ * - 业务分母是否保留 sim、只排除 acceptance；
+ * - acceptance 是否按会话归属从动作/反馈/延迟/意图中隔离；
  * - 动作是否只统计终态；
  * - 同一天重算是否在事务内先删后写。
  */
 function createPrismaMock() {
   const prisma = {
-    conversation: { count: jest.fn() },
+    conversation: { count: jest.fn(), findMany: jest.fn() },
     aiActionRequest: { count: jest.fn() },
     aiAnswerFeedback: { groupBy: jest.fn(), count: jest.fn() },
     supportSlaSnapshot: { aggregate: jest.fn(), count: jest.fn() },
     aiUsageDaily: { aggregate: jest.fn() },
-    aiTrace: { groupBy: jest.fn() },
+    aiTrace: { groupBy: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     aiOpsMetricDaily: { deleteMany: jest.fn(), createMany: jest.fn() },
     $queryRaw: jest.fn(),
     $transaction: jest.fn(),
@@ -28,9 +29,13 @@ function createPrismaMock() {
 type PrismaMock = ReturnType<typeof createPrismaMock>;
 
 function primeDefaults(prisma: PrismaMock) {
+  // 默认没有 acceptance 会话，隔离逻辑不额外发查询。
+  prisma.conversation.findMany.mockResolvedValue([]);
+  prisma.aiTrace.findMany.mockResolvedValue([]);
+
   // 顺序与 service 的 Promise.all 参数顺序一致。
   prisma.conversation.count
-    .mockResolvedValueOnce(10) // session_volume（排除模拟）
+    .mockResolvedValueOnce(10) // session_volume（real+sim）
     .mockResolvedValueOnce(2) // session_volume_sim
     .mockResolvedValueOnce(3) // handoff 分子
     .mockResolvedValueOnce(12); // handoff 分母
@@ -65,8 +70,8 @@ function primeDefaults(prisma: PrismaMock) {
     { intent: 'refund', _count: { id: 10 } },
   ]);
 
-  prisma.aiOpsMetricDaily.deleteMany.mockResolvedValue({ count: 17 });
-  prisma.aiOpsMetricDaily.createMany.mockResolvedValue({ count: 17 });
+  prisma.aiOpsMetricDaily.deleteMany.mockResolvedValue({ count: 19 });
+  prisma.aiOpsMetricDaily.createMany.mockResolvedValue({ count: 19 });
   prisma.$transaction.mockImplementation(async (ops: unknown[]) =>
     Promise.all(ops),
   );
@@ -99,7 +104,7 @@ describe('AiOpsSnapshotService', () => {
       const rows = rowsOf(prisma);
 
       expect(result.day).toBe('2026-11-30');
-      expect(rows).toHaveLength(17);
+      expect(rows).toHaveLength(19);
 
       expect(row(rows, 'session_volume')).toMatchObject({
         day: new Date('2026-11-30T00:00:00.000Z'),
@@ -183,6 +188,26 @@ describe('AiOpsSnapshotService', () => {
         denominator: 40,
         value: 0.25,
       });
+      expect(row(rows, 'sla_breached_ratio')).toMatchObject({
+        meta: {
+          isolation: 'unavailable',
+          reason: 'acceptance-not-attributable',
+        },
+      });
+      expect(row(rows, 'request_count')).toMatchObject({
+        meta: { isolation: 'unavailable' },
+      });
+      expect(row(rows, 'acceptance_excluded_conversations')).toMatchObject({
+        dimension: 'source',
+        dimensionValue: 'acceptance',
+        numerator: 0,
+        value: 0,
+        meta: { kind: 'diagnostic' },
+      });
+      expect(row(rows, 'acceptance_excluded_events')).toMatchObject({
+        numerator: 0,
+        meta: { kind: 'diagnostic' },
+      });
     });
 
     it('分母为 0 时 value 写 null，而不是 0', async () => {
@@ -205,16 +230,24 @@ describe('AiOpsSnapshotService', () => {
       expect(handoff?.value).not.toBe(0);
     });
 
-    it('运营指标排除模拟流量，模拟会话只进 session_volume_sim', async () => {
+    it('业务分母排除验收流量、模拟流量计入业务', async () => {
       await service.snapshotDay('2026-11-30');
 
       const calls = prisma.conversation.count.mock.calls;
-      // 1. 会话量：排除模拟（OR 同时覆盖 NULL 元数据与显式非模拟）
+      // 1. 会话量：业务口径 = real+sim，只排除 acceptance（OR 同时覆盖 NULL 元数据）
       expect(calls[0][0].where).toMatchObject({
         createdAt: expect.any(Object),
-        OR: expect.arrayContaining([
+        OR: [
           { aiMetadata: { equals: expect.anything() } },
-        ]),
+          {
+            NOT: {
+              aiMetadata: {
+                path: ['trafficSource'],
+                equals: 'e2e_acceptance_v1',
+              },
+            },
+          },
+        ],
       });
       // 2. 模拟会话量：只匹配模拟
       expect(calls[1][0].where).toMatchObject({
@@ -223,13 +256,149 @@ describe('AiOpsSnapshotService', () => {
           equals: 'simulation_support_v1',
         },
       });
-      // 3/4. 转人工分子与分母同样排除模拟
+      // 3/4. 转人工分子与分母同样按业务口径（排除 acceptance、保留 sim）
+      const numeratorWhere = calls[2][0].where as {
+        OR: Array<Record<string, unknown>>;
+      };
+      expect(numeratorWhere.OR.find((clause) => 'NOT' in clause)).toMatchObject(
+        {
+          NOT: {
+            aiMetadata: {
+              path: ['trafficSource'],
+              equals: 'e2e_acceptance_v1',
+            },
+          },
+        },
+      );
       expect(calls[2][0].where).toMatchObject({
-        OR: expect.any(Array),
         transferredAt: expect.any(Object),
       });
       expect(calls[3][0].where).toMatchObject({
         AND: expect.any(Array),
+      });
+    });
+
+    it('按会话归属排除 acceptance，并写诊断行', async () => {
+      prisma.conversation.findMany
+        .mockReset()
+        .mockResolvedValueOnce([{ id: 'conv-acc-1' }]) // 当日创建的 acceptance
+        .mockResolvedValueOnce([{ id: 'conv-acc-2' }]); // 当日有 trace 的 acceptance
+      prisma.aiTrace.findMany
+        .mockReset()
+        .mockResolvedValueOnce([{ conversationId: 'conv-acc-2' }]);
+
+      prisma.aiActionRequest.count
+        .mockReset()
+        .mockResolvedValueOnce(1) // 被排除的 acceptance 动作
+        .mockResolvedValueOnce(4)
+        .mockResolvedValueOnce(5);
+      prisma.aiAnswerFeedback.count
+        .mockReset()
+        .mockResolvedValueOnce(1) // 被排除的 acceptance 反馈
+        .mockResolvedValueOnce(6);
+      prisma.aiTrace.count.mockResolvedValueOnce(2); // 被排除的 acceptance trace
+
+      await service.snapshotDay('2026-11-30');
+      const rows = rowsOf(prisma);
+
+      // 动作排除：分子/分母都带 conversationId notIn
+      expect(prisma.aiActionRequest.count.mock.calls[1][0].where).toMatchObject(
+        {
+          status: 'EXECUTED',
+          conversationId: { notIn: ['conv-acc-1', 'conv-acc-2'] },
+        },
+      );
+      // 反馈排除
+      expect(
+        prisma.aiAnswerFeedback.groupBy.mock.calls[0][0].where,
+      ).toMatchObject({
+        conversationId: { notIn: ['conv-acc-1', 'conv-acc-2'] },
+      });
+      // 意图按 trace 的会话归属排除
+      expect(prisma.aiTrace.groupBy.mock.calls[0][0].where).toMatchObject({
+        conversationId: { notIn: ['conv-acc-1', 'conv-acc-2'] },
+      });
+      // 延迟原始 SQL 追加 NOT IN
+      const latencySql = prisma.$queryRaw.mock.calls[0]
+        .map((part: unknown) =>
+          typeof part === 'string' ? part : JSON.stringify(part),
+        )
+        .join(' ');
+      expect(latencySql).toContain('NOT IN');
+
+      expect(row(rows, 'acceptance_excluded_conversations')).toMatchObject({
+        dimension: 'source',
+        dimensionValue: 'acceptance',
+        numerator: 2,
+        value: 2,
+        meta: { kind: 'diagnostic' },
+      });
+      expect(row(rows, 'acceptance_excluded_events')).toMatchObject({
+        numerator: 4, // 1 动作 + 1 反馈 + 2 trace
+        value: 4,
+        meta: { kind: 'diagnostic' },
+      });
+    });
+
+    it('只有 acceptance 的日期，可归属指标为空值、诊断行可读', async () => {
+      prisma.conversation.findMany
+        .mockReset()
+        .mockResolvedValueOnce([{ id: 'conv-acc-1' }]);
+      prisma.aiTrace.findMany.mockReset().mockResolvedValueOnce([]);
+
+      prisma.conversation.count
+        .mockReset()
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(0);
+      prisma.aiActionRequest.count
+        .mockReset()
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(0);
+      prisma.aiAnswerFeedback.groupBy.mockResolvedValue([]);
+      prisma.aiAnswerFeedback.count
+        .mockReset()
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(0);
+      prisma.aiTrace.count.mockResolvedValueOnce(0);
+      prisma.supportSlaSnapshot.aggregate.mockResolvedValue({
+        _max: { waiting: null, longestWait: null },
+        _count: { _all: 0 },
+      });
+      prisma.supportSlaSnapshot.count.mockResolvedValue(0);
+      prisma.aiUsageDaily.aggregate.mockResolvedValue({
+        _sum: { totalTokens: null, requests: null },
+      });
+      prisma.$queryRaw.mockResolvedValue([
+        { p50: null, p95: null, sample: BigInt(0) },
+      ]);
+      prisma.aiTrace.groupBy.mockResolvedValue([]);
+
+      await service.snapshotDay('2026-11-30');
+      const rows = rowsOf(prisma);
+
+      expect(row(rows, 'handoff_rate')).toMatchObject({
+        numerator: 0,
+        denominator: 0,
+        value: null,
+      });
+      expect(row(rows, 'action_success_rate')).toMatchObject({
+        numerator: 0,
+        denominator: 0,
+        value: null,
+      });
+      expect(row(rows, 'latency_p50')).toMatchObject({
+        value: null,
+        sampleSize: 0,
+      });
+      expect(rows.some((r) => String(r.metric).startsWith('intent_'))).toBe(
+        false,
+      );
+      expect(row(rows, 'acceptance_excluded_conversations')).toMatchObject({
+        numerator: 1,
+        meta: { kind: 'diagnostic' },
       });
     });
 
@@ -263,6 +432,17 @@ describe('AiOpsSnapshotService', () => {
       expect(statuses).not.toContain('CONFIRM_CREATED');
       expect(statuses).not.toContain('CONFIRMED');
       expect(statuses).not.toContain('REQUESTED');
+    });
+
+    it('事务失败时向上抛出，由调度层记录并保留原数据', async () => {
+      prisma.aiOpsMetricDaily.createMany.mockRejectedValueOnce(
+        new Error('deadlock'),
+      );
+
+      await expect(service.snapshotDay('2026-11-30')).rejects.toThrow(
+        'deadlock',
+      );
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     });
 
     it('同一天重算在事务内先删后写（幂等）', async () => {

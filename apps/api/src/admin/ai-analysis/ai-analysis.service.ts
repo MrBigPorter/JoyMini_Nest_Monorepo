@@ -18,6 +18,14 @@ import {
   isRetrievalAttempted,
   type IntentClass,
 } from './intent-class';
+import {
+  AuditLogService,
+  type AuditRecordParams,
+} from '@api/common/audit/audit-log.service';
+import {
+  AUDIT_ACTION,
+  AUDIT_MODULE,
+} from '@api/common/audit/audit-log.constants';
 
 export type ProblemEventType =
   | 'EXPLICIT_NEGATIVE'
@@ -87,6 +95,7 @@ export class AiAnalysisService {
     private readonly locks: RedisLockService,
     private readonly evalDatasets: AiEvalDatasetService,
     private readonly aiService: AiService,
+    private readonly audit: AuditLogService,
   ) {}
 
   /** 手动/定时跑一个 UTC 日窗口；幂等，可重跑覆盖同一窗口。 */
@@ -1234,6 +1243,7 @@ export class AiAnalysisService {
       fixType?: string | null;
       suggestedCause?: string | null;
     },
+    actorId?: string,
   ) {
     const allowedStatus = [
       'NEW',
@@ -1248,7 +1258,12 @@ export class AiAnalysisService {
     }
     const existing = await this.prisma.aiProblemCluster.findUnique({
       where: { id },
-      select: { id: true },
+      select: {
+        id: true,
+        status: true,
+        ownerAdminId: true,
+        fixType: true,
+      },
     });
     if (!existing) throw new NotFoundException('Cluster not found');
     await this.prisma.aiProblemCluster.update({
@@ -1264,6 +1279,52 @@ export class AiAnalysisService {
           : {}),
       },
     });
+
+    const audits: Array<Promise<void>> = [];
+    if (input.status && input.status !== existing.status) {
+      audits.push(
+        this.auditSafely({
+          module: AUDIT_MODULE.CLUSTERS,
+          action: AUDIT_ACTION.CLUSTER_UPDATE_STATUS,
+          target: id,
+          from: existing.status,
+          to: input.status,
+          actorId,
+        }),
+      );
+    }
+    if (
+      input.ownerAdminId !== undefined &&
+      input.ownerAdminId !== existing.ownerAdminId
+    ) {
+      audits.push(
+        this.auditSafely({
+          module: AUDIT_MODULE.CLUSTERS,
+          action: AUDIT_ACTION.CLUSTER_ASSIGN_OWNER,
+          target: id,
+          from: existing.ownerAdminId,
+          to: input.ownerAdminId,
+          actorId,
+        }),
+      );
+    }
+    if (
+      input.fixType !== undefined &&
+      input.fixType !== existing.fixType
+    ) {
+      audits.push(
+        this.auditSafely({
+          module: AUDIT_MODULE.CLUSTERS,
+          action: AUDIT_ACTION.CLUSTER_SET_FIX_TYPE,
+          target: id,
+          from: existing.fixType,
+          to: input.fixType,
+          actorId,
+        }),
+      );
+    }
+    await Promise.allSettled(audits);
+
     return this.getCluster(id);
   }
 
@@ -1271,6 +1332,7 @@ export class AiAnalysisService {
     id: string,
     datasetId: string,
     expected: string,
+    actorId?: string,
   ) {
     const cluster = await this.prisma.aiProblemCluster.findUnique({
       where: { id },
@@ -1300,6 +1362,13 @@ export class AiAnalysisService {
       where: { id },
       data: { status: 'FIXING' },
     });
+    await this.auditSafely({
+      module: AUDIT_MODULE.CLUSTERS,
+      action: AUDIT_ACTION.CLUSTER_CREATE_REGRESSION,
+      target: id,
+      to: datasetId,
+      actorId,
+    });
     return this.getCluster(id);
   }
 
@@ -1323,16 +1392,33 @@ export class AiAnalysisService {
     return { list, total, page, pageSize };
   }
 
-  async ackAlert(id: string) {
+  async ackAlert(id: string, actorId?: string) {
     const existing = await this.prisma.aiAnalysisAlert.findUnique({
       where: { id },
-      select: { id: true },
+      select: { id: true, status: true },
     });
     if (!existing) throw new BadRequestException('Alert not found');
-    return this.prisma.aiAnalysisAlert.update({
+    const updated = await this.prisma.aiAnalysisAlert.update({
       where: { id },
       data: { status: 'ACK' },
     });
+    await this.auditSafely({
+      module: AUDIT_MODULE.ALERTS,
+      action: AUDIT_ACTION.ALERT_ACK,
+      target: id,
+      from: existing.status,
+      to: 'ACK',
+      actorId,
+    });
+    return updated;
+  }
+
+  /**
+   * 审计是 best-effort：AuditLogService 自身已吞掉写失败并计数，这里再兜一层，
+   * 保证任何意外异常都不会回滚已经提交的簇/告警操作。
+   */
+  private auditSafely(params: AuditRecordParams): Promise<void> {
+    return this.audit.record(params).catch(() => undefined);
   }
 
   /** Phase 5：事件 180 天、运行 90 天、簇日 365 天、告警 180 天。 */

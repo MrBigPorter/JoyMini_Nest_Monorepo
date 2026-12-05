@@ -77,7 +77,7 @@ import {
   BM25_FUSION_WEIGHT,
 } from '@api/client/ai-customer/graph/config/intent-thresholds';
 import { getIntentDomains } from '@api/client/ai-customer/graph/config/intent-domain-registry';
-import { createLLM, LlmProviderConfig } from '../llm-factory';
+import { createLlmFromConfig, LlmProviderConfig } from '../llm-factory';
 
 const logger = new Logger('IntentClassifier');
 
@@ -574,7 +574,7 @@ export class IntentClassifier {
       return text;
     }
     try {
-      const model = createLLM(this.llmConfig, {
+      const model = createLlmFromConfig(this.llmConfig, {
         temperature: 0,
       });
       const result = await model.invoke(

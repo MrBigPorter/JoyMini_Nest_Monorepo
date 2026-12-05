@@ -29,6 +29,8 @@ import {
 import { Button, cn } from '@repo/ui';
 import { aiPromptApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
+import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
+import { errorMessage } from '@/lib/ai-ops-render-state';
 import { useTranslation } from '@/hooks/useTranslation';
 import type { TFunc } from '@/hooks/useTranslation';
 import type {
@@ -520,12 +522,40 @@ export function AiPromptDetailClient() {
 
   const versions = useMemo(() => prompt?.versions ?? [], [prompt?.versions]);
 
+  const [actionError, setActionError] = useState<string | null>(null);
+
   // ── Activate version ──
 
   const { run: doActivate, loading: activating } = useRequest(
     async (version: number) => {
-      await aiPromptApi.activateVersion(promptId, version);
-      await refresh();
+      setActionError(null);
+      try {
+        await aiPromptApi.activateVersion(promptId, version);
+        await refresh();
+      } catch (error) {
+        setActionError(errorMessage(error));
+      }
+    },
+    { manual: true },
+  );
+
+  // ── Roll back to the greatest version below active ──
+
+  const { run: doRollback, loading: rollingBack } = useRequest(
+    async () => {
+      setActionError(null);
+      try {
+        await aiPromptApi.rollbackVersion(promptId);
+        await refresh();
+      } catch (error) {
+        const message = errorMessage(error);
+        // 服务端已给出可读原因；无更早版本时统一成运营能理解的中文。
+        setActionError(
+          /no earlier version/i.test(message)
+            ? '没有可回滚的历史版本'
+            : message,
+        );
+      }
     },
     { manual: true },
   );
@@ -661,6 +691,11 @@ export function AiPromptDetailClient() {
 
       {/* ── Section: Versions ── */}
       <section className="rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
+        {actionError ? (
+          <div className="p-3">
+            <AiErrorBanner message={actionError} />
+          </div>
+        ) : null}
         <div
           role="button"
           tabIndex={0}
@@ -678,6 +713,19 @@ export function AiPromptDetailClient() {
             <h3 className="text-sm font-semibold">Version History</h3>
           </div>
           <div className="flex items-center gap-3">
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-1"
+              onClick={(e) => {
+                e.stopPropagation();
+                doRollback();
+              }}
+              disabled={rollingBack || activating}
+            >
+              <ArrowLeft size={14} />
+              回滚到上一版
+            </Button>
             <Button
               size="sm"
               className="gap-1"

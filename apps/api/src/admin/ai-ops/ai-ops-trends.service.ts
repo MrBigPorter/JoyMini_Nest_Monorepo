@@ -24,12 +24,21 @@ export interface OpsTrendSeries {
   points: OpsTrendPoint[];
 }
 
+/** 诊断行不进业务序列，单独返回，前端可解释“这天为什么没有业务数据”。 */
+export interface OpsTrendDiagnostic {
+  date: string;
+  metric: string;
+  value: number | null;
+  meta: Record<string, unknown> | null;
+}
+
 export interface OpsTrendsResponse {
   days: number;
   timezone: 'UTC';
   generatedAt: string;
   daysWithData: number;
   series: OpsTrendSeries[];
+  diagnostics: OpsTrendDiagnostic[];
 }
 
 const METRIC_LABELS: Record<string, string> = {
@@ -80,6 +89,20 @@ function labelOf(metric: string, dimensionValue: string): string {
   return METRIC_LABELS[metric] ?? metric;
 }
 
+/** 白名单：只有已知业务指标与 intent_* 可以进入趋势序列。 */
+function isBusinessMetric(metric: string): boolean {
+  return metric in METRIC_LABELS || metric.startsWith('intent_');
+}
+
+function isDiagnosticMeta(meta: unknown): boolean {
+  return (
+    !!meta &&
+    typeof meta === 'object' &&
+    !Array.isArray(meta) &&
+    (meta as Record<string, unknown>).kind === 'diagnostic'
+  );
+}
+
 /**
  * 运营趋势读取器。
  *
@@ -109,11 +132,17 @@ export class AiOpsTrendsService {
         denominator: true,
         value: true,
         sampleSize: true,
+        meta: true,
       },
     });
 
-    const grouped = new Map<string, typeof rows>();
-    for (const row of rows) {
+    const businessRows = rows.filter(
+      (row) => isBusinessMetric(row.metric) && !isDiagnosticMeta(row.meta),
+    );
+    const diagnosticRows = rows.filter((row) => isDiagnosticMeta(row.meta));
+
+    const grouped = new Map<string, typeof businessRows>();
+    for (const row of businessRows) {
       const list = grouped.get(row.metric);
       if (list) list.push(row);
       else grouped.set(row.metric, [row]);
@@ -148,8 +177,18 @@ export class AiOpsTrendsService {
     });
 
     const daysWithData = new Set(
-      rows.map((row) => row.day.toISOString().slice(0, 10)),
+      businessRows.map((row) => row.day.toISOString().slice(0, 10)),
     ).size;
+
+    const diagnostics: OpsTrendDiagnostic[] = diagnosticRows.map((row) => ({
+      date: row.day.toISOString().slice(0, 10),
+      metric: row.metric,
+      value: row.value,
+      meta:
+        row.meta && typeof row.meta === 'object' && !Array.isArray(row.meta)
+          ? (row.meta as Record<string, unknown>)
+          : null,
+    }));
 
     return {
       days: windowDays,
@@ -157,6 +196,7 @@ export class AiOpsTrendsService {
       generatedAt: new Date().toISOString(),
       daysWithData,
       series,
+      diagnostics,
     };
   }
 }

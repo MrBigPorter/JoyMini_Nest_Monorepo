@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import { StringOutputParser } from '@langchain/core/output_parsers';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
-import { createLLM } from '@api/client/ai-customer/graph/llm-factory';
+import { createLlmFromConfig } from '@api/client/ai-customer/graph/llm-factory';
 import type { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
 import type { RedisService } from '@api/common/redis/redis.service';
 
@@ -89,7 +89,7 @@ export class QueryRewriteService {
     if (deps?.runModel) {
       this.runModel = deps.runModel;
     } else {
-      const model = createLLM(llmConfig, { temperature: 0 });
+      const model = createLlmFromConfig(llmConfig, { temperature: 0 });
       const chain = REWRITE_PROMPT.pipe(model).pipe(new StringOutputParser());
       this.runModel = async (question: string) =>
         String(await chain.invoke({ question }));

@@ -68,6 +68,14 @@ import {
   maxHarnessFailureRate,
 } from './run-evidence.util';
 import {
+  AuditLogService,
+  type AuditRecordParams,
+} from '@api/common/audit/audit-log.service';
+import {
+  AUDIT_ACTION,
+  AUDIT_MODULE,
+} from '@api/common/audit/audit-log.constants';
+import {
   ReleaseManifestService,
   type ReleaseManifestView,
 } from './release-manifest.service';
@@ -76,6 +84,12 @@ import {
   resolveReleaseCodeSha,
   resolveReleaseEnv,
 } from './release-version.util';
+import {
+  DEFAULT_RELEASE_GATE_MODE,
+  RELEASE_GATE_MODE_CONFIG_KEY,
+  parseReleaseGateMode,
+  type ReleaseGateMode,
+} from './release-gate-mode';
 
 export type EvalMode = 'STORED' | 'LIVE' | 'EXTERNAL';
 
@@ -416,7 +430,13 @@ export class AiEvalDatasetService {
     private readonly queue: Queue<AiEvalJobData>,
     private readonly corpusFingerprint: CorpusFingerprintService,
     private readonly releaseManifest: ReleaseManifestService,
+    private readonly audit: AuditLogService,
   ) {}
+
+  /** 审计 best-effort：写失败不能回滚已经提交的业务状态。 */
+  private auditSafely(params: AuditRecordParams): Promise<void> {
+    return this.audit.record(params).catch(() => undefined);
+  }
 
   async listDatasets() {
     return this.prisma.aiEvalDataset.findMany({
@@ -927,7 +947,7 @@ export class AiEvalDatasetService {
    * 登记基线：只有 COMPLETED、判官失败率达标、版本齐全且指标版本一致时才允许。
    * 事务内用 advisory lock 串行化，保证全局至多一条 isBaseline。
    */
-  async promoteRun(id: string) {
+  async promoteRun(id: string, actorId?: string) {
     const run = await this.prisma.aiEvalRun.findUnique({
       where: { id },
       select: {
@@ -1119,12 +1139,20 @@ export class AiEvalDatasetService {
       );
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    const promoted = await this.prisma.$transaction(async (tx) => {
       // pg_advisory_xact_lock 返回 void，Prisma 无法反序列化，显式转 text。
       await tx.$queryRawUnsafe(
         'SELECT pg_advisory_xact_lock($1)::text',
         PROMOTE_BASELINE_LOCK_KEY,
       );
+      // 锁内重读：另一个请求可能已把同一 run 登记为基线，重复 promote 必须幂等，
+      // 不能再清一次旧基线或写第二条审计。
+      const locked = await tx.aiEvalRun.findUnique({
+        where: { id },
+        select: { isBaseline: true },
+      });
+      if (!locked) throw new NotFoundException('Eval run not found');
+      if (locked.isBaseline) return false;
       // 只清同一数据集的旧基线：基线按数据集界定，A 登记不得影响 B。
       await tx.aiEvalRun.updateMany({
         where: { isBaseline: true, datasetId: run.datasetId, id: { not: id } },
@@ -1134,7 +1162,20 @@ export class AiEvalDatasetService {
         where: { id },
         data: { isBaseline: true },
       });
+      return true;
     });
+
+    if (promoted) {
+      await this.auditSafely({
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_PROMOTE,
+        target: id,
+        from: currentBaseline?.id ?? null,
+        to: id,
+        reason: 'baseline',
+        actorId,
+      });
+    }
 
     return this.getRun(id);
   }
@@ -1175,6 +1216,88 @@ export class AiEvalDatasetService {
       }),
     ]);
     return computeKbRegressionStatus({ current, baseline, lastSubsetRun });
+  }
+
+  /**
+   * 当前发布门禁模式。
+   *
+   * SystemConfig 缺失、值非法或读库失败一律回落 `advisory` 并 WARN——
+   * 部署侧宁可不阻断，也不能因为读不到配置把发布卡死。
+   */
+  async getReleaseGateMode(): Promise<{
+    mode: ReleaseGateMode;
+    source: 'db' | 'default';
+    raw: string | null;
+  }> {
+    try {
+      const row = await this.prisma.systemConfig.findUnique({
+        where: { key: RELEASE_GATE_MODE_CONFIG_KEY },
+        select: { value: true },
+      });
+      if (!row) {
+        this.logger.warn(
+          `[release-gate] ${RELEASE_GATE_MODE_CONFIG_KEY} missing, using advisory`,
+        );
+        return {
+          mode: DEFAULT_RELEASE_GATE_MODE,
+          source: 'default',
+          raw: null,
+        };
+      }
+      const mode = parseReleaseGateMode(row.value);
+      if (!mode) {
+        this.logger.warn(
+          `[release-gate] ${RELEASE_GATE_MODE_CONFIG_KEY} invalid value="${row.value}", using advisory`,
+        );
+        return {
+          mode: DEFAULT_RELEASE_GATE_MODE,
+          source: 'default',
+          raw: row.value,
+        };
+      }
+      return { mode, source: 'db', raw: row.value };
+    } catch (err: any) {
+      this.logger.warn(
+        `[release-gate] read ${RELEASE_GATE_MODE_CONFIG_KEY} failed, using advisory: ${err?.message ?? err}`,
+      );
+      return {
+        mode: DEFAULT_RELEASE_GATE_MODE,
+        source: 'default',
+        raw: null,
+      };
+    }
+  }
+
+  /**
+   * 写入发布门禁模式。提交后写审计（from/to），写失败不影响已经落库的开关。
+   * 值未变化时不写审计，避免按钮连点产生噪声。
+   */
+  async setReleaseGateMode(
+    mode: ReleaseGateMode,
+    actorId?: string | null,
+    ip?: string,
+  ) {
+    const current = await this.getReleaseGateMode();
+    await this.prisma.systemConfig.upsert({
+      where: { key: RELEASE_GATE_MODE_CONFIG_KEY },
+      create: { key: RELEASE_GATE_MODE_CONFIG_KEY, value: mode },
+      update: { value: mode },
+    });
+
+    if (current.mode !== mode) {
+      await this.auditSafely({
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_SET_RELEASE_GATE_MODE,
+        target: RELEASE_GATE_MODE_CONFIG_KEY,
+        from: current.mode,
+        to: mode,
+        reason: 'release-gate-mode',
+        actorId,
+        ip,
+      });
+    }
+
+    return { mode, previousMode: current.mode };
   }
 
   /**
@@ -1221,10 +1344,14 @@ export class AiEvalDatasetService {
       }
     }
 
+    // 应用侧发布开关：CI 判定前读取这里，缺失/非法时已经是 advisory。
+    const releaseGateMode = (await this.getReleaseGateMode()).mode;
+
     return evaluateRunEvidence({
       run,
       results: run.results,
       currentFingerprint: current.fingerprint,
+      releaseGateMode,
       config: {
         maxJudgeErrorRate: this.maxJudgeErrorRate(),
         minJudgeAgreement: this.minJudgeAgreement(),
@@ -2068,14 +2195,14 @@ export class AiEvalDatasetService {
    * 已是终态时不做任何修改，直接返回当前 run（幂等）。
    * 正在执行的 executeRun 会在下一条用例前/判分后看到 CANCELLED 并停止。
    */
-  async cancelRun(id: string) {
+  async cancelRun(id: string, actorId?: string) {
     const existing = await this.prisma.aiEvalRun.findUnique({
       where: { id },
       select: { id: true },
     });
     if (!existing) throw new NotFoundException('Eval run not found');
 
-    await this.prisma.aiEvalRun.updateMany({
+    const result = await this.prisma.aiEvalRun.updateMany({
       where: { id, status: 'RUNNING' },
       data: {
         status: 'CANCELLED',
@@ -2083,6 +2210,17 @@ export class AiEvalDatasetService {
         summary: { cancelled: true },
       },
     });
+    // 只有真正从 RUNNING 迁移时才是一条新操作；重复取消不写第二条审计。
+    if (result.count > 0) {
+      await this.auditSafely({
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_CANCEL,
+        target: id,
+        from: 'RUNNING',
+        to: 'CANCELLED',
+        actorId,
+      });
+    }
     return this.getRun(id);
   }
 

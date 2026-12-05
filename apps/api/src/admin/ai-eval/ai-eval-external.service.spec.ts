@@ -150,6 +150,7 @@ function makeService() {
     markMissing: jest.fn(),
     currentPromptVersion: jest.fn(),
   };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new AiEvalDatasetService(
     prisma,
     judge as any,
@@ -157,8 +158,9 @@ function makeService() {
     queue as any,
     corpusFingerprint as any,
     releaseManifest as any,
+    audit as any,
   );
-  return { service, prisma, judge, corpusFingerprint, releaseManifest };
+  return { service, prisma, judge, corpusFingerprint, releaseManifest, audit };
 }
 
 describe('AiEvalDatasetService external runs', () => {
@@ -1280,6 +1282,55 @@ describe('AiEvalDatasetService promote baseline', () => {
       (call: any[]) => call[0]?.data?.isBaseline === true,
     );
     expect(promote?.[0].where).toEqual({ id: 'run-ext-1' });
+  });
+
+  it('promote 成功后写一条审计，记录旧基线到新基线', async () => {
+    const { service, prisma, audit } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(promotableRun());
+    prisma.aiEvalRun.findFirst.mockResolvedValue({
+      id: 'run-old',
+      datasetSnapshot: { hash: 'fp1234' },
+    });
+
+    await service.promoteRun('run-ext-1', 'admin-1');
+
+    expect(audit.record).toHaveBeenCalledTimes(1);
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        module: 'ai-eval',
+        action: 'promote',
+        target: 'run-ext-1',
+        from: 'run-old',
+        to: 'run-ext-1',
+        actorId: 'admin-1',
+      }),
+    );
+  });
+
+  it('已是基线时 promote 幂等：不再清旧基线、不写第二条审计', async () => {
+    const { service, prisma, audit } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      promotableRun({ isBaseline: true }),
+    );
+
+    await service.promoteRun('run-ext-1', 'admin-1');
+
+    expect(prisma.aiEvalRun.updateMany).not.toHaveBeenCalled();
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('审计写失败不阻塞 promote 结果', async () => {
+    const { service, prisma, audit } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(promotableRun());
+    audit.record.mockRejectedValue(new Error('audit down'));
+
+    await expect(
+      service.promoteRun('run-ext-1', 'admin-1'),
+    ).resolves.toBeTruthy();
+    expect(prisma.aiEvalRun.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { isBaseline: true } }),
+    );
   });
 
   it('外部运行收尾后生成发布版本清单', async () => {

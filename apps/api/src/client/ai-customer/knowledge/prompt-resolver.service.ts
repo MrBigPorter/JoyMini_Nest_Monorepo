@@ -26,6 +26,7 @@
  */
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { incCounter } from '@api/common/metrics/metrics';
 import { AgentPromptConfig } from '@api/client/ai-customer/graph/agents/prompt-builder';
 
 // ============================================================
@@ -179,9 +180,11 @@ export class PromptResolverService {
         promptName: dbPrompt.name,
       };
     } catch (err) {
-      // 异常安全：DB 查询失败不阻塞流水线，回退到 TS 默认
+      // 异常安全：DB 查询失败不阻塞流水线，回退到 TS 默认。
+      // 回落后 promptBinding 为空，trace 不会记成「已使用数据库版本」。
+      incCounter('ai_prompt_resolve_failures_total', { domain });
       this.logger.error(
-        `[PromptResolver] mergeConfig(${domain}) failed: ${(err as Error).message}`,
+        `[PromptResolver] mergeConfig(${domain}) failed, falling back to TS defaults: ${(err as Error).message}`,
       );
       return { config: tsConfig, version: null, promptName: null };
     }

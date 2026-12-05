@@ -1,12 +1,17 @@
 import { HumanMessage } from '@langchain/core/messages';
-import { handleRagQuery, retrieveKnowledge, toRagCitations } from './direct-handlers';
+import {
+  handleRagQuery,
+  retrieveKnowledge,
+  toRagCitations,
+} from './direct-handlers';
 
 // 合成/生成阶段的模型调用：必须包成 Runnable，pipe 才会真正走 invoke。
 const invokeMock = jest.fn(async () => ({ content: '答案：5-8 个工作日。' }));
 jest.mock('@api/client/ai-customer/graph/llm-factory', () => {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { RunnableLambda } = require('@langchain/core/runnables');
-  return { createLLM: jest.fn(() => RunnableLambda.from(invokeMock)) };
+  const createModel = jest.fn(() => RunnableLambda.from(invokeMock));
+  return { createLLM: createModel, createLlmFromConfig: createModel };
 });
 
 describe('toRagCitations', () => {
@@ -84,7 +89,11 @@ describe('retrieveKnowledge · 双语检索', () => {
       }),
     };
 
-    await retrieveKnowledge('多久发货', ragService as any, rewriteService as any);
+    await retrieveKnowledge(
+      '多久发货',
+      ragService as any,
+      rewriteService as any,
+    );
 
     expect(ragService.retrieve).toHaveBeenCalledWith('多久发货', {
       topK: 3,
@@ -113,12 +122,20 @@ describe('handleRagQuery · 预取结果复用', () => {
   it('传入预取结果时不再检索一次', async () => {
     const ragService = { retrieve: jest.fn() };
 
-    const result = await handleRagQuery(state('退款多久到账'), {} as any, ragService as any, null, {
-      prefetchedResults: [chunk],
-    });
+    const result = await handleRagQuery(
+      state('退款多久到账'),
+      {} as any,
+      ragService as any,
+      null,
+      {
+        prefetchedResults: [chunk],
+      },
+    );
 
     expect(ragService.retrieve).not.toHaveBeenCalled();
-    expect(result.ragSources?.map((s: any) => s.docId)).toEqual(['shipping-policy']);
+    expect(result.ragSources?.map((s: any) => s.docId)).toEqual([
+      'shipping-policy',
+    ]);
   });
 
   it('改写失败不影响用户可见回答', async () => {

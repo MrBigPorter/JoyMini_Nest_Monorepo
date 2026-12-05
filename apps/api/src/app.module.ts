@@ -2,6 +2,7 @@ import { Logger, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import * as Joi from 'joi';
 import { PrismaModule } from '@api/common/prisma/prisma.module';
+import { AuditLogModule } from '@api/common/audit/audit-log.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { ThrottlerModule } from '@nestjs/throttler';
@@ -175,6 +176,7 @@ const cacheRedisLogger = new Logger('CacheRedis');
     RedisLockModule,
     MetricsModule,
     PrismaModule,
+    AuditLogModule,
     UploadModule,
     ClientModule,
     AdminModule,

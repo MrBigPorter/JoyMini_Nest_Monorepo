@@ -1,6 +1,6 @@
 import { AIMessage } from '@langchain/core/messages';
 import { StringOutputParser } from '@langchain/core/output_parsers';
-import { createLLM } from '@api/client/ai-customer/graph/llm-factory';
+import { createLlmFromConfig } from '@api/client/ai-customer/graph/llm-factory';
 import type { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
 import {
   AgentState,
@@ -45,7 +45,7 @@ export async function handleGeneralChat(
   ]
     .filter(Boolean)
     .join('\n\n');
-  const model = createLLM(llmConfig, { temperature: 0.7 });
+  const model = createLlmFromConfig(llmConfig, { temperature: 0.7 });
   const chain = GENERAL_CHAT_PROMPT.pipe(model).pipe(new StringOutputParser());
   const result = await chain.invoke({ input: userInput, conversationContext });
   return {
@@ -61,6 +61,7 @@ export async function handleGeneralChat(
       agent: 'general-chat',
     },
     promptBindings: [],
+    maxIterationsReached: false,
   };
 }
 
@@ -133,7 +134,7 @@ export async function handleRagQuery(
     logger.log(
       '[orchestrator] RAG: no relevant documents found, using fallback',
     );
-    const model = createLLM(llmConfig, { temperature: 0.3 });
+    const model = createLlmFromConfig(llmConfig, { temperature: 0.3 });
     const chain = RAG_FALLBACK_PROMPT.pipe(model).pipe(
       new StringOutputParser(),
     );
@@ -154,6 +155,7 @@ export async function handleRagQuery(
         agent: 'rag',
       },
       promptBindings: [],
+      maxIterationsReached: false,
     };
   }
   const documents = [
@@ -165,7 +167,7 @@ export async function handleRagQuery(
   ]
     .filter(Boolean)
     .join('\n\n---\n\n');
-  const model = createLLM(llmConfig, { temperature: 0.3 });
+  const model = createLlmFromConfig(llmConfig, { temperature: 0.3 });
   const chain = RAG_PROMPT.pipe(model).pipe(new StringOutputParser());
   const result = await chain.invoke({
     input: userInput,
@@ -185,5 +187,6 @@ export async function handleRagQuery(
       agent: 'rag',
     },
     promptBindings: [],
+    maxIterationsReached: false,
   };
 }

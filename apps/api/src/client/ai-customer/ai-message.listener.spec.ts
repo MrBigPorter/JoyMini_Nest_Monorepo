@@ -446,3 +446,117 @@ describe('AiMessageListener · AI 门禁（Task 5）', () => {
     expect(chatStream).toHaveBeenCalledTimes(1);
   });
 });
+
+// ==================================================================
+//  跨实例重复投递
+//
+//  两个实例共享同一 Redis 与同一把分布式锁，同时消费同一条消息。
+//  锁只保证串行，不保证去重：拿到锁后必须重新检查 done 标记。
+// ==================================================================
+
+/** 用内存 Promise 链模拟跨实例共享的 Redis 锁（同 key 串行）。 */
+function makeSharedLock() {
+  const tails = new Map<string, Promise<void>>();
+  return jest.fn(
+    async (key: string, _ttl: number, cb: () => Promise<unknown>) => {
+      const prev = tails.get(key) ?? Promise.resolve();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const tail = prev.then(() => held);
+      tails.set(key, tail);
+      await prev;
+      try {
+        return await cb();
+      } finally {
+        release();
+      }
+    },
+  );
+}
+
+function makeSharedRedis() {
+  const store = new Map<string, string>();
+  return {
+    store,
+    get: jest.fn(async (key: string) => store.get(key) ?? null),
+    set: jest.fn(async (key: string, value: string) => {
+      store.set(key, value);
+    }),
+  };
+}
+
+describe('AiMessageListener · 跨实例重复投递', () => {
+  const payload = {
+    conversationId: 'c1',
+    content: 'hi',
+    userId: 'u1',
+    messageId: 'm-concurrent',
+  };
+
+  it('两个实例同时消费同一任务：只有一个实例执行', async () => {
+    const redis = makeSharedRedis();
+    const lock = makeSharedLock();
+    const gate = deferred();
+    const chatStream = jest.fn(() => gate.promise);
+
+    const { listener: instanceA } = makeListener(
+      chatStream,
+      lock,
+      redis as any,
+    );
+    const { listener: instanceB } = makeListener(
+      chatStream,
+      lock,
+      redis as any,
+    );
+
+    const pA = instanceA.handleAiMessageRequest(payload);
+    await flush();
+    expect(chatStream).toHaveBeenCalledTimes(1);
+
+    // 实例 B 在 A 执行期间收到同一任务：锁外检查 done 仍为空
+    const pB = instanceB.handleAiMessageRequest(payload);
+    await flush();
+    expect(chatStream).toHaveBeenCalledTimes(1); // B 在等锁，未执行
+
+    gate.resolve();
+    await pA;
+    await flush();
+    await pB;
+
+    expect(chatStream).toHaveBeenCalledTimes(1);
+    expect(redis.store.get('ai:msg:done:m-concurrent')).toBe('1');
+  });
+
+  it('重复投递不新增用量、不回写第二条 AI 消息', async () => {
+    const redis = makeSharedRedis();
+    const lock = makeSharedLock();
+    const chatStream = jest.fn().mockResolvedValue(undefined);
+    const feedback = {
+      recordRepeatedQuestionIfAny: jest.fn().mockResolvedValue(undefined),
+      recordImplicit: jest.fn().mockResolvedValue(undefined),
+    };
+
+    const make = () =>
+      new AiMessageListener(
+        { chatStream, canRunAi: jest.fn().mockResolvedValue(true) } as any,
+        { runWithLock: lock } as any,
+        redis as any,
+        feedback as any,
+      );
+
+    const instanceA = make();
+    const instanceB = make();
+
+    await instanceA.handleAiMessageRequest(payload);
+    await instanceB.handleAiMessageRequest(payload);
+
+    // chatStream 的 messageId 是回复/用量的幂等键：只传一次即只有一份
+    expect(chatStream).toHaveBeenCalledTimes(1);
+    expect(chatStream.mock.calls[0][7]).toBe('m-concurrent');
+    expect(redis.set).toHaveBeenCalledTimes(1);
+    expect(feedback.recordRepeatedQuestionIfAny).toHaveBeenCalledTimes(1);
+  });
+});

@@ -1,5 +1,9 @@
 import { AiCustomerService } from './ai-customer.service';
 import { NO_EVIDENCE_HANDOFF_REPLY } from './graph/nodes/orchestrator-utils/grounding-gate';
+import {
+  renderMetrics,
+  resetMetricsForTest,
+} from '@api/common/metrics/metrics';
 
 jest.mock('uuid', () => ({ v4: jest.fn(() => 'test-token') }));
 jest.mock('meilisearch', () => ({ Meilisearch: class {} }));
@@ -103,6 +107,7 @@ describe('依据门禁 · 发布点', () => {
     if (originalMode === undefined) delete process.env.AI_GROUNDING_GATE;
     else process.env.AI_GROUNDING_GATE = originalMode;
     jest.clearAllMocks();
+    resetMetricsForTest();
   });
 
   it('off：完全不改行为，也不记录决定', async () => {
@@ -115,6 +120,9 @@ describe('依据门禁 · 发布点', () => {
 
     expect(result.status).toBe('SUCCESS');
     expect(values).not.toHaveProperty('groundingGate');
+    expect(renderMetrics()).not.toContain(
+      'ai_grounding_gate_decisions_total{',
+    );
     expect(publishAiReply).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
@@ -140,10 +148,14 @@ describe('依据门禁 · 发布点', () => {
     expect((values as any).groundingGate).toMatchObject({
       mode: 'shadow',
       decision: 'degrade',
+      wouldBlock: true,
       grounding: 'none',
       intent: 'order',
       clarificationOnly: false,
     });
+    expect(renderMetrics()).toContain(
+      'ai_grounding_gate_decisions_total{decision="degrade",mode="shadow"} 1',
+    );
     expect(result.newMessages).toEqual(reply);
     expect(publishAiReply).toHaveBeenCalledWith(
       expect.anything(),
@@ -175,6 +187,14 @@ describe('依据门禁 · 发布点', () => {
       transferToHuman: true,
       transferReason: 'no_evidence',
     });
+    expect((values as any).groundingGate).toMatchObject({
+      mode: 'enforce',
+      decision: 'degrade',
+      wouldBlock: true,
+    });
+    expect(renderMetrics()).toContain(
+      'ai_grounding_gate_decisions_total{decision="degrade",mode="enforce"} 1',
+    );
     expect(publishAiReply).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
@@ -280,6 +300,42 @@ describe('依据门禁 · 发布点', () => {
     expect((values as any).groundingGate).toMatchObject({
       decision: 'allow',
       grounding: 'tool',
+    });
+  });
+
+  it('模式回落：enforce 拦截过的回答切回 shadow 后原样发布，分型不变', async () => {
+    const content = '退款需要 3-5 个工作日。';
+
+    process.env.AI_GROUNDING_GATE = 'enforce';
+    const enforcedValues = {
+      intent: 'order',
+      messages: [{ type: 'ai', content }],
+    };
+    const enforced = makeService(enforcedValues);
+    const enforcedRun = await callFinalize(enforced.service, [
+      { type: 'ai', content },
+    ]);
+
+    expect(enforcedRun.result.status).toBe('TRANSFERRED');
+    expect((enforcedValues as any).groundingGate).toMatchObject({
+      mode: 'enforce',
+      decision: 'degrade',
+      grounding: 'none',
+    });
+
+    process.env.AI_GROUNDING_GATE = 'shadow';
+    const shadowReply = [{ type: 'ai', content }];
+    const shadowValues = { intent: 'order', messages: shadowReply };
+    const shadow = makeService(shadowValues);
+    const shadowRun = await callFinalize(shadow.service, shadowReply);
+
+    expect(shadowRun.result.status).toBe('SUCCESS');
+    expect(shadowRun.result.newMessages).toEqual(shadowReply);
+    expect((shadowValues as any).groundingGate).toMatchObject({
+      mode: 'shadow',
+      decision: 'degrade',
+      wouldBlock: true,
+      grounding: 'none',
     });
   });
 });

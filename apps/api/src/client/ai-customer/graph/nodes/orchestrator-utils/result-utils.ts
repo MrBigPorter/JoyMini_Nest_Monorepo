@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { StringOutputParser } from '@langchain/core/output_parsers';
-import { createLLM } from '@api/client/ai-customer/graph/llm-factory';
+import { createLlmFromConfig } from '@api/client/ai-customer/graph/llm-factory';
 import type { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
 import { SYNTHESIZER_PROMPT } from '@api/client/ai-customer/graph/agents/prompts/synthesizer-prompt';
 import {
@@ -38,7 +38,7 @@ export async function synthesizeAnswers(
   const agentOutput = validOutputs
     .map((o) => `[${o.label}]: ${o.content}`)
     .join('\n\n');
-  const model = createLLM(llmConfig, { temperature: 0.5 });
+  const model = createLlmFromConfig(llmConfig, { temperature: 0.5 });
   const chain = SYNTHESIZER_PROMPT.pipe(model).pipe(new StringOutputParser());
   return chain.invoke({
     agentOutput: agentOutput || 'No results found.',

@@ -63,7 +63,17 @@ describe('OperationLogService', () => {
       const result = await service.getList(query);
 
       expect(result).toEqual({
-        list: mockLogs,
+        list: [
+          {
+            ...mockLogs[0],
+            source: 'operation-log',
+            actor: { id: 'admin-1', name: 'testadmin' },
+            target: null,
+            from: null,
+            to: null,
+            reason: null,
+          },
+        ],
         total: 1,
         page: 1,
         pageSize: 10,
@@ -74,7 +84,7 @@ describe('OperationLogService', () => {
           where: {},
           skip: 0,
           take: 10,
-          orderBy: { createdAt: 'desc' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           include: {
             admin: {
               select: {
@@ -259,6 +269,95 @@ describe('OperationLogService', () => {
               lte: TimeHelper.getEndOfDay('2026-03-16'),
             },
           },
+        }),
+      );
+    });
+
+    it('should filter by module whitelist array', async () => {
+      mockPrismaService.adminOperationLog.findMany.mockResolvedValue([]);
+      mockPrismaService.adminOperationLog.count.mockResolvedValue(0);
+
+      await service.getList({
+        page: 1,
+        pageSize: 10,
+        module: ['ai-ops-clusters', 'ai-prompt'],
+      });
+
+      expect(mockPrismaService.adminOperationLog.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            module: { in: ['ai-ops-clusters', 'ai-prompt'] },
+          },
+        }),
+      );
+    });
+
+    it('should normalize audit details into target/from/to/reason', async () => {
+      const createdAt = new Date('2026-12-05T10:00:00.000Z');
+      mockPrismaService.adminOperationLog.findMany.mockResolvedValue([
+        {
+          id: 'log-1',
+          adminId: 'admin-1',
+          adminName: 'porter',
+          module: 'ai-prompt',
+          action: 'activate',
+          details: JSON.stringify({
+            target: 'prompt-1',
+            from: 2,
+            to: 3,
+            reason: 'manual-activate',
+            actorId: 'admin-1',
+          }),
+          requestIp: '127.0.0.1',
+          createdAt,
+          admin: { id: 'admin-1', username: 'porter', realName: 'Porter' },
+        },
+      ]);
+      mockPrismaService.adminOperationLog.count.mockResolvedValue(1);
+
+      const result = await service.getList({ page: 1, pageSize: 10 });
+
+      expect(result.list[0]).toEqual(
+        expect.objectContaining({
+          source: 'operation-log',
+          actor: { id: 'admin-1', name: 'porter' },
+          action: 'activate',
+          target: 'prompt-1',
+          from: 2,
+          to: 3,
+          reason: 'manual-activate',
+          createdAt,
+        }),
+      );
+    });
+
+    it('should keep raw details when audit details cannot be parsed', async () => {
+      mockPrismaService.adminOperationLog.findMany.mockResolvedValue([
+        {
+          id: 'log-2',
+          adminId: 'admin-2',
+          adminName: 'ops',
+          module: 'ai-eval',
+          action: 'promote',
+          details: '{not-json',
+          requestIp: null,
+          createdAt: new Date('2026-12-05T11:00:00.000Z'),
+          admin: null,
+        },
+      ]);
+      mockPrismaService.adminOperationLog.count.mockResolvedValue(1);
+
+      const result = await service.getList({ page: 1, pageSize: 10 });
+
+      expect(result.list[0]).toEqual(
+        expect.objectContaining({
+          source: 'operation-log',
+          actor: { id: 'admin-2', name: 'ops' },
+          target: null,
+          from: null,
+          to: null,
+          reason: null,
+          details: '{not-json',
         }),
       );
     });

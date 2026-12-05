@@ -148,6 +148,39 @@ registerMetric(
   true,
 );
 registerMetric(
+  'ai_llm_fallback_total',
+  'LLM provider fallbacks by from/to provider and failure reason',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_agent_max_iterations_total',
+  'Agent tool loops that reached MAX_ITERATIONS (counted per agent per round)',
+  'counter',
+);
+registerMetric(
+  'ai_checkpointer_degraded',
+  'AI checkpointer running without durable storage (1=memory/degraded, 0=postgres)',
+  'gauge',
+);
+registerMetric(
+  'ai_checkpointer_write_failures_total',
+  'Checkpointer state writes that failed (round marked statePersisted=false)',
+  'counter',
+);
+registerMetric(
+  'ai_grounding_gate_decisions_total',
+  'Grounding gate decisions by decision (allow/degrade) and mode (shadow/enforce)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_injection_detected_total',
+  'Injection attempts detected by type and detection mode',
+  'counter',
+  true,
+);
+registerMetric(
   'ai_tool_calls_total',
   'AI tool calls by tool name',
   'counter',
@@ -178,6 +211,18 @@ registerMetric(
 registerMetric(
   'ai_trace_recorded_total',
   'AI trace recording outcomes (path=reply/error, result=ok/skipped/error)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_audit_write_failures_total',
+  'Governance audit writes that failed (non-blocking)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_prompt_resolve_failures_total',
+  'Prompt override reads that failed and fell back to code defaults',
   'counter',
   true,
 );

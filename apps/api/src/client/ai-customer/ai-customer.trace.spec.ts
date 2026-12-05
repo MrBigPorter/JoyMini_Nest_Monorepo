@@ -3,6 +3,12 @@ import {
   renderMetrics,
   resetMetricsForTest,
 } from '@api/common/metrics/metrics';
+import {
+  createProviderFallbackCollector,
+  recordProviderFallback,
+  recordProviderServed,
+} from '@api/client/ai-customer/graph/provider-fallback-context';
+import { PromptResolverService } from './knowledge/prompt-resolver.service';
 
 jest.mock('uuid', () => ({ v4: jest.fn(() => 'test-token') }));
 jest.mock('meilisearch', () => ({ Meilisearch: class {} }));
@@ -207,6 +213,7 @@ describe('AiCustomerService · 依据分型落库', () => {
     ragSourceCount?: number;
     toolSpans?: any[];
     retrievalMeta?: any;
+    groundingGate?: any;
   }) {
     const recordTrace = jest.fn(async (_input: any) => ({ id: 'trace-1' }));
     const { service } = makeService(recordTrace);
@@ -222,6 +229,7 @@ describe('AiCustomerService · 依据分型落库', () => {
           intent: 'order',
           messages: reply(options.content),
           retrievalMeta: options.retrievalMeta,
+          groundingGate: options.groundingGate,
         },
       },
       newMessages: reply(options.content),
@@ -267,7 +275,8 @@ describe('AiCustomerService · 依据分型落库', () => {
 
   it('兜底话术 → fallback（即使调过工具）', async () => {
     const metadata = await record({
-      content: '抱歉，我这边暂时处理不了你的问题，已经帮你转接人工客服，请稍等。',
+      content:
+        '抱歉，我这边暂时处理不了你的问题，已经帮你转接人工客服，请稍等。',
       toolSpans: [toolSpan('OK')],
     });
     expect(metadata.grounding).toBe('fallback');
@@ -296,12 +305,128 @@ describe('AiCustomerService · 依据分型落库', () => {
       timedOut: true,
     });
   });
+
+  it('门禁决定落 metadata：mode 与 wouldBlock 稳定输出', async () => {
+    const degraded = await record({
+      content: '退款需要 3-5 个工作日。',
+      groundingGate: {
+        mode: 'shadow',
+        decision: 'degrade',
+        grounding: 'none',
+        intent: 'order',
+        clarificationOnly: false,
+        factualAssertion: true,
+      },
+    });
+    expect(degraded.groundingGate).toMatchObject({
+      mode: 'shadow',
+      decision: 'degrade',
+      wouldBlock: true,
+    });
+
+    const allowed = await record({
+      content: '好的',
+      groundingGate: {
+        mode: 'shadow',
+        decision: 'allow',
+        grounding: 'none',
+        intent: 'order',
+        clarificationOnly: true,
+        factualAssertion: false,
+      },
+    });
+    expect(allowed.groundingGate).toMatchObject({
+      mode: 'shadow',
+      decision: 'allow',
+      wouldBlock: false,
+    });
+  });
 });
 
 /**
  * 提示词归因落库 —— trace 的 prompt_name / prompt_version 是「回答→提示词」
  * 的唯一连接点。列只存主绑定，全部绑定留在 metadata 供多 agent 下钻。
  */
+/**
+ * provider runtime 落库 —— 本轮由哪家 provider 服务、是否降级过。
+ * 评测按 provider 分组对比，回退静默就等于这组数据不存在。
+ */
+describe('AiCustomerService · provider runtime 落库', () => {
+  beforeEach(() => resetMetricsForTest());
+
+  async function record(providerRuntime?: any) {
+    const recordTrace = jest.fn(async (_input: any) => ({ id: 'trace-1' }));
+    const { service } = makeService(recordTrace);
+    await (service as any).recordReplyTrace({
+      message: '我的余额是多少',
+      userId: 'u1',
+      conversationId: 'c1',
+      triggerMessageId: 'm1',
+      startedAt: Date.now() - 10,
+      status: 'SUCCESS',
+      finalState: { values: { intent: 'wallet' } },
+      newMessages: [{ content: '余额 100 元' }],
+      ragSources: [],
+      providerRuntime,
+    });
+    return (recordTrace.mock.calls[0]![0] as any).metadata;
+  }
+
+  it('未发生降级时记录主 provider 为实际服务方', async () => {
+    const metadata = await record({
+      primary: 'online:deepseek-chat',
+      servedBy: 'online:deepseek-chat',
+    });
+    expect(metadata.providerRuntime).toEqual({
+      primary: 'online:deepseek-chat',
+      servedBy: 'online:deepseek-chat',
+    });
+  });
+
+  it('降级轮次记录备用 provider 与原因', async () => {
+    const metadata = await record({
+      primary: 'online:deepseek-chat',
+      servedBy: 'local:qwen3.5:0.8b',
+      fallbackReason: 'server_error',
+    });
+    expect(metadata.providerRuntime).toMatchObject({
+      servedBy: 'local:qwen3.5:0.8b',
+      fallbackReason: 'server_error',
+    });
+  });
+
+  it('未传 providerRuntime 时 metadata 不出现该字段', async () => {
+    const metadata = await record();
+    expect(metadata.providerRuntime).toBeUndefined();
+  });
+
+  it('collector 汇总：主 provider 中途恢复后 servedBy 回到主', async () => {
+    const { service } = makeService(jest.fn(async () => ({ id: 'trace-1' })));
+    (service as any).llmConfig = {
+      type: 'online',
+      model: 'deepseek-chat',
+    };
+    const collector = createProviderFallbackCollector();
+
+    const runtime = await collector.run(async () => {
+      recordProviderFallback({
+        from: 'online:deepseek-chat',
+        to: 'local:qwen3.5:0.8b',
+        reason: 'server_error',
+      });
+      // 本轮后续调用主 provider 已恢复
+      recordProviderServed('online:deepseek-chat');
+      return (service as any).buildProviderRuntime(collector);
+    });
+
+    expect(runtime).toEqual({
+      primary: 'online:deepseek-chat',
+      servedBy: 'online:deepseek-chat',
+      fallbackReason: 'server_error',
+    });
+  });
+});
+
 describe('AiCustomerService · 提示词归因落库', () => {
   beforeEach(() => resetMetricsForTest());
 
@@ -376,5 +501,133 @@ describe('AiCustomerService · 提示词归因落库', () => {
     expect(input.promptVersion).toBeNull();
     expect(input.metadata).toMatchObject({ promptSource: null });
     expect(input.metadata.promptBindings).toBeUndefined();
+  });
+
+  it('触顶轮次 metadata 标 maxIterationsReached=true，未触顶不出现', async () => {
+    const capped = await record({ maxIterationsReached: true });
+    expect(capped.metadata.maxIterationsReached).toBe(true);
+
+    const normal = await record({ maxIterationsReached: false });
+    expect(normal.metadata.maxIterationsReached).toBeUndefined();
+  });
+
+  it('两个服务实例经解析器取得同一 DB 版本，trace 记录相同的名称与版本', async () => {
+    // 两个 PromptResolverService 实例读同一个 DB 状态，等价于两个应用实例。
+    const prisma: any = {
+      knowledgePrompt: {
+        findMany: jest.fn(async () => [
+          { name: 'order', versions: [{ version: 5, config: { role: 'DB role' } }] },
+        ]),
+      },
+    };
+    const tsDefaults = {
+      role: 'TS role',
+      domainName: 'order',
+      workflow: 'TS workflow',
+      examples: 'TS examples',
+      scopeRestriction: { domain: 'order', handles: [], outside: [] },
+      hardRules: [],
+      flowContext: false,
+    };
+    const resolverA = new PromptResolverService(prisma);
+    const resolverB = new PromptResolverService(prisma);
+
+    const [resolvedA, resolvedB] = await Promise.all([
+      resolverA.mergeConfig('order', tsDefaults),
+      resolverB.mergeConfig('order', tsDefaults),
+    ]);
+    const bindingOf = (resolved: typeof resolvedA) => ({
+      name: resolved.promptName!,
+      version: resolved.version,
+      source: 'db' as const,
+      agent: 'orderAgent',
+    });
+
+    const recordA = jest.fn(async (_input: any) => ({ id: 'trace-a' }));
+    const recordB = jest.fn(async (_input: any) => ({ id: 'trace-b' }));
+    const serviceA = makeService(recordA).service;
+    const serviceB = makeService(recordB).service;
+
+    for (const [service, binding] of [
+      [serviceA, bindingOf(resolvedA)],
+      [serviceB, bindingOf(resolvedB)],
+    ] as const) {
+      await (service as any).recordReplyTrace({
+        message: '我的订单到哪了',
+        userId: 'u1',
+        conversationId: 'c1',
+        triggerMessageId: 'm1',
+        startedAt: Date.now(),
+        status: 'SUCCESS',
+        finalState: { values: { intent: 'order', promptBinding: binding } },
+        newMessages: [{ content: '已发货' }],
+        ragSources: [],
+      });
+    }
+
+    const inputA = recordA.mock.calls[0]![0] as any;
+    const inputB = recordB.mock.calls[0]![0] as any;
+    expect(inputA.promptName).toBe('order');
+    expect(inputA.promptVersion).toBe(5);
+    expect(inputB.promptName).toBe(inputA.promptName);
+    expect(inputB.promptVersion).toBe(inputA.promptVersion);
+  });
+});
+
+/**
+ * checkpointer 写失败 → trace 必须标 statePersisted=false。
+ * 成功与失败两条收尾路径都要能看见，否则「状态没存上」会被当成成功。
+ */
+describe('AiCustomerService · 状态持久化标记', () => {
+  beforeEach(() => resetMetricsForTest());
+
+  it('回复 trace 带 statePersisted=false', async () => {
+    const recordTrace = jest.fn(async (_input: any) => ({ id: 'trace-1' }));
+    const { service } = makeService(recordTrace);
+
+    await (service as any).recordReplyTrace({
+      message: '你好',
+      userId: 'u1',
+      conversationId: 'c1',
+      triggerMessageId: 'm1',
+      startedAt: Date.now(),
+      status: 'SUCCESS',
+      finalState: { values: { intent: 'general' } },
+      newMessages: [{ content: '你好' }],
+      ragSources: [],
+      statePersisted: false,
+    });
+
+    expect((recordTrace.mock.calls[0]![0] as any).metadata.statePersisted).toBe(
+      false,
+    );
+  });
+
+  it('错误 trace 同样带 statePersisted=false；正常轮次不出现', async () => {
+    const recordTrace = jest.fn(async (_input: any) => ({ id: 'trace-2' }));
+    const { service } = makeService(recordTrace);
+
+    await (service as any).recordErrorTrace({
+      message: '查余额',
+      userId: 'u1',
+      conversationId: 'c1',
+      startedAt: Date.now(),
+      error: new Error('checkpointer write failed'),
+      statePersisted: false,
+    });
+    expect((recordTrace.mock.calls[0]![0] as any).metadata.statePersisted).toBe(
+      false,
+    );
+
+    await (service as any).recordErrorTrace({
+      message: '查余额',
+      userId: 'u1',
+      conversationId: 'c1',
+      startedAt: Date.now(),
+      error: new Error('llm timeout'),
+    });
+    expect(
+      (recordTrace.mock.calls[1]![0] as any).metadata.statePersisted,
+    ).toBeUndefined();
   });
 });

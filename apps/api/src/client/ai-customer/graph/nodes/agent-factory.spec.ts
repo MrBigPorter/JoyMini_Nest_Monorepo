@@ -1,8 +1,9 @@
 import { runStandardAgent } from './agent-factory';
 
-jest.mock('@api/client/ai-customer/graph/llm-factory', () => ({
-  createLLM: jest.fn(() => ({ bindTools: jest.fn(() => ({})) })),
-}));
+jest.mock('@api/client/ai-customer/graph/llm-factory', () => {
+  const createModel = jest.fn(() => ({ bindTools: jest.fn(() => ({})) }));
+  return { createLLM: createModel, createLlmFromConfig: createModel };
+});
 
 jest.mock('@api/client/ai-customer/graph/agents/agent-runner', () => ({
   runAgentLoop: jest.fn(async () => ({

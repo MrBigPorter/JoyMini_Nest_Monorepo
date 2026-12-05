@@ -15,6 +15,7 @@ import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { Role } from '@lucky/shared';
 import { AiPromptService } from './ai-prompt.service';
+import { CurrentUserId } from '@api/common/decorators/user.decorator';
 import { CreatePromptDto } from './dto/create-prompt.dto';
 import { UpdatePromptDto } from './dto/update-prompt.dto';
 import { QueryPromptDto } from './dto/query-prompt.dto';
@@ -119,8 +120,19 @@ export class AiPromptController {
   async activateVersion(
     @Param('id') id: string,
     @Param('version') version: string,
+    @CurrentUserId() adminId: string,
   ) {
-    return this.service.activateVersion(id, parseInt(version, 10));
+    return this.service.activateVersion(id, parseInt(version, 10), adminId);
+  }
+
+  @Post(':id/rollback')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @ApiOperation({ summary: 'Roll back to the previous active version' })
+  async rollbackVersion(
+    @Param('id') id: string,
+    @CurrentUserId() adminId: string,
+  ) {
+    return this.service.rollbackVersion(id, adminId);
   }
 
   @Get(':id/versions/:v1/diff/:v2')

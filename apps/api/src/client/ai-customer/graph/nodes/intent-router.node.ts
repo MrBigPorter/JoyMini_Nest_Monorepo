@@ -19,7 +19,7 @@
 import { StringOutputParser } from '@langchain/core/output_parsers';
 import { AgentState } from '@api/client/ai-customer/graph/state';
 import {
-  createLLM,
+  createLlmFromConfig,
   LlmProviderConfig,
 } from '@api/client/ai-customer/graph/llm-factory';
 import { createIntentPrompt } from '@api/client/ai-customer/graph/agents/prompts/intent-prompt';
@@ -37,6 +37,7 @@ import { Logger } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { extractUserInput } from '@api/client/ai-customer/graph/utils/extract-user-input';
 import { emitStage } from '@api/common/logger/structured-logger';
+import { incCounter } from '@api/common/metrics/metrics';
 import {
   detectInjection,
   injectionDetectionMode,
@@ -205,13 +206,17 @@ export const createIntentRouterNode = (
     // 只记长度，不落原文（#89 FR-7 / AC-6）
     logger.log(`[intentRouter] classify: length=${userInput.length}`);
 
-    // ── 输入注入检测（默认 off；log 只观察，enforce 才降级）──
+    // ── 输入注入检测（默认 enforce；log 只观察，off 显式关闭）──
     // 命中后不跑分类/业务 Agent，直接降级为普通问答；只记录类型与长度。
     // 误报策略：宁可漏报也不误伤正常提问，因此模式要求“动作词 + 目标”同时出现。
     const injectionMode = injectionDetectionMode();
     if (injectionMode !== 'off') {
       const injection = detectInjection(userInput);
       if (injection.detected) {
+        incCounter('ai_injection_detected_total', {
+          type: injection.type ?? 'unknown',
+          mode: injectionMode,
+        });
         emitStage(
           'injection.detected',
           {
@@ -342,7 +347,7 @@ async function llmFallback(
   ]);
   const validIntents = deriveValidIntents(domains);
 
-  const model = createLLM(llmConfig, { temperature: 0 });
+  const model = createLlmFromConfig(llmConfig, { temperature: 0 });
   const chain = createIntentPrompt({ domains, examplesByDomain })
     .pipe(model)
     .pipe(new StringOutputParser());

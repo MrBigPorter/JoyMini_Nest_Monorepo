@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
 import { StringOutputParser } from '@langchain/core/output_parsers';
-import { createLLM } from '@api/client/ai-customer/graph/llm-factory';
+import { createLlmFromConfig } from '@api/client/ai-customer/graph/llm-factory';
 import type { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
 
 const MULTI_INTENT_DECISION_PROMPT = ChatPromptTemplate.fromTemplate(
@@ -56,7 +56,7 @@ export async function decideMultiIntentWithLLM(
   const domainList = domains
     .map((d, i) => `${i + 1}. ${d.label} (score: ${d.score.toFixed(2)})`)
     .join('\n');
-  const model = createLLM(llmConfig, { temperature: 0 });
+  const model = createLlmFromConfig(llmConfig, { temperature: 0 });
   const chain = MULTI_INTENT_DECISION_PROMPT.pipe(model).pipe(new StringOutputParser());
   const raw = await chain.invoke({
     userInput,

@@ -578,6 +578,20 @@ export const AgentState = Annotation.Root({
     reducer: (_a, b) => b ?? [],
     default: () => [],
   }),
+
+  /**
+   * maxIterationsReached — 本轮是否因工具循环达上限而被截断
+   *
+   * 触顶意味着「模型还想继续调工具，但步数用完了」，结果可能不完整。
+   * 必须如实带给用户与 trace，不能把截断当成正常完成。
+   *
+   * ⚠️ 与 pendingConfirm 同类：每条返回路径都要显式写，否则上一轮的 true
+   * 会残留到本轮 trace。
+   */
+  maxIterationsReached: Annotation<boolean>({
+    reducer: (_a: boolean, b: boolean) => b,
+    default: () => false,
+  }),
 });
 
 // ============================================================
@@ -600,9 +614,10 @@ export const AgentState = Annotation.Root({
  */
 export type OrchestratorStateUpdate = Omit<
   Partial<typeof AgentState.State>,
-  'pendingConfirm' | 'promptBinding' | 'promptBindings'
+  'pendingConfirm' | 'promptBinding' | 'promptBindings' | 'maxIterationsReached'
 > & {
   pendingConfirm: (typeof AgentState.State)['pendingConfirm'];
   promptBinding: (typeof AgentState.State)['promptBinding'];
   promptBindings: (typeof AgentState.State)['promptBindings'];
+  maxIterationsReached: (typeof AgentState.State)['maxIterationsReached'];
 };

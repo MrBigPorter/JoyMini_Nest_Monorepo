@@ -2,13 +2,16 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
   AI_CONVERSATION_TYPES,
-  NOT_SIMULATION_TRAFFIC,
   SIMULATION_TRAFFIC,
   UtcRange,
   handoffDenominatorWhere,
   handoffNumeratorWhere,
   ratioOrNull,
 } from '@api/common/ai/handoff-rate';
+import {
+  ACCEPTANCE_TRAFFIC,
+  BUSINESS_TRAFFIC,
+} from '@api/common/ai/traffic-source';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -29,6 +32,12 @@ const FEEDBACK_KINDS = [
   'UNEXPECTED_TRANSFER',
 ] as const;
 
+/** SLA / 用量没有会话关联，无法按 acceptance 隔离，必须显式标注。 */
+const UNAVAILABLE_ISOLATION_META = {
+  isolation: 'unavailable',
+  reason: 'acceptance-not-attributable',
+} satisfies Record<string, string>;
+
 type MetricRow = Prisma.AiOpsMetricDailyCreateManyInput;
 
 export interface SnapshotDayResult {
@@ -47,17 +56,19 @@ export interface SnapshotRecentResult {
  * 每日运营指标快照。
  *
  * 口径（全部 UTC 自然日）：
- * - session_volume：当日创建的 SUPPORT/AI 会话，排除评测模拟流量
+ * - session_volume：当日创建的 SUPPORT/AI 会话，按业务口径排除 acceptance、保留 real+sim
  * - session_volume_sim：模拟流量单列，避免评测抬高运营曲线
- * - handoff_rate：分子 transferredAt 落在当日，分母当日创建或当日转人工
+ * - handoff_rate：分子 transferredAt 落在当日，分母当日创建或当日转人工；业务口径同上
  * - action_success_rate：EXECUTED/executedAt 为分子；EXECUTED 用 executedAt、
- *   其余终态用 updatedAt 构成分母；非终态（REQUESTED/CONFIRM_CREATED/CONFIRMED）不入分母
- * - feedback_*：AiAnswerFeedback.failureKind 计数
- * - feedback_pending：截至快照执行时仍 PENDING 且创建于当日结束前的积压量
- * - sla_*：SupportSlaSnapshot.bucket 分钟桶的峰值与超时比例
- * - token_total/request_count：AiUsageDaily 当日求和
- * - latency_p50/p95：AiTrace.latencyMs 的当日分位数（source=production）
- * - intent_*：当日有意图的 production trace 占比
+ *   其余终态用 updatedAt 构成分母；非终态（REQUESTED/CONFIRM_CREATED/CONFIRMED）不入分母；
+ *   属于 acceptance 会话的动作排除
+ * - feedback_*：AiAnswerFeedback.failureKind 计数，acceptance 会话排除
+ * - feedback_pending：截至快照执行时仍 PENDING 且创建于当日结束前的积压量，acceptance 会话排除
+ * - sla_*：SupportSlaSnapshot.bucket 分钟桶的峰值与超时比例；无会话关联，标注不可隔离
+ * - token_total/request_count：AiUsageDaily 当日求和；无会话关联，标注不可隔离
+ * - latency_p50/p95：AiTrace.latencyMs 的当日分位数（source=production），acceptance 会话排除
+ * - intent_*：当日有意图的 production trace 占比，acceptance 会话排除
+ * - acceptance_excluded_*：诊断行，记录被排除的 acceptance 会话/事件数
  *
  * 分母为 0 的比例写 null，绝不写 0——0 是一个真实观测值，null 是「没有样本」。
  */
@@ -116,11 +127,85 @@ export class AiOpsSnapshotService {
     return results;
   }
 
+  /**
+   * 当日需要排除的 acceptance 会话集合：当日创建的 + 当日有 trace 的并集。
+   * acceptance 是低量 e2e 流量，集合规模可控。
+   */
+  private async getAcceptanceConversationIds(
+    range: UtcRange,
+  ): Promise<string[]> {
+    const [createdInRange, tracedInRange] = await Promise.all([
+      this.prisma.conversation.findMany({
+        where: { AND: [ACCEPTANCE_TRAFFIC, { createdAt: range }] },
+        select: { id: true },
+      }),
+      this.prisma.aiTrace.findMany({
+        where: { createdAt: range },
+        select: { conversationId: true },
+        distinct: ['conversationId'],
+      }),
+    ]);
+
+    const ids = new Set(createdInRange.map((row) => row.id));
+    if (tracedInRange.length > 0) {
+      const tracedAcceptance = await this.prisma.conversation.findMany({
+        where: {
+          AND: [
+            ACCEPTANCE_TRAFFIC,
+            { id: { in: tracedInRange.map((row) => row.conversationId) } },
+          ],
+        },
+        select: { id: true },
+      });
+      for (const row of tracedAcceptance) ids.add(row.id);
+    }
+
+    return [...ids];
+  }
+
   private async computeRows(
     day: Date,
     range: UtcRange,
     endExclusive: Date,
   ): Promise<MetricRow[]> {
+    const acceptanceIds = await this.getAcceptanceConversationIds(range);
+    const hasAcceptance = acceptanceIds.length > 0;
+    const excludeAcceptance = hasAcceptance
+      ? { conversationId: { notIn: acceptanceIds } }
+      : {};
+
+    const excludedActions = hasAcceptance
+      ? this.prisma.aiActionRequest.count({
+          where: {
+            conversationId: { in: acceptanceIds },
+            OR: [
+              { status: ACTION_EXECUTED, executedAt: range },
+              {
+                status: { in: [...ACTION_OTHER_TERMINAL] },
+                updatedAt: range,
+              },
+            ],
+          },
+        })
+      : Promise.resolve(0);
+    const excludedFeedback = hasAcceptance
+      ? this.prisma.aiAnswerFeedback.count({
+          where: {
+            conversationId: { in: acceptanceIds },
+            createdAt: range,
+            failureKind: { in: [...FEEDBACK_KINDS] },
+          },
+        })
+      : Promise.resolve(0);
+    const excludedTraces = hasAcceptance
+      ? this.prisma.aiTrace.count({
+          where: {
+            conversationId: { in: acceptanceIds },
+            createdAt: range,
+          },
+        })
+      : Promise.resolve(0);
+
     const [
       sessionVolume,
       simulationVolume,
@@ -135,12 +220,15 @@ export class AiOpsSnapshotService {
       usage,
       latencyRows,
       intents,
+      excludedActionCount,
+      excludedFeedbackCount,
+      excludedTraceCount,
     ] = await Promise.all([
       this.prisma.conversation.count({
         where: {
           createdAt: range,
           type: AI_CONVERSATION_TYPES,
-          ...NOT_SIMULATION_TRAFFIC,
+          ...BUSINESS_TRAFFIC,
         },
       }),
       this.prisma.conversation.count({
@@ -151,13 +239,17 @@ export class AiOpsSnapshotService {
         },
       }),
       this.prisma.conversation.count({
-        where: handoffNumeratorWhere(range, NOT_SIMULATION_TRAFFIC),
+        where: handoffNumeratorWhere(range, BUSINESS_TRAFFIC),
       }),
       this.prisma.conversation.count({
-        where: handoffDenominatorWhere(range, NOT_SIMULATION_TRAFFIC),
+        where: handoffDenominatorWhere(range, BUSINESS_TRAFFIC),
       }),
       this.prisma.aiActionRequest.count({
-        where: { status: ACTION_EXECUTED, executedAt: range },
+        where: {
+          status: ACTION_EXECUTED,
+          executedAt: range,
+          ...excludeAcceptance,
+        },
       }),
       this.prisma.aiActionRequest.count({
         where: {
@@ -168,6 +260,7 @@ export class AiOpsSnapshotService {
               updatedAt: range,
             },
           ],
+          ...excludeAcceptance,
         },
       }),
       this.prisma.aiAnswerFeedback.groupBy({
@@ -175,11 +268,16 @@ export class AiOpsSnapshotService {
         where: {
           createdAt: range,
           failureKind: { in: [...FEEDBACK_KINDS] },
+          ...excludeAcceptance,
         },
         _count: { id: true },
       }),
       this.prisma.aiAnswerFeedback.count({
-        where: { reviewStatus: 'PENDING', createdAt: { lt: endExclusive } },
+        where: {
+          reviewStatus: 'PENDING',
+          createdAt: { lt: endExclusive },
+          ...excludeAcceptance,
+        },
       }),
       this.prisma.supportSlaSnapshot.aggregate({
         where: { bucket: range },
@@ -205,6 +303,13 @@ export class AiOpsSnapshotService {
           AND "latency_ms" IS NOT NULL
           AND "created_at" >= ${range.gte}
           AND "created_at" <= ${range.lte}
+          ${
+            hasAcceptance
+              ? Prisma.sql`AND "conversation_id" NOT IN (${Prisma.join(
+                  acceptanceIds,
+                )})`
+              : Prisma.empty
+          }
       `,
       this.prisma.aiTrace.groupBy({
         by: ['intent'],
@@ -212,9 +317,13 @@ export class AiOpsSnapshotService {
           source: 'production',
           createdAt: range,
           intent: { not: null },
+          ...excludeAcceptance,
         },
         _count: { id: true },
       }),
+      excludedActions,
+      excludedFeedback,
+      excludedTraces,
     ]);
 
     const base = {
@@ -223,19 +332,25 @@ export class AiOpsSnapshotService {
       dimensionValue: 'ALL',
     } satisfies Partial<MetricRow>;
 
-    const countRow = (metric: string, count: number): MetricRow => ({
+    const countRow = (
+      metric: string,
+      count: number,
+      meta?: Record<string, string>,
+    ): MetricRow => ({
       ...base,
       metric,
       numerator: count,
       denominator: 1,
       value: count,
       sampleSize: count,
+      ...(meta ? { meta } : {}),
     });
 
     const ratioRow = (
       metric: string,
       numerator: number,
       denominator: number,
+      meta?: Record<string, string>,
     ): MetricRow => ({
       ...base,
       metric,
@@ -243,12 +358,14 @@ export class AiOpsSnapshotService {
       denominator,
       value: ratioOrNull(numerator, denominator),
       sampleSize: denominator,
+      ...(meta ? { meta } : {}),
     });
 
     const valueRow = (
       metric: string,
       value: number | null,
       sampleSize: number,
+      meta?: Record<string, string>,
     ): MetricRow => ({
       ...base,
       metric,
@@ -256,6 +373,23 @@ export class AiOpsSnapshotService {
       denominator: 0,
       value,
       sampleSize,
+      ...(meta ? { meta } : {}),
+    });
+
+    const diagnosticRow = (
+      metric: string,
+      count: number,
+      reason: string,
+    ): MetricRow => ({
+      ...base,
+      metric,
+      dimension: 'source',
+      dimensionValue: 'acceptance',
+      numerator: count,
+      denominator: 1,
+      value: count,
+      sampleSize: count,
+      meta: { kind: 'diagnostic', reason },
     });
 
     const countByFailureKind = (kind: string) =>
@@ -298,9 +432,24 @@ export class AiOpsSnapshotService {
         countByFailureKind('UNEXPECTED_TRANSFER'),
       ),
       countRow('feedback_pending', pendingFeedback),
-      valueRow('sla_waiting_peak', waitingPeak, slaMinutes),
-      ratioRow('sla_breached_ratio', breachedMinutes, slaMinutes),
-      valueRow('sla_longest_wait', longestWait, slaMinutes),
+      valueRow(
+        'sla_waiting_peak',
+        waitingPeak,
+        slaMinutes,
+        UNAVAILABLE_ISOLATION_META,
+      ),
+      ratioRow(
+        'sla_breached_ratio',
+        breachedMinutes,
+        slaMinutes,
+        UNAVAILABLE_ISOLATION_META,
+      ),
+      valueRow(
+        'sla_longest_wait',
+        longestWait,
+        slaMinutes,
+        UNAVAILABLE_ISOLATION_META,
+      ),
       {
         ...base,
         metric: 'token_total',
@@ -308,11 +457,22 @@ export class AiOpsSnapshotService {
         denominator: 1,
         value: tokenTotal,
         sampleSize: requestCount,
+        meta: UNAVAILABLE_ISOLATION_META,
       },
-      countRow('request_count', requestCount),
+      countRow('request_count', requestCount, UNAVAILABLE_ISOLATION_META),
       valueRow('latency_p50', latency?.p50 ?? null, latencySample),
       valueRow('latency_p95', latency?.p95 ?? null, latencySample),
       ...intentRows,
+      diagnosticRow(
+        'acceptance_excluded_conversations',
+        acceptanceIds.length,
+        'acceptance conversations created or traced in day',
+      ),
+      diagnosticRow(
+        'acceptance_excluded_events',
+        excludedActionCount + excludedFeedbackCount + excludedTraceCount,
+        'acceptance-linked action/feedback/trace rows excluded',
+      ),
     ];
   }
 }

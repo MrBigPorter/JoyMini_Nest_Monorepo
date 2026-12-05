@@ -70,16 +70,19 @@ function makeService() {
     ),
   };
   const ai = { generateEmbedding: jest.fn().mockResolvedValue(null) };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
   return {
     prisma,
     locks,
     ai,
+    audit,
     evalDatasets: { addCases: jest.fn() },
     service: new AiAnalysisService(
       prisma as any,
       locks as any,
       { addCases: jest.fn() } as any,
       ai as any,
+      audit as any,
     ),
   };
 }
@@ -717,6 +720,157 @@ describe('AiAnalysisService', () => {
       expect(prisma.aiProblemCluster.deleteMany).toHaveBeenCalledWith({
         where: { count: 0, updatedAt: { lt: expect.any(Date) } },
       });
+    });
+  });
+
+  describe('簇与告警审计', () => {
+    it('簇更新按实际变更分别留痕，目标与前后值完整', async () => {
+      const { service, prisma, audit } = makeService();
+      prisma.aiProblemCluster.findUnique.mockResolvedValue({
+        id: 'cluster-1',
+        status: 'NEW',
+        ownerAdminId: null,
+        fixType: null,
+      });
+      prisma.aiProblemCluster.update.mockResolvedValue({ id: 'cluster-1' });
+
+      await service.updateCluster(
+        'cluster-1',
+        { status: 'FIXING', ownerAdminId: 'admin-9', fixType: 'prompt' },
+        'admin-1',
+      );
+
+      expect(audit.record).toHaveBeenCalledTimes(3);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          module: 'ai-ops-clusters',
+          action: 'update-status',
+          target: 'cluster-1',
+          from: 'NEW',
+          to: 'FIXING',
+          actorId: 'admin-1',
+        }),
+      );
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          module: 'ai-ops-clusters',
+          action: 'assign-owner',
+          target: 'cluster-1',
+          from: null,
+          to: 'admin-9',
+          actorId: 'admin-1',
+        }),
+      );
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          module: 'ai-ops-clusters',
+          action: 'set-fix-type',
+          target: 'cluster-1',
+          from: null,
+          to: 'prompt',
+          actorId: 'admin-1',
+        }),
+      );
+    });
+
+    it('簇更新无实际变更时不产生审计', async () => {
+      const { service, prisma, audit } = makeService();
+      prisma.aiProblemCluster.findUnique.mockResolvedValue({
+        id: 'cluster-1',
+        status: 'NEW',
+        ownerAdminId: 'admin-9',
+        fixType: 'prompt',
+      });
+      prisma.aiProblemCluster.update.mockResolvedValue({ id: 'cluster-1' });
+
+      await service.updateCluster(
+        'cluster-1',
+        { status: 'NEW', ownerAdminId: 'admin-9', fixType: 'prompt' },
+        'admin-1',
+      );
+
+      expect(audit.record).not.toHaveBeenCalled();
+    });
+
+    it('从簇创建回归后写一条 create-regression 审计', async () => {
+      const { service, prisma, audit } = makeService();
+      prisma.aiProblemCluster.findUnique.mockResolvedValue({
+        id: 'cluster-1',
+        representativeText: 'Where is my order?',
+        count: 3,
+      });
+      prisma.aiProblemCluster.update.mockResolvedValue({ id: 'cluster-1' });
+
+      await service.createRegressionFromCluster(
+        'cluster-1',
+        'ds-1',
+        '跟踪号',
+        'admin-1',
+      );
+
+      expect(audit.record).toHaveBeenCalledTimes(1);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          module: 'ai-ops-clusters',
+          action: 'create-regression',
+          target: 'cluster-1',
+          to: 'ds-1',
+          actorId: 'admin-1',
+        }),
+      );
+    });
+
+    it('告警确认写 ack 审计，记录前后状态', async () => {
+      const { service, prisma, audit } = makeService();
+      prisma.aiAnalysisAlert.findUnique.mockResolvedValue({
+        id: 'alert-1',
+        status: 'OPEN',
+      });
+      prisma.aiAnalysisAlert.update.mockResolvedValue({
+        id: 'alert-1',
+        status: 'ACK',
+      });
+
+      await service.ackAlert('alert-1', 'admin-1');
+
+      expect(audit.record).toHaveBeenCalledTimes(1);
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          module: 'ai-ops-alerts',
+          action: 'ack',
+          target: 'alert-1',
+          from: 'OPEN',
+          to: 'ACK',
+          actorId: 'admin-1',
+        }),
+      );
+    });
+
+    it('审计写失败不阻塞簇更新与告警确认', async () => {
+      const { service, prisma, audit } = makeService();
+      audit.record.mockRejectedValue(new Error('audit down'));
+      prisma.aiProblemCluster.findUnique.mockResolvedValue({
+        id: 'cluster-1',
+        status: 'NEW',
+        ownerAdminId: null,
+        fixType: null,
+      });
+      prisma.aiProblemCluster.update.mockResolvedValue({ id: 'cluster-1' });
+      prisma.aiAnalysisAlert.findUnique.mockResolvedValue({
+        id: 'alert-1',
+        status: 'OPEN',
+      });
+      prisma.aiAnalysisAlert.update.mockResolvedValue({
+        id: 'alert-1',
+        status: 'ACK',
+      });
+
+      await expect(
+        service.updateCluster('cluster-1', { status: 'FIXING' }, 'admin-1'),
+      ).resolves.toBeTruthy();
+      await expect(
+        service.ackAlert('alert-1', 'admin-1'),
+      ).resolves.toMatchObject({ status: 'ACK' });
     });
   });
 });
