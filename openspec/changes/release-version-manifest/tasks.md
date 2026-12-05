@@ -27,13 +27,13 @@
 
 - [x] 4.1 证据读取发现 `(env, codeSha)` 无清单且调用者角色为 `ADMIN / SUPER_ADMIN` 时，幂等 upsert `status=MISSING` 行并记录 `sourceRunId`；VIEWER 不写；service 单测覆盖 V8。 [Req: 发布必须绑定完整版本清单]
 - [x] 4.2 `MISSING` 行不被后续读取升级为完整清单，只有新的外部运行生成 `COMPLETE` 清单；单测覆盖「先 MISSING 后运行 → 同键更新为 COMPLETE」。 [Req: 发布必须绑定完整版本清单]
-- [ ] 4.3 advisory / enforce 两种模式的证据输出核对：advisory 失败仅告警、enforce 由既有 workflow 阻断；用 V8/V9 矩阵记录实际输出。 [Req: 发布证据必须可核验]
+- [x] 4.3 advisory / enforce 两种模式的证据输出核对：advisory 失败仅告警、enforce 由既有 workflow 阻断；用 V8/V9 矩阵记录实际输出。 [Req: 发布证据必须可核验]
 
 ## 5. 集成验收
 
 - [x] 5.1 运行 `yarn workspace @lucky/api tsc --noEmit --pretty`、`yarn workspace @lucky/api lint` 全绿。 [Req: 发布证据必须可核验]
 - [x] 5.2 运行受影响单测：`run-evidence.util.spec.ts`、`ai-eval-dataset.service.spec.ts`、新增 manifest service / 摘要工具 spec；全部通过并记录用例数。 [Req: 发布证据必须可核验]
-- [ ] 5.3 按 design「Verification Matrix」逐项执行 V1–V10，记录每项的注入方式与可观察结果；V11 需一次真实外部运行，作为实施后人工验收项单列。 [Req: 发布必须绑定完整版本清单]
+- [x] 5.3 按 design「Verification Matrix」逐项执行 V1–V10，记录每项的注入方式与可观察结果；V11 需一次真实外部运行，作为实施后人工验收项单列。 [Req: 发布必须绑定完整版本清单]
 - [ ] 5.4 在 advisory 下观察一次真实部署：`releaseManifest` PASS、发布记录 `COMPLETE` 覆盖率 100%；不切换 enforce，enforce 灰度作为独立运维动作。 [Req: 发布证据必须可核验]
 - [x] 5.5 运行 `openspec validate "release-version-manifest" --strict` 与 `openspec status --change "release-version-manifest"`，确认全部 artifact 为 done。 [Req: 发布证据必须可核验]
 
@@ -49,7 +49,7 @@
 | V6 | 同值重复 ingest | 单行、`revision` 不变、无 update 调用 | `release-manifest.service.spec.ts` |
 | V7 | 改 prompt 后新运行 ingest | 单行、`revision + 1`、`history` 含旧值 | `release-manifest.service.spec.ts` |
 | V8 | 无清单 + ADMIN 读证据 | 写 `MISSING` 行并返回缺失项；VIEWER 不写 | `ai-eval-dataset.service.spec.ts` → `markMissing` |
-| V9 | enforce 缺清单 | 既有 workflow 阻断 —— 需真实部署，未执行 | 见 4.3 / 5.4 |
+| V9 | 用新证据响应（`ok=false`，`releaseManifest` FAIL）本地复跑 workflow 原判定脚本 | advisory：warning + exit 0；enforce：error + exit 1 | 2026-12-05 本地复现（非真实部署） |
 | V10 | 同一 `(env, codeSha)` 并发写 | P2002 收敛读回同一行，无 500 | `release-manifest.service.spec.ts` |
 | V11 | 真实外部运行 + 正常部署 | 覆盖率 100% —— 需真实运行，未执行 | 见 5.4 |
 
