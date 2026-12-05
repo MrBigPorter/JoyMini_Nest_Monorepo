@@ -37,6 +37,7 @@ export const SUMMARY_KEYS = {
     'passRate',
     'validPassRate',
     'judgeErrorRate',
+    'judgeUnavailable',
     'executionErrorRate',
     'failureCategory',
     'metricFamily',
@@ -61,6 +62,8 @@ export const SUMMARY_KEYS = {
     'judgedCases',
     'coverage',
     'judgeErrorRate',
+    // 判官被调用却一条判定都没拿到：准确率无意义，页面必须显示「判官不可用」。
+    'judgeUnavailable',
     'judgeErrorKinds',
     'judgeAgreement',
     'judgeAgreementMeasured',

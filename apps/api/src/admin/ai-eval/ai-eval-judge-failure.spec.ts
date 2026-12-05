@@ -119,6 +119,18 @@ describe('AiEvalJudgeService 失败分账', () => {
     });
   });
 
+  it('判官网络不可达时归类为 network', async () => {
+    mockLlmState.error = new Error('connect ECONNREFUSED 127.0.0.1:443');
+
+    const error = await service.judge(INPUT).catch((err) => err);
+
+    expect(error).toBeInstanceOf(ServiceUnavailableException);
+    expect(error.getResponse()).toMatchObject({
+      message: expect.stringContaining('judge'),
+      kind: 'network',
+    });
+  });
+
   it('可解析时正常返回判定（对照组，避免把成功路径也测成异常）', async () => {
     mockLlmState.raw = '{"verdict":"solved","score":0.9,"reason":"齐全"}';
 

@@ -7,6 +7,7 @@ import { aiOpsApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { useAiOpsRole } from '@/lib/ai-ops-permissions';
+import { aiIntentLabel, aiMetricDimensionLabel } from '@/lib/ai-ops-labels';
 import { useAuthStore } from '@/store/useAuthStore';
 import type {
   AiAnalysisAlertRow,
@@ -172,6 +173,7 @@ export default function AiAnalysisPage() {
   const metrics = (metricsData?.metrics ?? []) as AiMetricWindowRow[];
   const events = (eventsData?.list ?? []) as AiProblemEventRow[];
   const windowStart = metricsData?.windowStart ?? eventsData?.windowStart;
+  const excluded = metricsData?.excluded ?? null;
 
   const run = async () => {
     setRunning(true);
@@ -305,6 +307,17 @@ export default function AiAnalysisPage() {
               : '暂无完成窗口'}
           </span>
         </div>
+        {excluded &&
+        (excluded.acceptance.events > 0 ||
+          excluded.acceptance.traces > 0 ||
+          excluded.acceptance.conversations > 0) ? (
+          <p className="mt-2 text-xs text-gray-500">
+            已排除验收流量：事件 {excluded.acceptance.events}、轨迹{' '}
+            {excluded.acceptance.traces}、会话{' '}
+            {excluded.acceptance.conversations}。分母为 0
+            表示该窗口没有可统计业务流量，不是 0%。
+          </p>
+        ) : null}
         {metricsLoading ? (
           <div className="py-4 text-sm text-gray-400">Loading...</div>
         ) : metrics.length === 0 ? (
@@ -333,12 +346,13 @@ export default function AiAnalysisPage() {
                       {METRIC_LABELS[item.metric] ?? item.metric}
                     </td>
                     <td className="px-2 py-2">
-                      {item.dimension === 'ALL'
-                        ? '全部'
-                        : `${item.dimension}:${item.dimensionValue}`}
+                      {aiMetricDimensionLabel(
+                        item.dimension,
+                        item.dimensionValue,
+                      )}
                     </td>
                     <td className="px-2 py-2 font-medium">
-                      {formatPercent(item.value)}
+                      {item.denominator === 0 ? '—' : formatPercent(item.value)}
                     </td>
                     <td className="px-2 py-2">
                       {item.numerator} / {item.denominator}
@@ -397,7 +411,7 @@ export default function AiAnalysisPage() {
                       {TYPE_LABELS[item.type] ?? item.type}
                     </td>
                     <td className="px-2 py-2">{item.severity}</td>
-                    <td className="px-2 py-2">{item.intent ?? '—'}</td>
+                    <td className="px-2 py-2">{aiIntentLabel(item.intent)}</td>
                     <td className="px-2 py-2 font-mono text-xs">
                       {item.conversationId ?? '—'}
                     </td>
@@ -462,7 +476,7 @@ export default function AiAnalysisPage() {
                     </td>
                     <td className="px-2 py-2">{item.count}</td>
                     <td className="px-2 py-2">{item.severity}</td>
-                    <td className="px-2 py-2">{item.intent ?? '—'}</td>
+                    <td className="px-2 py-2">{aiIntentLabel(item.intent)}</td>
                     <td className="px-2 py-2">
                       {FIX_TYPE_LABELS[item.suggestedCause ?? ''] ??
                         item.suggestedCause ??
@@ -573,6 +587,7 @@ export default function AiAnalysisPage() {
                 <tr>
                   <th className="px-2 py-2">窗口</th>
                   <th className="px-2 py-2">指标</th>
+                  <th className="px-2 py-2">维度</th>
                   <th className="px-2 py-2">当前 / 基线</th>
                   <th className="px-2 py-2">样本</th>
                   <th className="px-2 py-2">严重度</th>
@@ -591,6 +606,12 @@ export default function AiAnalysisPage() {
                     </td>
                     <td className="px-2 py-2">
                       {METRIC_LABELS[item.metric] ?? item.metric}
+                    </td>
+                    <td className="px-2 py-2">
+                      {aiMetricDimensionLabel(
+                        item.dimension,
+                        item.dimensionValue,
+                      )}
                     </td>
                     <td className="px-2 py-2">
                       {formatPercent(item.value)} /{' '}

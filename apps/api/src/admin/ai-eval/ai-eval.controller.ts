@@ -234,9 +234,12 @@ export class AiEvalController {
   @Get('runs/:id/evidence')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
   @ApiOperation({ summary: '发布证据（逐项校验）' })
-  async getRunEvidence(@Param('id') id: string) {
+  async getRunEvidence(
+    @Param('id') id: string,
+    @CurrentRole() role: string | null,
+  ) {
     this.assertEnabled();
-    return this.datasetService.getRunEvidence(id);
+    return this.datasetService.getRunEvidence(id, role);
   }
 
   /** 单用例跨运行的判定时间线（回归用例可解释）。 */

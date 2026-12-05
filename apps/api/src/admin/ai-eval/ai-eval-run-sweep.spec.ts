@@ -92,6 +92,7 @@ function makeService(rows: FakeRun[]) {
     { testChat: jest.fn() } as any,
     { add: jest.fn() } as any,
     { getCurrent: jest.fn() } as any,
+    {} as any,
   );
   return { service, prisma, rows };
 }

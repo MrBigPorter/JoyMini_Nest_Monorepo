@@ -12,6 +12,7 @@ import { Queue } from 'bullmq';
 import { createHash } from 'crypto';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
+import { Role } from '@lucky/shared';
 import { redactPiiText } from '@api/common/utils/pii-redaction';
 import { redactJudgeRawCapture } from '@api/common/ai/judge-raw-output';
 import {
@@ -66,6 +67,15 @@ import {
   evaluateRunEvidence,
   maxHarnessFailureRate,
 } from './run-evidence.util';
+import {
+  ReleaseManifestService,
+  type ReleaseManifestView,
+} from './release-manifest.service';
+import {
+  computeIndexVersion,
+  resolveReleaseCodeSha,
+  resolveReleaseEnv,
+} from './release-version.util';
 
 export type EvalMode = 'STORED' | 'LIVE' | 'EXTERNAL';
 
@@ -210,7 +220,7 @@ export function normalizeEvalQuestion(question: string): string {
 export function resolveEvalCodeVersion(
   env: Record<string, string | undefined> = process.env,
 ): string {
-  return env.APP_VERSION || env.GIT_SHA || 'unknown';
+  return resolveReleaseCodeSha(env);
 }
 
 /** 注入令牌：避免评测服务直接依赖客服 graph 的庞大运行时依赖。 */
@@ -405,6 +415,7 @@ export class AiEvalDatasetService {
     @InjectQueue(AI_EVAL_QUEUE)
     private readonly queue: Queue<AiEvalJobData>,
     private readonly corpusFingerprint: CorpusFingerprintService,
+    private readonly releaseManifest: ReleaseManifestService,
   ) {}
 
   async listDatasets() {
@@ -1170,13 +1181,46 @@ export class AiEvalDatasetService {
    * 发布证据：逐项校验并返回可读原因。
    * 与 promote 共用同一批评测规则；部署 job 只读这里的结果。
    */
-  async getRunEvidence(id: string) {
+  async getRunEvidence(id: string, role: string | null = null) {
     const run = await this.prisma.aiEvalRun.findUnique({
       where: { id },
       include: { results: { select: { judgeErrorKind: true } } },
     });
     if (!run) throw new NotFoundException('Eval run not found');
     const current = await this.corpusFingerprint.getCurrent();
+
+    const env = resolveReleaseEnv();
+    const currentCodeSha = resolveReleaseCodeSha();
+    let manifest: ReleaseManifestView | null = null;
+    let currentPromptVer: string | null = null;
+    let error: string | null = null;
+    try {
+      manifest = await this.releaseManifest.find(env, currentCodeSha);
+      currentPromptVer = await this.releaseManifest.currentPromptVersion();
+    } catch (err: any) {
+      error = err?.message ?? String(err);
+    }
+
+    // 回滚到没有清单的旧发布：允许放行，但发布记录必须显式标记。
+    // 只有能写发布记录的角色触发；VIEWER 只读不写。
+    if (
+      !manifest &&
+      !error &&
+      (role === Role.ADMIN || role === Role.SUPER_ADMIN)
+    ) {
+      try {
+        manifest = await this.releaseManifest.markMissing(
+          env,
+          currentCodeSha,
+          run.id,
+        );
+      } catch (err: any) {
+        this.logger.warn(
+          `[release-manifest] mark missing failed for ${env}/${currentCodeSha}: ${err?.message ?? err}`,
+        );
+      }
+    }
+
     return evaluateRunEvidence({
       run,
       results: run.results,
@@ -1186,6 +1230,15 @@ export class AiEvalDatasetService {
         minJudgeAgreement: this.minJudgeAgreement(),
         maxHarnessFailureRate: maxHarnessFailureRate(),
         currentMetricSpecVersion: CURRENT_METRIC_SPEC_VERSION,
+      },
+      release: {
+        env,
+        manifest,
+        error,
+        currentCodeSha,
+        currentKbVer: current.fingerprint,
+        currentPromptVer,
+        currentIndexVer: computeIndexVersion(current.docs),
       },
     });
   }
@@ -2270,7 +2323,9 @@ export class AiEvalDatasetService {
         await tx.aiEvalRun.update({
           where: { id: runId },
           data: {
-            status: 'COMPLETED',
+            // 判官整体不可用时结果行照常落库，但运行必须是 FAILED：
+            // 否则按状态筛选、证据校验与基线登记都会把它当成一次有效运行。
+            status: summary.judgeUnavailable ? 'FAILED' : 'COMPLETED',
             finishedAt: new Date(),
             summary: summary as any,
             baselineRunId,
@@ -2285,6 +2340,16 @@ export class AiEvalDatasetService {
       runId,
       this.metricFamilyOf({ summary, mode: 'EXTERNAL' }),
     );
+
+    // 发布版本清单：外部运行收尾后按「环境 + codeSha」幂等生成。
+    // 生成失败不阻塞 ingestion，也不写默认值——证据阶段会按缺失失败。
+    try {
+      await this.releaseManifest.ensureFromRun(runId);
+    } catch (error: any) {
+      this.logger.error(
+        `[release-manifest] ensure failed for run ${runId}: ${error?.message ?? error}`,
+      );
+    }
 
     return this.getRun(runId);
   }
@@ -2437,6 +2502,9 @@ export class AiEvalDatasetService {
     const judged = counts.correct + counts.incorrect;
     const accuracy =
       judged > 0 ? Number((counts.correct / judged).toFixed(4)) : null;
+    // 调用过判官却一条判定都没拿到：判官整体不可用，不能让 0/0 冒充结论。
+    // 全部 not_applicable / harness 时 judgeAttempted=0，不算不可用。
+    const judgeUnavailable = judgeAttempted > 0 && judged === 0;
     // 覆盖率：分母是本次入库条数（含跳过与不适用），零条时无定义 → null。
     const coverage =
       results.length > 0
@@ -2461,6 +2529,7 @@ export class AiEvalDatasetService {
       // 已判条数 + 覆盖率：未判/跳过同样计入 total，避免「准确率很高但其实大半没判」。
       judgedCases: judged,
       coverage,
+      judgeUnavailable,
       judgeErrorRate,
       judgeErrorKinds,
       judgeAgreement,
@@ -2900,11 +2969,15 @@ export class AiEvalDatasetService {
 
       const total = run.dataset.cases.length;
       const passRate = total > 0 ? Number((solved / total).toFixed(3)) : 0;
+      // 连续失败熔断只覆盖「连续 N 条」；用例数少于阈值且全部失败时，
+      // 这里仍可能走到完成分支。没有任何有效判定就必须 FAILED。
+      const judged = solved + partial + unsolved;
+      const judgeUnavailable = total > 0 && judged === 0 && judgeErrors > 0;
       // 条件更新：若最后一条用例期间被取消，不要把 CANCELLED 覆盖回 COMPLETED。
       const completed = await this.prisma.aiEvalRun.updateMany({
         where: { id: runId, status: 'RUNNING' },
         data: {
-          status: 'COMPLETED',
+          status: judgeUnavailable ? 'FAILED' : 'COMPLETED',
           finishedAt: new Date(),
           // 内部 run 也留快照：没有它，两次内部运行的分数无法归因到同一套题。
           datasetSnapshot: {
@@ -2929,14 +3002,17 @@ export class AiEvalDatasetService {
             caseVerdicts,
             baseline,
             usage,
+            judgeUnavailable,
+            failureCategory: judgeUnavailable ? 'judge_unavailable' : undefined,
           }),
         },
       });
       if (completed.count === 0) await this.ensureRunning(runId, usage);
-      else await this.advancePendingVerificationSafe(
-        runId,
-        INTERNAL_METRIC_FAMILY,
-      );
+      else if (!judgeUnavailable)
+        await this.advancePendingVerificationSafe(
+          runId,
+          INTERNAL_METRIC_FAMILY,
+        );
     } catch (err: any) {
       // 条件更新：取消优先于失败，避免把 CANCELLED 覆盖成 FAILED。
       await this.prisma.aiEvalRun
@@ -3416,6 +3492,8 @@ export class AiEvalDatasetService {
     baseline: BaselineSnapshot | null;
     usage: EvalRunUsage;
     failureCategory?: EvalFailureCategory;
+    /** 判官整体不可用：与外部 run 同义，页面据此不把 0% 当结论。 */
+    judgeUnavailable?: boolean;
   }): Record<string, any> {
     // 三个分母各管各的（口径见 122 需求总纲 §5）：
     // - passRate        = solved / total        （语义不变，历史可比）
@@ -3446,6 +3524,8 @@ export class AiEvalDatasetService {
         total > 0 ? Number((input.executionErrors / total).toFixed(3)) : 0,
       // run 级失败类别；COMPLETED 的运行没有失败类别，显式 null 而不是缺字段。
       failureCategory: input.failureCategory ?? null,
+      // 逐条失败仍有有效判分时为 false；全部判官尝试失败时为 true。
+      judgeUnavailable: input.judgeUnavailable === true,
       // 族与版本随数字走，消费方不用猜这组 key 是 verdict3 还是 answer_accuracy。
       metricFamily: INTERNAL_METRIC_FAMILY,
       metricSpecVersion: INTERNAL_METRIC_SPEC_VERSION,

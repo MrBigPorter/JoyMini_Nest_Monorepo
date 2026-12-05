@@ -30,6 +30,11 @@
 - **WHEN** 某次运行未记录覆盖率或判定翻转率
 - **THEN** 页面 MUST 显示「未记录」，MUST NOT 显示 0、MUST NOT 用其他字段推算
 
+#### Scenario: 历史运行缺少判官状态
+
+- **WHEN** 历史 EXTERNAL 运行未记录 `judgeUnavailable`，但存在判官失败且已判用例为 0
+- **THEN** 页面 MUST 显示「判官状态未记录」，MUST NOT 显示「判官正常」，MUST NOT 展示 `0/0` 或 0% 结论
+
 #### Scenario: 两次运行不可比
 
 - **WHEN** 差异接口返回不可比原因

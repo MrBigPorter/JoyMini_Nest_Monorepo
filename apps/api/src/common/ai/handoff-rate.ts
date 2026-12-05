@@ -1,29 +1,15 @@
 import { ConversationType, Prisma } from '@prisma/client';
 
-/** 评测/模拟流量标记；运营指标默认排除，单独计数。 */
-export const SIMULATION_TRAFFIC_SOURCE = 'simulation_support_v1';
+// 流量标记与过滤片段已收敛到 traffic-source；这里保留 re-export 以兼容既有导入。
+export {
+  SIMULATION_TRAFFIC_SOURCE,
+  SIMULATION_TRAFFIC,
+  NOT_SIMULATION_TRAFFIC,
+} from './traffic-source';
 
 /** 运营与洞察只统计 SUPPORT/AI 会话，GROUP/DIRECT/BUSINESS 不进分母。 */
 export const AI_CONVERSATION_TYPES: Prisma.EnumConversationTypeFilter = {
   in: [ConversationType.SUPPORT, ConversationType.AI],
-};
-
-/** 只匹配 aiMetadata.trafficSource = simulation_support_v1 的模拟会话。 */
-export const SIMULATION_TRAFFIC: Prisma.ConversationWhereInput = {
-  aiMetadata: {
-    path: ['trafficSource'],
-    equals: SIMULATION_TRAFFIC_SOURCE,
-  },
-};
-
-/** 排除模拟会话。
- *
- * 注意：不能用裸 `NOT { aiMetadata: { path ... } }`——aiMetadata 为 NULL 时
- * 路径比较结果是 NULL，`NOT NULL` 仍是 NULL，会把所有没有元数据的真实会话
- * 一并排除。必须显式把 NULL 元数据纳入。
- */
-export const NOT_SIMULATION_TRAFFIC: Prisma.ConversationWhereInput = {
-  OR: [{ aiMetadata: { equals: Prisma.AnyNull } }, { NOT: SIMULATION_TRAFFIC }],
 };
 
 export interface UtcRange {

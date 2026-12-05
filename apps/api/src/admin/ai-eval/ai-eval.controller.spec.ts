@@ -121,6 +121,7 @@ function createController() {
       .mockImplementation(() => Promise.resolve(history())),
     getRunDiff: jest.fn().mockImplementation(() => Promise.resolve(diff())),
     getRunCalibration: jest.fn(),
+    getRunEvidence: jest.fn(),
     cancelRun: jest
       .fn()
       .mockResolvedValue({ id: 'run-1', status: 'CANCELLED' }),
@@ -211,6 +212,46 @@ describe('AiEvalController 角色边界', () => {
     );
     expect(roles).not.toContain(Role.VIEWER);
     expect(roles).not.toContain(Role.EDITOR);
+  });
+});
+
+describe('AiEvalController 发布证据', () => {
+  const originalEvalFlag = process.env.AI_EVAL_ENABLED;
+
+  beforeAll(() => {
+    process.env.AI_EVAL_ENABLED = 'true';
+  });
+
+  afterAll(() => {
+    if (originalEvalFlag === undefined) delete process.env.AI_EVAL_ENABLED;
+    else process.env.AI_EVAL_ENABLED = originalEvalFlag;
+  });
+
+  it('证据响应透传 releaseManifest，并把当前角色传给服务', async () => {
+    const { controller, datasetService } = createController();
+    datasetService.getRunEvidence.mockResolvedValue({
+      runId: 'run-1',
+      ok: true,
+      codeVersion: 'sha-abc',
+      knowledgeFingerprint: 'kb-1',
+      releaseManifest: {
+        env: 'prod',
+        codeSha: 'sha-abc',
+        status: 'COMPLETE',
+        kbVer: 'kb-1',
+        promptVer: 'pv-1',
+        indexVer: 'iv-1',
+      },
+      checks: [],
+    });
+
+    const result = await controller.getRunEvidence('run-1', Role.ADMIN);
+
+    expect(datasetService.getRunEvidence).toHaveBeenCalledWith(
+      'run-1',
+      Role.ADMIN,
+    );
+    expect(result.releaseManifest?.status).toBe('COMPLETE');
   });
 });
 

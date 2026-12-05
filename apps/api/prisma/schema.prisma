@@ -2595,6 +2595,36 @@ model AiEvalRun {
 }
 
 /**
+ * 发布版本清单：一次发布绑定的 codeSha / kbVer / promptVer / indexVer。
+ *
+ * 以「环境 + codeSha」为幂等键：同一环境同一代码版本只有一份当前清单。
+ * `history` 保留版本漂移前的快照，`revision` 随变化递增，不并存第二行。
+ * `MISSING` 用于「回滚到没有清单的旧发布」——允许放行，但必须显式标记。
+ */
+model AiReleaseManifest {
+  id          String   @id @default(cuid()) @db.VarChar(32)
+  env         String   @db.VarChar(16)
+  codeSha     String   @map("code_sha") @db.VarChar(64)
+  /// COMPLETE | INCOMPLETE | MISSING
+  status      String   @default("COMPLETE") @db.VarChar(16)
+  kbVer       String?  @map("kb_ver") @db.VarChar(64)
+  promptVer   String?  @map("prompt_ver") @db.VarChar(64)
+  indexVer    String?  @map("index_ver") @db.VarChar(64)
+  /// 生成这份清单的外部运行
+  sourceRunId String?  @map("source_run_id") @db.VarChar(32)
+  /// 缺失 / 读取失败的项与原因
+  missing     Json?
+  /// 版本变化前的历史快照
+  history     Json?
+  revision    Int      @default(1)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@unique([env, codeSha])
+  @@map("ai_release_manifests")
+}
+
+/**
  * 判官尝试留痕（eval-ingestion-hardening D3）。
  * 独立成表而不是给 ai_eval_results 加列：结果行会被 getRun() 无差别
  * 返回给所有角色，且按保留期清理只能逐行置空。这里按时间批量删除。

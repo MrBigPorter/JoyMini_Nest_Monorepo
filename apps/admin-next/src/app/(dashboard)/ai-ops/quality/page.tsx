@@ -21,6 +21,8 @@ import {
   evalAccuracyText,
   evalDeltaText,
   evalHeadline,
+  evalJudgeStatus,
+  evalJudgeStatusText,
   evalPassRateText,
   evalPercentText,
   evalRateText,
@@ -3042,12 +3044,20 @@ function EvalPanel() {
                   ? '外部 harness'
                   : '历史回答'}
             </span>
-            <span className="text-xs text-gray-500">
-              {(() => {
-                const headline = evalHeadline(runData);
-                return `${headline.label} ${headline.value}`;
-              })()}
-            </span>
+            {/* 判官整体不可用时准确率无从谈起：显示「判官不可用」，
+                不把 0/0 或 0% 当成结论。旧运行没有标志位时只标「未记录」。 */}
+            {evalJudgeStatus(runData.summary) !== 'ok' ? (
+              <span className="rounded-lg border border-amber-300 px-2 py-0.5 text-xs text-amber-700 dark:border-amber-500/40 dark:text-amber-300">
+                {evalJudgeStatusText(evalJudgeStatus(runData.summary))}
+              </span>
+            ) : (
+              <span className="text-xs text-gray-500">
+                {(() => {
+                  const headline = evalHeadline(runData);
+                  return `${headline.label} ${headline.value}`;
+                })()}
+              </span>
+            )}
             {runData.mode !== 'EXTERNAL' &&
             typeof runData.summary?.validPassRate === 'number' ? (
               <span className="text-xs text-gray-500">

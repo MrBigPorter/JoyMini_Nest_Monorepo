@@ -36,11 +36,35 @@ export interface EvidenceCheck {
   message: string;
 }
 
+/** 发布记录里的版本清单（结构由 ReleaseManifestService 提供）。 */
+export interface EvidenceReleaseManifest {
+  env: string;
+  codeSha: string | null;
+  status: string;
+  kbVer: string | null;
+  promptVer: string | null;
+  indexVer: string | null;
+  missing?: unknown;
+}
+
+/** 证据校验时当前服务端的版本快照；任一读取失败通过 `error` 显式传入。 */
+export interface EvidenceReleaseContext {
+  env: string;
+  manifest: EvidenceReleaseManifest | null;
+  /** 读取版本清单或当前版本失败的原因；有值即判定不通过 */
+  error: string | null;
+  currentCodeSha: string;
+  currentKbVer: string;
+  currentPromptVer: string | null;
+  currentIndexVer: string | null;
+}
+
 export interface RunEvidence {
   runId: string;
   ok: boolean;
   codeVersion: string | null;
   knowledgeFingerprint: string | null;
+  releaseManifest: EvidenceReleaseManifest | null;
   checks: EvidenceCheck[];
 }
 
@@ -93,11 +117,13 @@ export function evaluateRunEvidence({
   results = [],
   currentFingerprint,
   config,
+  release,
 }: {
   run: EvidenceRun;
   results?: EvidenceResultRow[];
   currentFingerprint: string;
   config: EvidenceConfig;
+  release: EvidenceReleaseContext;
 }): RunEvidence {
   const summary = summaryOf(run);
   const snapshot = snapshotOf(run);
@@ -244,11 +270,110 @@ export function evaluateRunEvidence({
     ),
   );
 
+  const releaseFailures = releaseManifestFailures(run, release);
+  checks.push(
+    check(
+      'releaseManifest',
+      releaseFailures.length === 0,
+      '发布版本清单缺失或不一致',
+      releaseFailures.join('；'),
+    ),
+  );
+
   return {
     runId: run.id,
     ok: checks.every((item) => item.ok),
     codeVersion: run.codeVersion,
     knowledgeFingerprint: run.knowledgeFingerprint,
+    releaseManifest: release.manifest ?? {
+      env: release.env,
+      codeSha: release.currentCodeSha,
+      status: 'MISSING',
+      kbVer: null,
+      promptVer: null,
+      indexVer: null,
+    },
     checks,
   };
+}
+
+/**
+ * 清单校验：缺失、读取失败、不完整、与运行 / 当前服务端的版本不一致都算失败。
+ * 每一类都把两侧（必要时三侧）取值写进理由，方便直接定位是哪个版本漂了。
+ */
+function releaseManifestFailures(
+  run: EvidenceRun,
+  release: EvidenceReleaseContext,
+): string[] {
+  const failures: string[] = [];
+
+  if (release.error) {
+    failures.push(`版本读取失败：${release.error}`);
+  }
+
+  const manifest = release.manifest;
+  if (!manifest) {
+    failures.push(
+      `发布记录缺少版本清单（env=${release.env} codeSha=${release.currentCodeSha}）`,
+    );
+    return failures;
+  }
+
+  if (manifest.status !== 'COMPLETE') {
+    const items = Array.isArray(manifest.missing)
+      ? manifest.missing
+          .map((item: any) =>
+            item && typeof item === 'object'
+              ? `${item.id}: ${item.reason}`
+              : String(item),
+          )
+          .join('；')
+      : '';
+    failures.push(
+      `版本清单不完整（status=${manifest.status}${items ? `；${items}` : ''}）`,
+    );
+  }
+
+  const codeShas = [manifest.codeSha, run.codeVersion, release.currentCodeSha];
+  if (
+    !codeShas[0] ||
+    codeShas.some((value) => !value) ||
+    !codeShas.every((value) => value === codeShas[0])
+  ) {
+    failures.push(
+      `codeSha 不一致（manifest=${manifest.codeSha ?? 'null'} run=${run.codeVersion ?? 'null'} current=${release.currentCodeSha}）`,
+    );
+  }
+
+  if (
+    !manifest.kbVer ||
+    manifest.kbVer !== release.currentKbVer ||
+    manifest.kbVer !== run.knowledgeFingerprint
+  ) {
+    failures.push(
+      `kbVer 不一致（manifest=${manifest.kbVer ?? 'null'} current=${release.currentKbVer} run=${run.knowledgeFingerprint ?? 'null'}）`,
+    );
+  }
+
+  if (
+    !manifest.promptVer ||
+    !release.currentPromptVer ||
+    manifest.promptVer !== release.currentPromptVer
+  ) {
+    failures.push(
+      `promptVer 不一致（manifest=${manifest.promptVer ?? 'null'} current=${release.currentPromptVer ?? 'null'}）`,
+    );
+  }
+
+  if (
+    !manifest.indexVer ||
+    !release.currentIndexVer ||
+    manifest.indexVer !== release.currentIndexVer
+  ) {
+    failures.push(
+      `indexVer 不一致（manifest=${manifest.indexVer ?? 'null'} current=${release.currentIndexVer ?? 'null'}）`,
+    );
+  }
+
+  return failures;
 }

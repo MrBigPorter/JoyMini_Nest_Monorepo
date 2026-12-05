@@ -28,6 +28,7 @@ export const JUDGE_ERROR_KINDS = [
   'auth',
   'rate_limit',
   'timeout',
+  'network',
   'output_format',
   'policy',
   /**
@@ -48,6 +49,7 @@ export const JUDGE_FAILURE_KINDS = [
   'auth',
   'rate_limit',
   'timeout',
+  'network',
   'output_format',
   'policy',
 ] as const;

@@ -1391,6 +1391,16 @@ export interface AiMetricWindowRow {
   sampleSize: number;
 }
 
+/** 分析窗口被排除的验收流量计数；旧 run 没有该字段。 */
+export interface AiAnalysisMetricExclusion {
+  acceptance: {
+    events: number;
+    traces: number;
+    conversations: number;
+  };
+  reason: string;
+}
+
 export interface AiProblemClusterRow {
   id: string;
   signature: string;

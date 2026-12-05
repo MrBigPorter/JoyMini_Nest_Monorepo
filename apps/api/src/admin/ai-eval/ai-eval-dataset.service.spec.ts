@@ -7,6 +7,7 @@ import {
   estimateEvalCaseTokens,
   snapshotHashOfCaseIds,
 } from './ai-eval-dataset.service';
+import { computeIndexVersion } from './release-version.util';
 
 /**
  * 评测执行链路单测：
@@ -117,14 +118,29 @@ function makeService() {
       generatedAt: '2026-11-24T00:00:00.000Z',
     }),
   };
+  const releaseManifest = {
+    ensureFromRun: jest.fn().mockResolvedValue(null),
+    find: jest.fn(),
+    markMissing: jest.fn(),
+    currentPromptVersion: jest.fn(),
+  };
   const service = new AiEvalDatasetService(
     prisma as any,
     judge as any,
     aiCustomer as any,
     queue as any,
     corpusFingerprint as any,
+    releaseManifest as any,
   );
-  return { service, prisma, judge, aiCustomer, queue, corpusFingerprint };
+  return {
+    service,
+    prisma,
+    judge,
+    aiCustomer,
+    queue,
+    corpusFingerprint,
+    releaseManifest,
+  };
 }
 
 function summaryOf(prisma: ReturnType<typeof makeService>['prisma']) {
@@ -259,6 +275,31 @@ describe('AiEvalDatasetService', () => {
       errorKind: 'timeout',
       rawOutput: null,
       rawTruncated: false,
+    });
+  });
+
+  it('判官网络不可达时记为 judge_error(network)，不落 0 分', async () => {
+    const { service, prisma, judge } = makeService();
+    const cases = [makeCase('c1', '怎么退款', '历史回答')];
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeRun('STORED', cases));
+    judge.judge.mockRejectedValue(
+      new Error('connect ECONNREFUSED 127.0.0.1:443'),
+    );
+
+    await (service as any).executeRun('run-1');
+
+    const attempts = prisma.aiEvalJudgeAttempt.createMany.mock.calls[0][0].data;
+    expect(attempts[0]).toMatchObject({
+      caseId: 'c1',
+      outcome: 'call_error',
+      errorKind: 'network',
+    });
+    const result = prisma.aiEvalResult.create.mock.calls[0][0].data;
+    expect(result).toMatchObject({
+      verdict: null,
+      score: null,
+      judgeErrorKind: 'network',
+      reason: expect.stringContaining('judge_error'),
     });
   });
 
@@ -1424,6 +1465,37 @@ describe('AiEvalDatasetService', () => {
       solved: 1,
       judgeErrors: 5,
       // 整单因判官整体不可用而失败，类别要能落库，而不是只剩一段错误文本。
+      failureCategory: 'judge_unavailable',
+    });
+  });
+
+  it('全部用例判官失败且未触发连续熔断时，同样落 FAILED', async () => {
+    const { service, prisma, judge } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      makeRun('STORED', [
+        makeCase('c1', 'q1', 'a1'),
+        makeCase('c2', 'q2', 'a2'),
+      ]),
+    );
+    judge.judge.mockRejectedValue(
+      new JudgeFailureError('output_format', 'not json'),
+    );
+
+    await service.executeRun('run-1');
+
+    const updated = prisma.aiEvalRun.updateMany.mock.calls
+      .map(([arg]: any[]) => arg)
+      .filter((arg: any) => arg?.data?.status);
+    const failed = updated.find((arg: any) => arg.data.status === 'FAILED');
+    expect(failed).toBeTruthy();
+    expect(
+      updated.some((arg: any) => arg.data.status === 'COMPLETED'),
+    ).toBe(false);
+    expect(failed.data.summary).toMatchObject({
+      total: 2,
+      judged: 0,
+      judgeErrors: 2,
+      judgeUnavailable: true,
       failureCategory: 'judge_unavailable',
     });
   });
@@ -2784,5 +2856,53 @@ describe('AiEvalDatasetService · getCaseHistory 可比性标注', () => {
     const history = await service.getCaseHistory('run-3', 'case-1');
 
     expect(history.timeline.map((point) => point.runId)).toEqual(['run-done']);
+  });
+});
+
+describe('getRunEvidence 版本清单接线', () => {
+  it('返回 releaseManifest 与 releaseManifest 检查项', async () => {
+    const { service, prisma, releaseManifest, corpusFingerprint } =
+      makeService();
+    corpusFingerprint.getCurrent.mockResolvedValue({
+      fingerprint: 'fp-x',
+      docs: [],
+      pendingActivation: [],
+      generatedAt: '2026-12-05T00:00:00.000Z',
+    });
+    prisma.aiEvalRun.findUnique.mockResolvedValue({
+      id: 'run-1',
+      status: 'COMPLETED',
+      mode: 'EXTERNAL',
+      scope: 'full',
+      codeVersion: 'sha-x',
+      judgeSpecVersion: 'v2',
+      metricSpecVersion: '3',
+      datasetSnapshot: { hash: 'dataset-1', cases: [] },
+      knowledgeFingerprint: 'fp-x',
+      knowledgeSnapshot: { stable: true, pendingActivation: [] },
+      summary: { judgeErrorRate: 0, judgeAgreement: 1 },
+      results: [],
+    });
+    releaseManifest.find.mockResolvedValue({
+      env: 'test',
+      codeSha: 'sha-x',
+      status: 'COMPLETE',
+      kbVer: 'fp-x',
+      promptVer: 'pv-1',
+      indexVer: computeIndexVersion([]),
+      missing: [],
+      sourceRunId: 'run-1',
+      revision: 1,
+      history: [],
+      updatedAt: new Date('2026-12-05T00:00:00.000Z'),
+    });
+    releaseManifest.currentPromptVersion.mockResolvedValue('pv-1');
+
+    const evidence = await service.getRunEvidence('run-1', 'ADMIN');
+
+    expect(evidence.releaseManifest?.status).toBe('COMPLETE');
+    expect(evidence.checks.map((item) => item.id)).toContain(
+      'releaseManifest',
+    );
   });
 });

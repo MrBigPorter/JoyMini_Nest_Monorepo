@@ -32,3 +32,13 @@ export const ANNOTATION_GUIDELINE_VERSION = 'annotation-guide-v1';
 export function worksheetScope(worksheetName: string): string {
   return `worksheet:${worksheetName}`;
 }
+
+/**
+ * 生产会话标注按会话开作用域：`conversation:<会话id>`。
+ *
+ * 不按日期开——队列窗口按天滑动，同一会话跨天仍是同一作用域，已标注不会
+ * 变成孤儿；该作用域只用于运营复核与导出，不进入指标或判官校准。
+ */
+export function conversationScope(conversationId: string): string {
+  return `conversation:${conversationId}`;
+}

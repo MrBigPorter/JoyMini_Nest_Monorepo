@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,12 +7,12 @@ import {
   PRELABEL_LABELER,
 } from './annotation-queue.service';
 
-function worksheetRow(caseId: string, turn: number) {
+function worksheetRow(caseId: string, turn: number, source?: string) {
   return JSON.stringify({
     caseId,
     conversationId: `conv-${caseId}`,
     turn,
-    source: 'sim',
+    source,
     language: 'zh',
     intent: 'general',
     question: `q-${caseId}-${turn}`,
@@ -50,6 +50,20 @@ function createPrisma() {
         .fn()
         .mockImplementation(async ({ data }: any) => annotationRow(data)),
     },
+    conversation: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
+    chatMessage: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    aiAnswerFeedback: {
+      groupBy: jest.fn().mockResolvedValue([]),
+    },
+    aiTrace: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
   };
 }
 
@@ -62,11 +76,11 @@ describe('AnnotationQueueService · 工作表选择', () => {
     dir = await mkdtemp(join(tmpdir(), 'annotation-'));
     await writeFile(
       join(dir, 'worksheet-2026-11-21.jsonl'),
-      `${worksheetRow('prod', 1)}\n`,
+      `${worksheetRow('prod', 1, 'sim')}\n`,
     );
     await writeFile(
       join(dir, 'worksheet-smoke-2026-11-21.jsonl'),
-      `${worksheetRow('smoke', 1)}\n${worksheetRow('smoke', 2)}\n`,
+      `${worksheetRow('smoke', 1, 'sim')}\n${worksheetRow('smoke', 2, 'sim')}\n`,
     );
     await writeFile(join(dir, 'notes.txt'), 'ignored');
     prisma = createPrisma();
@@ -93,6 +107,44 @@ describe('AnnotationQueueService · 工作表选择', () => {
     expect(result.rows[0].caseId).toBe('smoke');
   });
 
+  it('工作表 traffic 按行 source 过滤，未知按 real，meta 如实回显', async () => {
+    await writeFile(
+      join(dir, 'worksheet-mixed-2026-11-21.jsonl'),
+      [
+        worksheetRow('real', 1, 'real'),
+        worksheetRow('sim', 1, 'sim'),
+        worksheetRow('accept', 1, 'acceptance'),
+        worksheetRow('unknown', 1, 'mystery'),
+        worksheetRow('missing', 1),
+      ].join('\n'),
+    );
+    const name = 'worksheet-mixed-2026-11-21.jsonl';
+
+    const real = await service.queue('admin-1', 'all', name, {
+      traffic: 'real',
+    });
+    expect(real.rows.map((row) => row.caseId).sort()).toEqual([
+      'missing',
+      'real',
+      'unknown',
+    ]);
+    expect(real.meta.traffic).toBe('real');
+
+    const sim = await service.queue('admin-1', 'all', name, { traffic: 'sim' });
+    expect(sim.rows.map((row) => row.caseId)).toEqual(['sim']);
+    expect(sim.meta.traffic).toBe('sim');
+
+    const acceptance = await service.queue('admin-1', 'all', name, {
+      traffic: 'acceptance',
+    });
+    expect(acceptance.rows.map((row) => row.caseId)).toEqual(['accept']);
+    expect(acceptance.meta.traffic).toBe('acceptance');
+
+    const all = await service.queue('admin-1', 'all', name, { traffic: 'all' });
+    expect(all.rows).toHaveLength(5);
+    expect(all.meta.traffic).toBe('all');
+  });
+
   it('拒绝目录穿越或非法文件名', async () => {
     await expect(
       service.queue('admin-1', 'all', '../worksheet-2026-11-21.jsonl'),
@@ -115,15 +167,13 @@ describe('AnnotationQueueService · 工作表选择', () => {
     await expect(service.listWorksheets()).resolves.toEqual([]);
   });
 
-  it('工作表目录不存在时队列返回空结果，页面显示空态', async () => {
+  it('工作表目录不存在时队列回退生产样本，不再返回空态', async () => {
     (service as any).dir = join(dir, 'missing');
 
-    await expect(service.queue('admin-1', 'pending')).resolves.toEqual({
-      rows: [],
-      total: 0,
-      done: 0,
-    });
-    expect(prisma.aiEvalAnnotation.findMany).not.toHaveBeenCalled();
+    const result = await service.queue('admin-1', 'pending');
+
+    expect(result).toMatchObject({ rows: [], total: 0, done: 0 });
+    expect(result.meta.source).toBe('production');
   });
 
   it('工作表目录不存在时保存返回 404 而不是 500', async () => {
@@ -135,6 +185,7 @@ describe('AnnotationQueueService · 工作表选择', () => {
         comment: '',
       }),
     ).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.aiEvalAnnotation.upsert).not.toHaveBeenCalled();
   });
 });
 
@@ -147,7 +198,7 @@ describe('AnnotationQueueService · 落库', () => {
     dir = await mkdtemp(join(tmpdir(), 'annotation-'));
     await writeFile(
       join(dir, 'worksheet-2026-11-21.jsonl'),
-      `${worksheetRow('prod', 1)}\n`,
+      `${worksheetRow('prod', 1, 'sim')}\n`,
     );
     prisma = createPrisma();
     service = new AnnotationQueueService(prisma as any);
@@ -325,5 +376,280 @@ describe('AnnotationQueueService · 落库', () => {
     });
     expect(line.labelSource).toBe('human');
     expect(line.guidelineVersion).toBe('annotation-guide-v1');
+  });
+});
+
+function productionConversation(
+  id: string,
+  overrides: Record<string, any> = {},
+) {
+  return {
+    id,
+    handlerId: 'ai',
+    aiMetadata: { trafficSource: 'simulation_support_v1' },
+    ...overrides,
+  };
+}
+
+function productionMessage(overrides: Record<string, any>) {
+  return {
+    id: 'msg-1',
+    conversationId: 'conv-1',
+    source: 'user',
+    content: '你好，我的订单在哪',
+    createdAt: new Date('2026-11-29T10:00:00.000Z'),
+    triggerMessageId: null,
+    meta: null,
+    isRecalled: false,
+    ...overrides,
+  };
+}
+
+function demoTurns(conversationId: string, firstUser = '你好，我的订单在哪') {
+  return [
+    productionMessage({
+      id: `${conversationId}-u1`,
+      conversationId,
+      content: firstUser,
+    }),
+    productionMessage({
+      id: `${conversationId}-a1`,
+      conversationId,
+      source: 'ai',
+      content: '订单已发货',
+      createdAt: new Date('2026-11-29T10:01:00.000Z'),
+      triggerMessageId: `${conversationId}-u1`,
+    }),
+  ];
+}
+
+describe('AnnotationQueueService · 生产回退', () => {
+  let dir: string;
+  let service: AnnotationQueueService;
+  let prisma: ReturnType<typeof createPrisma>;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'annotation-empty-'));
+    prisma = createPrisma();
+    service = new AnnotationQueueService(prisma as any);
+    (service as any).dir = dir;
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('没有工作表时从生产会话派生样本，行结构与工作表一致', async () => {
+    prisma.conversation.findMany.mockResolvedValue([
+      productionConversation('conv-1'),
+    ]);
+    prisma.chatMessage.findMany.mockResolvedValue(demoTurns('conv-1'));
+
+    const result = await service.queue('admin-1', 'all');
+
+    expect(result.meta).toMatchObject({
+      source: 'production',
+      traffic: 'all',
+      sampledConversations: 1,
+    });
+    expect(result.total).toBe(1);
+    expect(result.rows[0]).toMatchObject({
+      caseId: 'conv-1',
+      turn: 1,
+      conversationId: 'conv-1',
+      source: 'sim',
+      language: 'zh',
+      question: '你好，我的订单在哪',
+      answer: '订单已发货',
+      status: 'pending',
+    });
+  });
+
+  it('acceptance 流量可单独筛选，行来源标记为 acceptance', async () => {
+    prisma.conversation.findMany.mockResolvedValue([
+      productionConversation('conv-accept', {
+        aiMetadata: { trafficSource: 'e2e_acceptance_v1' },
+      }),
+    ]);
+    prisma.chatMessage.findMany.mockResolvedValue(demoTurns('conv-accept'));
+
+    const acceptance = await service.queue('admin-1', 'all', undefined, {
+      traffic: 'acceptance',
+    });
+
+    expect(acceptance.meta.traffic).toBe('acceptance');
+    expect(acceptance.rows[0]).toMatchObject({
+      caseId: 'conv-accept',
+      source: 'acceptance',
+    });
+    expect(prisma.conversation.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          aiMetadata: {
+            path: ['trafficSource'],
+            equals: 'e2e_acceptance_v1',
+          },
+        }),
+      }),
+    );
+
+    prisma.conversation.findMany.mockResolvedValue([]);
+    const real = await service.queue('admin-1', 'all', undefined, {
+      traffic: 'real',
+    });
+    expect(real.total).toBe(0);
+    const calls = prisma.conversation.findMany.mock.calls;
+    const realQuery = calls[calls.length - 1]?.[0];
+    expect(realQuery?.where?.AND).toEqual(expect.any(Array));
+  });
+
+  it('工作表目录不存在（生产镜像）时同样回退生产', async () => {
+    (service as any).dir = join(dir, 'does-not-exist');
+    prisma.conversation.findMany.mockResolvedValue([
+      productionConversation('conv-1'),
+    ]);
+    prisma.chatMessage.findMany.mockResolvedValue(demoTurns('conv-1'));
+
+    await expect(service.listWorksheets()).resolves.toEqual([]);
+    const result = await service.queue('admin-1', 'all');
+
+    expect(result.meta.source).toBe('production');
+    expect(result.total).toBe(1);
+  });
+
+  it('同一天重复请求返回同一 caseId/turn 序列', async () => {
+    prisma.conversation.findMany.mockResolvedValue(
+      ['conv-1', 'conv-2', 'conv-3'].map((id) => productionConversation(id)),
+    );
+    prisma.chatMessage.findMany.mockResolvedValue([
+      ...demoTurns('conv-1', '你好，订单一号'),
+      ...demoTurns('conv-2', '你好，订单二号'),
+      ...demoTurns('conv-3', '你好，订单三号'),
+    ]);
+
+    const first = await service.queue('admin-1', 'all');
+    const second = await service.queue('admin-1', 'all');
+
+    const keys = (result: Awaited<ReturnType<typeof service.queue>>) =>
+      result.rows.map((row) => `${row.caseId}#${row.turn}`);
+    expect(first.total).toBe(3);
+    expect(keys(first)).toEqual(keys(second));
+  });
+
+  it('空白窗口返回空集与原因，不抛 500', async () => {
+    prisma.conversation.findMany.mockResolvedValue([]);
+
+    const result = await service.queue('admin-1', 'all');
+
+    expect(result).toMatchObject({ rows: [], total: 0, done: 0 });
+    expect(result.meta.reason).toBe('时间窗口内没有符合条件的会话');
+  });
+
+  it('数据库查询失败返回 503 可读消息并记录日志', async () => {
+    prisma.conversation.findMany.mockRejectedValue(
+      new Error('connect ECONNREFUSED'),
+    );
+
+    await expect(service.queue('admin-1', 'all')).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+  });
+
+  it('生产保存按会话重派生校验轮次，写入 conversation 作用域', async () => {
+    prisma.conversation.findUnique.mockResolvedValue(
+      productionConversation('conv-1'),
+    );
+    prisma.chatMessage.findMany.mockResolvedValue(demoTurns('conv-1'));
+
+    const saved = await service.save('admin-1', 'conv-1', 1, {
+      correctness: 'solved',
+      comment: '答得对',
+    });
+
+    const arg = prisma.aiEvalAnnotation.upsert.mock.calls[0][0];
+    expect(arg.where.runId_caseId_turn_labelerId).toEqual({
+      runId: 'conversation:conv-1',
+      caseId: 'conv-1',
+      turn: 1,
+      labelerId: 'admin-1',
+    });
+    expect(saved).toMatchObject({
+      caseId: 'conv-1',
+      turn: 1,
+      conversationId: 'conv-1',
+      question: '你好，我的订单在哪',
+      status: 'done',
+      labelSource: 'human',
+    });
+  });
+
+  it('保存不存在的轮次返回 404，不写库', async () => {
+    prisma.conversation.findUnique.mockResolvedValue(
+      productionConversation('conv-1'),
+    );
+    prisma.chatMessage.findMany.mockResolvedValue(demoTurns('conv-1'));
+
+    await expect(
+      service.save('admin-1', 'conv-1', 3, {
+        correctness: 'solved',
+        comment: '',
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.aiEvalAnnotation.upsert).not.toHaveBeenCalled();
+  });
+
+  it('生产导出覆盖全部已标注行，不受当前窗口限制', async () => {
+    prisma.aiEvalAnnotation.findMany.mockResolvedValue([
+      annotationRow({
+        runId: 'conversation:conv-1',
+        caseId: 'conv-1',
+        turn: 1,
+        labelerId: 'admin-1',
+        correctness: 'solved',
+        comment: '答案对',
+      }),
+      annotationRow({
+        id: 'ann-2',
+        runId: 'conversation:conv-2',
+        caseId: 'conv-2',
+        turn: 1,
+        labelerId: 'admin-1',
+        correctness: 'unsolved',
+        comment: '答错',
+      }),
+    ]);
+    prisma.conversation.findMany.mockResolvedValue([
+      productionConversation('conv-1'),
+      productionConversation('conv-2'),
+    ]);
+    prisma.chatMessage.findMany.mockResolvedValue([
+      ...demoTurns('conv-1', '你好，订单一号'),
+      ...demoTurns('conv-2', '你好，订单二号'),
+    ]);
+
+    const text = await service.exportJsonl('admin-1');
+    const lines = text
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+
+    expect(prisma.aiEvalAnnotation.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          runId: { startsWith: 'conversation:' },
+        }),
+      }),
+    );
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatchObject({
+      caseId: 'conv-1',
+      turn: 1,
+      question: '你好，订单一号',
+      labels: { correctness: 'solved', comment: '答案对' },
+    });
+    expect(lines[1]).toMatchObject({
+      caseId: 'conv-2',
+      labels: { correctness: 'unsolved', comment: '答错' },
+    });
   });
 });
