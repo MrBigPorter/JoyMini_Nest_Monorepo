@@ -144,14 +144,21 @@ function makeService() {
       generatedAt: '2026-11-24T00:00:00.000Z',
     }),
   };
+  const releaseManifest = {
+    ensureFromRun: jest.fn().mockResolvedValue(null),
+    find: jest.fn(),
+    markMissing: jest.fn(),
+    currentPromptVersion: jest.fn(),
+  };
   const service = new AiEvalDatasetService(
     prisma,
     judge as any,
     aiCustomer as any,
     queue as any,
     corpusFingerprint as any,
+    releaseManifest as any,
   );
-  return { service, prisma, judge, corpusFingerprint };
+  return { service, prisma, judge, corpusFingerprint, releaseManifest };
 }
 
 describe('AiEvalDatasetService external runs', () => {
@@ -1273,5 +1280,40 @@ describe('AiEvalDatasetService promote baseline', () => {
       (call: any[]) => call[0]?.data?.isBaseline === true,
     );
     expect(promote?.[0].where).toEqual({ id: 'run-ext-1' });
+  });
+
+  it('外部运行收尾后生成发布版本清单', async () => {
+    const { service, prisma, releaseManifest } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeExternalRun());
+
+    await service.ingestExternalResults('run-ext-1', {
+      cases: [
+        { caseId: 'q1', answerVerdict: 'correct', reason: 'ok' },
+        { caseId: 'q2', answerVerdict: 'correct', reason: 'ok' },
+        { caseId: 'q3', answerVerdict: 'correct', reason: 'ok' },
+      ],
+      knowledgeFingerprintBefore: 'corpus-1',
+      knowledgeFingerprintAfter: 'corpus-1',
+    });
+
+    expect(releaseManifest.ensureFromRun).toHaveBeenCalledWith('run-ext-1');
+  });
+
+  it('清单生成失败不阻塞 ingestion', async () => {
+    const { service, prisma, releaseManifest } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeExternalRun());
+    releaseManifest.ensureFromRun.mockRejectedValue(new Error('db down'));
+
+    await expect(
+      service.ingestExternalResults('run-ext-1', {
+        cases: [
+          { caseId: 'q1', answerVerdict: 'correct', reason: 'ok' },
+          { caseId: 'q2', answerVerdict: 'correct', reason: 'ok' },
+          { caseId: 'q3', answerVerdict: 'correct', reason: 'ok' },
+        ],
+        knowledgeFingerprintBefore: 'corpus-1',
+        knowledgeFingerprintAfter: 'corpus-1',
+      }),
+    ).resolves.toBeDefined();
   });
 });

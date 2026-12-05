@@ -7,6 +7,7 @@ import {
   estimateEvalCaseTokens,
   snapshotHashOfCaseIds,
 } from './ai-eval-dataset.service';
+import { computeIndexVersion } from './release-version.util';
 
 /**
  * 评测执行链路单测：
@@ -117,14 +118,29 @@ function makeService() {
       generatedAt: '2026-11-24T00:00:00.000Z',
     }),
   };
+  const releaseManifest = {
+    ensureFromRun: jest.fn().mockResolvedValue(null),
+    find: jest.fn(),
+    markMissing: jest.fn(),
+    currentPromptVersion: jest.fn(),
+  };
   const service = new AiEvalDatasetService(
     prisma as any,
     judge as any,
     aiCustomer as any,
     queue as any,
     corpusFingerprint as any,
+    releaseManifest as any,
   );
-  return { service, prisma, judge, aiCustomer, queue, corpusFingerprint };
+  return {
+    service,
+    prisma,
+    judge,
+    aiCustomer,
+    queue,
+    corpusFingerprint,
+    releaseManifest,
+  };
 }
 
 function summaryOf(prisma: ReturnType<typeof makeService>['prisma']) {
@@ -2840,5 +2856,53 @@ describe('AiEvalDatasetService · getCaseHistory 可比性标注', () => {
     const history = await service.getCaseHistory('run-3', 'case-1');
 
     expect(history.timeline.map((point) => point.runId)).toEqual(['run-done']);
+  });
+});
+
+describe('getRunEvidence 版本清单接线', () => {
+  it('返回 releaseManifest 与 releaseManifest 检查项', async () => {
+    const { service, prisma, releaseManifest, corpusFingerprint } =
+      makeService();
+    corpusFingerprint.getCurrent.mockResolvedValue({
+      fingerprint: 'fp-x',
+      docs: [],
+      pendingActivation: [],
+      generatedAt: '2026-12-05T00:00:00.000Z',
+    });
+    prisma.aiEvalRun.findUnique.mockResolvedValue({
+      id: 'run-1',
+      status: 'COMPLETED',
+      mode: 'EXTERNAL',
+      scope: 'full',
+      codeVersion: 'sha-x',
+      judgeSpecVersion: 'v2',
+      metricSpecVersion: '3',
+      datasetSnapshot: { hash: 'dataset-1', cases: [] },
+      knowledgeFingerprint: 'fp-x',
+      knowledgeSnapshot: { stable: true, pendingActivation: [] },
+      summary: { judgeErrorRate: 0, judgeAgreement: 1 },
+      results: [],
+    });
+    releaseManifest.find.mockResolvedValue({
+      env: 'test',
+      codeSha: 'sha-x',
+      status: 'COMPLETE',
+      kbVer: 'fp-x',
+      promptVer: 'pv-1',
+      indexVer: computeIndexVersion([]),
+      missing: [],
+      sourceRunId: 'run-1',
+      revision: 1,
+      history: [],
+      updatedAt: new Date('2026-12-05T00:00:00.000Z'),
+    });
+    releaseManifest.currentPromptVersion.mockResolvedValue('pv-1');
+
+    const evidence = await service.getRunEvidence('run-1', 'ADMIN');
+
+    expect(evidence.releaseManifest?.status).toBe('COMPLETE');
+    expect(evidence.checks.map((item) => item.id)).toContain(
+      'releaseManifest',
+    );
   });
 });

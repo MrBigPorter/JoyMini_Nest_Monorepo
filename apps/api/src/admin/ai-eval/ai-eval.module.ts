@@ -23,6 +23,7 @@ import { AiEvalJudgeAttemptRetentionTask } from './ai-eval-judge-attempt-retenti
 import { GithubActionsClient } from './github-actions.client';
 import { KbRegressionTriggerService } from './kb-regression-trigger.service';
 import { KbRegressionTriggerTask } from './kb-regression-trigger.task';
+import { ReleaseManifestService } from './release-manifest.service';
 
 @Module({
   // LIVE 模式直接复用真实客服 graph；AiCustomerModule 在 AppModule 中已是单例。
@@ -51,6 +52,7 @@ import { KbRegressionTriggerTask } from './kb-regression-trigger.task';
     GithubActionsClient,
     KbRegressionTriggerService,
     KbRegressionTriggerTask,
+    ReleaseManifestService,
     {
       provide: AI_EVAL_LIVE_AI,
       useFactory: (aiCustomer: AiCustomerService) => aiCustomer,

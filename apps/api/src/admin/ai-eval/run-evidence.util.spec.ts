@@ -39,6 +39,24 @@ function evidenceRun(overrides: Partial<EvidenceRun> = {}): EvidenceRun {
 
 const RESULTS = [{ judgeErrorKind: null }, { judgeErrorKind: 'timeout' }];
 
+const RELEASE = {
+  env: 'test',
+  manifest: {
+    env: 'test',
+    codeSha: 'sha-abc',
+    status: 'COMPLETE',
+    kbVer: 'fp-1',
+    promptVer: 'pv-1',
+    indexVer: 'iv-1',
+    missing: [],
+  },
+  error: null,
+  currentCodeSha: 'sha-abc',
+  currentKbVer: 'fp-1',
+  currentPromptVer: 'pv-1',
+  currentIndexVer: 'iv-1',
+};
+
 function failedIds(checks: ReturnType<typeof evaluateRunEvidence>['checks']) {
   return checks.filter((item) => !item.ok).map((item) => item.id);
 }
@@ -50,6 +68,7 @@ describe('evaluateRunEvidence', () => {
       results: RESULTS,
       currentFingerprint: 'fp-1',
       config: CONFIG,
+      release: RELEASE,
     });
 
     expect(evidence.ok).toBe(true);
@@ -64,6 +83,7 @@ describe('evaluateRunEvidence', () => {
       results: RESULTS,
       currentFingerprint: 'fp-1',
       config: CONFIG,
+      release: RELEASE,
     });
 
     expect(evidence.ok).toBe(false);
@@ -82,6 +102,7 @@ describe('evaluateRunEvidence', () => {
       results: RESULTS,
       currentFingerprint: 'fp-1',
       config: CONFIG,
+      release: RELEASE,
     });
 
     const stable = evidence.checks.find((item) => item.id === 'stable');
@@ -95,6 +116,7 @@ describe('evaluateRunEvidence', () => {
       results: RESULTS,
       currentFingerprint: 'fp-2',
       config: CONFIG,
+      release: RELEASE,
     });
 
     expect(evidence.ok).toBe(false);
@@ -107,6 +129,7 @@ describe('evaluateRunEvidence', () => {
       results: [{ judgeErrorKind: null }],
       currentFingerprint: 'fp-1',
       config: CONFIG,
+      release: RELEASE,
     });
 
     const executed = evidence.checks.find(
@@ -126,6 +149,7 @@ describe('evaluateRunEvidence', () => {
       ],
       currentFingerprint: 'fp-1',
       config: CONFIG,
+      release: RELEASE,
     });
 
     expect(evidence.ok).toBe(false);
@@ -143,9 +167,114 @@ describe('evaluateRunEvidence', () => {
       results: RESULTS,
       currentFingerprint: 'fp-1',
       config: CONFIG,
+      release: RELEASE,
     });
 
     expect(evidence.ok).toBe(false);
     expect(failedIds(evidence.checks)).toContain('pendingActivation');
+  });
+
+  it('版本清单缺失不通过，并显式标记 MISSING', () => {
+    const evidence = evaluateRunEvidence({
+      run: evidenceRun(),
+      results: RESULTS,
+      currentFingerprint: 'fp-1',
+      config: CONFIG,
+      release: { ...RELEASE, manifest: null },
+    });
+
+    expect(evidence.ok).toBe(false);
+    expect(failedIds(evidence.checks)).toContain('releaseManifest');
+    expect(evidence.releaseManifest?.status).toBe('MISSING');
+  });
+
+  it('版本清单不完整不通过，并列出缺失项', () => {
+    const evidence = evaluateRunEvidence({
+      run: evidenceRun(),
+      results: RESULTS,
+      currentFingerprint: 'fp-1',
+      config: CONFIG,
+      release: {
+        ...RELEASE,
+        manifest: {
+          ...RELEASE.manifest,
+          status: 'INCOMPLETE',
+          promptVer: null,
+          missing: [{ id: 'promptVer', reason: '提示词版本读取失败' }],
+        },
+      },
+    });
+
+    const checkItem = evidence.checks.find(
+      (item) => item.id === 'releaseManifest',
+    );
+    expect(evidence.ok).toBe(false);
+    expect(checkItem?.message).toContain('INCOMPLETE');
+    expect(checkItem?.message).toContain('promptVer');
+  });
+
+  it('清单版本与当前服务不一致不通过，并列出两侧取值', () => {
+    const evidence = evaluateRunEvidence({
+      run: evidenceRun(),
+      results: RESULTS,
+      currentFingerprint: 'fp-2',
+      config: CONFIG,
+      release: { ...RELEASE, currentKbVer: 'fp-2' },
+    });
+
+    const checkItem = evidence.checks.find(
+      (item) => item.id === 'releaseManifest',
+    );
+    expect(evidence.ok).toBe(false);
+    expect(checkItem?.message).toContain('kbVer 不一致');
+    expect(checkItem?.message).toContain('manifest=fp-1');
+    expect(checkItem?.message).toContain('current=fp-2');
+  });
+
+  it('版本读取失败不通过，不跳过、不填默认值', () => {
+    const evidence = evaluateRunEvidence({
+      run: evidenceRun(),
+      results: RESULTS,
+      currentFingerprint: 'fp-1',
+      config: CONFIG,
+      release: {
+        ...RELEASE,
+        currentPromptVer: null,
+        error: '提示词版本读取失败：连接超时',
+      },
+    });
+
+    const checkItem = evidence.checks.find(
+      (item) => item.id === 'releaseManifest',
+    );
+    expect(evidence.ok).toBe(false);
+    expect(checkItem?.message).toContain('版本读取失败');
+    expect(checkItem?.message).toContain('连接超时');
+  });
+
+  it('prompt / index 漂移不通过', () => {
+    const promptDrift = evaluateRunEvidence({
+      run: evidenceRun(),
+      results: RESULTS,
+      currentFingerprint: 'fp-1',
+      config: CONFIG,
+      release: { ...RELEASE, currentPromptVer: 'pv-2' },
+    });
+    expect(promptDrift.ok).toBe(false);
+    expect(
+      promptDrift.checks.find((item) => item.id === 'releaseManifest')?.message,
+    ).toContain('promptVer 不一致');
+
+    const indexDrift = evaluateRunEvidence({
+      run: evidenceRun(),
+      results: RESULTS,
+      currentFingerprint: 'fp-1',
+      config: CONFIG,
+      release: { ...RELEASE, currentIndexVer: 'iv-2' },
+    });
+    expect(indexDrift.ok).toBe(false);
+    expect(
+      indexDrift.checks.find((item) => item.id === 'releaseManifest')?.message,
+    ).toContain('indexVer 不一致');
   });
 });

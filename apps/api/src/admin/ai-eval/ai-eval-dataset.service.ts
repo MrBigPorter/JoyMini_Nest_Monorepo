@@ -12,6 +12,7 @@ import { Queue } from 'bullmq';
 import { createHash } from 'crypto';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
+import { Role } from '@lucky/shared';
 import { redactPiiText } from '@api/common/utils/pii-redaction';
 import { redactJudgeRawCapture } from '@api/common/ai/judge-raw-output';
 import {
@@ -66,6 +67,15 @@ import {
   evaluateRunEvidence,
   maxHarnessFailureRate,
 } from './run-evidence.util';
+import {
+  ReleaseManifestService,
+  type ReleaseManifestView,
+} from './release-manifest.service';
+import {
+  computeIndexVersion,
+  resolveReleaseCodeSha,
+  resolveReleaseEnv,
+} from './release-version.util';
 
 export type EvalMode = 'STORED' | 'LIVE' | 'EXTERNAL';
 
@@ -210,7 +220,7 @@ export function normalizeEvalQuestion(question: string): string {
 export function resolveEvalCodeVersion(
   env: Record<string, string | undefined> = process.env,
 ): string {
-  return env.APP_VERSION || env.GIT_SHA || 'unknown';
+  return resolveReleaseCodeSha(env);
 }
 
 /** 注入令牌：避免评测服务直接依赖客服 graph 的庞大运行时依赖。 */
@@ -405,6 +415,7 @@ export class AiEvalDatasetService {
     @InjectQueue(AI_EVAL_QUEUE)
     private readonly queue: Queue<AiEvalJobData>,
     private readonly corpusFingerprint: CorpusFingerprintService,
+    private readonly releaseManifest: ReleaseManifestService,
   ) {}
 
   async listDatasets() {
@@ -1170,13 +1181,46 @@ export class AiEvalDatasetService {
    * 发布证据：逐项校验并返回可读原因。
    * 与 promote 共用同一批评测规则；部署 job 只读这里的结果。
    */
-  async getRunEvidence(id: string) {
+  async getRunEvidence(id: string, role: string | null = null) {
     const run = await this.prisma.aiEvalRun.findUnique({
       where: { id },
       include: { results: { select: { judgeErrorKind: true } } },
     });
     if (!run) throw new NotFoundException('Eval run not found');
     const current = await this.corpusFingerprint.getCurrent();
+
+    const env = resolveReleaseEnv();
+    const currentCodeSha = resolveReleaseCodeSha();
+    let manifest: ReleaseManifestView | null = null;
+    let currentPromptVer: string | null = null;
+    let error: string | null = null;
+    try {
+      manifest = await this.releaseManifest.find(env, currentCodeSha);
+      currentPromptVer = await this.releaseManifest.currentPromptVersion();
+    } catch (err: any) {
+      error = err?.message ?? String(err);
+    }
+
+    // 回滚到没有清单的旧发布：允许放行，但发布记录必须显式标记。
+    // 只有能写发布记录的角色触发；VIEWER 只读不写。
+    if (
+      !manifest &&
+      !error &&
+      (role === Role.ADMIN || role === Role.SUPER_ADMIN)
+    ) {
+      try {
+        manifest = await this.releaseManifest.markMissing(
+          env,
+          currentCodeSha,
+          run.id,
+        );
+      } catch (err: any) {
+        this.logger.warn(
+          `[release-manifest] mark missing failed for ${env}/${currentCodeSha}: ${err?.message ?? err}`,
+        );
+      }
+    }
+
     return evaluateRunEvidence({
       run,
       results: run.results,
@@ -1186,6 +1230,15 @@ export class AiEvalDatasetService {
         minJudgeAgreement: this.minJudgeAgreement(),
         maxHarnessFailureRate: maxHarnessFailureRate(),
         currentMetricSpecVersion: CURRENT_METRIC_SPEC_VERSION,
+      },
+      release: {
+        env,
+        manifest,
+        error,
+        currentCodeSha,
+        currentKbVer: current.fingerprint,
+        currentPromptVer,
+        currentIndexVer: computeIndexVersion(current.docs),
       },
     });
   }
@@ -2287,6 +2340,16 @@ export class AiEvalDatasetService {
       runId,
       this.metricFamilyOf({ summary, mode: 'EXTERNAL' }),
     );
+
+    // 发布版本清单：外部运行收尾后按「环境 + codeSha」幂等生成。
+    // 生成失败不阻塞 ingestion，也不写默认值——证据阶段会按缺失失败。
+    try {
+      await this.releaseManifest.ensureFromRun(runId);
+    } catch (error: any) {
+      this.logger.error(
+        `[release-manifest] ensure failed for run ${runId}: ${error?.message ?? error}`,
+      );
+    }
 
     return this.getRun(runId);
   }
