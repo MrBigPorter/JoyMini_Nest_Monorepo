@@ -7,7 +7,7 @@
 
 ## 2. 队列数据源与标注作用域
 
-- [ ] 2.1 在 `apps/api/src/admin/ai-eval/annotation-labels.ts` 增加 `conversationScope(conversationId)`，返回 `conversation:<id>`，`worksheetScope` 不变。验证：service 单测断言保存作用域。[Req: 会话级标注必须可归属且与质量口径隔离]
+- [x] 2.1 在 `apps/api/src/admin/ai-eval/annotation-labels.ts` 增加 `conversationScope(conversationId)`，返回 `conversation:<id>`，`worksheetScope` 不变。验证：service 单测断言保存作用域。[Req: 会话级标注必须可归属且与质量口径隔离]
 - [x] 2.2 改 `annotation-queue.service.ts` 的 `queue()`：工作表解析不到时走生产派生，固定 5 条批量查询（复用 `common/ai/handoff-rate.ts` 的流量常量），返回行结构不变并附 `meta`；空白窗口返回 200 空集与原因，DB 失败抛 503。验证：扩展后的 service 单测通过。[Req: 生产标注样本必须从生产会话派生且可复现]
 - [x] 2.3 改 `annotation-queue.service.ts` 的 `save()` 与 `exportJsonl()`：生产模式按会话重查消息、`pairTurns` 校验轮次存在（否则 404）后写 `conversationScope`；导出使用完整已标注集。验证：单测覆盖保存作用域、不存在轮次 404、导出不被分页截断。[Req: 会话级标注必须可归属且与质量口径隔离]
 - [x] 2.4 扩展 `annotation-queue.service.spec.ts`：空工作表目录触发生产路径、同日重复调用 caseId 序列一致、空白窗口 200、工作表模式回归用例继续通过。验证：`yarn jest src/admin/ai-eval/annotation-queue.service.spec.ts --runInBand` 通过。[Req: 生产标注样本必须从生产会话派生且可复现]
