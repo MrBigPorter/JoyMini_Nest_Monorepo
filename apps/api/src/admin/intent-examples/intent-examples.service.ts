@@ -12,7 +12,7 @@ import { AiService } from '@api/common/ai/ai.service';
 import { ConfigService } from '@nestjs/config';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
 import { IntentClassifier } from '@api/client/ai-customer/graph/utils/intent-classifier';
-import { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
+import { resolveLlmConfig } from '@api/client/ai-customer/graph/llm-config.util';
 import { INTENT_EXAMPLE_GROUPS } from '@api/client/ai-customer/graph/agents/prompts/intent-examples';
 import { getIntentDomains } from '@api/client/ai-customer/graph/config/intent-domain-registry';
 import { md5 } from '@api/common/crypto.util';
@@ -445,14 +445,9 @@ export class IntentExamplesService {
   async testClassification(
     input: string,
   ): Promise<TestClassificationResponseDto> {
-    const llmConfig: LlmProviderConfig = {
-      type: this.configService.get<'online' | 'local'>('AI_LLM_TYPE', 'local'),
-      model: this.configService.get<string>('OLLAMA_MODEL', 'qwen3.5:0.8b'),
-      baseURL: this.configService.get<string>(
-        'OLLAMA_BASE_URL',
-        'http://localhost:11434',
-      ),
-    };
+    // 与聊天 / 判官共用同一套 LLM 解析：漏配 AI_LLM_TYPE 时不能退回
+    // localhost Ollama；原实现还错读了 OLLAMA_BASE_URL（少 AI_ 前缀）。
+    const llmConfig = resolveLlmConfig(this.configService);
     const classifier = new IntentClassifier(
       this.aiService,
       this.prisma,

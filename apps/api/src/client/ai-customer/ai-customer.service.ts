@@ -17,6 +17,7 @@ import {
   SupportQueueChangedEvent,
 } from '@api/common/chat/events/chat.events';
 import { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
+import { resolveLlmConfig } from '@api/client/ai-customer/graph/llm-config.util';
 import { ToolRegistryService } from '@api/client/ai-customer/graph/tools/tool-registry.service';
 import { EventsGateway } from '@api/common/events/events.gateway';
 import { ConversationStatus, SocketEvents } from '@lucky/shared';
@@ -213,25 +214,9 @@ export class AiCustomerService implements OnModuleDestroy {
     try {
       // 生产环境如果漏配 AI_LLM_TYPE，不能静默退回本地 Ollama：
       // 容器里没有 Ollama，会 100% 报错并把用户全部转人工。
-      // 有 DeepSeek key 时默认 online；显式 AI_LLM_TYPE=local 仍可覆盖。
-      const apiKey = this.configService.get<string>('DEEPSEEK_API_KEY');
-      const type =
-        this.configService.get<'online' | 'local'>('AI_LLM_TYPE') ??
-        (apiKey ? 'online' : 'local');
-      this.llmConfig = {
-        type,
-        model: this.configService.get<string>(
-          'OLLAMA_MODEL',
-          type === 'online' ? 'deepseek-chat' : 'qwen3.5:0.8b',
-        ),
-        baseURL: this.configService.get<string>(
-          'AI_OLLAMA_BASE_URL',
-          type === 'online'
-            ? 'https://api.deepseek.com'
-            : 'http://localhost:11434',
-        ),
-        apiKey,
-      };
+      // 兜底口径收敛在 resolveLlmConfig，聊天与判官共用一份，
+      // 避免判定链路再次漏掉同样的兜底。
+      this.llmConfig = resolveLlmConfig(this.configService);
       const checkpointer = await this.createCheckpointer();
       // 改写需要与聊天模型同一套配置；放在这里实例化，避免在 DI 层复制
       // 「AI_LLM_TYPE / DEEPSEEK key」的选择逻辑。
