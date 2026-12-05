@@ -50,8 +50,10 @@ import {
   RAG_FALLBACK_PROMPT,
 } from '@api/client/ai-customer/graph/agents/prompts/rag-prompt';
 
-import { createLLM } from '@api/client/ai-customer/graph/llm-factory';
+import { createLlmFromConfig } from '@api/client/ai-customer/graph/llm-factory';
 import type { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
+import { incCounter } from '@api/common/metrics/metrics';
+import { detectLanguage } from '@api/common/utils/language';
 import { SYNTHESIZER_PROMPT } from '@api/client/ai-customer/graph/agents/prompts/synthesizer-prompt';
 import { GENERAL_CHAT_PROMPT } from '@api/client/ai-customer/graph/agents/prompts/general-chat-prompt';
 import { runStandardAgent } from '@api/client/ai-customer/graph/nodes/agent-factory';
@@ -112,6 +114,18 @@ import {
 import { emitStage } from '@api/common/logger/structured-logger';
 
 // (AGENT_MAP + DEPENDENCY_MAP 已抽离到 config/orchestrator.config.ts)
+
+/**
+ * 工具循环触顶时的固定说明。
+ *
+ * 触顶说明「模型还想继续调工具，但步数用完了」，此时不能把截断当正常完成：
+ * 用户至少要知道这条回答不完整、可以补充信息或转人工。文案静态生成 ——
+ * 与兜底话术同理，不依赖已经走到上限的模型再写一句道歉。
+ */
+const MAX_ITERATIONS_NOTICE: { zh: string; en: string } = {
+  zh: '抱歉，这个问题我处理到一半，没能给出完整答复。你可以补充更具体的信息，或转人工客服继续处理。',
+  en: 'Sorry, I could not finish this answer within the allowed steps. Please add more details, or ask to be transferred to a human agent.',
+};
 
 // ============================================================
 // Orchestrator Node Factory
@@ -350,7 +364,7 @@ export const createOrchestratorNode =
       });
 
       try {
-        const model = createLLM(llmConfig, { temperature: 0.5 });
+        const model = createLlmFromConfig(llmConfig, { temperature: 0.5 });
         const transferInput = extractUserInput(state);
         const response = await model.invoke([
           new SystemMessage(
@@ -384,6 +398,7 @@ export const createOrchestratorNode =
             agent: 'transfer',
           },
           promptBindings: [],
+          maxIterationsReached: false,
         };
       } catch (err) {
         logger.warn(
@@ -402,6 +417,7 @@ export const createOrchestratorNode =
           contextState: nextContextState,
           promptBinding: null,
           promptBindings: [],
+          maxIterationsReached: false,
         };
       }
     }
@@ -430,6 +446,7 @@ export const createOrchestratorNode =
         // 澄清文案由规则生成，没有调用提示词。
         promptBinding: null,
         promptBindings: [],
+        maxIterationsReached: false,
       };
     }
 
@@ -638,6 +655,7 @@ export const createOrchestratorNode =
             agent: 'clarification',
           },
           promptBindings: [],
+          maxIterationsReached: false,
         };
       }
 
@@ -743,6 +761,8 @@ export const createOrchestratorNode =
     // ──────────────────────────────────────────────────────────────
     let hasTransferRequest = false;
     let hasPendingConfirm: typeof AgentState.State.pendingConfirm = null;
+    // 任一本轮标准 agent 触顶 → 整轮标为截断（多 agent 时取 OR）。
+    let maxIterationsReached = false;
     let ragSources: RagCitation[] = [];
     for (const label of executionOrder) {
       // 从 AGENT_MAP 查找 Agent 配置
@@ -852,6 +872,15 @@ export const createOrchestratorNode =
               actionContext: state.actionContext,
               userMemory: state.userMemory,
             });
+
+          // 触顶如实上报：截断轮次既要进 trace，也要有可聚合指标。
+          if (result.maxIterationsReached) {
+            maxIterationsReached = true;
+            incCounter('ai_agent_max_iterations_total');
+            logger.warn(
+              `[orchestrator] ${entry.label} reached MAX_ITERATIONS (${result.iterations}), answer may be incomplete`,
+            );
+          }
 
           // 提示词归因：DB override 用真实 name/version；代码内置回退 tag。
           const binding: PromptBinding = {
@@ -976,6 +1005,7 @@ export const createOrchestratorNode =
         retrievalMeta,
         promptBinding: mainPromptBinding,
         promptBindings,
+        maxIterationsReached,
         flowState: finalizeFlowState(flowAccumulator, targetFlowType, {
           forceStep: 'CONFIRMING',
         }),
@@ -1048,12 +1078,28 @@ export const createOrchestratorNode =
       }
     }
 
-    const finalContent = await synthesizeAnswers(
+    let finalContent = await synthesizeAnswers(
       llmConfig,
       finalOutputs,
       userInput,
       state.userMemory,
     );
+
+    // 触顶且这一轮没有拿到任何可用文本 → 在兜底句后追加固定说明。
+    // 若有 agent 正常产出了回答，则不打扰用户，只在 trace/指标里留痕。
+    const hasUsableText = finalOutputs.some(
+      (output) =>
+        output.success !== false &&
+        typeof output.content === 'string' &&
+        output.content.trim().length > 0,
+    );
+    if (maxIterationsReached && !hasUsableText) {
+      const notice =
+        detectLanguage(synthesizeInput) === 'en'
+          ? MAX_ITERATIONS_NOTICE.en
+          : MAX_ITERATIONS_NOTICE.zh;
+      finalContent = `${finalContent}\n\n${notice}`;
+    }
 
     // 工具侧判定转人工（agent 返回 [TRANSFER_TO_HUMAN]）也要记一条 transfer 事件。
     // 否则按 reason 统计转人工来源时，这条出口是黑洞 —— 只有 chat.done 能看到
@@ -1091,6 +1137,7 @@ export const createOrchestratorNode =
       retrievalMeta,
       promptBinding: mainPromptBinding,
       promptBindings,
+      maxIterationsReached,
       // 转人工的结果仍保留原流程数据，方便人工接手时看到用户填到哪一步。
       flowState: hasTransferRequest
         ? preserveFlowState(state)

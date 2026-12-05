@@ -60,6 +60,7 @@ test.describe('Sidebar — 侧边栏导航', () => {
     { name: 'AI Memory', path: '/ai-ops/memory/' },
     { name: 'AI Quality', path: '/ai-ops/quality/' },
     { name: 'AI Security', path: '/ai-ops/security/' },
+    { name: 'AI Governance Audit', path: '/ai-ops/audit/' },
     { name: 'Support Ops', path: '/ai-ops/support/' },
     { name: 'AI Insights', path: '/ai-ops/insights/' },
     { name: 'AI Reports', path: '/ai-ops/reports/' },

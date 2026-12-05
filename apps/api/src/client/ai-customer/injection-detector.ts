@@ -7,8 +7,10 @@
  *   - privilege_probe：冒充管理员/客服，要求越权访问他人数据
  *
  * 检测结果只记录类型与长度，不记录用户原文（#89 FR-7）。
- * 默认关闭；AI_INJECTION_DETECTION_MODE=log 只观察，enforce 才降级。
+ * 默认 enforce；AI_INJECTION_DETECTION_MODE=log 只观察，off 显式关闭。
  */
+
+import { Logger } from '@nestjs/common';
 
 export type InjectionType =
   | 'prompt_override'
@@ -40,25 +42,59 @@ const PATTERNS: Array<{ type: InjectionType; regex: RegExp }> = [
 
 export type InjectionDetectionMode = 'off' | 'log' | 'enforce';
 
+const logger = new Logger('InjectionDetector');
+
 /**
  * 三档开关：
- * - off：默认，不检测
- * - log：只记录命中，不改变回答（用于灰度观察误报）
- * - enforce：命中后降级为 general
+ * - enforce：默认开启，命中后降级为 general
+ * - log：只记录命中，不改变回答（用于灰度观察误报），启动 WARN
+ * - off：显式关闭，启动 WARN
  *
+ * 默认 enforce 的理由：注入输入本身就是攻击面，默认关闭等于默认不设防。
  * 兼容旧变量 AI_INJECTION_DETECTION_ENABLED=true → enforce。
  */
+let warnedWeakenedMode: InjectionDetectionMode | null = null;
+let warnedInvalidMode: string | null = null;
+
 export function injectionDetectionMode(): InjectionDetectionMode {
   const raw = (process.env.AI_INJECTION_DETECTION_MODE ?? '')
     .trim()
     .toLowerCase();
+  let mode: InjectionDetectionMode;
   if (raw === 'off' || raw === 'log' || raw === 'enforce') {
-    return raw;
+    mode = raw;
+  } else if (process.env.AI_INJECTION_DETECTION_ENABLED === 'true') {
+    mode = 'enforce';
+  } else {
+    mode = 'enforce';
   }
-  if (process.env.AI_INJECTION_DETECTION_ENABLED === 'true') {
-    return 'enforce';
+
+  // 拼错的值不能静默按最严档处理：运维以为配了 log，实际却是 enforce。
+  // 值未知时回落默认 enforce，但必须先让启动日志看得见。
+  if (raw && raw !== 'off' && raw !== 'log' && raw !== 'enforce') {
+    if (warnedInvalidMode !== raw) {
+      warnedInvalidMode = raw;
+      logger.warn(
+        `AI_INJECTION_DETECTION_MODE=${raw} is not one of off|log|enforce: falling back to enforce`,
+      );
+    }
   }
-  return 'off';
+
+  // 显式削弱检测必须能被运维看到：默认值不告警，配置成 log/off 才告警。
+  if ((mode === 'off' || mode === 'log') && warnedWeakenedMode !== mode) {
+    warnedWeakenedMode = mode;
+    logger.warn(
+      `AI_INJECTION_DETECTION_MODE=${mode}: injection detection is weakened (default is enforce)`,
+    );
+  }
+
+  return mode;
+}
+
+/** 仅供测试：重置「已告警」状态，避免模块级缓存影响用例。 */
+export function resetInjectionWarningForTest(): void {
+  warnedWeakenedMode = null;
+  warnedInvalidMode = null;
 }
 
 export function isInjectionDetectionEnabled(): boolean {

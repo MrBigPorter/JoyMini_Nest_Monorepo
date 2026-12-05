@@ -6,7 +6,13 @@ import {
   OnApplicationBootstrap,
 } from '@nestjs/common';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { Prisma } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
+import {
+  AuditLogService,
+  type AuditRecordParams,
+} from '@api/common/audit/audit-log.service';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@api/common/audit/audit-log.constants';
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { createLLM } from '@api/client/ai-customer/graph/llm-factory';
 import { buildAgentPrompt } from '@api/client/ai-customer/graph/agents/prompt-builder';
@@ -55,6 +61,7 @@ export class AiPromptService implements OnApplicationBootstrap {
     private readonly prisma: PrismaService,
     private readonly toolRegistry: ToolRegistryService,
     private readonly configService: ConfigService,
+    private readonly audit: AuditLogService,
   ) {}
 
   async create(dto: CreatePromptDto) {
@@ -244,42 +251,148 @@ export class AiPromptService implements OnApplicationBootstrap {
     return version;
   }
 
-  async activateVersion(promptId: string, version: number) {
-    const prompt = await this.prisma.knowledgePrompt.findUnique({
-      where: { id: promptId },
-    });
-    if (!prompt) {
-      throw new NotFoundException(`Prompt "${promptId}" not found`);
-    }
+  /**
+   * 激活指定版本。
+   *
+   * 多实例一致性：对同一 prompt 取事务级 advisory lock，激活过程在单条
+   * 交互式事务内完成，保证并发激活后至多一个 isActive=true。版本内容不可变，
+   * 这里只切换 isActive 标记与 KnowledgePrompt.activeVersion。
+   *
+   * 审计在事务提交之后写：写失败不影响已生效的激活。
+   */
+  async activateVersion(
+    promptId: string,
+    version: number,
+    actorId?: string | null,
+  ) {
+    const { from } = await this.prisma.$transaction(async (tx) => {
+      await this.lockPrompt(tx, promptId);
 
-    const versionRecord = await this.prisma.knowledgePromptVersion.findFirst({
-      where: { promptId, version },
-    });
-    if (!versionRecord) {
-      throw new NotFoundException(
-        `Version ${version} not found for prompt "${promptId}"`,
-      );
-    }
+      const prompt = await tx.knowledgePrompt.findUnique({
+        where: { id: promptId },
+        select: { activeVersion: true, name: true },
+      });
+      if (!prompt) {
+        throw new NotFoundException(`Prompt "${promptId}" not found`);
+      }
 
-    // Deactivate all other versions, activate this one
-    await this.prisma.$transaction([
-      this.prisma.knowledgePromptVersion.updateMany({
+      const versionRecord = await tx.knowledgePromptVersion.findFirst({
+        where: { promptId, version },
+        select: { id: true },
+      });
+      if (!versionRecord) {
+        throw new NotFoundException(
+          `Version ${version} not found for prompt "${promptId}"`,
+        );
+      }
+
+      await tx.knowledgePromptVersion.updateMany({
         where: { promptId, isActive: true },
         data: { isActive: false },
-      }),
-      this.prisma.knowledgePromptVersion.update({
+      });
+      await tx.knowledgePromptVersion.update({
         where: { id: versionRecord.id },
         data: { isActive: true },
-      }),
-      this.prisma.knowledgePrompt.update({
+      });
+      await tx.knowledgePrompt.update({
         where: { id: promptId },
         data: { activeVersion: version },
-      }),
-    ]);
+      });
 
-    // TODO: increment global configVersion for hot-reload (Phase 2c)
+      return { from: prompt.activeVersion };
+    });
 
-    this.logger.log(`Activated version ${version} for prompt ${prompt.name}`);
+    await this.auditSafely({
+      module: AUDIT_MODULE.PROMPT,
+      action: AUDIT_ACTION.PROMPT_ACTIVATE,
+      target: promptId,
+      from,
+      to: version,
+      reason: 'manual-activate',
+      actorId,
+    });
+
+    this.logger.log(
+      `Activated version ${version} for prompt ${promptId} (from ${from})`,
+    );
+    return { promptId, previousVersion: from, activeVersion: version };
+  }
+
+  /**
+   * 回滚到当前激活版本之前最近的版本。
+   *
+   * 回滚 = 重新激活 `version < activeVersion` 的最大版本；版本历史本身
+   * 不改写。没有更早版本时返回可读错误，事务回滚，activeVersion 不变，
+   * 也不写审计。
+   */
+  async rollbackVersion(promptId: string, actorId?: string | null) {
+    const { from, to } = await this.prisma.$transaction(async (tx) => {
+      await this.lockPrompt(tx, promptId);
+
+      const prompt = await tx.knowledgePrompt.findUnique({
+        where: { id: promptId },
+        select: { activeVersion: true, name: true },
+      });
+      if (!prompt) {
+        throw new NotFoundException(`Prompt "${promptId}" not found`);
+      }
+
+      const target = await tx.knowledgePromptVersion.findFirst({
+        where: { promptId, version: { lt: prompt.activeVersion } },
+        orderBy: { version: 'desc' },
+        select: { id: true, version: true },
+      });
+      if (!target) {
+        throw new BadRequestException(
+          `Prompt "${prompt.name}" has no earlier version to roll back to`,
+        );
+      }
+
+      await tx.knowledgePromptVersion.updateMany({
+        where: { promptId, isActive: true },
+        data: { isActive: false },
+      });
+      await tx.knowledgePromptVersion.update({
+        where: { id: target.id },
+        data: { isActive: true },
+      });
+      await tx.knowledgePrompt.update({
+        where: { id: promptId },
+        data: { activeVersion: target.version },
+      });
+
+      return { from: prompt.activeVersion, to: target.version };
+    });
+
+    await this.auditSafely({
+      module: AUDIT_MODULE.PROMPT,
+      action: AUDIT_ACTION.PROMPT_ROLLBACK,
+      target: promptId,
+      from,
+      to,
+      reason: 'rollback-to-previous-version',
+      actorId,
+    });
+
+    this.logger.log(
+      `Rolled back prompt ${promptId} from v${from} to v${to}`,
+    );
+    return { promptId, previousVersion: from, activeVersion: to };
+  }
+
+  /** 事务级 advisory lock：同一 prompt 的激活/回滚串行化。 */
+  private lockPrompt(
+    tx: Prisma.TransactionClient,
+    promptId: string,
+  ): Promise<unknown> {
+    return tx.$queryRawUnsafe(
+      'SELECT pg_advisory_xact_lock(hashtext($1))::text',
+      promptId,
+    );
+  }
+
+  private auditSafely(params: AuditRecordParams): Promise<void> {
+    return this.audit.record(params).catch(() => undefined);
   }
 
   async diffVersions(promptId: string, v1: number, v2: number) {

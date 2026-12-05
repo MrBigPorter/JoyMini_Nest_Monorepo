@@ -97,7 +97,9 @@ function makeService() {
     // 交互式事务：测试里直接以同一个 mock 作为 tx，断言与单写路径一致。
     $transaction: jest.fn(),
   };
-  prisma.$transaction.mockImplementation((cb: (tx: any) => unknown) => cb(prisma));
+  prisma.$transaction.mockImplementation((cb: (tx: any) => unknown) =>
+    cb(prisma),
+  );
   const judge = {
     judge: jest.fn(),
     spec: jest.fn().mockReturnValue({
@@ -124,6 +126,7 @@ function makeService() {
     markMissing: jest.fn(),
     currentPromptVersion: jest.fn(),
   };
+  const audit = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new AiEvalDatasetService(
     prisma as any,
     judge as any,
@@ -131,6 +134,7 @@ function makeService() {
     queue as any,
     corpusFingerprint as any,
     releaseManifest as any,
+    audit as any,
   );
   return {
     service,
@@ -140,6 +144,7 @@ function makeService() {
     queue,
     corpusFingerprint,
     releaseManifest,
+    audit,
   };
 }
 
@@ -676,8 +681,8 @@ describe('AiEvalDatasetService', () => {
     );
   });
 
-  it('cancelRun 只把 RUNNING 改成 CANCELLED', async () => {
-    const { service, prisma } = makeService();
+  it('cancelRun 只把 RUNNING 改成 CANCELLED 并写一条审计', async () => {
+    const { service, prisma, audit } = makeService();
     prisma.aiEvalRun.updateMany.mockResolvedValueOnce({ count: 1 });
     prisma.aiEvalRun.findUnique.mockResolvedValue({
       id: 'run-1',
@@ -686,7 +691,7 @@ describe('AiEvalDatasetService', () => {
       results: [],
     });
 
-    const run = await service.cancelRun('run-1');
+    const run = await service.cancelRun('run-1', 'admin-1');
 
     expect(prisma.aiEvalRun.updateMany).toHaveBeenCalledWith({
       where: { id: 'run-1', status: 'RUNNING' },
@@ -696,10 +701,21 @@ describe('AiEvalDatasetService', () => {
       }),
     });
     expect(run).toMatchObject({ id: 'run-1', status: 'CANCELLED' });
+    expect(audit.record).toHaveBeenCalledTimes(1);
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        module: 'ai-eval',
+        action: 'cancel',
+        target: 'run-1',
+        from: 'RUNNING',
+        to: 'CANCELLED',
+        actorId: 'admin-1',
+      }),
+    );
   });
 
-  it('cancelRun 遇到终态直接返回当前 run', async () => {
-    const { service, prisma } = makeService();
+  it('cancelRun 遇到终态直接返回当前 run，不写第二条审计', async () => {
+    const { service, prisma, audit } = makeService();
     prisma.aiEvalRun.updateMany.mockResolvedValueOnce({ count: 0 });
     prisma.aiEvalRun.findUnique.mockResolvedValue({
       id: 'run-1',
@@ -708,19 +724,21 @@ describe('AiEvalDatasetService', () => {
       results: [],
     });
 
-    const run = await service.cancelRun('run-1');
+    const run = await service.cancelRun('run-1', 'admin-1');
 
     expect(run).toMatchObject({ id: 'run-1', status: 'COMPLETED' });
+    expect(audit.record).not.toHaveBeenCalled();
   });
 
   it('cancelRun 对不存在的 run 抛 404', async () => {
-    const { service, prisma } = makeService();
+    const { service, prisma, audit } = makeService();
     prisma.aiEvalRun.findUnique.mockResolvedValueOnce(null);
 
     await expect(service.cancelRun('missing')).rejects.toThrow(
       'Eval run not found',
     );
     expect(prisma.aiEvalRun.updateMany).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
   });
 
   it('executeRun 在第一条用例前发现 CANCELLED 即停止', async () => {
@@ -1488,9 +1506,9 @@ describe('AiEvalDatasetService', () => {
       .filter((arg: any) => arg?.data?.status);
     const failed = updated.find((arg: any) => arg.data.status === 'FAILED');
     expect(failed).toBeTruthy();
-    expect(
-      updated.some((arg: any) => arg.data.status === 'COMPLETED'),
-    ).toBe(false);
+    expect(updated.some((arg: any) => arg.data.status === 'COMPLETED')).toBe(
+      false,
+    );
     expect(failed.data.summary).toMatchObject({
       total: 2,
       judged: 0,
@@ -1540,7 +1558,55 @@ describe('AiEvalDatasetService', () => {
     });
   });
 
+  it('未捕获异常时 run 落 FAILED 且 summary.error 保留原因，不停在 RUNNING', async () => {
+    const { service, prisma, judge } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      makeRun('STORED', [makeCase('c1', 'q1', 'a1')]),
+    );
+    judge.judge.mockResolvedValue(verdictOf('solved'));
+    // 结果行写入失败（两次尝试都失败）会冒泡到 executeRun 的兜底 catch
+    prisma.aiEvalResult.create.mockRejectedValue(new Error('db write failed'));
+
+    await expect((service as any).executeRun('run-1')).rejects.toThrow(
+      'db write failed',
+    );
+
+    const failed = prisma.aiEvalRun.updateMany.mock.calls
+      .map(([arg]: any[]) => arg)
+      .find((arg: any) => arg?.data?.status === 'FAILED');
+    expect(failed).toBeTruthy();
+    expect(failed.where).toEqual({ id: 'run-1', status: 'RUNNING' });
+    expect(failed.data.summary).toMatchObject({
+      error: 'db write failed',
+      failureCategory: 'unhandled',
+    });
+  });
+
   describe('getRun 结果分页', () => {
+    it('FAILED 运行的详情返回 run 标识与 summary.error', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalRun.findUnique.mockResolvedValue({
+        id: 'run-failed',
+        status: 'FAILED',
+        datasetId: 'ds-1',
+        summary: {
+          error: 'judge down',
+          failureCategory: 'judge_unavailable',
+        },
+      });
+      prisma.aiEvalResult.count.mockResolvedValue(0);
+      prisma.aiEvalResult.findMany.mockResolvedValue([]);
+
+      const run = await service.getRun('run-failed');
+
+      expect(run.id).toBe('run-failed');
+      expect(run.status).toBe('FAILED');
+      expect(run.summary).toMatchObject({
+        error: 'judge down',
+        failureCategory: 'judge_unavailable',
+      });
+    });
+
     function wireRun(prisma: any, status: string) {
       prisma.aiEvalRun.findUnique.mockResolvedValue({
         id: 'run-1',
@@ -1999,9 +2065,7 @@ describe('AiEvalDatasetService', () => {
       const { service, prisma } = makeService();
       stubRun(
         prisma,
-        Array.from({ length: 10 }, (_, i) =>
-          taskResult(`c${i}`, 'solved'),
-        ),
+        Array.from({ length: 10 }, (_, i) => taskResult(`c${i}`, 'solved')),
       );
       // 10 条人工标注，其中 c0/c1/c2 与判官结论不一致。
       prisma.aiEvalAnnotation.findMany.mockResolvedValueOnce(
@@ -2032,12 +2096,12 @@ describe('AiEvalDatasetService', () => {
       const { service, prisma } = makeService();
       stubRun(
         prisma,
-        Array.from({ length: 22 }, (_, i) =>
-          taskResult(`c${i}`, 'solved'),
-        ),
+        Array.from({ length: 22 }, (_, i) => taskResult(`c${i}`, 'solved')),
       );
       prisma.aiEvalAnnotation.findMany.mockResolvedValueOnce([
-        ...Array.from({ length: 17 }, (_, i) => humanAnnotation(`c${i}`, 'solved')),
+        ...Array.from({ length: 17 }, (_, i) =>
+          humanAnnotation(`c${i}`, 'solved'),
+        ),
         ...Array.from({ length: 5 }, (_, i) =>
           humanAnnotation(`c${17 + i}`, 'unsolved'),
         ),
@@ -2061,7 +2125,10 @@ describe('AiEvalDatasetService', () => {
       expect(calibration.status).toBe('ok');
       expect(calibration.n).toBe(22);
       expect(calibration.excluded).toBe(2);
-      expect(calibration).toMatchObject({ agreements: 17, agreementRate: 77.3 });
+      expect(calibration).toMatchObject({
+        agreements: 17,
+        agreementRate: 77.3,
+      });
       expect(calibration.disagreements).toHaveLength(5);
       expect(calibration.disagreements.map((d) => d.caseId)).toEqual([
         'c17',
@@ -2202,7 +2269,12 @@ describe('AiEvalDatasetService advancePendingVerification', () => {
       summary: { metricFamily: 'verdict3' },
     });
     prisma.aiEvalResult.findMany.mockResolvedValueOnce([
-      { caseId: 'case-1', verdict: 'solved', answerVerdict: null, judgeErrorKind: null },
+      {
+        caseId: 'case-1',
+        verdict: 'solved',
+        answerVerdict: null,
+        judgeErrorKind: null,
+      },
     ]);
     prisma.aiEvalCase.findMany.mockResolvedValueOnce([
       { id: 'case-1', sourceFeedbackId: null },
@@ -2226,9 +2298,7 @@ describe('AiEvalDatasetService advancePendingVerification', () => {
  * 不可得调用单独计数——「没数据」不能被写成 0 token。
  */
 describe('AiEvalDatasetService · 用量来源', () => {
-  const judgeUsage = (
-    overrides: Partial<Record<string, unknown>> = {},
-  ) => ({
+  const judgeUsage = (overrides: Partial<Record<string, unknown>> = {}) => ({
     role: 'judge',
     calls: 1,
     measuredCalls: 1,
@@ -2338,20 +2408,30 @@ describe('AiEvalDatasetService · 用量来源', () => {
     const { service, prisma, judge } = makeService();
     prisma.aiEvalRun.findUnique
       .mockResolvedValueOnce(
-        makeRun('STORED', [makeCase('c1', 'q1', 'a1'), makeCase('c2', 'q2', 'a2')]),
+        makeRun('STORED', [
+          makeCase('c1', 'q1', 'a1'),
+          makeCase('c2', 'q2', 'a2'),
+        ]),
       )
       .mockResolvedValueOnce({ status: 'RUNNING' })
       .mockResolvedValueOnce({ status: 'CANCELLED' });
     judge.judge.mockResolvedValue({
       ...verdictOf('solved'),
-      usage: judgeUsage({ totalTokens: 42, promptTokens: 30, completionTokens: 12 }),
+      usage: judgeUsage({
+        totalTokens: 42,
+        promptTokens: 30,
+        completionTokens: 12,
+      }),
     });
 
     await (service as any).executeRun('run-1');
 
     const usage = summaryOf(prisma).usage;
     expect(summaryOf(prisma).cancelled).toBe(true);
-    expect(usage).toMatchObject({ source: 'real', budgetBasis: 'real-ewma-v1' });
+    expect(usage).toMatchObject({
+      source: 'real',
+      budgetBasis: 'real-ewma-v1',
+    });
     expect(usage.byRole.judge.totalTokens).toBe(42);
   });
 });
@@ -2418,7 +2498,10 @@ describe('AiEvalDatasetService · 成本按模型计价', () => {
             [
               {
                 message: {
-                  usage_metadata: { input_tokens: 1_000_000, output_tokens: 1_000_000 },
+                  usage_metadata: {
+                    input_tokens: 1_000_000,
+                    output_tokens: 1_000_000,
+                  },
                 },
               },
             ],
@@ -2631,7 +2714,9 @@ describe('AiEvalDatasetService · getRunDiff 可比性与抖动', () => {
   ) {
     prisma.aiEvalRun.findUnique
       .mockResolvedValueOnce(runRow(current))
-      .mockResolvedValueOnce(runRow({ id: 'run-2', baselineRunId: null, ...baseline }));
+      .mockResolvedValueOnce(
+        runRow({ id: 'run-2', baselineRunId: null, ...baseline }),
+      );
     prisma.aiEvalRun.findMany.mockResolvedValueOnce([]);
   }
 
@@ -2668,27 +2753,44 @@ describe('AiEvalDatasetService · getRunDiff 可比性与抖动', () => {
   });
 
   it.each([
-    ['metricSpecVersion', { summary: { metricFamily: 'answer_accuracy-v3', metricSpecVersion: '4' } }, 'metricSpecVersion mismatch'],
-    ['judgeSpecVersion', { judgeSpecVersion: 'task-judge-v3' }, 'judgeSpecVersion mismatch'],
-    ['datasetSnapshot', { datasetSnapshot: { hash: 'fp-2' } }, 'datasetSnapshot.hash mismatch'],
+    [
+      'metricSpecVersion',
+      {
+        summary: { metricFamily: 'answer_accuracy-v3', metricSpecVersion: '4' },
+      },
+      'metricSpecVersion mismatch',
+    ],
+    [
+      'judgeSpecVersion',
+      { judgeSpecVersion: 'task-judge-v3' },
+      'judgeSpecVersion mismatch',
+    ],
+    [
+      'datasetSnapshot',
+      { datasetSnapshot: { hash: 'fp-2' } },
+      'datasetSnapshot.hash mismatch',
+    ],
     ['scope', { scope: 'subset' }, 'scope mismatch'],
     ['mode', { mode: 'LIVE' }, 'mode mismatch'],
-  ])('%s 不一致时只给原因，不给差异数字', async (_label, baselineOverride, reason) => {
-    const { service, prisma } = makeService();
-    stubRuns(
-      prisma,
-      { results: [extResult('c1', 'incorrect')] },
-      { results: [extResult('c1', 'correct')], ...(baselineOverride as any) },
-    );
+  ])(
+    '%s 不一致时只给原因，不给差异数字',
+    async (_label, baselineOverride, reason) => {
+      const { service, prisma } = makeService();
+      stubRuns(
+        prisma,
+        { results: [extResult('c1', 'incorrect')] },
+        { results: [extResult('c1', 'correct')], ...(baselineOverride as any) },
+      );
 
-    const diff = await service.getRunDiff('run-3');
+      const diff = await service.getRunDiff('run-3');
 
-    expect(diff.comparable).toBe(false);
-    expect(diff.incomparableReasons).toContain(reason);
-    expect(diff.drift).toBeNull();
-    expect(diff.counts).toBeNull();
-    expect(diff.classes).toBeNull();
-  });
+      expect(diff.comparable).toBe(false);
+      expect(diff.incomparableReasons).toContain(reason);
+      expect(diff.drift).toBeNull();
+      expect(diff.counts).toBeNull();
+      expect(diff.classes).toBeNull();
+    },
+  );
 
   it('元数据缺失只降级为警告，仍给差异数字', async () => {
     const { service, prisma } = makeService();
@@ -2901,8 +3003,6 @@ describe('getRunEvidence 版本清单接线', () => {
     const evidence = await service.getRunEvidence('run-1', 'ADMIN');
 
     expect(evidence.releaseManifest?.status).toBe('COMPLETE');
-    expect(evidence.checks.map((item) => item.id)).toContain(
-      'releaseManifest',
-    );
+    expect(evidence.checks.map((item) => item.id)).toContain('releaseManifest');
   });
 });

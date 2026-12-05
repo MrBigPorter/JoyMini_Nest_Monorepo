@@ -1,4 +1,8 @@
 import { AgentPromptConfig } from '@api/client/ai-customer/graph/agents/prompt-builder';
+import {
+  renderMetrics,
+  resetMetricsForTest,
+} from '@api/common/metrics/metrics';
 import { deepMerge, PromptResolverService } from './prompt-resolver.service';
 
 const tsConfig: Omit<AgentPromptConfig, 'userId'> = {
@@ -101,5 +105,47 @@ describe('PromptResolverService.mergeConfig', () => {
     const result = await service.mergeConfig('wallet', tsConfig);
     expect(result.config).toEqual(tsConfig);
     expect(result.version).toBeNull();
+  });
+});
+
+describe('PromptResolverService · 失败可观测与多实例一致', () => {
+  beforeEach(() => resetMetricsForTest());
+
+  it('读取失败：递增失败计数并回落 TS 默认', async () => {
+    const service = build(null, true);
+    const result = await service.mergeConfig('wallet', tsConfig);
+
+    expect(result).toEqual({
+      config: tsConfig,
+      version: null,
+      promptName: null,
+    });
+    expect(renderMetrics()).toContain(
+      'ai_prompt_resolve_failures_total{domain="wallet"} 1',
+    );
+  });
+
+  it('同一 DB 上的两个实例解析出相同版本', async () => {
+    const dbPrompt = {
+      name: 'wallet',
+      versions: [{ version: 7, config: { role: 'DB role' } }],
+    };
+    const prisma: any = {
+      knowledgePrompt: {
+        findMany: jest.fn().mockResolvedValue([dbPrompt]),
+      },
+    };
+    const instanceA = new PromptResolverService(prisma);
+    const instanceB = new PromptResolverService(prisma);
+
+    const [a, b] = await Promise.all([
+      instanceA.mergeConfig('wallet', tsConfig),
+      instanceB.mergeConfig('wallet', tsConfig),
+    ]);
+
+    expect(a.version).toBe(7);
+    expect(b.version).toBe(7);
+    expect(a.promptName).toBe('wallet');
+    expect(b.promptName).toBe('wallet');
   });
 });

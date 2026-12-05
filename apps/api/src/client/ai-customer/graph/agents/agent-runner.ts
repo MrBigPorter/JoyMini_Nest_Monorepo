@@ -240,6 +240,9 @@ export async function runAgentLoop(
   let lastToolCallInfo: LastToolCallInfo | null = null;
   let pendingToolCall: LastToolCallInfo | null = null;
   const toolCallInfos: ToolCallInfo[] = [];
+  // 循环是否因「工具调用还没结束」而停在迭代上限上。
+  // 触顶和正常结束在结果里必须区分，否则截断会被当成正常完成。
+  let lastResponseHadToolCalls = false;
 
   try {
     while (iterations < MAX_ITERATIONS) {
@@ -252,8 +255,10 @@ export async function runAgentLoop(
 
       // LLM 没有调用工具 → 已给出最终回答，退出循环
       if (!response.tool_calls || response.tool_calls.length === 0) {
+        lastResponseHadToolCalls = false;
         break;
       }
+      lastResponseHadToolCalls = true;
 
       // ── 写操作截停：命中 confirmRequiredTools 的工具不执行，只记录参数 ──
       let intercepted = false;
@@ -331,6 +336,9 @@ export async function runAgentLoop(
 
     // Build result — 只取 AI 文本，绝不把工具结果 JSON 当回复。
     const content = extractFinalContent(currentMessages);
+    // 触顶判定：最后一轮仍在要工具，且迭代次数已经用满。
+    const maxIterationsReached =
+      lastResponseHadToolCalls && iterations >= MAX_ITERATIONS;
 
     const agentSteps: AgentStep[] = [
       {
@@ -345,6 +353,7 @@ export async function runAgentLoop(
             }
           : null,
         totalMessages: currentMessages.length,
+        maxIterationsReached,
       },
     ];
 
@@ -357,6 +366,7 @@ export async function runAgentLoop(
       lastToolCallInfo,
       toolCallInfos,
       pendingToolCall,
+      maxIterationsReached,
     };
   } catch (error) {
     logger.error(`[${agentName}] agent error:`, error);

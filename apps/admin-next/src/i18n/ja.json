@@ -7,6 +7,7 @@
     "aiOpsMemory": "Customer Memory",
     "aiOpsQuality": "Quality Triage",
     "aiOpsSecurity": "Security Events",
+    "aiOpsAudit": "Governance Audit",
     "aiOpsSupport": "Human Handoff",
     "aiOpsInsights": "Insights",
     "aiOpsContext": "Conversation Context",

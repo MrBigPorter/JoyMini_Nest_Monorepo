@@ -22,7 +22,7 @@ import {
 } from '@api/client/ai-customer/graph/types/agent-types';
 import { AgentLoopResult } from '@api/client/ai-customer/graph/agents/agent-runner';
 import {
-  createLLM,
+  createLlmFromConfig,
   LlmProviderConfig,
 } from '@api/client/ai-customer/graph/llm-factory';
 
@@ -114,7 +114,12 @@ export function createAgentLLM(
   llmConfig: LlmProviderConfig,
   tools: DynamicStructuredTool[],
 ): Runnable {
-  return createLLM(llmConfig, { temperature: 0 }).bindTools(tools);
+  // createLlmFromConfig 在有备用 provider 时返回回退包装；其 bindTools 会对
+  // 主备两侧分别绑定工具，返回同形状包装。未配置备用时行为与原来完全一致。
+  const model = createLlmFromConfig(llmConfig, { temperature: 0 }) as Runnable & {
+    bindTools: (tools: DynamicStructuredTool[]) => Runnable;
+  };
+  return model.bindTools(tools);
 }
 
 /**

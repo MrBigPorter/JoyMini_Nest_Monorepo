@@ -20,7 +20,10 @@ function makeService() {
       create: jest.fn(),
       update: jest.fn(),
     },
-    flowBindingAuditLog: { create: jest.fn().mockResolvedValue({}) },
+    flowBindingAuditLog: {
+      create: jest.fn().mockResolvedValue({}),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     conversation: { findUnique: jest.fn() },
     chatMember: { findFirst: jest.fn().mockResolvedValue(null) },
     $transaction: jest.fn(async (cb: (tx: any) => any) => cb(prisma)),
@@ -381,5 +384,50 @@ describe('FlowStateVersioningService · 安全切换', () => {
       }),
     ).resolves.toEqual({ ok: false, reason: 'human_handling' });
     expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe('FlowStateVersioningService · 绑定审计', () => {
+  it('既有字段与时间倒序保持不变，仅追加 source', async () => {
+    const { service, prisma } = makeService();
+    const rows = [
+      {
+        id: 'audit-2',
+        conversationId: 'conv-1',
+        flowType: 'WITHDRAWAL',
+        action: 'SWITCH',
+        fromVersionId: 'def-1',
+        toVersionId: 'def-2',
+        reason: 'manual',
+        createdAt: new Date('2026-12-05T11:00:00.000Z'),
+      },
+      {
+        id: 'audit-1',
+        conversationId: 'conv-1',
+        flowType: 'WITHDRAWAL',
+        action: 'BIND',
+        fromVersionId: null,
+        toVersionId: 'def-1',
+        reason: null,
+        createdAt: new Date('2026-12-05T10:00:00.000Z'),
+      },
+    ];
+    prisma.flowBindingAuditLog.findMany.mockResolvedValue(rows);
+
+    const result = await service.listAudit({ conversationId: 'conv-1' });
+
+    expect(prisma.flowBindingAuditLog.findMany).toHaveBeenCalledWith({
+      where: { conversationId: 'conv-1' },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+    expect(result).toEqual(
+      rows.map((row) => ({ ...row, source: 'flow-binding' })),
+    );
+    // 时间倒序不被来源归一化改写。
+    expect(result.map((row) => row.createdAt)).toEqual([
+      rows[0].createdAt,
+      rows[1].createdAt,
+    ]);
   });
 });

@@ -1,6 +1,7 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { AiCustomerService } from './ai-customer.service';
 import { LlmUsageCollector } from '@api/common/ai/usage-collector';
+import { resetInjectionWarningForTest } from './injection-detector';
 
 // 服务依赖链里有模块 import uuid（纯 ESM），Jest CJS 加载不了；本套用例用不到真 uuid
 jest.mock('uuid', () => ({ v4: jest.fn(() => 'test-token') }));
@@ -240,5 +241,54 @@ describe('testChat · 用量采集器接线', () => {
     const config = graph.invoke.mock.calls[0][1] as any;
     expect(config.callbacks).toEqual([collector]);
     expect(config.configurable).toEqual({ thread_id: 's1' });
+  });
+});
+
+describe('onModuleInit · 注入检测启动告警', () => {
+  const originalMode = process.env.AI_INJECTION_DETECTION_MODE;
+
+  afterEach(() => {
+    if (originalMode === undefined) {
+      delete process.env.AI_INJECTION_DETECTION_MODE;
+    } else {
+      process.env.AI_INJECTION_DETECTION_MODE = originalMode;
+    }
+    resetInjectionWarningForTest();
+    jest.restoreAllMocks();
+  });
+
+  function makeStartableService() {
+    const { service } = makeService();
+    jest.spyOn(service, 'initGraph').mockResolvedValue(undefined);
+    // 这两个依赖只做注册回调，桩掉即可，避免 onModuleInit 后半段打到 undefined。
+    (service as any).flowVersioning = {
+      registerStateRollbackHandler: jest.fn(),
+    };
+    (service as any).conversationDebug = { registerInspector: jest.fn() };
+    return service;
+  }
+
+  it('显式 log 模式：启动时告警，不等第一条消息', async () => {
+    process.env.AI_INJECTION_DETECTION_MODE = 'log';
+    resetInjectionWarningForTest();
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    await makeStartableService().onModuleInit();
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('injection detection is weakened'),
+    );
+  });
+
+  it('默认 enforce：启动时不告警', async () => {
+    delete process.env.AI_INJECTION_DETECTION_MODE;
+    resetInjectionWarningForTest();
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+
+    await makeStartableService().onModuleInit();
+
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.stringContaining('injection detection is weakened'),
+    );
   });
 });

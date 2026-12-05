@@ -52,6 +52,8 @@
 
 系统 SHALL 在 run 级失败（入队失败、预算耗尽、未捕获异常、心跳超时、判官整体不可用或连续失败达阈值）时标记 FAILED，并保存失败类别与已处理/总数。单条判官或执行失败 MUST NOT 使整单 FAILED，MUST 逐条留痕后继续；运行完成时 summary MUST 保留已判分计数，使未判分条目可解释。全部判官尝试均失败（`judgeAttempted > 0` 且有效判定数为 0）MUST 视为整体不可用：run MUST 标 FAILED 或在 summary 明确 `judgeUnavailable=true`，`accuracy` MUST 为 null 或未知，MUST NOT 以 `0/0` 或 0% 呈现。
 
+队列监听器处理失败时，MUST 记录失败原因与运行标识，运行查询接口 MUST 能返回该原因。
+
 #### Scenario: judge 不可用
 
 - **WHEN** judge 整体不可用或连续失败达到阈值
@@ -76,6 +78,11 @@
 
 - **WHEN** 页面或接口读取 `judgeUnavailable=true` 的运行
 - **THEN** MUST 显示判官不可用，MUST NOT 把 `0/0` 准确率呈现为有效结论
+
+#### Scenario: 监听器处理失败
+
+- **WHEN** 评测队列监听器处理作业时抛错
+- **THEN** 运行记录保留失败原因与运行标识，查询接口可返回该原因
 
 ### Requirement: 评测用例输入必须限长且查重
 
@@ -359,6 +366,8 @@
 
 同一数据集 SHALL 至多存在一条非 EXTERNAL 的 RUNNING 运行，该约束 MUST 由数据库唯一约束保证；启动冲突时 MUST 返回 409 并说明已有运行。MUST NOT 仅依赖应用层先查后写，MUST NOT 因并发请求创建第二条运行或投递第二个任务。
 
+同一队列作业重复投递时 MUST 只执行一次；processor 抛错时运行 MUST 进入可解释的终态，MUST NOT 永久停留在 RUNNING。
+
 #### Scenario: 并发启动
 
 - **WHEN** 两个请求同时启动同一数据集
@@ -368,6 +377,16 @@
 
 - **WHEN** 启动 EXTERNAL 全量运行
 - **THEN** 该运行 MUST NOT 占用内部运行的单实例约束
+
+#### Scenario: 队列作业重复投递
+
+- **WHEN** 同一评测运行的任务被重复投递
+- **THEN** 只执行一次，MUST NOT 产生第二份结果或审计
+
+#### Scenario: processor 抛错
+
+- **WHEN** 评测 processor 处理作业时抛错
+- **THEN** 运行进入 FAILED 终态并记录失败原因，MUST NOT 永久停在 RUNNING
 
 ### Requirement: 运行存活必须由心跳判定
 
@@ -544,3 +563,32 @@
 
 - **WHEN** 管理员导出已标注样本
 - **THEN** 导出 MUST 包含完整已标注集，MUST NOT 只导出当前分页
+
+### Requirement: 评测晋升与取消必须可审计
+
+系统 SHALL 对评测基线晋升（promote）与运行取消（cancel）写入审计，记录 actor、run 标识、from/to 状态、reason（请求携带时）、createdAt。promote MUST 只对合法状态的运行执行（已完成、外部来源、全量、语料稳定、版本齐全、样本与一致性达标）；同一运行已是基线时再次 promote MUST 幂等成功，MUST NOT 改变其他基线，MUST NOT 产生第二条审计。cancel MUST 幂等，重复取消 MUST NOT 产生第二条审计。审计写入失败 MUST NOT 阻塞操作，但 MUST 以 ERROR 告警并计入可聚合指标。
+
+#### Scenario: promote 成功留痕
+
+- **WHEN** 管理员对合法的外部全量运行执行 promote
+- **THEN** 基线更新，审计记录操作者、run、from/to 状态与时间
+
+#### Scenario: 重复 promote 幂等
+
+- **WHEN** 管理员对已是基线的运行再次执行 promote
+- **THEN** 基线状态不变，MUST NOT 产生第二条审计记录
+
+#### Scenario: cancel 成功留痕且进入终态
+
+- **WHEN** 管理员取消一个 RUNNING 运行
+- **THEN** 运行进入 CANCELLED，审计记录操作者、run 与状态变化
+
+#### Scenario: 重复 cancel 幂等
+
+- **WHEN** 管理员对已取消的运行再次执行 cancel
+- **THEN** 运行状态不变，且 MUST NOT 产生第二条审计记录
+
+#### Scenario: 审计写入失败
+
+- **WHEN** 审计存储写入失败
+- **THEN** promote/cancel 仍然完成，系统 ERROR 告警并增加失败计数

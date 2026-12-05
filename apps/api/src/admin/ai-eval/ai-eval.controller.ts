@@ -10,6 +10,7 @@ import {
   Patch,
   Query,
   Post,
+  Put,
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -34,6 +35,7 @@ import {
   CreateExternalRunDto,
   IngestExternalResultsDto,
 } from './dto/external-eval.dto';
+import { SetReleaseGateModeDto } from './dto/release-gate-mode.dto';
 import {
   EvalCaseHistoryQueryDto,
   EvalPageQueryDto,
@@ -216,18 +218,43 @@ export class AiEvalController {
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '把一次运行登记为当前评测基线' })
-  async promoteRun(@Param('id') id: string) {
+  async promoteRun(
+    @Param('id') id: string,
+    @CurrentUserId() adminId: string,
+  ) {
     this.assertEnabled();
-    return this.datasetService.promoteRun(id);
+    return this.datasetService.promoteRun(id, adminId);
   }
 
   @Post('runs/:id/cancel')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '取消一次运行中的评测' })
-  async cancelRun(@Param('id') id: string) {
+  async cancelRun(
+    @Param('id') id: string,
+    @CurrentUserId() adminId: string,
+  ) {
     // 取消是安全阀：即使功能开关已关闭，也要能停掉已在运行、仍在烧 token 的 run。
-    return this.datasetService.cancelRun(id);
+    return this.datasetService.cancelRun(id, adminId);
+  }
+
+  /** 发布开关：证据不通过时是仅告警（advisory）还是阻断（enforce）。 */
+  @Get('release-gate-mode')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @ApiOperation({ summary: '当前发布门禁模式（应用侧开关）' })
+  async getReleaseGateMode() {
+    return this.datasetService.getReleaseGateMode();
+  }
+
+  @Put('release-gate-mode')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @ApiOperation({ summary: '切换发布门禁模式（写审计）' })
+  async setReleaseGateMode(
+    @Body() dto: SetReleaseGateModeDto,
+    @CurrentUserId() adminId: string,
+    @RealIP() requestIp?: string,
+  ) {
+    return this.datasetService.setReleaseGateMode(dto.mode, adminId, requestIp);
   }
 
   /** 发布证据：逐项校验运行是否可证明「当前语料回归达标」。 */

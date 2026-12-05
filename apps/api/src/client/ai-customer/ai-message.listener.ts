@@ -101,8 +101,8 @@ export class AiMessageListener {
     );
 
     // 幂等：同一条消息已经处理成功过就不再跑一遍。
-    // 标记写在「成功之后」（见下方 finally 后的 done 标记），
-    // 这样队列重试不会被自己的标记挡住。
+    // 锁外先做一次快速检查；权威检查在拿到分布式锁之后（见下方），
+    // 标记也只在执行成功后、仍在锁内写入，这样队列重试不会被自己挡住。
     const doneKey = messageId ? `ai:msg:done:${messageId}` : null;
     if (doneKey) {
       const done = await this.safeRedisGet(doneKey);
@@ -114,25 +114,45 @@ export class AiMessageListener {
       }
     }
 
-    if (messageId) {
-      // 隐式反馈：重复追问（廉价 Jaccard，不额外调模型）
-      void this.aiFeedbackService
-        .recordRepeatedQuestionIfAny(conversationId, userId, messageId, content)
-        .catch(() => undefined);
-    }
-
     try {
       // 只有 LangGraph 执行（chatStream）被纳入单飞范围；
       // 日志等无关工作留在锁外。
       await this.enqueue(conversationId, () =>
-        this.runExclusive(conversationId, () =>
-          this.executeGraph(conversationId, content, userId, messageId),
-        ),
+        this.runExclusive(conversationId, async () => {
+          // 跨实例并发去重：锁外那次检查发生时，另一个实例可能正在执行，
+          // 两个实例都会看到 done 未写。拿到锁后必须再查一次，否则第二个
+          // 实例会在第一个实例写标记前重复执行。
+          if (doneKey) {
+            const done = await this.safeRedisGet(doneKey);
+            if (done) {
+              this.logger.warn(
+                `[AiMessageListener] duplicate delivery skipped: conv=${conversationId}, messageId=${messageId}`,
+              );
+              return;
+            }
+          }
+
+          if (messageId) {
+            // 隐式反馈：只会由真正执行的那一次投递记录
+            void this.aiFeedbackService
+              .recordRepeatedQuestionIfAny(
+                conversationId,
+                userId,
+                messageId,
+                content,
+              )
+              .catch(() => undefined);
+          }
+
+          await this.executeGraph(conversationId, content, userId, messageId);
+
+          if (doneKey) {
+            // 在锁内写标记：等待锁的重复投递一拿到锁就能看到
+            // 1h 足够覆盖队列重投窗口；过期后即使重放也只是一次多余调用
+            await this.safeRedisSet(doneKey, 60 * 60);
+          }
+        }),
       );
-      if (doneKey) {
-        // 1h 足够覆盖队列重投窗口；过期后即使重放也只是一次多余调用
-        await this.safeRedisSet(doneKey, 60 * 60);
-      }
     } catch (err: any) {
       if (err instanceof ConversationLockTimeoutError) {
         // 锁超时不是“处理完成”：必须抛给 BullMQ，交给退避重试/死信，

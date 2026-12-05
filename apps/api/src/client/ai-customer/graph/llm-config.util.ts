@@ -1,5 +1,8 @@
 import { ConfigService } from '@nestjs/config';
-import { LlmProviderConfig } from './llm-factory';
+import {
+  describeProvider,
+  LlmProviderConfig,
+} from './llm-factory';
 
 /**
  * 解析聊天与判定共用的 LLM 配置。
@@ -21,7 +24,7 @@ export function resolveLlmConfig(
     configService.get<'online' | 'local'>('AI_LLM_TYPE') ??
     (apiKey ? 'online' : 'local');
 
-  return {
+  const primary: LlmProviderConfig = {
     type,
     model: configService.get<string>(
       'OLLAMA_MODEL',
@@ -33,4 +36,46 @@ export function resolveLlmConfig(
     ),
     apiKey,
   };
+
+  const fallback = resolveFallbackLlmConfig(configService, primary);
+  return fallback ? { ...primary, fallback } : primary;
+}
+
+/**
+ * 解析备用 provider 配置。
+ *
+ * 全部走 `AI_LLM_FALLBACK_*`，缺必需项即视为「未配置备用」：
+ * - online 必须有 model、baseURL、apiKey；
+ * - local 必须有 model、baseURL；
+ * - 与主 provider 完全相同（同 type/model/baseURL）时不算备用，避免原地重试。
+ *
+ * 同一 baseURL 的 online 备用（例如主模型 5xx 时换同厂商另一个模型）
+ * 允许复用主 provider 的 apiKey，不必重复配置。
+ */
+export function resolveFallbackLlmConfig(
+  configService: ConfigService,
+  primary: LlmProviderConfig,
+): LlmProviderConfig | undefined {
+  const type = configService.get<'online' | 'local'>('AI_LLM_FALLBACK_TYPE');
+  if (type !== 'online' && type !== 'local') return undefined;
+
+  const model = configService.get<string>('AI_LLM_FALLBACK_MODEL');
+  const baseURL = configService.get<string>('AI_LLM_FALLBACK_BASE_URL');
+  if (!model || !baseURL) return undefined;
+
+  const explicitKey = configService.get<string>('AI_LLM_FALLBACK_API_KEY');
+  const apiKey =
+    type === 'online'
+      ? explicitKey ?? (baseURL === primary.baseURL ? primary.apiKey : undefined)
+      : undefined;
+  if (type === 'online' && !apiKey) return undefined;
+
+  const fallback: LlmProviderConfig = { type, model, baseURL, apiKey };
+  if (
+    describeProvider(fallback) === describeProvider(primary) &&
+    fallback.baseURL === primary.baseURL
+  ) {
+    return undefined;
+  }
+  return fallback;
 }

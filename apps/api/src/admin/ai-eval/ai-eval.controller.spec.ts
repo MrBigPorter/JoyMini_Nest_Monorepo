@@ -137,6 +137,14 @@ function createController() {
     promoteRun: jest
       .fn()
       .mockResolvedValue({ id: 'run-ext-1', isBaseline: true }),
+    getReleaseGateMode: jest
+      .fn()
+      .mockResolvedValue({ mode: 'advisory', source: 'default', raw: null }),
+    setReleaseGateMode: jest
+      .fn()
+      .mockImplementation((mode: string) =>
+        Promise.resolve({ mode, previousMode: 'advisory' }),
+      ),
   };
   const judgeService = { judge: jest.fn() };
   const attemptService = {
@@ -212,6 +220,36 @@ describe('AiEvalController 角色边界', () => {
     );
     expect(roles).not.toContain(Role.VIEWER);
     expect(roles).not.toContain(Role.EDITOR);
+  });
+
+  it('发布门禁读写仅允许 SUPER_ADMIN / ADMIN', () => {
+    for (const handler of ['getReleaseGateMode', 'setReleaseGateMode'] as const) {
+      const roles = Reflect.getMetadata(
+        ROLES_KEY,
+        AiEvalController.prototype[handler],
+      ) as Role[];
+      expect(roles).toEqual(
+        expect.arrayContaining([Role.SUPER_ADMIN, Role.ADMIN]),
+      );
+      expect(roles).not.toContain(Role.VIEWER);
+      expect(roles).not.toContain(Role.EDITOR);
+    }
+  });
+
+  it('发布门禁写入把模式、actor 与来源 IP 透传给服务', async () => {
+    const { controller, datasetService } = createController();
+
+    await controller.setReleaseGateMode(
+      { mode: 'enforce' },
+      'admin-1',
+      '1.2.3.4',
+    );
+
+    expect(datasetService.setReleaseGateMode).toHaveBeenCalledWith(
+      'enforce',
+      'admin-1',
+      '1.2.3.4',
+    );
   });
 });
 
@@ -323,12 +361,15 @@ describe('AiEvalController 外部运行（harness 写入）', () => {
     );
   });
 
-  it('登记基线：runId 原样转发', async () => {
+  it('登记基线：runId 与操作者原样转发', async () => {
     const { controller, datasetService } = createController();
 
-    await controller.promoteRun('run-ext-1');
+    await controller.promoteRun('run-ext-1', 'admin-1');
 
-    expect(datasetService.promoteRun).toHaveBeenCalledWith('run-ext-1');
+    expect(datasetService.promoteRun).toHaveBeenCalledWith(
+      'run-ext-1',
+      'admin-1',
+    );
   });
 });
 

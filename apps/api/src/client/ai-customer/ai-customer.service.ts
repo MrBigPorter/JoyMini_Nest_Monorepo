@@ -16,8 +16,27 @@ import {
   CHAT_EVENTS,
   SupportQueueChangedEvent,
 } from '@api/common/chat/events/chat.events';
-import { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
+import {
+  describeProvider,
+  LlmProviderConfig,
+} from '@api/client/ai-customer/graph/llm-factory';
 import { resolveLlmConfig } from '@api/client/ai-customer/graph/llm-config.util';
+import {
+  type CheckpointerSelection,
+  createCheckpointWriteTracker,
+  runWithCheckpointWrites,
+  wrapCheckpointerWithWriteTracking,
+} from '@api/client/ai-customer/graph/checkpointer';
+import {
+  type CheckpointerRuntimeMode,
+  setCheckpointerRuntimeStatus,
+} from './ai-runtime-status';
+import {
+  createProviderFallbackCollector,
+  summarizeProviderRuntime,
+  type ProviderFallbackCollector,
+  type ProviderRuntimeSummary,
+} from '@api/client/ai-customer/graph/provider-fallback-context';
 import { ToolRegistryService } from '@api/client/ai-customer/graph/tools/tool-registry.service';
 import { EventsGateway } from '@api/common/events/events.gateway';
 import { ConversationStatus, SocketEvents } from '@lucky/shared';
@@ -42,6 +61,7 @@ import {
   localizeClaimError,
 } from './coupon-claim-errors';
 import { resolveTurnStatus } from './turn-status';
+import { injectionDetectionMode } from './injection-detector';
 import { CLAIM_NOT_EXECUTED_REPLY, detectCompletionClaim } from './claim-guard';
 import { AiActionLifecycleService } from './ai-action-lifecycle.service';
 import {
@@ -83,7 +103,12 @@ import { CODE_TYPE } from '@lucky/shared';
 import { emitStage } from '@api/common/logger/structured-logger';
 import { runWithContext } from '@api/common/logger/trace-context';
 import { redactPiiText } from '@api/common/utils/pii-redaction';
-import { decGauge, incCounter, incGauge } from '@api/common/metrics/metrics';
+import {
+  decGauge,
+  incCounter,
+  incGauge,
+  setGauge,
+} from '@api/common/metrics/metrics';
 import type { RagCitation } from '@api/client/ai-customer/graph/state';
 import { RedisService } from '@api/common/redis/redis.service';
 import {
@@ -194,6 +219,9 @@ export class AiCustomerService implements OnModuleDestroy {
    */
   async onModuleInit() {
     await this.initGraph();
+    // 启动时读一次检测模式：显式 log/off 的「检测被削弱」告警必须出现在
+    // 启动日志里，而不是等第一条聊天请求进来才触发（spec：启动时 MUST 告警）。
+    injectionDetectionMode();
     // 状态回滚需要 compiledGraph；FlowVersioningService 只做安全点/绑定/审计。
     this.flowVersioning.registerStateRollbackHandler((input) =>
       this.rollbackConversationState(input),
@@ -217,7 +245,7 @@ export class AiCustomerService implements OnModuleDestroy {
       // 兜底口径收敛在 resolveLlmConfig，聊天与判官共用一份，
       // 避免判定链路再次漏掉同样的兜底。
       this.llmConfig = resolveLlmConfig(this.configService);
-      const checkpointer = await this.createCheckpointer();
+      const { saver: checkpointer } = await this.createCheckpointer();
       // 改写需要与聊天模型同一套配置；放在这里实例化，避免在 DI 层复制
       // 「AI_LLM_TYPE / DEEPSEEK key」的选择逻辑。
       const queryRewriteService = new QueryRewriteService(
@@ -245,27 +273,36 @@ export class AiCustomerService implements OnModuleDestroy {
   /**
    * 状态持久化选型：
    * - 默认 postgres：跨重启/多实例共享 thread 状态
-   * - AI_CHECKPOINTER=memory：显式关闭（测试/本地）
-   * - Postgres 初始化失败：降级 MemorySaver，应用仍可启动
+   * - AI_CHECKPOINTER=memory：显式关闭（测试/本地），启动 WARN
+   * - Postgres 初始化失败或 DATABASE_URL 缺失：ERROR + 指标 + 明确的
+   *   `memory-degraded` 状态；绝不静默降级。
    */
-  private async createCheckpointer(): Promise<BaseCheckpointSaver> {
+  private async createCheckpointer(): Promise<CheckpointerSelection> {
     const mode = (
       this.configService.get<string>('AI_CHECKPOINTER') ?? 'postgres'
     ).toLowerCase();
 
     if (mode === 'memory') {
-      this.logger.log('AI checkpointer: memory (AI_CHECKPOINTER=memory)');
-      return new MemorySaver();
+      this.logger.warn(
+        'AI checkpointer: memory (AI_CHECKPOINTER=memory) — state will be lost on restart',
+      );
+      this.recordCheckpointerMode('memory', true, 'explicit_memory');
+      return { saver: new MemorySaver(), mode: 'memory' };
     }
 
     const url =
       this.configService.get<string>('DATABASE_URL') ??
       process.env.DATABASE_URL;
     if (!url) {
-      this.logger.warn(
-        'DATABASE_URL missing; AI checkpointer falls back to MemorySaver',
+      this.logger.error(
+        'DATABASE_URL missing; AI checkpointer degraded to MemorySaver — state will not survive restart',
       );
-      return new MemorySaver();
+      this.recordCheckpointerMode(
+        'memory-degraded',
+        true,
+        'missing_database_url',
+      );
+      return { saver: new MemorySaver(), mode: 'memory-degraded' };
     }
 
     try {
@@ -274,18 +311,33 @@ export class AiCustomerService implements OnModuleDestroy {
       const saver = PostgresSaver.fromConnString(url);
       await saver.setup();
       this.checkpointer = saver;
+      this.recordCheckpointerMode('postgres', false);
       this.logger.log(
         '✅ AI checkpointer: Postgres (state persists across restarts)',
       );
-      return saver;
+      return {
+        saver: wrapCheckpointerWithWriteTracking(saver, this.logger),
+        mode: 'postgres',
+      };
     } catch (err: any) {
-      this.logger.warn(
-        `Postgres checkpointer unavailable, falling back to MemorySaver: ${
+      this.logger.error(
+        `Postgres checkpointer unavailable, degraded to MemorySaver: ${
           err?.message ?? err
         }`,
       );
-      return new MemorySaver();
+      this.recordCheckpointerMode('memory-degraded', true, 'init_failed');
+      return { saver: new MemorySaver(), mode: 'memory-degraded' };
     }
+  }
+
+  /** 进程内状态 + 可聚合 gauge，供健康检查与 Prometheus 读取。 */
+  private recordCheckpointerMode(
+    mode: CheckpointerRuntimeMode,
+    degraded: boolean,
+    reason?: string,
+  ): void {
+    setCheckpointerRuntimeStatus({ mode, degraded, reason });
+    setGauge('ai_checkpointer_degraded', {}, degraded ? 1 : 0);
   }
 
   /**
@@ -635,6 +687,12 @@ export class AiCustomerService implements OnModuleDestroy {
     // 放在 try 外面声明、里面赋值，是为了 error 分支也能拿到（可能仍是空数组）。
     let memberIds: string[] = [];
 
+    // 本轮模型回退收集器：图内部每次触碰主 provider 故障都会记一笔，
+    // 成功/失败两条 trace 都要用到，所以放在 try 外面。
+    const providerFallbackCollector = createProviderFallbackCollector();
+    // 本轮 checkpointer 写入追踪：写失败会置 false，成功/失败两条 trace 都要带上。
+    const checkpointTracker = createCheckpointWriteTracker();
+
     try {
       // 故障注入（仅测试）：故意抛错，用来验证降级转人工链路。
       // 放在 try 内部，才能走到 catch → chat.error → handleStreamError → degradeToHuman。
@@ -727,18 +785,22 @@ export class AiCustomerService implements OnModuleDestroy {
       // 每轮读取一次长期记忆，覆盖注入；读取失败返回空串，不阻断对话。
       const userMemory = await this.aiMemoryService.getMemoryPrompt(userId);
 
-      const streamUsage = await this.runEventStream(
-        threadId,
-        message,
-        userId,
-        conversationId,
-        entryPoint,
-        metadata,
-        callbacks,
-        memberIds,
-        callbacks.signal,
-        userMemory,
-        actionContext,
+      const streamUsage = await providerFallbackCollector.run(() =>
+        runWithCheckpointWrites(checkpointTracker, () =>
+          this.runEventStream(
+            threadId,
+            message,
+            userId,
+            conversationId,
+            entryPoint,
+            metadata,
+            callbacks,
+            memberIds,
+            callbacks.signal,
+            userMemory,
+            actionContext,
+          ),
+        ),
       );
 
       // 异步抽取蒸馏记忆：失败只记日志，不影响本轮回复。
@@ -813,6 +875,8 @@ export class AiCustomerService implements OnModuleDestroy {
         ragSources: reply.ragSources,
         transferReason: reply.transferReason,
         streamUsage,
+        providerRuntime: this.buildProviderRuntime(providerFallbackCollector),
+        statePersisted: checkpointTracker.statePersisted,
       });
       traceRecorded = true;
     } catch (err: any) {
@@ -861,6 +925,8 @@ export class AiCustomerService implements OnModuleDestroy {
           triggerMessageId,
           startedAt,
           error: err,
+          providerRuntime: this.buildProviderRuntime(providerFallbackCollector),
+          statePersisted: checkpointTracker.statePersisted,
         });
         traceRecorded = true;
       }
@@ -1223,16 +1289,29 @@ export class AiCustomerService implements OnModuleDestroy {
         factualAssertion,
       });
 
+      // wouldBlock = 「按口径本应拦截」；shadow 下用它核对误杀率，
+      // enforce 下它等同于实际拦截。
+      const wouldBlock = decision === 'degrade';
       finalState.values.groundingGate = {
         mode: gateMode,
         decision,
+        wouldBlock,
         grounding,
         intent,
         clarificationOnly,
         factualAssertion,
       };
+      incCounter('ai_grounding_gate_decisions_total', {
+        decision,
+        mode: gateMode,
+      });
 
-      if (gateMode === 'enforce' && decision === 'degrade' && !transferred && !confirmCard) {
+      if (
+        gateMode === 'enforce' &&
+        decision === 'degrade' &&
+        !transferred &&
+        !confirmCard
+      ) {
         // 模型没坏、知识库没命中：先确认再回答，别硬编。
         // 话术跟随问句语言：英文问题被降级后收到中文，等于这条链路对他不可用。
         const replacement = {
@@ -1340,6 +1419,21 @@ export class AiCustomerService implements OnModuleDestroy {
   }
 
   /**
+   * 本轮实际服务的模型 provider。未配置主配置（异常初始化）时返回 undefined，
+   * trace metadata 里不出现该字段，行为与改动前一致。
+   */
+  private buildProviderRuntime(
+    collector: ProviderFallbackCollector,
+  ): ProviderRuntimeSummary | undefined {
+    if (!this.llmConfig) return undefined;
+    return summarizeProviderRuntime(
+      describeProvider(this.llmConfig),
+      collector.events,
+      collector.lastServed,
+    );
+  }
+
+  /**
    * 一次正常回复收尾后写一条 trace。
    *
    * 为什么放在收尾之后：此时 finalState / 最终回复 / 转人工与确认标志都已知，
@@ -1358,6 +1452,9 @@ export class AiCustomerService implements OnModuleDestroy {
     ragSources: RagCitation[];
     transferReason?: string;
     streamUsage?: StreamUsageSummary;
+    providerRuntime?: ProviderRuntimeSummary;
+    /** false 表示本轮 checkpointer 写入失败，状态未能持久化 */
+    statePersisted?: boolean;
   }): Promise<void> {
     if (!this.traceService || !params.conversationId) return;
 
@@ -1415,6 +1512,7 @@ export class AiCustomerService implements OnModuleDestroy {
           | {
               mode: string;
               decision: GroundingGateDecision;
+              wouldBlock?: boolean;
               grounding: GroundingType;
               intent: string | null;
               clarificationOnly: boolean;
@@ -1515,7 +1613,8 @@ export class AiCustomerService implements OnModuleDestroy {
         promptVersion: promptBinding?.version ?? null,
         metadata: {
           promptSource: promptBinding?.source ?? null,
-          promptBindings: promptBindings.length > 0 ? promptBindings : undefined,
+          promptBindings:
+            promptBindings.length > 0 ? promptBindings : undefined,
           flow: flow.activeFlow || undefined,
           step: flow.step || undefined,
           transferReason:
@@ -1531,7 +1630,23 @@ export class AiCustomerService implements OnModuleDestroy {
                 timedOut: Boolean(retrievalMeta.timedOut),
               }
             : undefined,
-          groundingGate: groundingGate ?? undefined,
+          // 门禁决定：mode/wouldBlock 是 shadow→enforce 验收的稳定字段，
+          // 旧记录没有 wouldBlock 时按 decision 补算。
+          groundingGate: groundingGate
+            ? {
+                ...groundingGate,
+                wouldBlock:
+                  groundingGate.wouldBlock ??
+                  groundingGate.decision === 'degrade',
+              }
+            : undefined,
+          // 工具循环触顶：回答可能不完整，评测与排查要能按此筛。
+          maxIterationsReached:
+            values.maxIterationsReached === true ? true : undefined,
+          // 本轮由哪家 provider 服务、是否发生过降级；评测可按 provider 分组。
+          providerRuntime: params.providerRuntime,
+          // 状态没存上不能被当作成功：只在失败时显式标 false。
+          statePersisted: params.statePersisted === false ? false : undefined,
           handoffState:
             params.status === 'TRANSFERRED' ? 'WAITING_HUMAN' : 'AI_ACTIVE',
           handoffReason: params.transferReason ?? undefined,
@@ -1560,6 +1675,9 @@ export class AiCustomerService implements OnModuleDestroy {
     triggerMessageId?: string;
     startedAt: number;
     error: any;
+    providerRuntime?: ProviderRuntimeSummary;
+    /** false 表示本轮 checkpointer 写入失败，状态未能持久化 */
+    statePersisted?: boolean;
   }): Promise<void> {
     if (!this.traceService || !params.conversationId) return;
 
@@ -1576,7 +1694,11 @@ export class AiCustomerService implements OnModuleDestroy {
         input: this.truncateText(redactPiiText(params.message), 1000),
         status: 'ERROR',
         latencyMs,
-        metadata: { errorName: params.error?.name ?? 'Error' },
+        metadata: {
+          errorName: params.error?.name ?? 'Error',
+          providerRuntime: params.providerRuntime,
+          statePersisted: params.statePersisted === false ? false : undefined,
+        },
         spans: [
           {
             type: 'llm',
@@ -3189,7 +3311,13 @@ export class AiCustomerService implements OnModuleDestroy {
         presenceCheckEnabled: this.isPresenceCheckEnabled(),
         aiFeedback: this.aiFeedbackService,
       },
-      { conversationId, userId, memberIds, triggerMessageId, userText: message },
+      {
+        conversationId,
+        userId,
+        memberIds,
+        triggerMessageId,
+        userText: message,
+      },
     );
 
     callbacks?.onTransfer?.('ai_error');

@@ -93,6 +93,7 @@ function makeService(rows: FakeRun[]) {
     { add: jest.fn() } as any,
     { getCurrent: jest.fn() } as any,
     {} as any,
+    { record: jest.fn().mockResolvedValue(undefined) } as any,
   );
   return { service, prisma, rows };
 }

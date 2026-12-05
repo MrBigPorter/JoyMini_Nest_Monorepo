@@ -27,7 +27,8 @@ jest.mock('@api/client/ai-customer/graph/llm-factory', () => {
   // 裸 `{ invoke }` 对象不会被当成模型调用，链路会把模型对象本身当输出。
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { RunnableLambda } = require('@langchain/core/runnables');
-  return { createLLM: jest.fn(() => RunnableLambda.from(invokeMock)) };
+  const createModel = jest.fn(() => RunnableLambda.from(invokeMock));
+  return { createLLM: createModel, createLlmFromConfig: createModel };
 });
 
 jest.mock('./orchestrator-utils/direct-handlers', () => ({
@@ -780,5 +781,68 @@ describe('orchestrator · 提示词归因', () => {
       agent: 'walletAgent',
     });
     expect(second.promptBindings).toHaveLength(1);
+  });
+});
+
+/**
+ * 工具循环触顶 —— 截断必须如实标注，不能被当成正常完成。
+ *
+ * 真实触发是模型连续 6 轮还在调工具（MAX_ITERATIONS）；这里让 agent 直接
+ * 返回触顶结果，验证 orchestrator 会不会丢标记、指标和用户可见说明。
+ */
+describe('orchestrator · 工具循环触顶标注', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { renderMetrics, resetMetricsForTest } = require('@api/common/metrics/metrics');
+
+  const node = createOrchestratorNode({} as any, {} as any);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetMetricsForTest();
+  });
+
+  const walletState = () =>
+    makeState('帮我查一下余额', [{ label: 'wallet', score: 0.95 }], {
+      intent: 'wallet',
+    });
+
+  it('触顶且无可用文本：状态标记 true、追加固定说明、计数 +1', async () => {
+    (runStandardAgent as jest.Mock).mockResolvedValueOnce({
+      result: {
+        content: '',
+        error: undefined,
+        iterations: 6,
+        maxIterationsReached: true,
+      },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+
+    const result = await node(walletState());
+
+    expect(result.maxIterationsReached).toBe(true);
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('没能给出完整答复');
+    expect(renderMetrics()).toContain('ai_agent_max_iterations_total 1');
+  });
+
+  it('正常结束：标记 false，不加说明，不计数', async () => {
+    (runStandardAgent as jest.Mock).mockResolvedValueOnce({
+      result: {
+        content: '你的余额是 100 元。',
+        error: undefined,
+        iterations: 1,
+        maxIterationsReached: false,
+      },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+
+    const result = await node(walletState());
+
+    expect(result.maxIterationsReached).toBe(false);
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).not.toContain('没能给出完整答复');
+    expect(renderMetrics()).not.toContain('ai_agent_max_iterations_total 1');
   });
 });

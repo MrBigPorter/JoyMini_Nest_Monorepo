@@ -49,6 +49,7 @@ describe('AiOpsTrendsService', () => {
       timezone: 'UTC',
       daysWithData: 0,
       series: [],
+      diagnostics: [],
     });
     expect(typeof result.generatedAt).toBe('string');
   });
@@ -118,6 +119,35 @@ describe('AiOpsTrendsService', () => {
       sampleSize: 0,
     });
     expect(handoff?.points[0].value).not.toBe(0);
+  });
+
+  it('诊断行与未知指标不进入业务序列，但诊断行单独返回', async () => {
+    prisma.aiOpsMetricDaily.findMany.mockResolvedValue([
+      row({ metric: 'session_volume', value: 3 }),
+      row({
+        metric: 'acceptance_excluded_conversations',
+        dimension: 'source',
+        dimensionValue: 'acceptance',
+        numerator: 2,
+        denominator: 1,
+        value: 2,
+        sampleSize: 2,
+        meta: { kind: 'diagnostic', reason: 'acceptance in day' },
+      }),
+      row({ metric: 'legacy_unknown_metric', value: 9 }),
+    ]);
+
+    const result = await service.getTrends(7);
+
+    expect(result.series.map((s) => s.key)).toEqual(['session_volume']);
+    expect(result.daysWithData).toBe(1);
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({
+        metric: 'acceptance_excluded_conversations',
+        value: 2,
+        meta: { kind: 'diagnostic', reason: 'acceptance in day' },
+      }),
+    ]);
   });
 
   it('意图序列带可读标签，响应不含会话正文/用户字段', async () => {

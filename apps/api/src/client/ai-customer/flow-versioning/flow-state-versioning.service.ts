@@ -288,7 +288,7 @@ export class FlowStateVersioningService {
     flowType?: string;
     limit?: number;
   }) {
-    return this.prisma.flowBindingAuditLog.findMany({
+    const rows = await this.prisma.flowBindingAuditLog.findMany({
       where: {
         ...(input.conversationId
           ? { conversationId: input.conversationId }
@@ -298,6 +298,8 @@ export class FlowStateVersioningService {
       orderBy: { createdAt: 'desc' },
       take: Math.min(Math.max(input.limit ?? 50, 1), 200),
     });
+    // 只加来源标识，既有字段与排序保持不变。
+    return rows.map((row) => ({ ...row, source: 'flow-binding' as const }));
   }
 
   async listBindings(conversationId: string) {

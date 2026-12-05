@@ -17,13 +17,13 @@ import { Roles } from '../auth/roles.decorator';
 import { CurrentUserId } from '@api/common/decorators/user.decorator';
 import { AiAnalysisService } from './ai-analysis.service';
 
-class RunAnalysisDto {
+export class RunAnalysisDto {
   @IsOptional()
   @IsDateString()
   date?: string;
 }
 
-class UpdateClusterDto {
+export class UpdateClusterDto {
   @IsOptional()
   @IsString()
   status?: string;
@@ -41,7 +41,7 @@ class UpdateClusterDto {
   suggestedCause?: string | null;
 }
 
-class ClusterRegressionDto {
+export class ClusterRegressionDto {
   @IsString()
   datasetId!: string;
 
@@ -120,8 +120,12 @@ export class AiAnalysisController {
   @Patch('clusters/:id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @ApiOperation({ summary: '更新问题簇：状态/负责人/修复类型' })
-  updateCluster(@Param('id') id: string, @Body() dto: UpdateClusterDto) {
-    return this.service.updateCluster(id, dto);
+  updateCluster(
+    @Param('id') id: string,
+    @Body() dto: UpdateClusterDto,
+    @CurrentUserId() adminId: string,
+  ) {
+    return this.service.updateCluster(id, dto, adminId);
   }
 
   @Post('clusters/:id/regression')
@@ -130,11 +134,13 @@ export class AiAnalysisController {
   clusterRegression(
     @Param('id') id: string,
     @Body() dto: ClusterRegressionDto,
+    @CurrentUserId() adminId: string,
   ) {
     return this.service.createRegressionFromCluster(
       id,
       dto.datasetId,
       dto.expected,
+      adminId,
     );
   }
 
@@ -156,7 +162,7 @@ export class AiAnalysisController {
   @Patch('alerts/:id/ack')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @ApiOperation({ summary: '确认告警' })
-  ackAlert(@Param('id') id: string) {
-    return this.service.ackAlert(id);
+  ackAlert(@Param('id') id: string, @CurrentUserId() adminId: string) {
+    return this.service.ackAlert(id, adminId);
   }
 }

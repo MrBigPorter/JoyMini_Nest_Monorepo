@@ -37,4 +37,32 @@ describe('AiEvalProcessor', () => {
       processor.process({ name: 'run-eval', data: { runId: 'run-1' } } as any),
     ).rejects.toThrow('judge down');
   });
+
+  it('executeRun 失败的 run 已落 FAILED，worker 失败事件保留 run 标识', async () => {
+    // 终态由 executeRun 负责；processor 只保证调用发生并冒泡失败。
+    const runState = { status: 'RUNNING' };
+    const datasetService = {
+      executeRun: jest.fn(async () => {
+        runState.status = 'FAILED';
+        throw new Error('judge down');
+      }),
+    };
+    const processor = new AiEvalProcessor(datasetService as any);
+    const errorSpy = jest
+      .spyOn((processor as any).logger, 'error')
+      .mockImplementation(() => undefined);
+
+    await expect(
+      processor.process({ name: 'run-eval', data: { runId: 'run-1' } } as any),
+    ).rejects.toThrow('judge down');
+
+    expect(datasetService.executeRun).toHaveBeenCalledWith('run-1');
+    expect(runState.status).toBe('FAILED');
+
+    processor.onFailed(
+      { id: 'job-1', data: { runId: 'run-1' } } as any,
+      new Error('judge down'),
+    );
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('run=run-1'));
+  });
 });

@@ -39,6 +39,7 @@ import {
   BarChart3,
   Braces,
   GitBranch,
+  ScrollText,
 } from 'lucide-react';
 
 export type RouteGroup =
@@ -234,6 +235,13 @@ export const routes: RouteConfig[] = [
     path: '/ai-ops/security',
     name: 'aiOpsSecurity',
     icon: ShieldAlert,
+    group: 'AI Operations · 工程',
+    hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
+  },
+  {
+    path: '/ai-ops/audit',
+    name: 'aiOpsAudit',
+    icon: ScrollText,
     group: 'AI Operations · 工程',
     hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
   },

@@ -27,6 +27,8 @@ export interface AgentStep {
   } | null;
   /** agent 内部总消息数 */
   totalMessages: number;
+  /** 该 agent 是否因工具循环触顶被截断（多 agent 轮次逐个标注） */
+  maxIterationsReached?: boolean;
 }
 
 /**

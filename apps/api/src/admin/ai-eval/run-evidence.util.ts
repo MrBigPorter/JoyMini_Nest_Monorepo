@@ -5,6 +5,11 @@
  * scope=full、语料稳定、指纹等于当前、无待激活、执行数完整。
  * 部署 workflow 只调用证据端点，不复制这里的规则。
  */
+import {
+  DEFAULT_RELEASE_GATE_MODE,
+  type ReleaseGateMode,
+} from './release-gate-mode';
+
 export interface EvidenceRun {
   id: string;
   status: string;
@@ -65,6 +70,8 @@ export interface RunEvidence {
   codeVersion: string | null;
   knowledgeFingerprint: string | null;
   releaseManifest: EvidenceReleaseManifest | null;
+  /** 应用侧发布开关的当前值；CI 据此决定不通过时是告警还是阻断。 */
+  releaseGateMode: ReleaseGateMode;
   checks: EvidenceCheck[];
 }
 
@@ -118,12 +125,14 @@ export function evaluateRunEvidence({
   currentFingerprint,
   config,
   release,
+  releaseGateMode = DEFAULT_RELEASE_GATE_MODE,
 }: {
   run: EvidenceRun;
   results?: EvidenceResultRow[];
   currentFingerprint: string;
   config: EvidenceConfig;
   release: EvidenceReleaseContext;
+  releaseGateMode?: ReleaseGateMode;
 }): RunEvidence {
   const summary = summaryOf(run);
   const snapshot = snapshotOf(run);
@@ -285,6 +294,7 @@ export function evaluateRunEvidence({
     ok: checks.every((item) => item.ok),
     codeVersion: run.codeVersion,
     knowledgeFingerprint: run.knowledgeFingerprint,
+    releaseGateMode,
     releaseManifest: release.manifest ?? {
       env: release.env,
       codeSha: release.currentCodeSha,

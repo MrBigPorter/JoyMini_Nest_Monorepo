@@ -1048,6 +1048,15 @@ export interface AdminOperationLog {
   details: string | null;
   /** 请求 IP */
   requestIp: string | null;
+  /** 来源标识：治理操作走 operation-log，流程绑定走 flow-binding */
+  source?: 'operation-log' | 'flow-binding';
+  /** 归一化操作者（与 flow 审计同构） */
+  actor?: { id: string | null; name: string };
+  /** 以下字段从 details 解析，解析失败为 null 且保留原始 details */
+  target?: string | null;
+  from?: string | number | null;
+  to?: string | number | null;
+  reason?: string | null;
   /** 关联的管理员用户（JOIN 查询） */
   admin?: {
     id: string;
@@ -1064,6 +1073,8 @@ export interface AdminOperationLogListParams {
   pageSize?: number;
   /** 按管理员 ID 过滤 */
   adminId?: string;
+  /** 模块白名单（命中任一） */
+  module?: string[];
   /** 按操作类型过滤，e.g. "CREATE"，传 "ALL" 或不传表示全部 */
   action?: string;
   /** 关键词搜索（匹配 adminName / details / module） */
@@ -2251,6 +2262,8 @@ export interface AiFlowAudit {
   threadId: string | null;
   checkpointId: string | null;
   createdAt: string;
+  /** 来源标识，由服务端追加 */
+  source?: 'flow-binding';
 }
 
 export interface AiUsageSummary {
@@ -2493,6 +2506,18 @@ export interface RunEvidence {
   codeVersion: string | null;
   knowledgeFingerprint: string | null;
   checks: RunEvidenceCheck[];
+  /** 应用侧发布开关（advisory | enforce），与 AiEvalRun.gateMode 无关 */
+  releaseGateMode?: ReleaseGateMode;
+}
+
+/** 应用侧发布门禁模式；`deploy` 是 CI 侧仓库变量/输入，不是本接口的值。 */
+export type ReleaseGateMode = 'advisory' | 'enforce';
+
+export interface ReleaseGateModeResponse {
+  mode: ReleaseGateMode;
+  /** db=库里显式配置，default=缺失/非法/读取失败回落 */
+  source: 'db' | 'default';
+  raw: string | null;
 }
 
 /** 单用例一次运行的判定归一：未判定（判官无结论）不算失败。 */

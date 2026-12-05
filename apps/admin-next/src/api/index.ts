@@ -664,11 +664,16 @@ export const statsApi = {
  */
 export const adminOperationLogApi = {
   // 获取操作日志列表
-  getList: (params: import('@/type/types').AdminOperationLogListParams) =>
-    http.get<PaginatedResponse<import('@/type/types').AdminOperationLog>>(
-      '/v1/admin/operation-logs/list',
-      params,
-    ),
+  getList: (params: import('@/type/types').AdminOperationLogListParams) => {
+    const { module, ...rest } = params;
+    return http.get<
+      PaginatedResponse<import('@/type/types').AdminOperationLog>
+    >('/v1/admin/operation-logs/list', {
+      ...rest,
+      // 后端按逗号拆分；显式 join 避免 axios 生成 module[]= 形式
+      ...(module && module.length > 0 ? { module: module.join(',') } : {}),
+    });
+  },
 };
 
 /**
@@ -1495,6 +1500,14 @@ export const aiPromptApi = {
   activateVersion: (promptId: string, version: number) =>
     http.put(`/v1/admin/ai-prompt/${promptId}/activate/${version}`),
 
+  /** Roll back to the greatest version below the active one */
+  rollbackVersion: (promptId: string) =>
+    http.post<{
+      promptId: string;
+      previousVersion: number;
+      activeVersion: number;
+    }>(`/v1/admin/ai-prompt/${promptId}/rollback`),
+
   /** Diff two versions */
   diffVersions: (promptId: string, v1: number, v2: number) =>
     http.get<import('@/type/types').PromptDiffResult>(
@@ -1996,6 +2009,15 @@ export const aiQualityApi = {
     http.post<import('@/type/types').EvalRun>(
       `/v1/admin/ai-eval/runs/${id}/cancel`,
     ),
+  getReleaseGateMode: () =>
+    http.get<import('@/type/types').ReleaseGateModeResponse>(
+      '/v1/admin/ai-eval/release-gate-mode',
+    ),
+  setReleaseGateMode: (mode: import('@/type/types').ReleaseGateMode) =>
+    http.put<{
+      mode: import('@/type/types').ReleaseGateMode;
+      previousMode: import('@/type/types').ReleaseGateMode;
+    }>('/v1/admin/ai-eval/release-gate-mode', { mode }),
 
   ragSearch: (data: {
     query: string;
