@@ -8,7 +8,7 @@
  * 全部是纯函数，只依赖 `evaluators/deterministic.ts` 的配对口径，不依赖
  * Nest / Prisma，方便单测复用。
  */
-import { SIMULATION_TRAFFIC_SOURCE } from '@api/common/ai/handoff-rate';
+import { trafficKindOf } from '@api/common/ai/traffic-source';
 import { detectLanguage, pairTurns, roleOf } from './evaluators/deterministic';
 
 /** 每次队列请求最多抽多少个会话。 */
@@ -38,7 +38,8 @@ const ALLOWED_INTENTS = new Set([
   'general',
 ]);
 
-export type TrafficSource = 'real' | 'sim';
+export type { TrafficSource } from '@api/common/ai/traffic-source';
+import type { TrafficSource } from '@api/common/ai/traffic-source';
 export type SampleOutcome = 'success' | 'failure';
 export type SampleLanguage = 'zh' | 'en' | 'mixed';
 
@@ -162,15 +163,11 @@ export function normalizeIntent(rawIntent: string | null | undefined): string {
 }
 
 /**
- * 流量来源：`simulation_support_v1` 记 `sim`，其余（含无元数据）记 `real`。
- * 本项目当前视模拟流量为真实业务流量，默认两者都纳入。
+ * 流量来源：委托共享标记分类，`simulation_support_v1` 记 `sim`，
+ * `e2e_acceptance_v1` 记 `acceptance`，其余（含无元数据）记 `real`。
  */
 export function trafficOf(metadata: unknown): TrafficSource {
-  const record =
-    metadata && typeof metadata === 'object'
-      ? (metadata as Record<string, unknown>)
-      : {};
-  return record.trafficSource === SIMULATION_TRAFFIC_SOURCE ? 'sim' : 'real';
+  return trafficKindOf(metadata);
 }
 
 /**

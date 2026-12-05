@@ -12,6 +12,12 @@ import { RedisLockService } from '@api/common/redis/redis-lock.service';
 import { redactPiiText } from '@api/common/utils/pii-redaction';
 import { AiEvalDatasetService } from '@api/admin/ai-eval/ai-eval-dataset.service';
 import { AiService } from '@api/common/ai/ai.service';
+import { ACCEPTANCE_TRAFFIC } from '@api/common/ai/traffic-source';
+import {
+  classifyIntent,
+  isRetrievalAttempted,
+  type IntentClass,
+} from './intent-class';
 
 export type ProblemEventType =
   | 'EXPLICIT_NEGATIVE'
@@ -41,11 +47,33 @@ interface EventDraft {
 
 interface MetricDraft {
   metric: string;
-  dimension: 'ALL' | 'INTENT';
+  dimension: 'ALL' | 'INTENT' | 'INTENT_CLASS';
   dimensionValue: string;
   numerator: number;
   denominator: number;
 }
+
+/** 本窗口解析出的验收流量与排除计数。 */
+interface AcceptanceResolution {
+  conversationIds: Set<string>;
+  traces: number;
+  conversations: number;
+}
+
+/** 零命中按意图类拆分的分子/分母桶（只统计实际尝试检索的 trace）。 */
+interface IntentClassStats {
+  ragByClass: Record<IntentClass, number>;
+  zeroByClass: Record<IntentClass, number>;
+}
+
+interface CollectedEvents {
+  events: EventDraft[];
+  acceptance: AcceptanceResolution;
+  intentClass: IntentClassStats;
+  excludedEvents: number;
+}
+
+const ACCEPTANCE_EXCLUDED_REASON = 'acceptance_traffic_excluded';
 
 @Injectable()
 export class AiAnalysisService {
@@ -108,24 +136,44 @@ export class AiAnalysisService {
     });
 
     try {
-      const events = await this.collectEvents(window.start, window.end);
-      await this.persistEvents(window.start, events);
+      const collected = await this.collectEvents(window.start, window.end);
+      const affectedClusters = await this.cleanupWindowEvents(
+        window.start,
+        collected.acceptance,
+      );
+      await this.persistEvents(window.start, collected.events);
       const createdClusters = await this.clusterWindow(window.start);
+      await this.refreshAffectedClusters(affectedClusters, window.start);
       const metrics = await this.collectMetrics(
         window.start,
         window.end,
-        events,
+        collected.events,
+        collected.acceptance,
+        collected.intentClass,
       );
       await this.persistMetrics(window.start, metrics);
       await this.evaluateAlerts(window.start, metrics);
+      const baseMetadata =
+        run.metadata && typeof run.metadata === 'object'
+          ? (run.metadata as Record<string, unknown>)
+          : {};
       return await this.prisma.aiAnalysisRun.update({
         where: { id: run.id },
         data: {
           status: 'COMPLETED',
           finishedAt: new Date(),
-          processed: events.length,
-          createdEvents: events.length,
+          processed: collected.events.length,
+          createdEvents: collected.events.length,
           createdClusters,
+          metadata: {
+            ...baseMetadata,
+            excludedAcceptance: {
+              events: collected.excludedEvents,
+              traces: collected.acceptance.traces,
+              conversations: collected.acceptance.conversations,
+            },
+            excludedReason: ACCEPTANCE_EXCLUDED_REASON,
+          },
         },
       });
     } catch (err: any) {
@@ -163,12 +211,49 @@ export class AiAnalysisService {
 
   async listMetrics(date?: string) {
     const window = date ? this.resolveWindow(date) : await this.latestWindow();
-    if (!window) return { windowStart: null, metrics: [] };
-    const metrics = await this.prisma.aiMetricWindow.findMany({
-      where: { windowStart: window.start, windowType: 'DAY' },
-      orderBy: [{ metric: 'asc' }, { dimension: 'asc' }],
-    });
-    return { windowStart: window.start, metrics };
+    if (!window) return { windowStart: null, metrics: [], excluded: null };
+    const [metrics, run] = await Promise.all([
+      this.prisma.aiMetricWindow.findMany({
+        where: { windowStart: window.start, windowType: 'DAY' },
+        orderBy: [{ metric: 'asc' }, { dimension: 'asc' }],
+      }),
+      this.prisma.aiAnalysisRun.findUnique({
+        where: {
+          jobType_windowStart: {
+            jobType: 'EVENT_BUILD',
+            windowStart: window.start,
+          },
+        },
+        select: { metadata: true },
+      }),
+    ]);
+    return {
+      windowStart: window.start,
+      metrics,
+      excluded: this.exclusionInfo(run?.metadata),
+    };
+  }
+
+  /** 从 run metadata 读取验收流量排除计数；旧 run 没有字段时返回 null（未知）。 */
+  private exclusionInfo(metadata: unknown): {
+    acceptance: { events: number; traces: number; conversations: number };
+    reason: string;
+  } | null {
+    const record = metadata as Record<string, unknown> | null;
+    const counts = record?.excludedAcceptance as
+      | { events?: number; traces?: number; conversations?: number }
+      | undefined;
+    if (!counts) return null;
+    return {
+      acceptance: {
+        events: counts.events ?? 0,
+        traces: counts.traces ?? 0,
+        conversations: counts.conversations ?? 0,
+      },
+      reason:
+        (record?.excludedReason as string | undefined) ??
+        ACCEPTANCE_EXCLUDED_REASON,
+    };
   }
 
   async listEvents(input: {
@@ -220,8 +305,15 @@ export class AiAnalysisService {
     return latest ? { start: latest.windowStart } : null;
   }
 
-  private async collectEvents(start: Date, end: Date): Promise<EventDraft[]> {
+  private async collectEvents(
+    start: Date,
+    end: Date,
+  ): Promise<CollectedEvents> {
     const events: EventDraft[] = [];
+    const intentClass: IntentClassStats = {
+      ragByClass: { knowledge: 0, tool: 0, unknown: 0 },
+      zeroByClass: { knowledge: 0, tool: 0, unknown: 0 },
+    };
 
     const feedback = await this.prisma.aiAnswerFeedback.findMany({
       where: { createdAt: { gte: start, lt: end } },
@@ -307,10 +399,56 @@ export class AiAnalysisService {
         intent: true,
         status: true,
         input: true,
+        metadata: true,
         createdAt: true,
         spans: { select: { type: true, output: true } },
       },
     });
+
+    // 验收流量解析必须在所有来源取完之后做：把 feedback/trace/security/
+    // 既有问题事件的会话与「窗口内创建的会话」取并集，一次查出 acceptance 会话。
+    const security = await this.prisma.aiSecurityEvent.findMany({
+      where: { createdAt: { gte: start, lt: end }, status: 'NEW' },
+      select: {
+        id: true,
+        conversationId: true,
+        type: true,
+        createdAt: true,
+      },
+    });
+    const priorEvents = await this.prisma.aiProblemEvent.findMany({
+      where: { windowStart: start },
+      select: { conversationId: true },
+    });
+    const referencedConversationIds = new Set<string>();
+    for (const row of feedback)
+      referencedConversationIds.add(row.conversationId);
+    for (const trace of traces) {
+      referencedConversationIds.add(trace.conversationId);
+    }
+    for (const row of security) {
+      if (row.conversationId) referencedConversationIds.add(row.conversationId);
+    }
+    for (const row of priorEvents) {
+      if (row.conversationId) referencedConversationIds.add(row.conversationId);
+    }
+
+    const acceptanceRows = await this.prisma.conversation.findMany({
+      where: {
+        AND: [
+          {
+            OR: [
+              { id: { in: [...referencedConversationIds] } },
+              { createdAt: { gte: start, lt: end } },
+            ],
+          },
+          ACCEPTANCE_TRAFFIC,
+        ],
+      },
+      select: { id: true, createdAt: true },
+    });
+    const acceptanceIds = new Set(acceptanceRows.map((row) => row.id));
+
     for (const trace of traces) {
       const preview = redactPiiText(trace.input)?.slice(0, 200) ?? null;
       const base = {
@@ -332,27 +470,34 @@ export class AiAnalysisService {
         });
       }
       const rag = trace.spans.find((span) => span.type === 'rag');
-      const sourceCount = (rag?.output as Record<string, unknown> | null)
+      if (!rag || !isRetrievalAttempted(trace.metadata)) continue;
+      // 验收轨迹仍走一遍事件构造，最后按会话过滤，这样 excludedEvents
+      // 能如实反映被排除的草稿数；指标桶则不统计验收流量。
+      const isAcceptance = acceptanceIds.has(trace.conversationId);
+      const intentClassOfTrace = classifyIntent(trace.intent);
+      if (!isAcceptance) {
+        intentClass.ragByClass[intentClassOfTrace] += 1;
+      }
+
+      const sourceCount = (rag.output as Record<string, unknown> | null)
         ?.sourceCount;
       if (typeof sourceCount === 'number' && sourceCount === 0) {
-        events.push({
-          ...base,
-          type: 'ZERO_HIT',
-          severity: 1,
-          confidence: 0.7,
-        });
+        if (!isAcceptance) {
+          intentClass.zeroByClass[intentClassOfTrace] += 1;
+        }
+        // 只有知识型零命中落事件；工具/未知只在 INTENT_CLASS 指标行可见，
+        // 从源头保证它们不会被聚类成 KNOWLEDGE_GAP。
+        if (intentClassOfTrace === 'knowledge') {
+          events.push({
+            ...base,
+            type: 'ZERO_HIT',
+            severity: 1,
+            confidence: 0.7,
+          });
+        }
       }
     }
 
-    const security = await this.prisma.aiSecurityEvent.findMany({
-      where: { createdAt: { gte: start, lt: end }, status: 'NEW' },
-      select: {
-        id: true,
-        conversationId: true,
-        type: true,
-        createdAt: true,
-      },
-    });
     for (const row of security) {
       events.push({
         occurredAt: row.createdAt,
@@ -397,7 +542,24 @@ export class AiAnalysisService {
       });
     }
 
-    return events;
+    const kept = events.filter(
+      (event) =>
+        !(event.conversationId && acceptanceIds.has(event.conversationId)),
+    );
+    const acceptance: AcceptanceResolution = {
+      conversationIds: acceptanceIds,
+      traces: traces.filter((trace) => acceptanceIds.has(trace.conversationId))
+        .length,
+      conversations: acceptanceRows.filter(
+        (row) => row.createdAt >= start && row.createdAt < end,
+      ).length,
+    };
+    return {
+      events: kept,
+      acceptance,
+      intentClass,
+      excludedEvents: events.length - kept.length,
+    };
   }
 
   private async persistEvents(
@@ -449,34 +611,85 @@ export class AiAnalysisService {
     }
   }
 
+  /**
+   * 重跑前清理本窗口的脏事件：acceptance 会话事件 + 旧的非知识型 ZERO_HIT。
+   * 返回被删事件曾挂过的簇，供聚类后重算计数。
+   */
+  private async cleanupWindowEvents(
+    windowStart: Date,
+    acceptance: AcceptanceResolution,
+  ): Promise<string[]> {
+    const acceptanceIds = [...acceptance.conversationIds];
+    const acceptanceEvents = acceptanceIds.length
+      ? await this.prisma.aiProblemEvent.findMany({
+          where: { windowStart, conversationId: { in: acceptanceIds } },
+          select: { id: true, clusterId: true },
+        })
+      : [];
+    const zeroHits = await this.prisma.aiProblemEvent.findMany({
+      where: { windowStart, type: 'ZERO_HIT' },
+      select: { id: true, intent: true, clusterId: true },
+    });
+    // Prisma 的 notIn 会漏掉 NULL，所以先查出再按 id 删。
+    const staleZeroHits = zeroHits.filter(
+      (row) => classifyIntent(row.intent) !== 'knowledge',
+    );
+
+    const affectedClusters = new Set<string>();
+    const deleteIds = new Set<string>();
+    for (const row of [...acceptanceEvents, ...staleZeroHits]) {
+      if (row.clusterId) affectedClusters.add(row.clusterId);
+      deleteIds.add(row.id);
+    }
+    if (deleteIds.size > 0) {
+      await this.prisma.aiProblemEvent.deleteMany({
+        where: { id: { in: [...deleteIds] } },
+      });
+    }
+    return [...affectedClusters];
+  }
+
+  /** 被清理事件原先挂靠的簇不在本轮聚类触碰范围内，需要单独重算计数。 */
+  private async refreshAffectedClusters(
+    clusterIds: string[],
+    windowStart: Date,
+  ): Promise<void> {
+    for (const clusterId of clusterIds) {
+      await this.refreshClusterStats(clusterId, windowStart);
+    }
+  }
+
   private async collectMetrics(
     start: Date,
     end: Date,
     events: EventDraft[],
+    acceptance: AcceptanceResolution,
+    intentClass: IntentClassStats,
   ): Promise<MetricDraft[]> {
-    const [replies, ragEligible, conversations, tracesByIntent] =
-      await Promise.all([
-        this.prisma.aiTrace.count({
-          where: { createdAt: { gte: start, lt: end } },
-        }),
-        this.prisma.aiTrace.count({
-          where: {
-            createdAt: { gte: start, lt: end },
-            spans: { some: { type: 'rag' } },
-          },
-        }),
-        this.prisma.conversation.count({
-          where: { createdAt: { gte: start, lt: end } },
-        }),
-        this.prisma.aiTrace.groupBy({
-          by: ['intent'],
-          where: {
-            createdAt: { gte: start, lt: end },
-            intent: { not: null },
-          },
-          _count: { id: true },
-        }),
-      ]);
+    const acceptanceIds = [...acceptance.conversationIds];
+    const [replies, conversations, tracesByIntent] = await Promise.all([
+      this.prisma.aiTrace.count({
+        where: {
+          createdAt: { gte: start, lt: end },
+          conversationId: { notIn: acceptanceIds },
+        },
+      }),
+      this.prisma.conversation.count({
+        where: {
+          createdAt: { gte: start, lt: end },
+          id: { notIn: acceptanceIds },
+        },
+      }),
+      this.prisma.aiTrace.groupBy({
+        by: ['intent'],
+        where: {
+          createdAt: { gte: start, lt: end },
+          intent: { not: null },
+          conversationId: { notIn: acceptanceIds },
+        },
+        _count: { id: true },
+      }),
+    ]);
 
     const counts = this.countByType(events);
     const rows: MetricDraft[] = [];
@@ -495,8 +708,8 @@ export class AiAnalysisService {
       'zero_hit_rate',
       'ALL',
       'ALL',
-      counts.ZERO_HIT ?? 0,
-      ragEligible,
+      intentClass.zeroByClass.knowledge,
+      intentClass.ragByClass.knowledge,
     );
     add(
       'explicit_negative_rate',
@@ -512,6 +725,16 @@ export class AiAnalysisService {
       counts.REPEATED_QUESTION ?? 0,
       conversations,
     );
+
+    for (const cls of ['knowledge', 'tool', 'unknown'] as const) {
+      add(
+        'zero_hit_rate',
+        'INTENT_CLASS',
+        cls,
+        intentClass.zeroByClass[cls],
+        intentClass.ragByClass[cls],
+      );
+    }
 
     const eventsByIntent = new Map<string, number>();
     for (const event of events) {
@@ -568,9 +791,7 @@ export class AiAnalysisService {
     try {
       await this.runWindow(today, 'system');
     } catch (err: any) {
-      this.logger.warn(
-        `[analysis] hourly run failed: ${err?.message ?? err}`,
-      );
+      this.logger.warn(`[analysis] hourly run failed: ${err?.message ?? err}`);
     }
   }
 
@@ -617,9 +838,7 @@ export class AiAnalysisService {
       if (typeof raw !== 'string') continue;
       const preview = raw.trim();
       if (!preview) continue;
-      const normalized = preview
-        .toLowerCase()
-        .replace(/[\s\p{P}\p{S}]+/gu, '');
+      const normalized = preview.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
       if (!normalized) continue;
       const signature = createHash('sha256')
         .update(normalized)
@@ -887,10 +1106,8 @@ export class AiAnalysisService {
       });
       if (previous.length < 3) continue;
       const baseline =
-        previous.reduce((sum, item) => sum + item.value, 0) /
-        previous.length;
-      const value =
-        row.denominator > 0 ? row.numerator / row.denominator : 0;
+        previous.reduce((sum, item) => sum + item.value, 0) / previous.length;
+      const value = row.denominator > 0 ? row.numerator / row.denominator : 0;
       if (value <= 0.05) continue;
       if (value <= baseline * 1.5 && value < 0.2) continue;
       const severity = value > Math.max(baseline * 2, 0.3) ? 'HIGH' : 'MEDIUM';

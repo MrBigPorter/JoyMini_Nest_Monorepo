@@ -6,8 +6,9 @@
  *
  * Expected seed (UTC 2026-11-18):
  *   traces=4, conversations=2, events=8
- *   problem_rate 8/4, service_error_rate 2/4, zero_hit 1/4,
- *   explicit_negative 1/4, repeat 1/2; INTENT order/rag = 1/2.
+ *   problem_rate 8/4, service_error_rate 2/4, zero_hit 1/2（知识型 RAG 轨迹）,
+ *   explicit_negative 1/4, repeat 1/2; INTENT order/rag = 1/2;
+ *   INTENT_CLASS knowledge 1/2, tool 0/1, unknown 0/0.
  *
  * D-B5-01: the advisory lock is not released across Prisma pooled connections,
  * so a back-to-back same-window re-run returns 409. The suite keeps that test
@@ -58,7 +59,12 @@ type QaRole = keyof typeof ROLES;
 
 function tokenFor(role: QaRole): string {
   return jwt.sign(
-    { sub: ROLES[role], role, type: 'admin', username: `qa_${role.toLowerCase()}` },
+    {
+      sub: ROLES[role],
+      role,
+      type: 'admin',
+      username: `qa_${role.toLowerCase()}`,
+    },
     SECRET,
     { expiresIn: '1h' },
   );
@@ -131,10 +137,10 @@ function restartApi(): void {
 }
 
 function redisCli(args: string): string {
-  return execSync(
-    `docker exec lucky-redis-qa redis-cli -n 15 ${args}`,
-    { encoding: 'utf8', timeout: 10_000 },
-  ).trim();
+  return execSync(`docker exec lucky-redis-qa redis-cli -n 15 ${args}`, {
+    encoding: 'utf8',
+    timeout: 10_000,
+  }).trim();
 }
 
 async function dropFailTrigger(): Promise<void> {
@@ -207,14 +213,14 @@ beforeAll(async () => {
           createdAt: { gte: START, lt: new Date(START.getTime() + 86_400_000) },
         },
       }),
-      prisma.aiAnswerFeedback.count({ where: { id: { startsWith: 'qa_b5_' } } }),
+      prisma.aiAnswerFeedback.count({
+        where: { id: { startsWith: 'qa_b5_' } },
+      }),
       prisma.aiEvalResult.count({ where: { id: { startsWith: 'qa_b5_' } } }),
       prisma.aiSecurityEvent.count({ where: { id: { startsWith: 'qa_b5_' } } }),
     ]);
   if (!traces || !conversations || !feedback || !evalResults || !security) {
-    throw new Error(
-      'Batch 5 seed missing; run: npx tsx qa/seed/batch5.ts',
-    );
+    throw new Error('Batch 5 seed missing; run: npx tsx qa/seed/batch5.ts');
   }
 }, 180_000);
 
@@ -287,7 +293,8 @@ describe('Batch 5 — run + events', () => {
       const withoutMetadata = { ...row, metadata: undefined };
       expect(JSON.stringify(withoutMetadata)).not.toContain('qa_b5_secret');
       const preview = (row.metadata as any)?.questionPreview;
-      if (typeof preview === 'string') expect(preview.length).toBeLessThanOrEqual(200);
+      if (typeof preview === 'string')
+        expect(preview.length).toBeLessThanOrEqual(200);
     }
     expect(JSON.stringify(dbRows)).not.toContain('qa_b5_secret_feedback_note');
     expect(JSON.stringify(dbRows)).not.toContain('qa_b5_secret_trace_output');
@@ -340,7 +347,7 @@ describe('Batch 5 — run + events', () => {
 describe('Batch 5 — metrics', () => {
   it('computes ALL and INTENT numerators/denominators', async () => {
     const rows = await getMetrics(DATE);
-    expect(rows.length).toBe(7);
+    expect(rows.length).toBe(10);
 
     const problem = metric(rows, 'problem_rate', 'ALL', 'ALL');
     expect(problem).toMatchObject({ numerator: 8, denominator: 4 });
@@ -351,8 +358,25 @@ describe('Batch 5 — metrics', () => {
     expect(service.value).toBeCloseTo(0.5, 4);
 
     const zero = metric(rows, 'zero_hit_rate', 'ALL', 'ALL');
-    expect(zero).toMatchObject({ numerator: 1, denominator: 3 });
-    expect(zero.value).toBeCloseTo(1 / 3, 4);
+    expect(zero).toMatchObject({ numerator: 1, denominator: 2 });
+    expect(zero.value).toBeCloseTo(0.5, 4);
+
+    const classKnowledge = metric(
+      rows,
+      'zero_hit_rate',
+      'INTENT_CLASS',
+      'knowledge',
+    );
+    expect(classKnowledge).toMatchObject({ numerator: 1, denominator: 2 });
+    const classTool = metric(rows, 'zero_hit_rate', 'INTENT_CLASS', 'tool');
+    expect(classTool).toMatchObject({ numerator: 0, denominator: 1 });
+    const classUnknown = metric(
+      rows,
+      'zero_hit_rate',
+      'INTENT_CLASS',
+      'unknown',
+    );
+    expect(classUnknown).toMatchObject({ numerator: 0, denominator: 0 });
 
     const explicit = metric(rows, 'explicit_negative_rate', 'ALL', 'ALL');
     expect(explicit).toMatchObject({ numerator: 1, denominator: 4 });
@@ -386,15 +410,17 @@ describe('Batch 5 — metrics', () => {
     });
     expect(problem.denominator).toBe(traces);
     expect(repeat.denominator).toBe(conversations);
-    // D-B5-02 fix: zero-hit denominator = traces with a RAG span.
-    const ragTraces = await prisma.aiTrace.count({
+    // 零命中率只统计知识型（rag）意图中实际尝试检索的轨迹；
+    // 工具型轨迹即使有 rag span 也只进 INTENT_CLASS 行。
+    const knowledgeRagTraces = await prisma.aiTrace.count({
       where: {
         createdAt: { gte: START, lt: new Date(START.getTime() + 86_400_000) },
+        intent: 'rag',
         spans: { some: { type: 'rag' } },
       },
     });
-    expect(ragTraces).toBe(3);
-    expect(zero.denominator).toBe(ragTraces);
+    expect(knowledgeRagTraces).toBe(2);
+    expect(zero.denominator).toBe(knowledgeRagTraces);
   });
 });
 
@@ -414,10 +440,10 @@ describe('Batch 5 — idempotency', () => {
       where: { windowStart: START },
     });
     expect(events).toBe(8);
-    expect(metrics).toBe(7);
+    expect(metrics).toBe(10);
   });
 
-  it('after an API restart, re-run still yields 8 events / 7 metrics', async () => {
+  it('after an API restart, re-run still yields 8 events / 10 metrics', async () => {
     restartApi();
     const again = await runAnalysis(DATE);
     expect(again.status).toBe(201);
@@ -428,7 +454,7 @@ describe('Batch 5 — idempotency', () => {
     ).toBe(8);
     expect(
       await prisma.aiMetricWindow.count({ where: { windowStart: START } }),
-    ).toBe(7);
+    ).toBe(10);
     expect(
       await prisma.aiAnalysisRun.count({ where: { windowStart: START } }),
     ).toBe(1);
@@ -441,7 +467,9 @@ describe('Batch 5 — concurrency and lock TTL', () => {
   const LOCK_KEY = `ai:analysis:${CONC_START.toISOString()}`;
 
   it('holds the Redis lock (30 min TTL) and rejects a concurrent run', async () => {
-    await prisma.aiAnalysisRun.deleteMany({ where: { windowStart: CONC_START } });
+    await prisma.aiAnalysisRun.deleteMany({
+      where: { windowStart: CONC_START },
+    });
     await prisma.aiMetricWindow.deleteMany({
       where: { windowStart: CONC_START },
     });
@@ -617,5 +645,167 @@ describe('Batch 5 — failure visibility', () => {
     await prisma.aiAnswerFeedback
       .deleteMany({ where: { id: { startsWith: 'qa_b5_fail_' } } })
       .catch(() => undefined);
+  }, 180_000);
+});
+
+describe('Batch 5 — acceptance traffic exclusion', () => {
+  const ACC_DATE = '2026-11-15';
+  const MIX_DATE = '2026-11-14';
+  const ACC_START = new Date(`${ACC_DATE}T00:00:00.000Z`);
+  const MIX_START = new Date(`${MIX_DATE}T00:00:00.000Z`);
+  const ACC_IDS = ['qa_b5_acc_conv', 'qa_b5_acc_trace'];
+  const MIX_IDS = [
+    'qa_b5_mix_acc_conv',
+    'qa_b5_mix_acc_trace',
+    'qa_b5_mix_real_conv',
+    'qa_b5_mix_real_trace',
+    'qa_b5_mix_sim_conv',
+    'qa_b5_mix_sim_trace',
+  ];
+
+  async function cleanup(start: Date, ids: string[]): Promise<void> {
+    await cleanWindow(start);
+    await prisma.aiAnalysisAlert.deleteMany({ where: { windowStart: start } });
+    await prisma.aiTrace.deleteMany({ where: { id: { in: ids } } });
+    await prisma.conversation.deleteMany({ where: { id: { in: ids } } });
+  }
+
+  async function seed(
+    start: Date,
+    conversationId: string,
+    traceId: string,
+    traffic: 'real' | 'sim' | 'acceptance',
+    sourceCount = 0,
+  ): Promise<void> {
+    const createdAt = new Date(start.getTime() + 3_600_000);
+    const aiMetadata =
+      traffic === 'acceptance'
+        ? { trafficSource: 'e2e_acceptance_v1' }
+        : traffic === 'sim'
+          ? { trafficSource: 'simulation_support_v1' }
+          : undefined;
+    await prisma.conversation.create({
+      data: {
+        id: conversationId,
+        type: 'SUPPORT',
+        createdAt,
+        aiMetadata,
+      } as never,
+    });
+    await prisma.aiTrace.create({
+      data: {
+        id: traceId,
+        conversationId,
+        intent: 'rag',
+        input: 'qa traffic fixture',
+        status: 'SUCCESS',
+        metadata: { retrieval: { attempted: true } } as never,
+        createdAt,
+        spans: {
+          create: [
+            {
+              type: 'rag',
+              name: 'qa-rag',
+              status: 'OK',
+              startedAt: createdAt,
+              output: { sourceCount } as never,
+            },
+          ],
+        },
+      } as never,
+    });
+  }
+
+  beforeAll(async () => {
+    await cleanup(ACC_START, ACC_IDS);
+    await cleanup(MIX_START, MIX_IDS);
+  }, 120_000);
+
+  afterAll(async () => {
+    await cleanup(ACC_START, ACC_IDS);
+    await cleanup(MIX_START, MIX_IDS);
+  }, 120_000);
+
+  it('acceptance-only 窗口零事件，全部分母为 0，排除计数写进响应', async () => {
+    await seed(ACC_START, ACC_IDS[0], ACC_IDS[1], 'acceptance');
+
+    const res = await runAnalysis(ACC_DATE);
+    expect(res.status).toBe(201);
+    expect(res.data.status).toBe('COMPLETED');
+    expect(res.data.processed).toBe(0);
+
+    const metricsRes = await api(
+      'GET',
+      `/v1/admin/ai-analysis/metrics?date=${ACC_DATE}`,
+      'ADMIN',
+    );
+    expect(metricsRes.status).toBe(200);
+    const rows = metricsRes.data.metrics;
+    expect(rows.length).toBe(8);
+    expect(metric(rows, 'zero_hit_rate', 'ALL', 'ALL')).toMatchObject({
+      numerator: 0,
+      denominator: 0,
+    });
+    expect(
+      metric(rows, 'zero_hit_rate', 'INTENT_CLASS', 'knowledge'),
+    ).toMatchObject({ numerator: 0, denominator: 0 });
+    expect(metricsRes.data.excluded).toMatchObject({
+      acceptance: { events: 1, traces: 1, conversations: 1 },
+      reason: 'acceptance_traffic_excluded',
+    });
+
+    const events = await api(
+      'GET',
+      `/v1/admin/ai-analysis/events?date=${ACC_DATE}&pageSize=100`,
+      'ADMIN',
+    );
+    expect(events.status).toBe(200);
+    expect(events.data.total).toBe(0);
+  }, 180_000);
+
+  it('混合窗口只统计真实业务轨迹，验收零命中被排除', async () => {
+    await seed(MIX_START, MIX_IDS[0], MIX_IDS[1], 'acceptance');
+    await seed(MIX_START, MIX_IDS[2], MIX_IDS[3], 'real');
+    // sim 仍是业务流量：有命中，应留在分母、不产生事件。
+    await seed(MIX_START, MIX_IDS[4], MIX_IDS[5], 'sim', 2);
+
+    const res = await runAnalysis(MIX_DATE);
+    expect(res.status).toBe(201);
+    expect(res.data.status).toBe('COMPLETED');
+    expect(res.data.processed).toBe(1);
+
+    const metricsRes = await api(
+      'GET',
+      `/v1/admin/ai-analysis/metrics?date=${MIX_DATE}`,
+      'ADMIN',
+    );
+    expect(metricsRes.status).toBe(200);
+    const rows = metricsRes.data.metrics;
+    expect(rows.length).toBe(9);
+    expect(metric(rows, 'problem_rate', 'ALL', 'ALL')).toMatchObject({
+      numerator: 1,
+      denominator: 2,
+    });
+    expect(metric(rows, 'zero_hit_rate', 'ALL', 'ALL')).toMatchObject({
+      numerator: 1,
+      denominator: 2,
+    });
+    expect(
+      metric(rows, 'zero_hit_rate', 'INTENT_CLASS', 'knowledge'),
+    ).toMatchObject({ numerator: 1, denominator: 2 });
+    expect(metricsRes.data.excluded).toMatchObject({
+      acceptance: { events: 1, traces: 1, conversations: 1 },
+      reason: 'acceptance_traffic_excluded',
+    });
+
+    const events = await api(
+      'GET',
+      `/v1/admin/ai-analysis/events?date=${MIX_DATE}&pageSize=100`,
+      'ADMIN',
+    );
+    expect(events.status).toBe(200);
+    expect(events.data.total).toBe(1);
+    expect(events.data.list[0].type).toBe('ZERO_HIT');
+    expect(events.data.list[0].conversationId).toBe(MIX_IDS[2]);
   }, 180_000);
 });

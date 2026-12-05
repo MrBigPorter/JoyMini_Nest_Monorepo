@@ -8,10 +8,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
-import {
-  NOT_SIMULATION_TRAFFIC,
-  SIMULATION_TRAFFIC,
-} from '@api/common/ai/handoff-rate';
+import { trafficFilterFor } from '@api/common/ai/traffic-source';
 import {
   ANNOTATION_GUIDELINE_VERSION,
   PRELABEL_LABELER,
@@ -66,7 +63,7 @@ export interface AnnotationRow {
 /** 队列来源：auto 先找工作表，找不到才回退生产会话。 */
 export type AnnotationSourceMode = 'auto' | 'worksheet' | 'production';
 /** 生产样本纳入哪些流量；默认 all（模拟流量也视为真实业务流量）。 */
-export type AnnotationTraffic = 'all' | 'real' | 'sim';
+export type AnnotationTraffic = 'all' | 'real' | 'sim' | 'acceptance';
 
 export interface AnnotationQueueMeta {
   source: 'worksheet' | 'production';
@@ -349,8 +346,7 @@ export class AnnotationQueueService {
         where: {
           type: 'SUPPORT',
           createdAt: { gte: window.start, lt: window.end },
-          ...(traffic === 'sim' ? SIMULATION_TRAFFIC : {}),
-          ...(traffic === 'real' ? NOT_SIMULATION_TRAFFIC : {}),
+          ...(traffic !== 'all' ? trafficFilterFor(traffic) : {}),
         },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         select: { id: true, handlerId: true, aiMetadata: true },

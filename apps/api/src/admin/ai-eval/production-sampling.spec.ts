@@ -169,11 +169,14 @@ describe('production-sampling · 候选过滤', () => {
     ]);
   });
 
-  it('默认纳入 real 与 sim，显式 traffic 时只留对应来源', () => {
+  it('默认纳入 real/sim/acceptance，显式 traffic 时只留对应来源', () => {
     const conversations = [
       conversation('real-1'),
       conversation('sim-1', {
         aiMetadata: { trafficSource: 'simulation_support_v1' },
+      }),
+      conversation('accept-1', {
+        aiMetadata: { trafficSource: 'e2e_acceptance_v1' },
       }),
     ];
     const base = {
@@ -186,6 +189,7 @@ describe('production-sampling · 候选过滤', () => {
     expect(buildCandidates(base).map((item) => item.source)).toEqual([
       'real',
       'sim',
+      'acceptance',
     ]);
     expect(
       buildCandidates({ ...base, traffic: 'sim' }).map(
@@ -197,6 +201,11 @@ describe('production-sampling · 候选过滤', () => {
         (item) => item.conversationId,
       ),
     ).toEqual(['real-1']);
+    expect(
+      buildCandidates({ ...base, traffic: 'acceptance' }).map(
+        (item) => item.conversationId,
+      ),
+    ).toEqual(['accept-1']);
   });
 
   it('意图归一化、流量与结果分层口径稳定', () => {
@@ -226,6 +235,9 @@ describe('production-sampling · 候选过滤', () => {
     expect(normalizeIntent(undefined)).toBe('general');
     expect(trafficOf(null)).toBe('real');
     expect(trafficOf({ trafficSource: 'simulation_support_v1' })).toBe('sim');
+    expect(trafficOf({ trafficSource: 'e2e_acceptance_v1' })).toBe(
+      'acceptance',
+    );
   });
 });
 

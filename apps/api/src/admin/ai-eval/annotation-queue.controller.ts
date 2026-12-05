@@ -26,7 +26,9 @@ function sourceMode(value?: string): AnnotationSourceMode {
 }
 
 function trafficMode(value?: string): AnnotationTraffic {
-  return value === 'real' || value === 'sim' ? value : 'all';
+  return value === 'real' || value === 'sim' || value === 'acceptance'
+    ? value
+    : 'all';
 }
 
 @ApiTags('Admin - AI Annotation Queue')

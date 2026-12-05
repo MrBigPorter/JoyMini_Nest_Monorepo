@@ -1662,6 +1662,7 @@ export const aiOpsApi = {
     http.get<{
       windowStart: string | null;
       metrics: import('@/type/types').AiMetricWindowRow[];
+      excluded?: import('@/type/types').AiAnalysisMetricExclusion | null;
     }>('/v1/admin/ai-analysis/metrics', date ? { date } : undefined),
   /** GET /v1/admin/ai-analysis/events — 问题事件 */
   getAnalysisEvents: (params: {

@@ -427,6 +427,44 @@ describe('AnnotationQueueService · 生产回退', () => {
     });
   });
 
+  it('acceptance 流量可单独筛选，行来源标记为 acceptance', async () => {
+    prisma.conversation.findMany.mockResolvedValue([
+      productionConversation('conv-accept', {
+        aiMetadata: { trafficSource: 'e2e_acceptance_v1' },
+      }),
+    ]);
+    prisma.chatMessage.findMany.mockResolvedValue(demoTurns('conv-accept'));
+
+    const acceptance = await service.queue('admin-1', 'all', undefined, {
+      traffic: 'acceptance',
+    });
+
+    expect(acceptance.meta.traffic).toBe('acceptance');
+    expect(acceptance.rows[0]).toMatchObject({
+      caseId: 'conv-accept',
+      source: 'acceptance',
+    });
+    expect(prisma.conversation.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          aiMetadata: {
+            path: ['trafficSource'],
+            equals: 'e2e_acceptance_v1',
+          },
+        }),
+      }),
+    );
+
+    prisma.conversation.findMany.mockResolvedValue([]);
+    const real = await service.queue('admin-1', 'all', undefined, {
+      traffic: 'real',
+    });
+    expect(real.total).toBe(0);
+    const calls = prisma.conversation.findMany.mock.calls;
+    const realQuery = calls[calls.length - 1]?.[0];
+    expect(realQuery?.where?.AND).toEqual(expect.any(Array));
+  });
+
   it('工作表目录不存在（生产镜像）时同样回退生产', async () => {
     (service as any).dir = join(dir, 'does-not-exist');
     prisma.conversation.findMany.mockResolvedValue([
