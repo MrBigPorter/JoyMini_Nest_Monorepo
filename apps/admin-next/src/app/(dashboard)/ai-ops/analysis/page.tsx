@@ -7,10 +7,7 @@ import { aiOpsApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { useAiOpsRole } from '@/lib/ai-ops-permissions';
-import {
-  aiIntentLabel,
-  aiMetricDimensionLabel,
-} from '@/lib/ai-ops-labels';
+import { aiIntentLabel, aiMetricDimensionLabel } from '@/lib/ai-ops-labels';
 import { useAuthStore } from '@/store/useAuthStore';
 import type {
   AiAnalysisAlertRow,
@@ -317,8 +314,8 @@ export default function AiAnalysisPage() {
           <p className="mt-2 text-xs text-gray-500">
             已排除验收流量：事件 {excluded.acceptance.events}、轨迹{' '}
             {excluded.acceptance.traces}、会话{' '}
-            {excluded.acceptance.conversations}。分母为 0 表示该窗口没有可统计业务流量，不是
-            0%。
+            {excluded.acceptance.conversations}。分母为 0
+            表示该窗口没有可统计业务流量，不是 0%。
           </p>
         ) : null}
         {metricsLoading ? (
@@ -355,9 +352,7 @@ export default function AiAnalysisPage() {
                       )}
                     </td>
                     <td className="px-2 py-2 font-medium">
-                      {item.denominator === 0
-                        ? '—'
-                        : formatPercent(item.value)}
+                      {item.denominator === 0 ? '—' : formatPercent(item.value)}
                     </td>
                     <td className="px-2 py-2">
                       {item.numerator} / {item.denominator}

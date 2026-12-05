@@ -1,13 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import {
-  aiIntentLabel,
-  aiMetricDimensionLabel,
-} from '@/lib/ai-ops-labels';
+import { aiIntentLabel, aiMetricDimensionLabel } from '@/lib/ai-ops-labels';
 
 describe('ai-ops-labels', () => {
   it('维度标签翻译已知 code，ALL 显示全部', () => {
     expect(aiMetricDimensionLabel('ALL', 'ALL')).toBe('全部');
-    expect(aiMetricDimensionLabel('INTENT_CLASS', 'tool')).toBe('意图类型:工具型');
+    expect(aiMetricDimensionLabel('INTENT_CLASS', 'tool')).toBe(
+      '意图类型:工具型',
+    );
     expect(aiMetricDimensionLabel('INTENT_CLASS', 'knowledge')).toBe(
       '意图类型:知识型',
     );
