@@ -25,10 +25,8 @@ vi.mock('@/api', () => ({
     getFlowAudit: (...args: unknown[]) => mockGetFlowAudit(...args),
   },
   aiQualityApi: {
-    getReleaseGateMode: (...args: unknown[]) =>
-      mockGetReleaseGateMode(...args),
-    setReleaseGateMode: (...args: unknown[]) =>
-      mockSetReleaseGateMode(...args),
+    getReleaseGateMode: (...args: unknown[]) => mockGetReleaseGateMode(...args),
+    setReleaseGateMode: (...args: unknown[]) => mockSetReleaseGateMode(...args),
   },
 }));
 
@@ -89,19 +87,24 @@ const flowRow = {
   source: 'flow-binding' as const,
 };
 
-function wireRequests(options: {
-  logs?: unknown;
-  flow?: unknown;
-  gate?: unknown;
-  logsError?: Error;
-  flowError?: Error;
-  gateError?: Error;
-  logsLoading?: boolean;
-  flowLoading?: boolean;
-  gateLoading?: boolean;
-} = {}) {
+function wireRequests(
+  options: {
+    logs?: unknown;
+    flow?: unknown;
+    gate?: unknown;
+    logsError?: Error;
+    flowError?: Error;
+    gateError?: Error;
+    logsLoading?: boolean;
+    flowLoading?: boolean;
+    gateLoading?: boolean;
+  } = {},
+) {
   const logsResult = {
-    ...makeUseRequest(options.logs ?? { list: [newer, older], total: 2 }, options.logsLoading ?? false),
+    ...makeUseRequest(
+      options.logs ?? { list: [newer, older], total: 2 },
+      options.logsLoading ?? false,
+    ),
     ...(options.logsError ? { error: options.logsError } : {}),
   };
   const flowResult = {
@@ -157,12 +160,7 @@ describe('AiGovernanceAuditPage', () => {
     expect(screen.getByText('治理审计')).toBeTruthy();
     expect(mockGetList).toHaveBeenCalledWith(
       expect.objectContaining({
-        module: [
-          'ai-ops-clusters',
-          'ai-ops-alerts',
-          'ai-eval',
-          'ai-prompt',
-        ],
+        module: ['ai-ops-clusters', 'ai-ops-alerts', 'ai-eval', 'ai-prompt'],
         page: 1,
         pageSize: 20,
       }),

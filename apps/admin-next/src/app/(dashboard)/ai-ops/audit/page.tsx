@@ -167,15 +167,18 @@ export default function AiGovernanceAuditPage() {
           <div>
             <h3 className="text-sm font-semibold">发布门禁开关</h3>
             <p className="mt-1 text-xs text-gray-500">
-              应用侧是单一真源；部署侧读取顺序：证据 releaseGateMode → 本次部署输入 →
-              仓库变量 EVAL_GATE_MODE → advisory
+              应用侧是单一真源；部署侧读取顺序：证据 releaseGateMode →
+              本次部署输入 → 仓库变量 EVAL_GATE_MODE → advisory
             </p>
           </div>
         </div>
 
         {gateError ? (
           <div className="mt-3">
-            <AiErrorBanner message="发布开关加载失败，请重试" onRetry={refreshGate} />
+            <AiErrorBanner
+              message="发布开关加载失败，请重试"
+              onRetry={refreshGate}
+            />
           </div>
         ) : null}
         {gateActionError ? (
@@ -197,7 +200,9 @@ export default function AiGovernanceAuditPage() {
             </div>
           </div>
           <div className="rounded-lg bg-gray-50 p-3 dark:bg-white/5">
-            <div className="text-xs text-gray-500">部署开关（发布时生效值）</div>
+            <div className="text-xs text-gray-500">
+              部署开关（发布时生效值）
+            </div>
             <div className="mt-1 font-mono text-sm">
               {gateLoading ? '加载中…' : (gateData?.mode ?? '未知')}
             </div>
