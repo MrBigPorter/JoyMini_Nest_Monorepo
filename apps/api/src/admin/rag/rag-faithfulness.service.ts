@@ -3,10 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
 import { StringOutputParser } from '@langchain/core/output_parsers';
 import { SystemMessage } from '@langchain/core/messages';
-import {
-  createLLM,
-  LlmProviderConfig,
-} from '@api/client/ai-customer/graph/llm-factory';
+import { createLLM } from '@api/client/ai-customer/graph/llm-factory';
+import { resolveLlmConfig } from '@api/client/ai-customer/graph/llm-config.util';
 import { RagService } from './rag.service';
 import { captureJudgeRawOutput } from '@api/common/ai/judge-raw-output';
 import {
@@ -209,15 +207,9 @@ export class RagFaithfulnessService {
     private readonly configService: ConfigService,
     private readonly ragService: RagService,
   ) {
-    const llmConfig: LlmProviderConfig = {
-      type: this.configService.get<'online' | 'local'>('AI_LLM_TYPE', 'local'),
-      model: this.configService.get<string>('OLLAMA_MODEL', 'qwen3.5:0.8b'),
-      baseURL: this.configService.get<string>(
-        'AI_OLLAMA_BASE_URL',
-        'http://localhost:11434',
-      ),
-      apiKey: this.configService.get<string>('DEEPSEEK_API_KEY'),
-    };
+    // 与聊天链路共用同一套兜底：容器里没有 Ollama，漏配 AI_LLM_TYPE
+    // 时不能退回 localhost，否则判官 100% fetch failed。
+    const llmConfig = resolveLlmConfig(this.configService);
 
     const prompt = ChatPromptTemplate.fromMessages([
       // 用 SystemMessage 实例而不是模板字符串：
