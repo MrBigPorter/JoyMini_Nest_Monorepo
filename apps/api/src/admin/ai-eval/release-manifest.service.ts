@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
 import { CorpusFingerprintService } from '@api/common/knowledge/corpus-fingerprint.service';
+import { CODE_PROMPT_DOMAINS } from '@api/client/ai-customer/graph/agents/prompts/code-prompts';
 import {
   UNKNOWN_VERSION,
   computeIndexVersion,
@@ -54,13 +55,39 @@ export class ReleaseManifestService {
     private readonly corpusFingerprint: CorpusFingerprintService,
   ) {}
 
-  /** 当前生效提示词版本摘要；零条或查询失败由调用方按读取失败处理。 */
+  /**
+   * 当前生效提示词版本摘要。
+   *
+   * 「生效」= DB 里 status='active' 的 override，加上没有 override 的代码默认。
+   * 生产环境可能一个 active prompt 都没有（运行时由 TS 默认兜底），此时仍要
+   * 给出稳定摘要，而不是按读取失败处理。查询失败直接抛出，由调用方落
+   * INCOMPLETE 并记录原因。
+   */
   async currentPromptVersion(): Promise<string> {
     const rows = await this.prisma.knowledgePrompt.findMany({
-      where: { status: 'active' },
-      select: { name: true, activeVersion: true },
+      select: { name: true, activeVersion: true, status: true },
     });
-    return computePromptVersion(rows);
+
+    const activeVersions = new Map<string, number>();
+    for (const row of rows) {
+      if (row.status === 'active' && row.activeVersion > 0) {
+        activeVersions.set(row.name, row.activeVersion);
+      }
+    }
+
+    // 先铺代码默认域，再补 DB active 里不在代码登记表的域（历史命名如
+    // wallet-agent），保证摘要覆盖所有正在服务的 prompt。
+    const serving = new Map<string, number | null>();
+    for (const name of CODE_PROMPT_DOMAINS) {
+      serving.set(name, activeVersions.get(name) ?? null);
+    }
+    for (const [name, version] of activeVersions) {
+      if (!serving.has(name)) serving.set(name, version);
+    }
+
+    return computePromptVersion(
+      [...serving].map(([name, activeVersion]) => ({ name, activeVersion })),
+    );
   }
 
   async find(

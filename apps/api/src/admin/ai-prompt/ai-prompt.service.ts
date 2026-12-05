@@ -12,13 +12,7 @@ import { createLLM } from '@api/client/ai-customer/graph/llm-factory';
 import { buildAgentPrompt } from '@api/client/ai-customer/graph/agents/prompt-builder';
 import { AgentPromptConfig } from '@api/client/ai-customer/graph/agents/prompt-builder';
 import { ToolRegistryService } from '@api/client/ai-customer/graph/tools/tool-registry.service';
-import { couponPromptConfig } from '@api/client/ai-customer/graph/agents/prompts/coupon-prompt';
-import { kycPromptConfig } from '@api/client/ai-customer/graph/agents/prompts/kyc-prompt';
-import { luckyPromptConfig } from '@api/client/ai-customer/graph/agents/prompts/lucky-prompt';
-import { orderPromptConfig } from '@api/client/ai-customer/graph/agents/prompts/order-prompt';
-import { productPromptConfig } from '@api/client/ai-customer/graph/agents/prompts/product-prompt';
-import { userPromptConfig } from '@api/client/ai-customer/graph/agents/prompts/user-prompt';
-import { walletPromptConfig } from '@api/client/ai-customer/graph/agents/prompts/wallet-prompt';
+import { CODE_PROMPTS } from '@api/client/ai-customer/graph/agents/prompts/code-prompts';
 import { CreatePromptDto } from './dto/create-prompt.dto';
 import { UpdatePromptDto } from './dto/update-prompt.dto';
 import { QueryPromptDto } from './dto/query-prompt.dto';
@@ -26,28 +20,12 @@ import { CreatePromptVersionDto } from './dto/create-prompt-version.dto';
 
 /**
  * Template map — 所有 Agent prompt 配置常量。
- * 用于模板预填 API。
+ * 用于模板预填 API；与同步、发布清单共用同一份代码登记表。
  */
-const TEMPLATE_MAP: Record<string, Omit<AgentPromptConfig, 'userId'>> = {
-  coupon: couponPromptConfig,
-  order: orderPromptConfig,
-  product: productPromptConfig,
-  wallet: walletPromptConfig,
-  user: userPromptConfig,
-  kyc: kycPromptConfig,
-  'lucky-draw': luckyPromptConfig,
-};
-
-/** 代码里维护的 Agent prompt；DB 只是它的缓存/可编辑副本。 */
-const CODE_PROMPTS: Record<string, Record<string, unknown>> = {
-  coupon: couponPromptConfig as any,
-  kyc: kycPromptConfig as any,
-  'lucky-draw': luckyPromptConfig as any,
-  order: orderPromptConfig as any,
-  product: productPromptConfig as any,
-  user: userPromptConfig as any,
-  wallet: walletPromptConfig as any,
-};
+const TEMPLATE_MAP: Record<
+  string,
+  Omit<AgentPromptConfig, 'userId'>
+> = CODE_PROMPTS;
 
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
@@ -548,7 +526,11 @@ export class AiPromptService implements OnApplicationBootstrap {
             },
           },
         });
-        results.push({ domain, action: 'created', version: created.activeVersion });
+        results.push({
+          domain,
+          action: 'created',
+          version: created.activeVersion,
+        });
         continue;
       }
 
@@ -561,7 +543,8 @@ export class AiPromptService implements OnApplicationBootstrap {
 
       const same =
         active &&
-        stableJson(withoutMeta(active.config)) === stableJson(withoutMeta(target));
+        stableJson(withoutMeta(active.config)) ===
+          stableJson(withoutMeta(target));
       if (same) {
         if (prompt.status !== 'active') {
           await this.prisma.knowledgePrompt.update({
@@ -569,7 +552,11 @@ export class AiPromptService implements OnApplicationBootstrap {
             data: { status: 'active' },
           });
         }
-        results.push({ domain, action: 'unchanged', version: prompt.activeVersion });
+        results.push({
+          domain,
+          action: 'unchanged',
+          version: prompt.activeVersion,
+        });
         continue;
       }
 
@@ -603,7 +590,9 @@ export class AiPromptService implements OnApplicationBootstrap {
 
     this.logger.log(
       `Prompt sync: ${results
-        .map((r) => `${r.domain}=${r.action}${r.version ? `@${r.version}` : ''}`)
+        .map(
+          (r) => `${r.domain}=${r.action}${r.version ? `@${r.version}` : ''}`,
+        )
         .join(', ')}`,
     );
     return { results };
@@ -618,7 +607,9 @@ export class AiPromptService implements OnApplicationBootstrap {
       description: tool.description ?? '',
     }));
     const availableTools = tools
-      .map((tool, index) => `${index + 1}. **${tool.name}** - ${tool.description}`)
+      .map(
+        (tool, index) => `${index + 1}. **${tool.name}** - ${tool.description}`,
+      )
       .join('\n');
     return {
       ...codeConfig,

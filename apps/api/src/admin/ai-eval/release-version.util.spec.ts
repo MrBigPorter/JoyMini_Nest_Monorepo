@@ -57,6 +57,24 @@ describe('computePromptVersion', () => {
     ).not.toBe(base);
   });
 
+  it('代码默认 prompt（activeVersion=null）也参与摘要', () => {
+    const codeOnly = computePromptVersion([
+      { name: 'order', activeVersion: null },
+      { name: 'wallet', activeVersion: null },
+    ]);
+    const overridden = computePromptVersion([
+      { name: 'order', activeVersion: 1 },
+      { name: 'wallet', activeVersion: null },
+    ]);
+    expect(codeOnly).not.toBe(overridden);
+    expect(
+      computePromptVersion([
+        { name: 'wallet', activeVersion: null },
+        { name: 'order', activeVersion: null },
+      ]),
+    ).toBe(codeOnly);
+  });
+
   it('零条按读取失败处理，不返回空摘要', () => {
     expect(() => computePromptVersion([])).toThrow('没有生效的提示词版本');
   });
