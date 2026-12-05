@@ -24,21 +24,31 @@ export function resolveReleaseCodeSha(
 
 export interface PromptVersionRow {
   name: string;
-  activeVersion: number;
+  /** DB active override 的版本号；null 表示该域走代码默认 prompt。 */
+  activeVersion: number | null;
 }
+
+/** 代码默认 prompt 在摘要里的标记，不与任何 DB 版本号混淆。 */
+export const CODE_PROMPT_MARKER = 'code';
 
 /**
  * 生效提示词版本集合的摘要。
  *
- * 只由 `status='active'` 的 prompt 与它当前对外服务的版本构成；排序后再哈希，
- * 避免查询顺序影响结果。零条不当作「空集合」——一个没有任何生效提示词的环境
- * 无法证明提示词版本，必须按读取失败处理。
+ * 运行时「生效」的 prompt 由两部分组成：DB 里 `status='active'` 的 override
+ * 版本，以及没有 override 的域走代码默认配置。只用 DB active 行会漏掉后者
+ * ——生产环境可能一个 active 都没有，但 AI 仍在用代码默认 prompt 回答。
+ * 因此调用方必须传入完整的「服务中」集合：DB 版本用数字，代码默认用 null。
+ *
+ * 排序后再哈希，避免查询顺序影响结果；零条仍按读取失败处理——一个连
+ * 代码默认都没有的环境无法证明提示词版本。
  */
 export function computePromptVersion(rows: PromptVersionRow[]): string {
   if (rows.length === 0) {
     throw new Error('没有生效的提示词版本');
   }
-  const lines = rows.map((row) => `${row.name}:${row.activeVersion}`).sort();
+  const lines = rows
+    .map((row) => `${row.name}:${row.activeVersion ?? CODE_PROMPT_MARKER}`)
+    .sort();
   return sha256(lines.join('\n'));
 }
 

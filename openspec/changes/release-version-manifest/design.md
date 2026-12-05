@@ -77,9 +77,11 @@ model AiReleaseManifest {
 | `codeSha` | `resolveEvalCodeVersion()` | 与 `/health` 完全一致；`unknown` 视为缺失 |
 | `kbVer` | `CorpusFingerprintService.getCurrent().fingerprint` | 只覆盖 `activeVersion` 正在服务的内容，既有算法不变 |
 | `indexVer` | 同一份语料视图 | `sha256(sorted(docId|locale|activeVersion))`；只含正在服务的文档 |
-| `promptVer` | `knowledge_prompts` + `knowledge_prompt_versions` | `sha256(sorted(name:activeVersion))`，只取 `status='active'`；零条视为读取失败 |
+| `promptVer` | `knowledge_prompts` + 代码 prompt 登记表 | `sha256(sorted(name:activeVersion))`；DB `status='active'` 的域用版本号，没有 override 的域用 `name:code`；服务集合为空才视为读取失败 |
 
 `indexVer` 与 `kbVer` 共用一次语料查询，不引入第二事实源；`promptVer` 新增一个只读查询。三项摘要均为 64 位 hex，与既有指纹字段长度一致。
+
+> 2026-12-05 生产验收修正：生产库 7 个 prompt 全部 `inactive`，运行时由代码 TS 默认 prompt 兜底。原口径「只取 `status='active'`，零条视为读取失败」会让生产上的 manifest 永远 `INCOMPLETE`，与「生效提示词」的实际语义不符。改为覆盖「DB override + 代码默认」两部分；代码默认内容的变更由 `codeSha` 负责，`promptVer` 只回答「哪些域在用 DB 的哪一版 override」。
 
 ### D4 证据校验：新增 `releaseManifest` 检查项，fail-loud
 
@@ -136,7 +138,7 @@ model AiReleaseManifest {
 
 - [证据 GET 在缺清单时写 `MISSING` 行，属于读路径副作用] → 仅 ADMIN+ 触发、幂等、只写缺失事实；若未来有部署记录表则迁移，风险收敛。
 - [清单生成挂在 ingestion，ingestion 失败或未跑则无清单] → 预期行为：无运行即无发布证据；enforce 下失败并给出原因，不做兜底。
-- [promptVer 零条视为读取失败可能误伤空库环境] → 生产与预发均有 active prompt；本地空库不用于发布证据，advisory 下只会告警。
+- [promptVer 只算 DB active 会漏掉代码默认 prompt（生产 7 个 prompt 全 inactive 已复现）] → 摘要覆盖「DB override + 代码默认」两部分，`name:code` 标记不与版本号混淆；代码 prompt 内容变化由 `codeSha` 覆盖。
 - [新增表与迁移] → 实施前单列审批，迁移只新增表，不改既有表；回滚为 drop table（丢掉发布记录，不影响业务表）。
 - [同 codeSha 的清单被新运行更新] → 唯一行 + `history` 保留漂移审计；证据始终对当前值校验，不会用旧清单放行。
 

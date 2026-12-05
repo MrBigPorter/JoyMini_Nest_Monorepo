@@ -1,5 +1,6 @@
 import { ReleaseManifestService } from './release-manifest.service';
 import { computeIndexVersion } from './release-version.util';
+import { CODE_PROMPT_DOMAINS } from '@api/client/ai-customer/graph/agents/prompts/code-prompts';
 
 const replaceableEnv = process.env as Record<string, string | undefined>;
 
@@ -88,7 +89,7 @@ describe('ReleaseManifestService', () => {
       mode: 'EXTERNAL',
     });
     prisma.knowledgePrompt.findMany.mockResolvedValue([
-      { name: 'order-agent', activeVersion: 3 },
+      { name: 'order-agent', activeVersion: 3, status: 'active' },
     ]);
     prisma.aiReleaseManifest.create.mockImplementation(({ data }) =>
       Promise.resolve(manifestRow({ ...data })),
@@ -103,6 +104,33 @@ describe('ReleaseManifestService', () => {
     expect(prisma.aiReleaseManifest.create).toHaveBeenCalledTimes(1);
   });
 
+  it('DB 全部 inactive（生产现状）：代码默认 prompt 仍能算出 COMPLETE 清单', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue({
+      id: 'run-1',
+      mode: 'EXTERNAL',
+    });
+    prisma.knowledgePrompt.findMany.mockResolvedValue(
+      CODE_PROMPT_DOMAINS.map((name) => ({
+        name,
+        activeVersion: 1,
+        status: 'inactive',
+      })),
+    );
+    prisma.aiReleaseManifest.create.mockImplementation(({ data }) =>
+      Promise.resolve(manifestRow({ ...data })),
+    );
+
+    const view = await service.ensureFromRun('run-1');
+
+    expect(view?.status).toBe('COMPLETE');
+    expect(view?.promptVer).toEqual(expect.any(String));
+    expect(view?.promptVer).not.toBeNull();
+    expect((view?.missing as any[]).map((item) => item.id)).not.toContain(
+      'promptVer',
+    );
+  });
+
   it('同值重复运行是 no-op，不递增 revision', async () => {
     const { service, prisma } = makeService();
     prisma.aiEvalRun.findUnique.mockResolvedValue({
@@ -110,7 +138,7 @@ describe('ReleaseManifestService', () => {
       mode: 'EXTERNAL',
     });
     prisma.knowledgePrompt.findMany.mockResolvedValue([
-      { name: 'order-agent', activeVersion: 3 },
+      { name: 'order-agent', activeVersion: 3, status: 'active' },
     ]);
     const promptVer = await service.currentPromptVersion();
     prisma.aiReleaseManifest.findUnique.mockResolvedValue(
@@ -135,7 +163,7 @@ describe('ReleaseManifestService', () => {
       mode: 'EXTERNAL',
     });
     prisma.knowledgePrompt.findMany.mockResolvedValue([
-      { name: 'order-agent', activeVersion: 4 },
+      { name: 'order-agent', activeVersion: 4, status: 'active' },
     ]);
     const existing = manifestRow({ revision: 1, promptVer: 'pv-old' });
     prisma.aiReleaseManifest.findUnique.mockResolvedValue(existing);
@@ -161,7 +189,7 @@ describe('ReleaseManifestService', () => {
       mode: 'EXTERNAL',
     });
     prisma.knowledgePrompt.findMany.mockResolvedValue([
-      { name: 'order-agent', activeVersion: 3 },
+      { name: 'order-agent', activeVersion: 3, status: 'active' },
     ]);
     const existing = manifestRow({
       status: 'MISSING',
@@ -215,7 +243,7 @@ describe('ReleaseManifestService', () => {
       mode: 'EXTERNAL',
     });
     prisma.knowledgePrompt.findMany.mockResolvedValue([
-      { name: 'order-agent', activeVersion: 3 },
+      { name: 'order-agent', activeVersion: 3, status: 'active' },
     ]);
     prisma.aiReleaseManifest.create.mockImplementation(({ data }) =>
       Promise.resolve(manifestRow({ ...data })),
@@ -234,7 +262,7 @@ describe('ReleaseManifestService', () => {
       mode: 'EXTERNAL',
     });
     prisma.knowledgePrompt.findMany.mockResolvedValue([
-      { name: 'order-agent', activeVersion: 3 },
+      { name: 'order-agent', activeVersion: 3, status: 'active' },
     ]);
     const promptVer = await service.currentPromptVersion();
     prisma.aiReleaseManifest.findUnique

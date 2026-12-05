@@ -24,7 +24,7 @@
 
 - [x] 5.1 运行 `yarn workspace @lucky/api tsc --noEmit --pretty` 与上述 jest 命令，全部通过。验证：命令退出码 0。[Req: 生产标注样本必须从生产会话派生且可复现]
 - [x] 5.2 本地库端到端：用 `EVAL_ANNOTATION_DIR=/tmp/empty-annotations make dev-api` 启动（不改 `.env`），带管理员令牌请求 `GET /v1/admin/ai-eval/annotations/queue?traffic=all`，确认 `total > 0`、`meta.source=production`、行含真实问答；PATCH 一条后 `done` 增加。验证：curl 输出符合预期，令牌不打印。[Req: 会话级标注必须可归属且与质量口径隔离]
-- [ ] 5.3 生产部署后只读复核：`GET https://api.joyminis.com/v1/admin/ai-eval/annotations/queue?traffic=all&limit=5` 返回 200 且 `total > 0`（12-04 的会话仍在窗口内），页面无前端改动即可看到样本。验证：curl 输出包含 `meta.source=production`。[Req: 生产标注样本必须从生产会话派生且可复现]
+- [x] 5.3 生产部署后只读复核：`GET https://api.joyminis.com/v1/admin/ai-eval/annotations/queue?traffic=all&limit=5` 返回 200 且 `total > 0`（12-04 的会话仍在窗口内），页面无前端改动即可看到样本。验证：curl 输出包含 `meta.source=production`。验收记录（2026-12-05）：HTTP 200、`total=38`、`meta.source=production`。[Req: 生产标注样本必须从生产会话派生且可复现]
 
 ## Workflow follow-up
 

@@ -3,7 +3,7 @@
 ## 1. 版本读取与摘要计算
 
 - [x] 1.1 新增 `resolveReleaseEnv()`（`APP_ENV > NODE_ENV > unknown`），只从服务端进程环境读取；单测覆盖三段回退与 `unknown`。 [Req: 发布必须绑定完整版本清单]
-- [x] 1.2 新增 `computePromptVersion()`：查询 `status='active'` 的 `KnowledgePrompt.name + activeVersion`，排序后 sha256；零条或查询失败返回错误而非空摘要；单测覆盖稳定排序、名称变化、零条。 [Req: 发布必须绑定完整版本清单]
+- [x] 1.2 新增 `computePromptVersion()`：按「DB `status='active'` override + 代码默认 prompt」构造服务中集合并排序后 sha256；DB 无 active 行时用 `name:code` 标记；服务集合为空或查询失败返回错误而非空摘要；单测覆盖稳定排序、名称变化、代码默认、零条。 [Req: 发布必须绑定完整版本清单]
 - [x] 1.3 新增 `computeIndexVersion(fingerprint)`：对 `CorpusFingerprintService.getCurrent().docs` 取 `docId|locale|activeVersion` 排序后 sha256，与 `kbVer` 共用一次查询；单测覆盖新增/撤回文档与版本切换。 [Req: 发布必须绑定完整版本清单]
 - [x] 1.4 单测覆盖 `codeSha` 取值口径：`APP_VERSION > GIT_SHA > unknown`，`unknown` 标记为缺失。 [Req: 发布必须绑定完整版本清单]
 
@@ -52,6 +52,7 @@
 | V9 | 用新证据响应（`ok=false`，`releaseManifest` FAIL）本地复跑 workflow 原判定脚本 | advisory：warning + exit 0；enforce：error + exit 1 | 2026-12-05 本地复现（非真实部署） |
 | V10 | 同一 `(env, codeSha)` 并发写 | P2002 收敛读回同一行，无 500 | `release-manifest.service.spec.ts` |
 | V11 | 真实外部运行 + 正常部署 | 覆盖率 100% —— 需真实运行，未执行 | 见 5.4 |
+| V12 | DB 全部 inactive（生产现状） | 模拟 7 个 prompt 全 `inactive` | `promptVer` 由 `name:code` 摘要生成，清单为 `COMPLETE`，缺失项不含 `promptVer` | `release-manifest.service.spec.ts` |
 
 ## Workflow follow-up
 
