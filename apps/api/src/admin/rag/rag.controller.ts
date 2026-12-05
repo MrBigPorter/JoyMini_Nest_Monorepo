@@ -30,6 +30,10 @@ import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { Role } from '@lucky/shared';
+import {
+  CurrentRole,
+  CurrentUserId,
+} from '@api/common/decorators/user.decorator';
 
 import { RagService } from './rag.service';
 import { RagSyncService } from './rag-sync.service';
@@ -153,8 +157,11 @@ export class RagController {
   @Get('meta/domains')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
   @ApiOperation({ summary: 'Get distinct domain list for filter dropdown' })
-  async getDomains(): Promise<string[]> {
-    return this.ragService.getDomains();
+  async getDomains(@Query('status') status?: string): Promise<string[]> {
+    // 域列表跟随列表状态：回收站视图也要能按域过滤。
+    const safeStatus =
+      status === 'deleted' || status === 'all' ? status : 'active';
+    return this.ragService.getDomains(safeStatus);
   }
 
   /**
@@ -163,7 +170,9 @@ export class RagController {
    */
   @Get('meta/corpus-fingerprint')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
-  @ApiOperation({ summary: 'Get current corpus fingerprint (active content only)' })
+  @ApiOperation({
+    summary: 'Get current corpus fingerprint (active content only)',
+  })
   async getCorpusFingerprint() {
     return this.corpusFingerprintService.getCurrent();
   }
@@ -173,14 +182,25 @@ export class RagController {
   @ApiOperation({ summary: 'Get document detail by ID' })
   @ApiOkResponse({ type: RagDocResponseDto })
   @ApiParam({ name: 'id', description: 'Document UUID' })
-  async getById(@Param('id') id: string): Promise<RagDocResponseDto> {
-    return this.ragService.getById(id);
+  async getById(
+    @Param('id') id: string,
+    @Query('includeDeleted') includeDeleted?: string,
+    @CurrentRole() role?: string | null,
+  ): Promise<RagDocResponseDto> {
+    // 只有管理员能显式读取回收站里的文档；VIEWER 一律按「不存在」处理。
+    const canSeeDeleted = role === Role.SUPER_ADMIN || role === Role.ADMIN;
+    return this.ragService.getById(id, {
+      includeDeleted: canSeeDeleted && includeDeleted === 'true',
+    });
   }
 
   @Patch(':id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @UseGuards(RejectRagContentGuard)
-  @ApiOperation({ summary: 'Update document metadata (content must use upload or :id/content)' })
+  @ApiOperation({
+    summary:
+      'Update document metadata (content must use upload or :id/content)',
+  })
   @ApiOkResponse({ type: RagDocResponseDto })
   async update(
     @Param('id') id: string,
@@ -191,10 +211,32 @@ export class RagController {
 
   @Delete(':id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
-  @ApiOperation({ summary: 'Soft delete document (sets isActive=false)' })
+  @ApiOperation({
+    summary: 'Soft delete document (moves to recycle bin, keeps children)',
+  })
   @ApiParam({ name: 'id', description: 'Document UUID' })
-  async delete(@Param('id') id: string): Promise<RagDocResponseDto> {
-    return this.ragService.delete(id);
+  async delete(
+    @Param('id') id: string,
+    @CurrentUserId() adminId: string,
+  ): Promise<RagDocResponseDto> {
+    return this.ragService.delete(id, adminId);
+  }
+
+  @Patch(':id/restore')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Restore a soft-deleted document and re-queue indexing',
+  })
+  @ApiParam({ name: 'id', description: 'Document UUID' })
+  async restore(
+    @Param('id') id: string,
+    @CurrentUserId() adminId: string,
+  ): Promise<RagDocResponseDto & { reindexQueued: boolean }> {
+    const { document, reindexQueued } = await this.ragService.restore(
+      id,
+      adminId,
+    );
+    return { ...document, reindexQueued };
   }
 
   // ==================== Upload (drag-drop .md / .pdf) ====================

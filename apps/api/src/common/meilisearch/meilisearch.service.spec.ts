@@ -21,15 +21,21 @@ describe('MeilisearchService.deleteChunksByDocument（缺陷 B）', () => {
     return service;
   };
 
-  it('按 documentId 过滤删除该文档在 Meili 的全部 chunk', async () => {
+  it('按 documentId 过滤删除该文档在 Meili 的全部 chunk，并等任务完成', async () => {
     const deleteDocuments = jest.fn().mockResolvedValue({ taskUid: 1 });
-    const service = makeService({ index: () => ({ deleteDocuments }) });
+    const waitForTask = jest.fn().mockResolvedValue({});
+    const service = makeService({
+      index: () => ({ deleteDocuments }),
+      tasks: { waitForTask },
+    });
 
-    await service.deleteChunksByDocument('doc_1');
+    await expect(service.deleteChunksByDocument('doc_1')).resolves.toBe(true);
 
     expect(deleteDocuments).toHaveBeenCalledWith({
       filter: 'documentId = "doc_1"',
     });
+    // 删除是异步任务：不等完成就返回，检索仍可能命中残留条目。
+    expect(waitForTask).toHaveBeenCalledWith(1);
   });
 
   it('Meili 删除失败时抛错，不静默留孤儿', async () => {
@@ -43,12 +49,28 @@ describe('MeilisearchService.deleteChunksByDocument（缺陷 B）', () => {
     );
   });
 
-  it('client 不可用（本地未部署 Meili）时直接返回，不阻断调用方', async () => {
+  it('client 不可用（本地未部署 Meili）时返回 false，调用方可据此跳过', async () => {
     const service = makeService(null);
 
-    await expect(
-      service.deleteChunksByDocument('doc_1'),
-    ).resolves.toBeUndefined();
+    await expect(service.deleteChunksByDocument('doc_1')).resolves.toBe(false);
+  });
+});
+
+describe('MeilisearchService.deleteChunkVersion', () => {
+  const makeService = (client: any) => {
+    const service = new MeilisearchService({
+      get: jest.fn().mockReturnValue(undefined),
+    } as any);
+    (service as any).client = client;
+    return service;
+  };
+
+  it('client 不可用时抛错，避免旧 id 条目继续被 BM25 命中', async () => {
+    const service = makeService(null);
+
+    await expect(service.deleteChunkVersion('doc_1', 3)).rejects.toThrow(
+      'Meilisearch client unavailable',
+    );
   });
 });
 

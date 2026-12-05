@@ -70,7 +70,6 @@ import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service'
 import { Logger } from '@nestjs/common';
 import { deduplicateLabels } from '@api/client/ai-customer/graph/agents/prompts/intent-label-categories';
 import {
-  HUMAN_SUPPORT_MISSING_BM25_PENALTY,
   INTENT_EXECUTION_MIN_SCORE,
   INTENT_TIE_EPSILON,
   VECTOR_FUSION_WEIGHT,
@@ -289,9 +288,8 @@ export class IntentClassifier {
     );
 
     // ── 注册表允许列表 ──
-    // intent_examples 是历史遗留数据，可能残留已下线/拼错的域名
-    // （例如未注册的 human_support）。未注册域一律丢弃并告警，
-    // 避免分类器把流量路由到不存在的 Agent。
+    // intent_examples 是历史遗留数据，可能残留已下线/拼错的域名。
+    // 未注册域一律丢弃并告警，避免分类器把流量路由到不存在的 Agent。
     const registeredDomains = await registryPromise;
     const allowedDomains = new Set(registeredDomains.map((d) => d.label));
     const rows = rawRows.filter((row) => allowedDomains.has(row.domain));
@@ -350,23 +348,6 @@ export class IntentClassifier {
       if (row.similarity > existing) {
         vectorDomainMap.set(row.domain, row.similarity);
       }
-    }
-
-    // ── human_support BM25 惩罚（作用在融合前的向量分上）──
-    // pgvector 命中 human_support、但 BM25 没命中转人工关键词时，
-    // 大概率是语义误匹配；先打折再参与融合。
-    if (
-      vectorDomainMap.has('human_support') &&
-      !bm25DomainMap.has('human_support')
-    ) {
-      const originalScore = vectorDomainMap.get('human_support') ?? 0;
-      const penalized =
-        Math.round(originalScore * HUMAN_SUPPORT_MISSING_BM25_PENALTY * 10000) /
-        10000;
-      vectorDomainMap.set('human_support', penalized);
-      logger.log(
-        `[IntentClassifier] human_support penalized: original=${originalScore.toFixed(4)}, penalized=${penalized.toFixed(4)} (BM25 missed)`,
-      );
     }
 
     // ── 加权融合：两边都有 → 加权求和；只有一路 → 按对应权重打折 ──

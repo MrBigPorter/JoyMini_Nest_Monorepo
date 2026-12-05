@@ -14,8 +14,25 @@ jest.mock('p-limit', () => ({
 function buildService() {
   const prisma = {
     knowledgeDocument: {
-      findUnique: jest.fn().mockResolvedValue({ id: 'doc-1', title: 't' }),
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'doc-1',
+        title: 't',
+        docId: 'refund-policy',
+        locale: 'en',
+        deletedAt: null,
+        activeVersion: 2,
+        version: 3,
+      }),
       findMany: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
+      create: jest.fn(),
+      update: jest.fn().mockImplementation(async ({ data }: any) => ({
+        id: 'doc-1',
+        title: 't',
+        ...data,
+      })),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findFirst: jest.fn().mockResolvedValue(null),
       delete: jest.fn().mockReturnValue('delete-doc'),
     },
     kbGenerationCandidate: { deleteMany: jest.fn().mockReturnValue('cands') },
@@ -25,8 +42,10 @@ function buildService() {
     $transaction: jest.fn().mockResolvedValue([]),
   };
   const meilisearch = {
-    deleteChunksByDocument: jest.fn().mockResolvedValue(undefined),
+    deleteChunksByDocument: jest.fn().mockResolvedValue(true),
   };
+  const queue = { add: jest.fn().mockResolvedValue({ id: 'job-1' }) };
+  const operationLog = { log: jest.fn().mockResolvedValue(undefined) };
 
   const service = new RagService(
     prisma as any,
@@ -35,43 +54,289 @@ function buildService() {
     {} as any,
     meilisearch as any,
     {} as any,
-    {} as any,
+    queue as any,
+    operationLog as any,
   );
 
-  return { service, prisma, meilisearch };
+  return { service, prisma, meilisearch, queue, operationLog };
 }
 
-describe('RagService.delete', () => {
-  it('removes Meili chunks and purges kb-generation rows with the document', async () => {
-    const { service, prisma, meilisearch } = buildService();
+describe('RagService.delete 软删除', () => {
+  it('只写 deletedAt，保留候选/运行/黄金数据，清 Meili 并写操作日志', async () => {
+    const { service, prisma, meilisearch, operationLog } = buildService();
 
-    await service.delete('doc-1');
+    await service.delete('doc-1', 'admin-1');
 
+    expect(prisma.knowledgeDocument.update).toHaveBeenCalledWith({
+      where: { id: 'doc-1' },
+      data: { deletedAt: expect.any(Date) },
+    });
+    // 子表必须保留：恢复后直接重建索引，不再重新生成候选。
+    expect(prisma.kbGenerationCandidate.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.kbGenerationRun.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.kbSyntheticGolden.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.knowledgeDocument.delete).not.toHaveBeenCalled();
     expect(meilisearch.deleteChunksByDocument).toHaveBeenCalledWith('doc-1');
-    expect(prisma.kbGenerationCandidate.deleteMany).toHaveBeenCalledWith({
-      where: { documentId: 'doc-1' },
-    });
-    expect(prisma.kbGenerationRun.deleteMany).toHaveBeenCalledWith({
-      where: { documentId: 'doc-1' },
-    });
-    expect(prisma.kbSyntheticGolden.deleteMany).toHaveBeenCalledWith({
-      where: { documentId: 'doc-1' },
-    });
-    expect(prisma.$transaction).toHaveBeenCalledWith([
-      'cands',
-      'runs',
-      'golden',
-      'delete-doc',
-    ]);
+    expect(operationLog.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        adminId: 'admin-1',
+        module: 'knowledge-base',
+        action: 'delete',
+      }),
+    );
   });
 
-  it('does not delete anything when the document is missing', async () => {
+  it('已删文档重复删除是幂等的：不刷新时间、不重复写日志', async () => {
+    const { service, prisma, meilisearch, operationLog } = buildService();
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      id: 'doc-1',
+      docId: 'refund-policy',
+      locale: 'en',
+      deletedAt: new Date('2026-01-01T00:00:00Z'),
+    });
+
+    const result = await service.delete('doc-1');
+
+    expect(result.deletedAt).toEqual(new Date('2026-01-01T00:00:00Z'));
+    expect(prisma.knowledgeDocument.update).not.toHaveBeenCalled();
+    expect(meilisearch.deleteChunksByDocument).not.toHaveBeenCalled();
+    expect(operationLog.log).not.toHaveBeenCalled();
+  });
+
+  it('Meili 删除失败不阻断软删', async () => {
     const { service, prisma, meilisearch } = buildService();
+    meilisearch.deleteChunksByDocument.mockRejectedValue(
+      new Error('meili down'),
+    );
+
+    await expect(service.delete('doc-1')).resolves.toBeDefined();
+    expect(prisma.knowledgeDocument.update).toHaveBeenCalledWith({
+      where: { id: 'doc-1' },
+      data: { deletedAt: expect.any(Date) },
+    });
+  });
+
+  it('文档不存在时报 404，不写任何数据', async () => {
+    const { service, prisma, meilisearch, operationLog } = buildService();
     prisma.knowledgeDocument.findUnique.mockResolvedValue(null);
 
     await expect(service.delete('nope')).rejects.toThrow('not found');
     expect(meilisearch.deleteChunksByDocument).not.toHaveBeenCalled();
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.knowledgeDocument.update).not.toHaveBeenCalled();
+    expect(operationLog.log).not.toHaveBeenCalled();
+  });
+});
+
+describe('RagService.restore 恢复', () => {
+  const deletedDoc = {
+    id: 'doc-1',
+    docId: 'refund-policy',
+    locale: 'en',
+    deletedAt: new Date('2026-01-01T00:00:00Z'),
+    activeVersion: 2,
+    version: 5,
+  };
+
+  it('清删除标记与失败字段，目标版本取最后已激活版本', async () => {
+    const { service, prisma, queue, operationLog } = buildService();
+    prisma.knowledgeDocument.findUnique.mockResolvedValue(deletedDoc);
+
+    const result = await service.restore('doc-1', 'admin-1');
+
+    expect(prisma.knowledgeDocument.update).toHaveBeenCalledWith({
+      where: { id: 'doc-1' },
+      data: expect.objectContaining({
+        deletedAt: null,
+        processStatus: 'chunked',
+        processError: null,
+        processFailedAt: null,
+        processFailedStage: null,
+        processAttempts: 0,
+      }),
+    });
+    expect(queue.add).toHaveBeenCalledWith('embed', {
+      documentId: 'doc-1',
+      force: true,
+      targetVersion: 2,
+      trigger: 'reindex',
+    });
+    expect(result.reindexQueued).toBe(true);
+    expect(operationLog.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'restore', adminId: 'admin-1' }),
+    );
+  });
+
+  it('从未激活过时退回到最新写入版本', async () => {
+    const { service, prisma, queue } = buildService();
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      ...deletedDoc,
+      activeVersion: 0,
+    });
+
+    await service.restore('doc-1');
+
+    expect(queue.add).toHaveBeenCalledWith(
+      'embed',
+      expect.objectContaining({ targetVersion: 5 }),
+    );
+  });
+
+  it('入队失败时持久化 enqueue 失败并返回未入队，不抛 500', async () => {
+    const { service, prisma, queue } = buildService();
+    prisma.knowledgeDocument.findUnique.mockResolvedValue(deletedDoc);
+    queue.add.mockRejectedValue(new Error('redis down'));
+
+    const result = await service.restore('doc-1');
+
+    expect(result.reindexQueued).toBe(false);
+    expect(prisma.knowledgeDocument.updateMany).toHaveBeenCalledWith({
+      where: { id: 'doc-1', deletedAt: null },
+      data: expect.objectContaining({
+        processFailedStage: 'enqueue',
+        processError: 'redis down',
+      }),
+    });
+  });
+
+  it('对未删除文档是空操作', async () => {
+    const { service, prisma, queue } = buildService();
+
+    const result = await service.restore('doc-1');
+
+    expect(result.reindexQueued).toBe(false);
+    expect(prisma.knowledgeDocument.update).not.toHaveBeenCalled();
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+});
+
+describe('RagService 读取路径排除已删', () => {
+  it('getById 对已删文档默认返回 404', async () => {
+    const { service, prisma } = buildService();
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      id: 'doc-1',
+      deletedAt: new Date(),
+    });
+
+    await expect(service.getById('doc-1')).rejects.toThrow('已被删除');
+  });
+
+  it('includeDeleted 才能读到回收站文档', async () => {
+    const { service, prisma } = buildService();
+    const doc = { id: 'doc-1', deletedAt: new Date() };
+    prisma.knowledgeDocument.findUnique.mockResolvedValue(doc);
+
+    await expect(
+      service.getById('doc-1', { includeDeleted: true }),
+    ).resolves.toBe(doc);
+  });
+
+  it('列表默认只查未删除文档', async () => {
+    const { service, prisma } = buildService();
+
+    await service.list({} as any);
+
+    const [countArgs] = prisma.knowledgeDocument.count.mock.calls[0];
+    expect(countArgs.where).toMatchObject({ deletedAt: null });
+  });
+
+  it('deleted 只看回收站，all 不过滤删除状态', async () => {
+    const { service, prisma } = buildService();
+
+    await service.list({ status: 'deleted' } as any);
+    expect(
+      prisma.knowledgeDocument.count.mock.calls[0][0].where.deletedAt,
+    ).toEqual({ not: null });
+
+    await service.list({ status: 'all' } as any);
+    expect(
+      prisma.knowledgeDocument.count.mock.calls[1][0].where,
+    ).not.toHaveProperty('deletedAt');
+  });
+
+  it('禁用但未删除的文档仍出现在默认列表', async () => {
+    const { service, prisma } = buildService();
+
+    await service.list({ isActive: false } as any);
+
+    expect(prisma.knowledgeDocument.count.mock.calls[0][0].where).toMatchObject(
+      {
+        isActive: false,
+        deletedAt: null,
+      },
+    );
+  });
+
+  it('质量统计、全量重建与域列表默认排除已删文档', async () => {
+    const { service, prisma } = buildService();
+
+    await service.getQualityStats();
+    expect(
+      prisma.knowledgeDocument.findMany.mock.calls[0][0].where,
+    ).toMatchObject({ deletedAt: null });
+
+    await service.reindexAll();
+    expect(
+      prisma.knowledgeDocument.findMany.mock.calls[1][0].where,
+    ).toMatchObject({ deletedAt: null });
+
+    await service.getDomains();
+    expect(
+      prisma.knowledgeDocument.findMany.mock.calls[2][0].where,
+    ).toMatchObject({ isActive: true, deletedAt: null });
+
+    await service.getDomains('deleted');
+    expect(
+      prisma.knowledgeDocument.findMany.mock.calls[3][0].where.deletedAt,
+    ).toEqual({ not: null });
+  });
+});
+
+describe('RagService 入队与失败可见', () => {
+  it('processStepEmbed 入队成功不提前写 embedded', async () => {
+    const { service, prisma, queue } = buildService();
+
+    await service.processStepEmbed('doc-1');
+
+    expect(queue.add).toHaveBeenCalledWith('embed', {
+      documentId: 'doc-1',
+      force: true,
+      trigger: 'manual',
+    });
+    // 入队 ≠ 向量化完成；状态由 processor 在真实完成后推进。
+    const writes = prisma.knowledgeDocument.updateMany.mock.calls.map(
+      ([args]: any[]) => args.data,
+    );
+    expect(writes.some((d: any) => d.processStatus === 'embedded')).toBe(false);
+  });
+
+  it('processStepEmbed 入队失败：持久化 enqueue 并返回 503', async () => {
+    const { service, prisma, queue } = buildService();
+    queue.add.mockRejectedValue(new Error('redis down'));
+
+    await expect(service.processStepEmbed('doc-1')).rejects.toMatchObject({
+      status: 503,
+    });
+    expect(prisma.knowledgeDocument.updateMany).toHaveBeenCalledWith({
+      where: { id: 'doc-1', deletedAt: null },
+      data: expect.objectContaining({
+        processFailedStage: 'enqueue',
+        processError: 'redis down',
+        processAttempts: { increment: 1 },
+      }),
+    });
+  });
+
+  it('getChunksByDocId 排除已删文档', async () => {
+    const { service, prisma } = buildService();
+
+    await service.getChunksByDocId('refund-policy');
+
+    const [args] = prisma.knowledgeDocument.findFirst.mock.calls[0];
+    expect(args.where).toMatchObject({
+      docId: 'refund-policy',
+      isActive: true,
+      deletedAt: null,
+    });
   });
 });
 
@@ -89,18 +354,21 @@ describe('RagService 正文写入与版本保留', () => {
       activeVersion: 2,
       title: 't',
       processStatus: 'indexed',
+      processAttempts: 0,
     };
 
     const prisma = {
       knowledgeDocument: {
         findUnique: jest.fn().mockResolvedValue(doc),
-        create: jest
-          .fn()
-          .mockImplementation(async ({ data }: any) => ({ id: 'doc-1', ...data })),
+        create: jest.fn().mockImplementation(async ({ data }: any) => ({
+          id: 'doc-1',
+          ...data,
+        })),
         update: jest.fn().mockImplementation(async ({ data }: any) => ({
           ...doc,
           ...(data.version?.increment ? { version: doc.version + 1 } : {}),
         })),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       documentChunk: {
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -113,16 +381,15 @@ describe('RagService 正文写入与版本保留', () => {
         .mockResolvedValue([{ index: 0, content: 'chunk', tokenCount: 5 }]),
     };
     const qualityService = {
-      check: jest
-        .fn()
-        .mockReturnValue({ overallScore: 90, flags: [] }),
+      check: jest.fn().mockReturnValue({ overallScore: 90, flags: [] }),
     };
     const meilisearch = {
-      deleteChunksByDocument: jest.fn().mockResolvedValue(undefined),
+      deleteChunksByDocument: jest.fn().mockResolvedValue(true),
       deleteChunkVersion: jest.fn().mockResolvedValue(undefined),
     };
     const queue = { add: jest.fn().mockResolvedValue({ id: 'job-1' }) };
     const domains = { resolve: jest.fn(async (domain: string) => domain) };
+    const operationLog = { log: jest.fn().mockResolvedValue(undefined) };
 
     const service = new RagService(
       prisma as any,
@@ -132,6 +399,7 @@ describe('RagService 正文写入与版本保留', () => {
       meilisearch as any,
       domains as any,
       queue as any,
+      operationLog as any,
     );
 
     return { service, prisma, chunkService, meilisearch, queue, doc };
@@ -139,6 +407,8 @@ describe('RagService 正文写入与版本保留', () => {
 
   it('create 写入正文 sha256，而不是只写正文', async () => {
     const { service, prisma } = buildContentService();
+    // 业务键无冲突，走正常创建路径。
+    prisma.knowledgeDocument.findUnique.mockResolvedValue(null);
     const content = '# 退款\n5 个工作日到账';
 
     await service.create({
@@ -166,9 +436,9 @@ describe('RagService 正文写入与版本保留', () => {
   it('创建后修改 docId 或 locale 都会被拒绝', async () => {
     const { service, prisma } = buildContentService();
 
-    await expect(service.update('doc-1', { docId: 'other-doc' })).rejects.toThrow(
-      'docId 创建后不可修改',
-    );
+    await expect(
+      service.update('doc-1', { docId: 'other-doc' }),
+    ).rejects.toThrow('docId 创建后不可修改');
     await expect(service.update('doc-1', { locale: 'zh' })).rejects.toThrow(
       'locale 创建后不可修改',
     );
@@ -214,8 +484,73 @@ describe('RagService 正文写入与版本保留', () => {
     const [createArgs] = prisma.documentChunk.createMany.mock.calls[0];
     expect(createArgs.data[0].documentVersion).toBe(2);
   });
-});
 
+  it('reindex 入队失败：持久化 enqueue 并返回 503', async () => {
+    const { service, prisma, queue } = buildContentService();
+    queue.add.mockRejectedValue(new Error('redis down'));
+
+    await expect(service.reindex('doc-1')).rejects.toMatchObject({
+      status: 503,
+    });
+    expect(prisma.knowledgeDocument.updateMany).toHaveBeenCalledWith({
+      where: { id: 'doc-1', deletedAt: null },
+      data: expect.objectContaining({ processFailedStage: 'enqueue' }),
+    });
+  });
+
+  it('updateContent 入队失败：正文仍保存，失败字段随返回值带出', async () => {
+    const { service, queue } = buildContentService();
+    queue.add.mockRejectedValue(new Error('redis down'));
+
+    const result = await service.updateContent('doc-1', '# 新退款政策\n7 天');
+
+    expect(result.id).toBe('doc-1');
+    expect(result.processFailedStage).toBe('enqueue');
+    expect(result.processError).toBe('redis down');
+    expect(result.processAttempts).toBeGreaterThanOrEqual(1);
+  });
+
+  it('手工创建撞业务键返回 409，活跃与软删分别给提示', async () => {
+    const { service, prisma } = buildContentService();
+    const dto = {
+      title: '退款政策',
+      domain: 'wallet',
+      docId: 'refund-policy',
+      content: '内容',
+    } as any;
+
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      id: 'doc-1',
+      deletedAt: null,
+    });
+    await expect(service.create(dto)).rejects.toThrow('已存在');
+
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      id: 'doc-1',
+      deletedAt: new Date(),
+    });
+    await expect(service.create(dto)).rejects.toThrow('回收站');
+    expect(prisma.knowledgeDocument.create).not.toHaveBeenCalled();
+  });
+
+  it('已删文档的更新、重索引与内容更新都被拒绝', async () => {
+    const { service, prisma, meilisearch } = buildContentService();
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      ...buildContentService().doc,
+      deletedAt: new Date(),
+    });
+
+    await expect(service.update('doc-1', { title: 'x' })).rejects.toThrow(
+      '已被删除',
+    );
+    await expect(service.reindex('doc-1')).rejects.toThrow('已被删除');
+    await expect(service.updateContent('doc-1', '新正文')).rejects.toThrow(
+      '已被删除',
+    );
+    expect(prisma.knowledgeDocument.update).not.toHaveBeenCalled();
+    expect(meilisearch.deleteChunkVersion).not.toHaveBeenCalled();
+  });
+});
 
 describe('RagService.getChunksDiff', () => {
   function chunk(documentVersion: number, chunkIndex: number, content: string) {
@@ -245,9 +580,7 @@ describe('RagService.getChunksDiff', () => {
 
     expect(diff.currentVersion).toBe(2);
     expect(diff.previousVersion).toBe(1);
-    expect(
-      diff.changes.map((row) => [row.chunkIndex, row.change]),
-    ).toEqual([
+    expect(diff.changes.map((row) => [row.chunkIndex, row.change])).toEqual([
       [0, 'unchanged'],
       [1, 'modified'],
       [2, 'added'],

@@ -2019,6 +2019,14 @@ model KnowledgeDocument {
   isActive              Boolean         @default(true) @map("is_active")
   /// 处理状态: uploaded → parsed → chunked → embedded → indexed
   processStatus         String          @default("uploaded") @map("process_status") @db.VarChar(20)
+  /// 最近一次处理失败的原因（截断 500 字符，不含堆栈与凭据）；成功路径清空
+  processError          String?         @map("process_error") @db.Text
+  /// 最近一次处理失败的时间；成功路径清空
+  processFailedAt       DateTime?       @map("process_failed_at")
+  /// 失败发生的阶段: enqueue（入队）/ embedding（向量化）/ activate（激活）
+  processFailedStage    String?         @map("process_failed_stage") @db.VarChar(20)
+  /// 已失败的尝试次数；成功路径归零。embedding 阶段只在最后一次重试失败时落库
+  processAttempts       Int             @default(0) @map("process_attempts") @db.SmallInt
   /// 质量评分 0-100（null=未检查）
   qualityScore          Int?            @map("quality_score") @db.SmallInt
   /// 质量标记（逗号分隔，如 "truncation,encoding_issue"）
@@ -2052,6 +2060,8 @@ model KnowledgeDocument {
   /// 索引：按 domain + isActive 查询
   @@index([domain, isActive])
   @@index([tenantId, deletedAt], map: "idx_knowledge_documents_tenant_deleted")
+  /// 索引：回收站清理按 deletedAt 截止时间扫描
+  @@index([deletedAt], map: "idx_knowledge_documents_deleted_at")
   @@map("knowledge_documents")
 }
 

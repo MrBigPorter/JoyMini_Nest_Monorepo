@@ -276,7 +276,7 @@ export class RagRetrievalService {
 
     // 四层并发跑完所有问法，再在层内合并：不同问法的分数量纲相同
     // （同一模型/同一索引），取最高分不会把两套分数混在一起。
-    const [vectorResults, meiliResults, chunkResults, docResults] =
+    const [vectorResults, rawMeiliResults, chunkResults, docResults] =
       await Promise.all([
         // -------------------- Layer 1: pgvector 语义检索 --------------------
         Promise.all(
@@ -309,6 +309,10 @@ export class RagRetrievalService {
           ),
         ).then(mergeChunksByChunkId),
       ]);
+
+    // Meili 是异步索引副本：文档删除后索引可能还没清掉（或清理失败）。
+    // 合并前按 documentId 批量核对存活文档，不在结果集的命中全部丢弃。
+    const meiliResults = await this.filterLiveMeiliResults(rawMeiliResults);
 
     // =====================================================================
     // Merge & Deduplicate: 按 chunkId 去重，保留最高分
@@ -512,6 +516,52 @@ export class RagRetrievalService {
   }
 
   // ===========================================================================
+  // Meili 命中存活校验（merge 前兜底）
+  // ===========================================================================
+  //
+  // 为什么必须查库：
+  //   Meili 只是异步索引副本。软删之后索引可能还没清掉，删除本身也是 best-effort；
+  //   权威表里的 deletedAt / isActive 才是唯一真源。合并前按 documentId 复核，
+  //   就能把「DB 已删、Meili 还有残留」的泄漏堵住。
+  //
+  // 为什么校验失败时全部丢弃（fail-closed）：
+  //   查询失败等于「无法证明这些文档还活着」。宁可这一层为空（其余三层照常工作），
+  //   也不能把可能已删的内容返回给用户。
+  // ===========================================================================
+
+  private async filterLiveMeiliResults(
+    chunks: RetrievedChunk[],
+  ): Promise<RetrievedChunk[]> {
+    if (chunks.length === 0) return [];
+
+    const documentIds = Array.from(new Set(chunks.map((c) => c.documentId)));
+
+    try {
+      const alive = await this.prisma.knowledgeDocument.findMany({
+        where: { id: { in: documentIds }, deletedAt: null, isActive: true },
+        select: { id: true },
+      });
+      const aliveIds = new Set(alive.map((doc) => doc.id));
+      const filtered = chunks.filter((chunk) => aliveIds.has(chunk.documentId));
+
+      if (filtered.length < chunks.length) {
+        this.logger.log(
+          `[meili liveness] dropped ${chunks.length - filtered.length} hit(s) ` +
+            `from deleted/disabled documents`,
+        );
+      }
+      return filtered;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(
+        `[meili liveness] validation failed, dropping all ${chunks.length} ` +
+          `Meili hit(s): ${message}`,
+      );
+      return [];
+    }
+  }
+
+  // ===========================================================================
   // Layer 1: pgvector 语义检索
   // ===========================================================================
   //
@@ -564,6 +614,7 @@ export class RagRetrievalService {
         JOIN knowledge_documents kd ON kd.id = dc.document_id
         WHERE dc.embedding IS NOT NULL
           AND kd.is_active = true
+          AND kd.deleted_at IS NULL
           AND dc.document_version = kd.active_version
       `;
       const params: any[] = [vectorStr];
@@ -663,6 +714,7 @@ export class RagRetrievalService {
         JOIN knowledge_documents kd ON kd.id = dc.document_id
         WHERE (${conditions.join(' OR ')})
           AND kd.is_active = true
+          AND kd.deleted_at IS NULL
           AND dc.document_version = kd.active_version
       `;
       // 参数顺序必须与 SQL 占位符严格一致：
@@ -727,7 +779,8 @@ export class RagRetrievalService {
     minScore: number = 0.1,
   ): Promise<RetrievedChunk[]> {
     try {
-      const where: any = { isActive: true };
+      // 回收站里的文档不参与检索：deletedAt 非空的整篇正文不得被当作证据返回。
+      const where: any = { isActive: true, deletedAt: null };
       if (domain) where.domain = domain;
 
       const allDocs = await this.prisma.knowledgeDocument.findMany({ where });

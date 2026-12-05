@@ -104,7 +104,9 @@ export class KbVersionService {
     );
 
     const docs = await this.prisma.knowledgeDocument.findMany({
-      where: { activeVersionAt: { lt: cutoff } },
+      // 回收站里的文档保留全部分块，等恢复或保留期后由清理任务处理；
+      // 这里提前清旧版本会让恢复出来的文档缺版本。
+      where: { activeVersionAt: { lt: cutoff }, deletedAt: null },
       select: { id: true, activeVersion: true },
     });
 
@@ -161,10 +163,13 @@ export class KbVersionService {
         contentHash: true,
         candidateTargetDomain: true,
         tenantId: true,
+        deletedAt: true,
       },
     });
 
     if (!doc) return { switched: false, reason: 'not-found' };
+    // 已删文档不参与激活/回滚：内容在回收站里，切版本没有意义且会绕过恢复流程。
+    if (doc.deletedAt) return { switched: false, reason: 'deleted' };
 
     const chunks = await this.prisma.documentChunk.findMany({
       where: { documentId },
