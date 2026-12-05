@@ -1,4 +1,5 @@
 // 只测 controller 的委托行为：把带 ESM 依赖的 service 全部替换成空类。
+/* eslint-disable @typescript-eslint/unbound-method -- 测试里把原型方法当值传给 Reflect.getMetadata，不存在 this 绑定风险 */
 jest.mock('./rag.service', () => ({ RagService: class {} }));
 jest.mock('./rag-sync.service', () => ({ RagSyncService: class {} }));
 jest.mock('./rag-faithfulness.service', () => ({
@@ -13,6 +14,19 @@ jest.mock('@api/client/ai-customer/knowledge/rag-retrieval.service', () => ({
 
 import { RagController } from './rag.controller';
 import { CorpusFingerprintService } from '@api/common/knowledge/corpus-fingerprint.service';
+import { ROLES_KEY } from '../auth/roles.decorator';
+import { Role } from '@lucky/shared';
+
+describe('RagController 删除/恢复权限', () => {
+  it('delete 与 restore 只对 SUPER_ADMIN / ADMIN 开放（VIEWER 403）', () => {
+    expect(
+      Reflect.getMetadata(ROLES_KEY, RagController.prototype.delete),
+    ).toEqual([Role.SUPER_ADMIN, Role.ADMIN]);
+    expect(
+      Reflect.getMetadata(ROLES_KEY, RagController.prototype.restore),
+    ).toEqual([Role.SUPER_ADMIN, Role.ADMIN]);
+  });
+});
 
 /**
  * 只覆盖语料指纹只读端点：响应必须给整体指纹、逐文档明细、待激活列表，

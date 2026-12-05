@@ -53,7 +53,6 @@
  * | lucky-draw  | 抽奖活动        | business  | "抽奖怎么玩"               |
  * | rag         | 知识库问答      | business  | "你们发货用哪个快递"       |
  * | general     | 闲聊/通用       | general   | "你好"、"今天天气"         |
- * | human_support | 转人工          | transfer  | "转人工"、"找客服"        |
  */
 
 import { Logger } from '@nestjs/common';

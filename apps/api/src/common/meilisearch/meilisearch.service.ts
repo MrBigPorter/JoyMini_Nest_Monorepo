@@ -607,19 +607,30 @@ export class MeilisearchService implements OnModuleInit {
    *
    * 注意: 这里失败必须抛。孤儿条目是这条路径存在的唯一理由，
    *       静默跳过等于回到修复前的状态。
+   *
+   * 返回值:
+   *   true  = 删除任务已完成
+   *   false = client 不可用，这一侧无法执行（调用方据此决定是否跳过/告警）
+   *   Meili 报错仍然抛，交给调用方决定 best-effort 还是阻断。
    */
-  async deleteChunksByDocument(documentId: string): Promise<void> {
+  async deleteChunksByDocument(documentId: string): Promise<boolean> {
     if (!this.client) {
       this.logger.error(
         `[deleteChunksByDocument] Meilisearch client unavailable; ` +
           `orphan chunks may remain for document ${documentId}`,
       );
-      return;
+      return false;
     }
 
     try {
       const index = this.client.index(this.indexName);
-      await index.deleteDocuments({ filter: `documentId = "${documentId}"` });
+      const task = await index.deleteDocuments({
+        filter: `documentId = "${documentId}"`,
+      });
+      // 删除是异步任务：提交成功 ≠ 已经删干净。不等任务完成就返回，
+      // 紧接着的检索仍可能命中这批条目。
+      await this.client.tasks.waitForTask(task.taskUid);
+      return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(
@@ -746,16 +757,15 @@ export class MeilisearchService implements OnModuleInit {
    * 失败必须抛：调用方随后会删除 PG 侧同版本 chunk 并用新 id 重建，
    * 如果 Meili 还留着旧 id 且标记为激活，搜索会继续返回已不存在于 PG 的内容。
    */
-  async deleteChunkVersion(
-    documentId: string,
-    version: number,
-  ): Promise<void> {
+  async deleteChunkVersion(documentId: string, version: number): Promise<void> {
     if (!this.client) {
       this.logger.error(
         `[deleteChunkVersion] Meilisearch client unavailable; ` +
           `stale chunks may remain for ${documentId} v${version}`,
       );
-      return;
+      // 必须抛：调用方随后会用新 id 重建同版本 chunk，
+      // 静默返回会让旧 id 且标记为激活的条目继续被 BM25 命中。
+      throw new Error('Meilisearch client unavailable');
     }
 
     try {

@@ -84,11 +84,25 @@ export class RagEmbeddingProcessor extends WorkerHost {
    * 2. 去档案室找出这篇文档的所有 chunk（数据库查询）
    * 3. 逐个送进 bge-m3 化验仪器（generateEmbedding）
    * 4. 每个 chunk 化验完立即登记结果（UPDATE embedding 列）
-   * 5. 全部完成 → 更新文档状态为 indexed
+   * 5. 全部完成 → 状态先记 embedded，过门激活成功后才记 indexed
    * 6. BullMQ 自动从窗口撕掉这张化验单
    */
   async process(job: Job<RagEmbeddingJobData, any, string>): Promise<void> {
     const { documentId, force, targetVersion } = job.data;
+
+    // 开头先核对文档：已删或已不存在时任务 no-op。
+    // 回收站里的文档不能因为一个迟到的队列任务被重新索引/激活。
+    const doc = await this.prisma.knowledgeDocument.findUnique({
+      where: { id: documentId },
+      select: { deletedAt: true, version: true },
+    });
+    if (!doc || doc.deletedAt) {
+      this.logger.warn(
+        `[Job ${job.id}] document ${documentId} ` +
+          `${doc ? 'is deleted' : 'does not exist'}; skip embedding`,
+      );
+      return;
+    }
 
     this.logger.log(
       `[Job ${job.id}] Processing embedding for document ${documentId}` +
@@ -108,9 +122,9 @@ export class RagEmbeddingProcessor extends WorkerHost {
         ` in ${result.durationMs}ms`,
     );
 
-    // 有 chunk 失败 → 不标记 indexed，抛异常交给 BullMQ 重试。
+    // 有 chunk 失败 → 不标记 embedded/indexed，抛异常交给 BullMQ 重试。
     // 重试是幂等的：embedDocument(force=false) 只处理 embedding IS NULL 的 chunk，
-    // 已成功的不会重算，只补缺口。
+    // 已成功的不会重算，只补缺口。失败原因由 onFailed 在最后一次尝试落库。
     if (result.failCount > 0) {
       const attempts = job.opts.attempts ?? 1; // 队列默认 3 次
       const attempt = job.attemptsMade + 1; // 当前是第几次
@@ -128,60 +142,121 @@ export class RagEmbeddingProcessor extends WorkerHost {
       );
     }
 
-    // 只有全部成功才标记 indexed。
-    // 部分失败的文档保持 chunked，后台可见，verify-knowledge 会报 FAIL。
-    try {
-      await this.prisma.knowledgeDocument.update({
-        where: { id: documentId },
-        data: { processStatus: 'indexed' },
-      });
-      this.logger.log(
-        `[Job ${job.id}] Document ${documentId} status → indexed`,
-      );
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      this.logger.error(
-        `[Job ${job.id}] Failed to update status to indexed: ${message}`,
-      );
-    }
+    // 全部 chunk 向量化并写入索引完成，但还没过门切换 → 只能写 embedded。
+    // 提前写 indexed 会让页面显示"已完成"，而对外仍是旧版本。
+    await this.setProcessStatus(documentId, 'embedded');
 
     // ---------- 过门切换 ----------
     // 到这里说明这一版的 chunk 全部向量化并索引成功了，
-    // 可以尝试把对外版本切过去。切不动不算失败——旧版本继续服务，
+    // 可以尝试把对外版本切过去。切不动不算任务失败——旧版本继续服务，
     // 由人工在后台处理（这与"任务重试"是两件事，不该让 BullMQ 重跑整个向量化）。
     // targetVersion 缺省时回退到文档当前版本：reindex / updateContent / 分步流程
     // 都不带这个字段，但它们同样会写出 isActiveVersion=false 的条目。
     // 不回退激活的话，这些路径产出的内容在 BM25 层永远不可见。
-    const versionToActivate =
-      targetVersion ??
-      (
-        await this.prisma.knowledgeDocument.findUnique({
-          where: { id: documentId },
-          select: { version: true },
-        })
-      )?.version;
+    const versionToActivate = targetVersion ?? doc.version;
 
-    if (versionToActivate != null) {
-      try {
-        const switchResult = await this.kbVersionService.activate(
-          documentId,
-          versionToActivate,
-          { trigger: job.data.trigger ?? 'upload' },
-        );
-        if (!switchResult.switched) {
-          this.logger.error(
-            `[Job ${job.id}] version switch skipped for ${documentId} ` +
-              `v${versionToActivate}: ${switchResult.reason}`,
-          );
-        }
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : 'Unknown error';
+    if (versionToActivate == null) return;
+
+    try {
+      const switchResult = await this.kbVersionService.activate(
+        documentId,
+        versionToActivate,
+        { trigger: job.data.trigger ?? 'upload' },
+      );
+
+      if (!switchResult.switched) {
+        // 门没放行：状态留在 embedded，并把原因写到文档上供后台排查。
         this.logger.error(
-          `[Job ${job.id}] version switch failed for ${documentId} ` +
-            `v${versionToActivate}: ${message}`,
+          `[Job ${job.id}] version switch skipped for ${documentId} ` +
+            `v${versionToActivate}: ${switchResult.reason}`,
         );
+        await this.markFailure(
+          documentId,
+          'activate',
+          `版本切换未通过: ${switchResult.reason}`,
+        );
+        return;
       }
+
+      // 激活成功才算真正完成：写 indexed 并清空失败字段。
+      await this.markIndexed(documentId);
+      this.logger.log(
+        `[Job ${job.id}] Document ${documentId} status → indexed (v${versionToActivate})`,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(
+        `[Job ${job.id}] version switch failed for ${documentId} ` +
+          `v${versionToActivate}: ${message}`,
+      );
+      // 切换失败不抛：重跑向量化没有意义，留给人工/下一轮 reindex。
+      await this.markFailure(documentId, 'activate', message);
+    }
+  }
+
+  /** 状态写入：只动未删除的文档，回收站文档的迟到任务不会改状态。 */
+  private async setProcessStatus(
+    documentId: string,
+    status: string,
+  ): Promise<void> {
+    try {
+      await this.prisma.knowledgeDocument.updateMany({
+        where: { id: documentId, deletedAt: null },
+        data: { processStatus: status },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(
+        `Failed to set status ${status} for document ${documentId}: ${message}`,
+      );
+    }
+  }
+
+  /** 完成态：写 indexed 并清空失败字段（截断原因由 markFailure 负责）。 */
+  private async markIndexed(documentId: string): Promise<void> {
+    try {
+      await this.prisma.knowledgeDocument.updateMany({
+        where: { id: documentId, deletedAt: null },
+        data: {
+          processStatus: 'indexed',
+          processError: null,
+          processFailedAt: null,
+          processFailedStage: null,
+          processAttempts: 0,
+        },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(
+        `Failed to mark indexed for document ${documentId}: ${message}`,
+      );
+    }
+  }
+
+  /**
+   * 持久化处理失败：阶段 + 截断原因（500 字符，不写堆栈/凭据）+ 时间 + 次数。
+   * 只对未删除文档生效。
+   */
+  private async markFailure(
+    documentId: string,
+    stage: 'enqueue' | 'embedding' | 'activate',
+    message: string,
+  ): Promise<void> {
+    try {
+      await this.prisma.knowledgeDocument.updateMany({
+        where: { id: documentId, deletedAt: null },
+        data: {
+          processError: message.slice(0, 500),
+          processFailedAt: new Date(),
+          processFailedStage: stage,
+          processAttempts: { increment: 1 },
+        },
+      });
+    } catch (error) {
+      const inner = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(
+        `Failed to persist failure for document ${documentId}: ${inner}`,
+      );
     }
   }
 
@@ -195,10 +270,18 @@ export class RagEmbeddingProcessor extends WorkerHost {
 
   /** 任务失败事件 */
   @OnWorkerEvent('failed')
-  onFailed(job: Job, error: Error) {
+  async onFailed(job: Job, error: Error) {
+    const documentId = job.data?.documentId;
     this.logger.error(
-      `[Job ${job.id}] Rag embedding failed for document ${job.data?.documentId} ` +
+      `[Job ${job.id}] Rag embedding failed for document ${documentId} ` +
         `(attempt ${job.attemptsMade}): ${error.message}`,
     );
+
+    // 只记最后一次（重试全部用尽）的失败原因。
+    // 中间尝试的失败不落库：下一轮可能就成功了，落库会让页面反复闪失败。
+    const attempts = job.opts.attempts ?? 1;
+    if (!documentId || job.attemptsMade < attempts) return;
+
+    await this.markFailure(documentId, 'embedding', error.message);
   }
 }

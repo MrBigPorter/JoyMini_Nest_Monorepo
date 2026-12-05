@@ -1,4 +1,4 @@
-import { IsOptional, IsString, IsBoolean } from 'class-validator';
+import { IsOptional, IsString, IsBoolean, IsIn } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { PaginateDto } from '@api/common/dto/paginate.dto';
 import { Transform } from 'class-transformer';
@@ -39,4 +39,20 @@ export class QueryRagDocDto extends PaginateDto {
   @Transform(({ value }) => value === 'true' || value === true)
   @ApiPropertyOptional({ description: '是否启用', default: true })
   isActive?: boolean;
+
+  /**
+   * 删除状态筛选：
+   *   - active（默认）：只看未删除文档
+   *   - deleted：只看回收站里的文档
+   *   - all：全部
+   * 与 isActive 相互独立：isActive 表示启停，deletedAt 表示是否被删除。
+   */
+  @IsIn(['active', 'deleted', 'all'])
+  @IsOptional()
+  @ApiPropertyOptional({
+    description: '按删除状态过滤',
+    enum: ['active', 'deleted', 'all'],
+    default: 'active',
+  })
+  status?: 'active' | 'deleted' | 'all';
 }

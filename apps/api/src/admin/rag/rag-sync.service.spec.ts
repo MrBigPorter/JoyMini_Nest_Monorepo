@@ -40,6 +40,7 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
           version: 1,
           ...data,
         })),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       documentChunk: {
         deleteMany: jest.fn().mockResolvedValue({ count: 3 }),
@@ -113,7 +114,6 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
     expect(updateArgs.data.contentHash).toBe(sha256(updateArgs.data.content));
   });
 
-
   it('新建文档时 activeVersion 从 0 开始，首轮激活才会真正翻标记', async () => {
     const { service, prisma } = build(null);
 
@@ -123,5 +123,48 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
     // version=1 且 activeVersion=1 会让 activate 走 already-active 短路，
     // 而那时 chunk 的 isActiveVersion 还是 false —— 文档将永远搜不到。
     expect(createArgs.data.activeVersion).toBe(0);
+  });
+
+  it('命中回收站文档时上传复活：清删除标记与失败字段', async () => {
+    const { service, prisma } = build({
+      id: 'doc_1',
+      version: 2,
+      deletedAt: new Date('2026-01-01T00:00:00Z'),
+      processError: 'redis down',
+      processFailedStage: 'enqueue',
+      processAttempts: 2,
+    });
+
+    await service.uploadFile(file);
+
+    const [updateArgs] = prisma.knowledgeDocument.update.mock.calls[0];
+    expect(updateArgs.data).toMatchObject({
+      deletedAt: null,
+      processError: null,
+      processFailedAt: null,
+      processFailedStage: null,
+      processAttempts: 0,
+    });
+    // 复活走的是 update 同一条业务键记录，不会新建重复文档。
+    expect(prisma.knowledgeDocument.create).not.toHaveBeenCalled();
+  });
+
+  it('入队失败持久化 enqueue 失败，上传本身仍然成功', async () => {
+    const { service, prisma, queue } = build();
+    queue.add.mockRejectedValue(new Error('redis down'));
+
+    const result = await service.uploadFile(file);
+
+    // 文件与分块已落库，上传不能整体判失败；但失败必须可见。
+    expect(prisma.knowledgeDocument.updateMany).toHaveBeenCalledWith({
+      where: { id: 'doc_1', deletedAt: null },
+      data: expect.objectContaining({
+        processFailedStage: 'enqueue',
+        processError: 'redis down',
+        processAttempts: { increment: 1 },
+      }),
+    });
+    expect(result.document.processFailedStage).toBe('enqueue');
+    expect(result.document.processError).toBe('redis down');
   });
 });

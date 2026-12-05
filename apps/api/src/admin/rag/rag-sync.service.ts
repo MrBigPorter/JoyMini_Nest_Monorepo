@@ -479,6 +479,13 @@ export class RagSyncService {
       rawContent: rawContent,
       fileUrl: fileUrl,
       isActive: true,
+      // 同 docId+locale 命中回收站文档时，上传即复活：清删除标记与失败字段。
+      // 上传语义是「以文件为准」，复活比新建重复文档更符合运营预期。
+      deletedAt: null,
+      processError: null,
+      processFailedAt: null,
+      processFailedStage: null,
+      processAttempts: 0,
     };
 
     // ==================== 第 4 步：入库（create or update） ====================
@@ -557,11 +564,37 @@ export class RagSyncService {
         `Submitted embedding job for document ${document.id} (${chunks.length} chunks)`,
       );
     } catch (error) {
-      // 队列不可用时（如 Redis 宕机），不阻塞上传流程
+      // 队列不可用时（如 Redis 宕机），不阻塞上传流程：文件与分块都已落库。
+      // 但失败必须持久化到文档上，否则页面会显示"处理中"，永远等不到结果。
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(
         `Failed to submit embedding job for document ${document.id}: ${message}`,
       );
+
+      const failedAt = new Date();
+      try {
+        await this.prisma.knowledgeDocument.updateMany({
+          where: { id: document.id, deletedAt: null },
+          data: {
+            processError: message.slice(0, 500),
+            processFailedAt: failedAt,
+            processFailedStage: 'enqueue',
+            processAttempts: { increment: 1 },
+          },
+        });
+      } catch (inner) {
+        const innerMessage =
+          inner instanceof Error ? inner.message : 'Unknown error';
+        this.logger.error(
+          `Failed to persist enqueue failure for ${document.id}: ${innerMessage}`,
+        );
+      }
+
+      // 返回值与库内一致，前端据此显示"已上传，索引失败可重试"。
+      document.processError = message.slice(0, 500);
+      document.processFailedAt = failedAt;
+      document.processFailedStage = 'enqueue';
+      document.processAttempts = (document.processAttempts ?? 0) + 1;
     }
 
     // ==================== 第 7 步：返回结果 ====================

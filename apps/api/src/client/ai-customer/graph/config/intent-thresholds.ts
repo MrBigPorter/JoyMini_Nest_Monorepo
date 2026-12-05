@@ -77,11 +77,3 @@ export const INTENT_SCORE_MARGIN = 0.05;
 
 /** 两个意图分差小于此值时触发 catch-all 让位（classifier） */
 export const INTENT_TIE_EPSILON = 0.02;
-
-/**
- * human_support 的 BM25 缺失惩罚系数（作用在融合前的向量分上）
- *
- * pgvector 命中转人工、但 BM25 没命中任何转人工关键词时，大概率是语义误匹配，
- * 向量分先乘以该系数再参与融合。
- */
-export const HUMAN_SUPPORT_MISSING_BM25_PENALTY = 0.7;

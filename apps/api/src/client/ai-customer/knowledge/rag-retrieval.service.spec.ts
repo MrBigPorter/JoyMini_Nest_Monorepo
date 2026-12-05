@@ -45,15 +45,18 @@ describe('RagRetrievalService 版本过滤（Task 5）', () => {
 
     const [sql] = prisma.$queryRawUnsafe.mock.calls[0];
     expect(sql).toContain('dc.document_version = kd.active_version');
+    // 回收站里的文档不得参与检索。
+    expect(sql).toContain('kd.deleted_at IS NULL');
   });
 
-  it('chunk 关键字层同样按 activeVersion 过滤', async () => {
+  it('chunk 关键字层同样按 activeVersion 过滤，并排除已删文档', async () => {
     const { service, prisma } = build();
 
     await (service as any).keywordSearchChunks(['退款'], undefined, 5);
 
     const [sql] = prisma.$queryRawUnsafe.mock.calls[0];
     expect(sql).toContain('dc.document_version = kd.active_version');
+    expect(sql).toContain('kd.deleted_at IS NULL');
   });
 
   it('整文档兜底层跳过「正在暂存新版本」的文档', async () => {
@@ -95,9 +98,93 @@ describe('RagRetrievalService 版本过滤（Task 5）', () => {
       5,
     );
 
+    // 已删文档在查询条件层就被排除，不依赖后续过滤。
+    const [args] = prisma.knowledgeDocument.findMany.mock.calls[0];
+    expect(args.where).toEqual({ isActive: true, deletedAt: null });
+
     const ids = results.map((r: any) => r.documentId);
     expect(ids).toContain('d1');
     expect(ids).not.toContain('d2');
+  });
+});
+
+/**
+ * Task 4.2：Meili 是异步索引副本，删除后可能残留命中。
+ * 合并前必须按 documentId 复核存活文档，校验失败时 fail-closed。
+ */
+describe('RagRetrievalService Meili 命中存活校验', () => {
+  const build = () => {
+    const prisma = {
+      $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+      knowledgeDocument: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1, 0.2]),
+      rerank: jest.fn().mockResolvedValue(null),
+    };
+    const meilisearchService = {
+      searchChunks: jest.fn().mockResolvedValue([]),
+      isAvailable: true,
+    };
+    const service = new RagRetrievalService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+      { get: jest.fn().mockReturnValue(undefined) } as any,
+    );
+    jest.spyOn(service as any, 'vectorSearch').mockResolvedValue([]);
+    jest.spyOn(service as any, 'keywordSearchChunks').mockResolvedValue([]);
+    jest.spyOn(service as any, 'keywordSearchDocs').mockResolvedValue([]);
+    return { service: service as any, prisma, meilisearchService };
+  };
+
+  const hit = (documentId: string) => ({
+    chunkId: `${documentId}-c1`,
+    chunkIndex: 0,
+    content: `${documentId} content`,
+    documentId,
+    title: documentId,
+    domain: 'common',
+    docId: documentId,
+    keywords: [],
+    priority: 'P0',
+    contentType: 'faq',
+    score: 0.8,
+  });
+
+  it('批量校验后只保留仍存活（未删且启用）的文档命中', async () => {
+    const { service, prisma, meilisearchService } = build();
+    meilisearchService.searchChunks.mockResolvedValue([
+      hit('alive-doc'),
+      hit('deleted-doc'),
+    ]);
+    // 权威表只返回仍存活的文档；deleted-doc 是残留索引。
+    prisma.knowledgeDocument.findMany.mockResolvedValue([{ id: 'alive-doc' }]);
+
+    const results = await service.retrieve('退款');
+
+    const [args] = prisma.knowledgeDocument.findMany.mock.calls[0];
+    expect(args.where).toEqual({
+      id: { in: expect.arrayContaining(['alive-doc', 'deleted-doc']) },
+      deletedAt: null,
+      isActive: true,
+    });
+    const docIds = results.map((r: any) => r.documentId);
+    expect(docIds).toEqual(['alive-doc']);
+  });
+
+  it('存活校验查询失败 → 丢弃全部 Meili 命中（fail-closed）', async () => {
+    const { service, prisma, meilisearchService } = build();
+    meilisearchService.searchChunks.mockResolvedValue([
+      hit('doc-a'),
+      hit('doc-b'),
+    ]);
+    prisma.knowledgeDocument.findMany.mockRejectedValue(new Error('db down'));
+
+    const { results, debug } = await service.retrieveDetailed('退款');
+
+    expect(debug.layers.meili.docIds).toEqual([]);
+    expect(results).toEqual([]);
   });
 });
 
@@ -617,6 +704,10 @@ describe('RagRetrievalService 分层 debug', () => {
     service.meilisearchService.searchChunks.mockResolvedValue([
       chunk('m', 0.7),
     ]);
+    // Meili 命中合并前要按 documentId 复核存活文档。
+    service.prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'm-d' },
+    ]);
     service.rerank = jest.fn(async (_q: string, c: any[]) => ({
       results: c.slice(0, 2).map((x) => ({ ...x, score: 0.9 })),
       used: true,
@@ -701,6 +792,9 @@ describe('RagRetrievalService RRF 降级', () => {
     const b = chunk('multi-layer', 0.3);
     jest.spyOn(service, 'vectorSearch').mockResolvedValue([a]);
     service.meilisearchService.searchChunks.mockResolvedValue([b]);
+    service.prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'multi-layer-d' },
+    ]);
     jest.spyOn(service, 'keywordSearchChunks').mockResolvedValue([b]);
     jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([]);
     service.aiService.rerank = jest.fn().mockResolvedValue(null);
@@ -716,6 +810,9 @@ describe('RagRetrievalService RRF 降级', () => {
     const b = chunk('multi-layer', 0.3);
     jest.spyOn(service, 'vectorSearch').mockResolvedValue([a]);
     service.meilisearchService.searchChunks.mockResolvedValue([b]);
+    service.prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'multi-layer-d' },
+    ]);
     jest.spyOn(service, 'keywordSearchChunks').mockResolvedValue([b]);
     jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([]);
     service.aiService.rerank = jest.fn().mockResolvedValue([

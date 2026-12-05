@@ -11,7 +11,7 @@
  *
  * ── 与 INTENT_LABEL_CATEGORIES 的关系 ──
  * INTENT_EXAMPLE_GROUPS = 有代码默认示例的 domain（子集）
- * INTENT_LABEL_CATEGORIES = 所有有效 domain（含 human_support 等无默认示例的）
+ * INTENT_LABEL_CATEGORIES = 所有有效 domain（含无默认示例的）
  * Admin service 使用 INTENT_LABEL_CATEGORIES 作为 domain 列表源。
  *
  * ── 与 agent-tags.ts 的关系 ──
