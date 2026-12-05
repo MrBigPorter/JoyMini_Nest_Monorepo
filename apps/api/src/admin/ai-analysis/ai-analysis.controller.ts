@@ -98,11 +98,13 @@ export class AiAnalysisController {
   @ApiOperation({ summary: '问题簇列表' })
   clusters(
     @Query('status') status?: string,
+    @Query('includeEmpty') includeEmpty?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
   ) {
     return this.service.listClusters({
       status,
+      includeEmpty: includeEmpty === 'true' || includeEmpty === '1',
       page: page ? parseInt(page, 10) : 1,
       pageSize: pageSize ? parseInt(pageSize, 10) : 20,
     });

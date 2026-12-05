@@ -7,6 +7,10 @@ import { aiOpsApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { useAiOpsRole } from '@/lib/ai-ops-permissions';
+import {
+  aiIntentLabel,
+  aiMetricDimensionLabel,
+} from '@/lib/ai-ops-labels';
 import { useAuthStore } from '@/store/useAuthStore';
 import type {
   AiAnalysisAlertRow,
@@ -345,9 +349,10 @@ export default function AiAnalysisPage() {
                       {METRIC_LABELS[item.metric] ?? item.metric}
                     </td>
                     <td className="px-2 py-2">
-                      {item.dimension === 'ALL'
-                        ? '全部'
-                        : `${item.dimension}:${item.dimensionValue}`}
+                      {aiMetricDimensionLabel(
+                        item.dimension,
+                        item.dimensionValue,
+                      )}
                     </td>
                     <td className="px-2 py-2 font-medium">
                       {item.denominator === 0
@@ -411,7 +416,7 @@ export default function AiAnalysisPage() {
                       {TYPE_LABELS[item.type] ?? item.type}
                     </td>
                     <td className="px-2 py-2">{item.severity}</td>
-                    <td className="px-2 py-2">{item.intent ?? '—'}</td>
+                    <td className="px-2 py-2">{aiIntentLabel(item.intent)}</td>
                     <td className="px-2 py-2 font-mono text-xs">
                       {item.conversationId ?? '—'}
                     </td>
@@ -476,7 +481,7 @@ export default function AiAnalysisPage() {
                     </td>
                     <td className="px-2 py-2">{item.count}</td>
                     <td className="px-2 py-2">{item.severity}</td>
-                    <td className="px-2 py-2">{item.intent ?? '—'}</td>
+                    <td className="px-2 py-2">{aiIntentLabel(item.intent)}</td>
                     <td className="px-2 py-2">
                       {FIX_TYPE_LABELS[item.suggestedCause ?? ''] ??
                         item.suggestedCause ??
@@ -587,6 +592,7 @@ export default function AiAnalysisPage() {
                 <tr>
                   <th className="px-2 py-2">窗口</th>
                   <th className="px-2 py-2">指标</th>
+                  <th className="px-2 py-2">维度</th>
                   <th className="px-2 py-2">当前 / 基线</th>
                   <th className="px-2 py-2">样本</th>
                   <th className="px-2 py-2">严重度</th>
@@ -605,6 +611,12 @@ export default function AiAnalysisPage() {
                     </td>
                     <td className="px-2 py-2">
                       {METRIC_LABELS[item.metric] ?? item.metric}
+                    </td>
+                    <td className="px-2 py-2">
+                      {aiMetricDimensionLabel(
+                        item.dimension,
+                        item.dimensionValue,
+                      )}
                     </td>
                     <td className="px-2 py-2">
                       {formatPercent(item.value)} /{' '}

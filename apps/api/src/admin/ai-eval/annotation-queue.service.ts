@@ -8,7 +8,10 @@ import { readdir, readFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
-import { trafficFilterFor } from '@api/common/ai/traffic-source';
+import {
+  trafficFilterFor,
+  trafficKindOfLabel,
+} from '@api/common/ai/traffic-source';
 import {
   ANNOTATION_GUIDELINE_VERSION,
   PRELABEL_LABELER,
@@ -281,11 +284,12 @@ export class AnnotationQueueService {
     } = {},
   ): Promise<AnnotationQueueResult> {
     const mode = options.source ?? 'auto';
+    const traffic = options.traffic ?? 'all';
     const worksheet = await this.resolveWorksheetOrNull(mode, worksheetName);
     if (worksheet) {
-      return this.queueFromWorksheet(adminId, status, worksheet);
+      return this.queueFromWorksheet(adminId, status, worksheet, traffic);
     }
-    return this.queueFromProduction(adminId, status, options.traffic ?? 'all');
+    return this.queueFromProduction(adminId, status, traffic);
   }
 
   /**
@@ -310,16 +314,24 @@ export class AnnotationQueueService {
     adminId: string,
     status: 'pending' | 'done' | 'all',
     worksheet: { name: string; path: string },
+    traffic: AnnotationTraffic,
   ): Promise<AnnotationQueueResult> {
     const samples = await this.readJsonl<QueueSample>(worksheet.path);
+    const filtered =
+      traffic === 'all'
+        ? samples
+        : samples.filter(
+            (sample) => trafficKindOfLabel(sample.source) === traffic,
+          );
     const saved = await this.readAnnotations(
       this.scopeOf(worksheet.name),
       adminId,
     );
-    const rows = mergeAnnotationRows(samples, saved, adminId);
+    const rows = mergeAnnotationRows(filtered, saved, adminId);
     return this.withStatus(rows, status, {
       source: 'worksheet',
       worksheet: worksheet.name,
+      traffic,
     });
   }
 

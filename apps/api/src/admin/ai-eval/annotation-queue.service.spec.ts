@@ -7,12 +7,12 @@ import {
   PRELABEL_LABELER,
 } from './annotation-queue.service';
 
-function worksheetRow(caseId: string, turn: number) {
+function worksheetRow(caseId: string, turn: number, source?: string) {
   return JSON.stringify({
     caseId,
     conversationId: `conv-${caseId}`,
     turn,
-    source: 'sim',
+    source,
     language: 'zh',
     intent: 'general',
     question: `q-${caseId}-${turn}`,
@@ -76,11 +76,11 @@ describe('AnnotationQueueService · 工作表选择', () => {
     dir = await mkdtemp(join(tmpdir(), 'annotation-'));
     await writeFile(
       join(dir, 'worksheet-2026-11-21.jsonl'),
-      `${worksheetRow('prod', 1)}\n`,
+      `${worksheetRow('prod', 1, 'sim')}\n`,
     );
     await writeFile(
       join(dir, 'worksheet-smoke-2026-11-21.jsonl'),
-      `${worksheetRow('smoke', 1)}\n${worksheetRow('smoke', 2)}\n`,
+      `${worksheetRow('smoke', 1, 'sim')}\n${worksheetRow('smoke', 2, 'sim')}\n`,
     );
     await writeFile(join(dir, 'notes.txt'), 'ignored');
     prisma = createPrisma();
@@ -105,6 +105,44 @@ describe('AnnotationQueueService · 工作表选择', () => {
     );
     expect(result.rows).toHaveLength(2);
     expect(result.rows[0].caseId).toBe('smoke');
+  });
+
+  it('工作表 traffic 按行 source 过滤，未知按 real，meta 如实回显', async () => {
+    await writeFile(
+      join(dir, 'worksheet-mixed-2026-11-21.jsonl'),
+      [
+        worksheetRow('real', 1, 'real'),
+        worksheetRow('sim', 1, 'sim'),
+        worksheetRow('accept', 1, 'acceptance'),
+        worksheetRow('unknown', 1, 'mystery'),
+        worksheetRow('missing', 1),
+      ].join('\n'),
+    );
+    const name = 'worksheet-mixed-2026-11-21.jsonl';
+
+    const real = await service.queue('admin-1', 'all', name, {
+      traffic: 'real',
+    });
+    expect(real.rows.map((row) => row.caseId).sort()).toEqual([
+      'missing',
+      'real',
+      'unknown',
+    ]);
+    expect(real.meta.traffic).toBe('real');
+
+    const sim = await service.queue('admin-1', 'all', name, { traffic: 'sim' });
+    expect(sim.rows.map((row) => row.caseId)).toEqual(['sim']);
+    expect(sim.meta.traffic).toBe('sim');
+
+    const acceptance = await service.queue('admin-1', 'all', name, {
+      traffic: 'acceptance',
+    });
+    expect(acceptance.rows.map((row) => row.caseId)).toEqual(['accept']);
+    expect(acceptance.meta.traffic).toBe('acceptance');
+
+    const all = await service.queue('admin-1', 'all', name, { traffic: 'all' });
+    expect(all.rows).toHaveLength(5);
+    expect(all.meta.traffic).toBe('all');
   });
 
   it('拒绝目录穿越或非法文件名', async () => {
@@ -160,7 +198,7 @@ describe('AnnotationQueueService · 落库', () => {
     dir = await mkdtemp(join(tmpdir(), 'annotation-'));
     await writeFile(
       join(dir, 'worksheet-2026-11-21.jsonl'),
-      `${worksheetRow('prod', 1)}\n`,
+      `${worksheetRow('prod', 1, 'sim')}\n`,
     );
     prisma = createPrisma();
     service = new AnnotationQueueService(prisma as any);

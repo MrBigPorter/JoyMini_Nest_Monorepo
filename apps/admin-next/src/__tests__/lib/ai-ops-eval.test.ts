@@ -90,6 +90,27 @@ describe('ai-ops-eval 展示口径', () => {
         judgeErrorKinds: [],
       }),
     ).toBe('ok');
+    // 历史形状：只有 judgeError 计数、judgeErrorKinds 缺失/为空。
+    expect(
+      evalJudgeStatus({
+        mode: 'EXTERNAL',
+        judgedCases: 0,
+        judgeErrorKinds: [],
+        judgeError: 1,
+      }),
+    ).toBe('unrecorded');
+    expect(
+      evalJudgeStatus({ mode: 'EXTERNAL', judged: 0, judgeError: 2 }),
+    ).toBe('unrecorded');
+    // 部分判分成功仍是正常，不因少量失败改判。
+    expect(
+      evalJudgeStatus({
+        mode: 'EXTERNAL',
+        judgedCases: 3,
+        judgeErrorKinds: [],
+        judgeError: 1,
+      }),
+    ).toBe('ok');
     // 内部旧运行：judged=0 且有 judgeErrors。
     expect(evalJudgeStatus({ judged: 0, judgeErrors: 2 })).toBe('unrecorded');
     expect(evalJudgeStatus({ judged: 0, judgeErrors: 0 })).toBe('ok');

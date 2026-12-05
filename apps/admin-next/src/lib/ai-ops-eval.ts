@@ -92,8 +92,10 @@ export function evalJudgeStatus(summary?: EvalSummary): EvalJudgeStatus {
 
   const judgeFailed =
     summary.mode === 'EXTERNAL'
-      ? Array.isArray(summary.judgeErrorKinds) &&
-        summary.judgeErrorKinds.length > 0
+      ? (Array.isArray(summary.judgeErrorKinds) &&
+          summary.judgeErrorKinds.length > 0) ||
+        (typeof summary.judgeError === 'number' && summary.judgeError > 0) ||
+        (typeof summary.judgeErrors === 'number' && summary.judgeErrors > 0)
       : typeof summary.judgeErrors === 'number' && summary.judgeErrors > 0;
   return judgeFailed ? 'unrecorded' : 'ok';
 }

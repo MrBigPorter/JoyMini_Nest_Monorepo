@@ -750,7 +750,7 @@ describe('Batch 5 — acceptance traffic exclusion', () => {
       metric(rows, 'zero_hit_rate', 'INTENT_CLASS', 'knowledge'),
     ).toMatchObject({ numerator: 0, denominator: 0 });
     expect(metricsRes.data.excluded).toMatchObject({
-      acceptance: { events: 1, traces: 1, conversations: 1 },
+      acceptance: { events: 0, draftsFiltered: 1, traces: 1, conversations: 1 },
       reason: 'acceptance_traffic_excluded',
     });
 
@@ -761,6 +761,51 @@ describe('Batch 5 — acceptance traffic exclusion', () => {
     );
     expect(events.status).toBe(200);
     expect(events.data.total).toBe(0);
+
+    // 重跑对账：先造一条该窗口的旧告警，确认重跑后不残留。
+    await prisma.aiAnalysisAlert.create({
+      data: {
+        windowStart: ACC_START,
+        metric: 'problem_rate',
+        dimension: 'ALL',
+        dimensionValue: 'ALL',
+        value: 0.9,
+        baseline: 0.1,
+        sampleSize: 10,
+        severity: 'HIGH',
+        message: 'stale alert from a previous run',
+      },
+    });
+
+    for (let i = 0; i < 2; i += 1) {
+      const rerun = await runAnalysis(ACC_DATE);
+      expect(rerun.status).toBe(201);
+      expect(rerun.data.status).toBe('COMPLETED');
+      expect(rerun.data.processed).toBe(0);
+    }
+
+    expect(
+      await prisma.aiProblemEvent.count({ where: { windowStart: ACC_START } }),
+    ).toBe(0);
+    expect(
+      await prisma.aiMetricWindow.count({ where: { windowStart: ACC_START } }),
+    ).toBe(8);
+    expect(
+      await prisma.aiAnalysisAlert.count({ where: { windowStart: ACC_START } }),
+    ).toBe(0);
+
+    const alerts = await api(
+      'GET',
+      '/v1/admin/ai-analysis/alerts?pageSize=100',
+      'ADMIN',
+    );
+    expect(alerts.status).toBe(200);
+    expect(
+      alerts.data.list.filter(
+        (row: any) =>
+          new Date(row.windowStart).toISOString().slice(0, 10) === ACC_DATE,
+      ),
+    ).toHaveLength(0);
   }, 180_000);
 
   it('混合窗口只统计真实业务轨迹，验收零命中被排除', async () => {
@@ -794,7 +839,7 @@ describe('Batch 5 — acceptance traffic exclusion', () => {
       metric(rows, 'zero_hit_rate', 'INTENT_CLASS', 'knowledge'),
     ).toMatchObject({ numerator: 1, denominator: 2 });
     expect(metricsRes.data.excluded).toMatchObject({
-      acceptance: { events: 1, traces: 1, conversations: 1 },
+      acceptance: { events: 0, draftsFiltered: 1, traces: 1, conversations: 1 },
       reason: 'acceptance_traffic_excluded',
     });
 

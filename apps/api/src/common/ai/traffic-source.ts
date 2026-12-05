@@ -83,3 +83,15 @@ export function trafficKindOf(aiMetadata: unknown): TrafficSource {
   }
   return 'real';
 }
+
+/**
+ * 工作表等离线样本的 source 标签归一。
+ * 已知标签按标签取值，未知/缺失按真实业务流量处理（与 `trafficKindOf` 一致）。
+ */
+export function trafficKindOfLabel(label: unknown): TrafficSource {
+  if (label === 'sim' || label === SIMULATION_TRAFFIC_SOURCE) return 'sim';
+  if (label === 'acceptance' || label === E2E_ACCEPTANCE_TRAFFIC_SOURCE) {
+    return 'acceptance';
+  }
+  return 'real';
+}

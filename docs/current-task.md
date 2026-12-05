@@ -1,6 +1,6 @@
 # Current Task — 两周补齐计划（生产化 + 岗位就绪）
 
-> 更新: 2026-12-04（`ai-ops-trends` 已归档并推 PR #83，main 无活跃 change；实时状态以 `openspec list` 与 `openspec/changes/archive/` 为准）
+> 更新: 2026-12-05（`ai-ops-result-integrity` 已验收并归档（`openspec/changes/archive/2026-12-05-ai-ops-result-integrity/`），delta spec 已同步主 spec，代码未提交；分支 `feat/annotation-production-queue`；`ai-ops-trends` 已归档并推 PR #83；实时状态以 `openspec list` 与 `openspec/changes/archive/` 为准）
 > 依据: [#85 生产化差距审计](./AI-joymini/85-生产化差距审计与企业上线清单.md)、[#86 岗位匹配度与路线图](./AI-joymini/86-岗位匹配度评估与两周补齐路线图.md)
 > 当前得分: **≈79 / 100**（2026-11-20 按 #86 §10 逐维重评）
 
@@ -22,6 +22,7 @@
 
 | change | 归档 | 结果 |
 |---|---|---|
+| `ai-ops-result-integrity`（MVP-1 观测可信，分支 `feat/annotation-production-queue`） | 2026-12-05 | 16/16。窗口重跑保留集对账、告警方向修正与撤销、旧 EXTERNAL 判官状态、工作表 traffic 过滤、维度中文标签全部落地。dev 库实测（先备份）：11-29 事件 3→0，11-26/11-29 告警各 2→0，全库 `value<=baseline` 告警 6→0（仅剩 1 条真实上升），11-24/11-25 验收污染事件 345→5、445→47，5 次重跑 `createdBy` 均为管理员。检查：api tsc 0、admin-next check-types 0、48 定向单测、502 admin-next 测试、11 条 batch5 e2e、`openspec validate --strict` 通过；delta 已同步主 spec（problem-analysis +2 Requirement、quality-console +1 scenario），验收记录见归档目录内 `acceptance.md`。**代码未提交、未推送** |
 | `ai-truth-layer` | 2026-11-28 | 15/15。4.2 run `46058571608` 绿、prod 两篇 guide 写回（v1→v2 / v2→v3）；5.1 费率 0.0080→0.0050 变红、改回变绿；PR #78 合并 `acd306c9`，main 六条 workflow 全绿，生产 health `commitSha=acd306c9…` |
 | `kb-regression-gate` | 2026-11-30 | 32/32。7.1 用生产全量 run `46038789689` 收口（记录 `cmwz8m7px03ddpd1qhor6t8rn`，scope=full、指纹/快照/stable 齐全）；7.3 enforce/advisory 双演练完成；spec 已同步 |
 | `fix-ai-coupon-claim-correctness` | 2026-11-30 | 35/35。App 空列表验收：有券 3 张正常展开 → 券过期后券区整块消失、无红屏，nginx 日志 `claimable` 200 且响应 559B→85B（`data:[]`）→ 还原后重现；spec 新建 `ai-customer/coupon-claim`、`coupon/claimable-coupons` |
@@ -39,6 +40,7 @@
 
 | 项 | 状态 | 卡点 / 下一步 |
 |---|---|---|
+| `ai-ops-result-integrity` 收尾 | 已归档 / 待提交 | 16/16、spec 已同步、归档于 `openspec/changes/archive/2026-12-05-ai-ops-result-integrity/`；下一步按主题拆分提交 |
 | 两周补齐计划 M6 剩余 | 待做 | 软删、队列错误、未注册 `human_support`（M5 已由 `ai-ops-trends` 收口） |
 | 仓库收尾 | 待合并 | PR #83（`feat/ai-ops-trends`）待评审合并；`.worktrees/kb-regression-eval-token` 残留 worktree（`b8e4c1dc`，分支未合并） |
 | 本地环境清理 | 未做 | `coupons_bak` 备份表可删；`make tunnel` 已随上个会话结束停止（无 cloudflared 进程，dev-api 公网隧道当前关闭） |

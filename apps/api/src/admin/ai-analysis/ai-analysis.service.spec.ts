@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { AiAnalysisService } from './ai-analysis.service';
 
 function makeService() {
-  const prisma = {
+  const prisma: any = {
     aiAnalysisRun: {
       upsert: jest.fn().mockResolvedValue({ id: 'run-1' }),
       update: jest.fn().mockResolvedValue({ id: 'run-1', status: 'COMPLETED' }),
@@ -10,6 +10,7 @@ function makeService() {
       findFirst: jest.fn().mockResolvedValue(null),
       findUnique: jest.fn().mockResolvedValue(null),
       count: jest.fn().mockResolvedValue(0),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     aiAnswerFeedback: { findMany: jest.fn().mockResolvedValue([]) },
     aiTrace: {
@@ -31,6 +32,7 @@ function makeService() {
     aiProblemEvent: {
       findMany: jest.fn().mockResolvedValue([]),
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      upsert: jest.fn().mockResolvedValue({}),
       count: jest.fn().mockResolvedValue(0),
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
@@ -40,6 +42,7 @@ function makeService() {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn(),
       count: jest.fn().mockResolvedValue(0),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     aiProblemClusterDay: {
       upsert: jest.fn(),
@@ -54,7 +57,9 @@ function makeService() {
       count: jest.fn().mockResolvedValue(0),
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
-    $transaction: jest.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+    $transaction: jest.fn(async (arg: any) =>
+      typeof arg === 'function' ? arg(prisma) : Promise.all(arg),
+    ),
     $queryRawUnsafe: jest.fn().mockResolvedValue([]),
     $executeRawUnsafe: jest.fn().mockResolvedValue(1),
   };
@@ -329,28 +334,64 @@ describe('AiAnalysisService', () => {
       });
     });
 
-    it('重跑清理删除验收会话事件与旧的非知识型零命中，保留知识型', async () => {
+    it('重跑对账：删除不在本轮保留集里的旧事件，保留命中事件', async () => {
       const { service, prisma } = makeService();
-      prisma.aiProblemEvent.findMany
-        .mockResolvedValueOnce([{ id: 'event-accept', clusterId: 'cluster-1' }])
-        .mockResolvedValueOnce([
-          { id: 'event-tool', intent: 'order', clusterId: 'cluster-2' },
-          { id: 'event-null', intent: null, clusterId: null },
-          { id: 'event-knowledge', intent: 'rag', clusterId: 'cluster-3' },
-        ]);
+      prisma.aiProblemEvent.findMany.mockResolvedValueOnce([
+        {
+          id: 'event-accept',
+          type: 'ZERO_HIT',
+          sourceId: 'src-accept',
+          conversationId: 'conv-accept',
+          clusterId: 'cluster-1',
+        },
+        {
+          id: 'event-attempted-false',
+          type: 'ZERO_HIT',
+          sourceId: 'src-not-attempted',
+          conversationId: 'conv-real',
+          clusterId: 'cluster-2',
+        },
+        {
+          id: 'event-kept',
+          type: 'ZERO_HIT',
+          sourceId: 'src-kept',
+          conversationId: 'conv-real',
+          clusterId: 'cluster-3',
+        },
+      ]);
 
-      const affected = await (service as any).cleanupWindowEvents(DAY, {
-        conversationIds: new Set(['conv-accept']),
-        traces: 0,
-        conversations: 0,
-      });
+      const result = await (service as any).persistEvents(
+        DAY,
+        [
+          {
+            occurredAt: DAY,
+            type: 'ZERO_HIT',
+            severity: 1,
+            confidence: 1,
+            source: 'trace',
+            sourceId: 'src-kept',
+            conversationId: 'conv-real',
+          },
+        ],
+        {
+          conversationIds: new Set(['conv-accept']),
+          traces: 0,
+          conversations: 0,
+        },
+      );
 
       expect(prisma.aiProblemEvent.deleteMany).toHaveBeenCalledWith({
         where: {
-          id: { in: ['event-accept', 'event-tool', 'event-null'] },
+          id: { in: ['event-accept', 'event-attempted-false'] },
         },
       });
-      expect(affected).toEqual(['cluster-1', 'cluster-2']);
+      expect(prisma.aiProblemEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { type_sourceId: { type: 'ZERO_HIT', sourceId: 'src-kept' } },
+        }),
+      );
+      expect(result.deletedAcceptanceEvents).toBe(1);
+      expect(result.affectedClusters).toEqual(['cluster-1', 'cluster-2']);
     });
   });
 
@@ -427,7 +468,7 @@ describe('AiAnalysisService', () => {
   });
 
   describe('窗口执行与运行元数据', () => {
-    it('先清理再持久化，并把排除计数写进 run metadata', async () => {
+    it('先对账持久化再聚类，并把操作人与排除计数写进 run metadata', async () => {
       const { service, prisma } = makeService();
       const order: string[] = [];
       jest
@@ -446,15 +487,13 @@ describe('AiAnalysisService', () => {
           };
         });
       jest
-        .spyOn(service as any, 'cleanupWindowEvents')
-        .mockImplementation(async () => {
-          order.push('cleanup');
-          return [];
-        });
-      jest
         .spyOn(service as any, 'persistEvents')
         .mockImplementation(async () => {
           order.push('persist');
+          return {
+            affectedClusters: ['cluster-1'],
+            deletedAcceptanceEvents: 3,
+          };
         });
       jest
         .spyOn(service as any, 'clusterWindow')
@@ -488,7 +527,6 @@ describe('AiAnalysisService', () => {
 
       expect(order).toEqual([
         'collect',
-        'cleanup',
         'persist',
         'cluster',
         'refresh',
@@ -500,8 +538,10 @@ describe('AiAnalysisService', () => {
         expect.objectContaining({
           data: expect.objectContaining({
             metadata: expect.objectContaining({
+              createdBy: 'admin-1',
               excludedAcceptance: {
                 events: 3,
+                draftsFiltered: 3,
                 traces: 2,
                 conversations: 1,
               },
@@ -525,7 +565,12 @@ describe('AiAnalysisService', () => {
 
       const current = await service.listMetrics('2026-11-20');
       expect(current.excluded).toEqual({
-        acceptance: { events: 2, traces: 1, conversations: 1 },
+        acceptance: {
+          events: 2,
+          draftsFiltered: 0,
+          traces: 1,
+          conversations: 1,
+        },
         reason: 'acceptance_traffic_excluded',
       });
 
@@ -534,6 +579,144 @@ describe('AiAnalysisService', () => {
       });
       const legacy = await service.listMetrics('2026-11-20');
       expect(legacy.excluded).toBeNull();
+    });
+  });
+
+  describe('告警方向与撤销', () => {
+    const metric = (numerator: number, denominator: number): any => ({
+      metric: 'problem_rate',
+      dimension: 'ALL',
+      dimensionValue: 'ALL',
+      numerator,
+      denominator,
+    });
+    const baseline = (value: number) =>
+      jest.fn().mockResolvedValue([{ value }, { value }, { value }]);
+
+    it('当日值低于基线时不告警，并撤销窗口内旧告警', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiMetricWindow.findMany.mockImplementation(baseline(0.2));
+      prisma.aiAnalysisAlert.findMany.mockResolvedValue([
+        {
+          id: 'alert-old',
+          metric: 'problem_rate',
+          dimension: 'ALL',
+          dimensionValue: 'ALL',
+        },
+      ]);
+
+      await (service as any).evaluateAlerts(DAY, [metric(1, 10)]);
+
+      expect(prisma.aiAnalysisAlert.upsert).not.toHaveBeenCalled();
+      expect(prisma.aiAnalysisAlert.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { windowStart: DAY } }),
+      );
+      expect(prisma.aiAnalysisAlert.deleteMany).toHaveBeenCalledWith({
+        where: { id: { in: ['alert-old'] } },
+      });
+    });
+
+    it('显著高于基线且达到 20% 时告警，文案含两数与方向', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiMetricWindow.findMany.mockImplementation(baseline(0.1));
+
+      await (service as any).evaluateAlerts(DAY, [metric(3, 10)]);
+
+      expect(prisma.aiAnalysisAlert.upsert).toHaveBeenCalledTimes(1);
+      const args = prisma.aiAnalysisAlert.upsert.mock.calls[0][0];
+      expect(args.create).toMatchObject({
+        value: 0.3,
+        sampleSize: 10,
+      });
+      expect(args.create.baseline).toBeCloseTo(0.1, 6);
+      expect(args.create.message).toContain('30.0%');
+      expect(args.create.message).toContain('10.0%');
+      expect(args.create.message).toContain('+20.0 个百分点');
+      expect(args.create.message).toContain('高于近 7 天基线');
+    });
+
+    it('高于基线但未达 20% 绝对水位时不告警', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiMetricWindow.findMany.mockImplementation(baseline(0.05));
+
+      await (service as any).evaluateAlerts(DAY, [metric(15, 100)]);
+
+      expect(prisma.aiAnalysisAlert.upsert).not.toHaveBeenCalled();
+    });
+
+    it('分母小于 5 时不参与告警判断', async () => {
+      const { service, prisma } = makeService();
+
+      await (service as any).evaluateAlerts(DAY, [metric(3, 4)]);
+
+      expect(prisma.aiMetricWindow.findMany).not.toHaveBeenCalled();
+      expect(prisma.aiAnalysisAlert.upsert).not.toHaveBeenCalled();
+    });
+
+    it('重复重跑同一窗口按 upsert 幂等，且保留本轮仍成立的告警', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiMetricWindow.findMany.mockImplementation(baseline(0.1));
+      prisma.aiAnalysisAlert.findMany.mockResolvedValue([
+        {
+          id: 'alert-kept',
+          metric: 'problem_rate',
+          dimension: 'ALL',
+          dimensionValue: 'ALL',
+        },
+      ]);
+
+      await (service as any).evaluateAlerts(DAY, [metric(3, 10)]);
+      await (service as any).evaluateAlerts(DAY, [metric(3, 10)]);
+
+      expect(prisma.aiAnalysisAlert.upsert).toHaveBeenCalledTimes(2);
+      expect(prisma.aiAnalysisAlert.deleteMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('空簇生命周期', () => {
+    it('簇列表默认只返回 count>0 的簇', async () => {
+      const { service, prisma } = makeService();
+
+      await service.listClusters({});
+
+      const where = { count: { gt: 0 } };
+      expect(prisma.aiProblemCluster.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where }),
+      );
+      expect(prisma.aiProblemCluster.count).toHaveBeenCalledWith({ where });
+    });
+
+    it('includeEmpty 时不做计数过滤', async () => {
+      const { service, prisma } = makeService();
+
+      await service.listClusters({ includeEmpty: true });
+
+      expect(prisma.aiProblemCluster.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: {} }),
+      );
+    });
+
+    it('从空簇创建回归用例返回 400', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiProblemCluster.findUnique.mockResolvedValue({
+        id: 'cluster-empty',
+        representativeText: 'Where is my order?',
+        count: 0,
+      });
+
+      await expect(
+        service.createRegressionFromCluster('cluster-empty', 'ds-1', '跟踪号'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('保留期清理删除 30 天未更新的空簇', async () => {
+      const { service, prisma } = makeService();
+
+      await service.purgeExpired();
+
+      expect(prisma.aiProblemCluster.deleteMany).toHaveBeenCalledWith({
+        where: { count: 0, updatedAt: { lt: expect.any(Date) } },
+      });
     });
   });
 });

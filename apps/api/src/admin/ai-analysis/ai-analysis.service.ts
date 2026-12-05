@@ -137,13 +137,16 @@ export class AiAnalysisService {
 
     try {
       const collected = await this.collectEvents(window.start, window.end);
-      const affectedClusters = await this.cleanupWindowEvents(
+      const persisted = await this.persistEvents(
         window.start,
+        collected.events,
         collected.acceptance,
       );
-      await this.persistEvents(window.start, collected.events);
       const createdClusters = await this.clusterWindow(window.start);
-      await this.refreshAffectedClusters(affectedClusters, window.start);
+      await this.refreshAffectedClusters(
+        persisted.affectedClusters,
+        window.start,
+      );
       const metrics = await this.collectMetrics(
         window.start,
         window.end,
@@ -167,8 +170,10 @@ export class AiAnalysisService {
           createdClusters,
           metadata: {
             ...baseMetadata,
+            createdBy: createdBy ?? 'system',
             excludedAcceptance: {
-              events: collected.excludedEvents,
+              events: persisted.deletedAcceptanceEvents,
+              draftsFiltered: collected.excludedEvents,
               traces: collected.acceptance.traces,
               conversations: collected.acceptance.conversations,
             },
@@ -236,17 +241,28 @@ export class AiAnalysisService {
 
   /** 从 run metadata 读取验收流量排除计数；旧 run 没有字段时返回 null（未知）。 */
   private exclusionInfo(metadata: unknown): {
-    acceptance: { events: number; traces: number; conversations: number };
+    acceptance: {
+      events: number;
+      draftsFiltered: number;
+      traces: number;
+      conversations: number;
+    };
     reason: string;
   } | null {
     const record = metadata as Record<string, unknown> | null;
     const counts = record?.excludedAcceptance as
-      | { events?: number; traces?: number; conversations?: number }
+      | {
+          events?: number;
+          draftsFiltered?: number;
+          traces?: number;
+          conversations?: number;
+        }
       | undefined;
     if (!counts) return null;
     return {
       acceptance: {
         events: counts.events ?? 0,
+        draftsFiltered: counts.draftsFiltered ?? 0,
         traces: counts.traces ?? 0,
         conversations: counts.conversations ?? 0,
       },
@@ -562,91 +578,98 @@ export class AiAnalysisService {
     };
   }
 
+  /**
+   * 重跑对账：本轮 drafts 是唯一真源。窗口内不在保留集里的事件（验收流量、
+   * 非知识型 ZERO_HIT、旧类型）全部删除，再 upsert 本轮 drafts，二者同事务。
+   * 返回被删事件曾挂靠的簇，以及真正因验收流量被移除的事件数。
+   */
   private async persistEvents(
     windowStart: Date,
     events: EventDraft[],
-  ): Promise<void> {
-    for (const chunk of this.chunk(events, 100)) {
-      await this.prisma.$transaction(
-        chunk.map((event) =>
-          this.prisma.aiProblemEvent.upsert({
-            where: {
-              type_sourceId: {
-                type: event.type,
-                sourceId: event.sourceId,
-              },
-            },
-            create: {
-              occurredAt: event.occurredAt,
-              windowStart,
-              windowType: 'DAY',
-              type: event.type,
-              severity: event.severity,
-              confidence: event.confidence,
-              source: event.source,
-              sourceId: event.sourceId,
-              conversationId: event.conversationId ?? null,
-              messageId: event.messageId ?? null,
-              traceId: event.traceId ?? null,
-              intent: event.intent ?? null,
-              domain: event.domain ?? null,
-              failureKind: event.failureKind ?? null,
-              metadata: (event.metadata ?? undefined) as never,
-            },
-            update: {
-              occurredAt: event.occurredAt,
-              severity: event.severity,
-              confidence: event.confidence,
-              conversationId: event.conversationId ?? null,
-              messageId: event.messageId ?? null,
-              traceId: event.traceId ?? null,
-              intent: event.intent ?? null,
-              domain: event.domain ?? null,
-              failureKind: event.failureKind ?? null,
-              metadata: (event.metadata ?? undefined) as never,
-            },
-          }),
-        ),
-      );
-    }
-  }
-
-  /**
-   * 重跑前清理本窗口的脏事件：acceptance 会话事件 + 旧的非知识型 ZERO_HIT。
-   * 返回被删事件曾挂过的簇，供聚类后重算计数。
-   */
-  private async cleanupWindowEvents(
-    windowStart: Date,
     acceptance: AcceptanceResolution,
-  ): Promise<string[]> {
-    const acceptanceIds = [...acceptance.conversationIds];
-    const acceptanceEvents = acceptanceIds.length
-      ? await this.prisma.aiProblemEvent.findMany({
-          where: { windowStart, conversationId: { in: acceptanceIds } },
-          select: { id: true, clusterId: true },
-        })
-      : [];
-    const zeroHits = await this.prisma.aiProblemEvent.findMany({
-      where: { windowStart, type: 'ZERO_HIT' },
-      select: { id: true, intent: true, clusterId: true },
-    });
-    // Prisma 的 notIn 会漏掉 NULL，所以先查出再按 id 删。
-    const staleZeroHits = zeroHits.filter(
-      (row) => classifyIntent(row.intent) !== 'knowledge',
+  ): Promise<{ affectedClusters: string[]; deletedAcceptanceEvents: number }> {
+    const keep = new Set(
+      events.map((event) => `${event.type}\u0000${event.sourceId}`),
     );
-
-    const affectedClusters = new Set<string>();
-    const deleteIds = new Set<string>();
-    for (const row of [...acceptanceEvents, ...staleZeroHits]) {
-      if (row.clusterId) affectedClusters.add(row.clusterId);
-      deleteIds.add(row.id);
-    }
-    if (deleteIds.size > 0) {
-      await this.prisma.aiProblemEvent.deleteMany({
-        where: { id: { in: [...deleteIds] } },
-      });
-    }
-    return [...affectedClusters];
+    return this.prisma.$transaction(
+      async (tx) => {
+        const existing = await tx.aiProblemEvent.findMany({
+          where: { windowStart },
+          select: {
+            id: true,
+            type: true,
+            sourceId: true,
+            conversationId: true,
+            clusterId: true,
+          },
+        });
+        const stale = existing.filter(
+          (row) => !keep.has(`${row.type}\u0000${row.sourceId}`),
+        );
+        const acceptanceIds = acceptance.conversationIds;
+        const deletedAcceptanceEvents = stale.filter(
+          (row) =>
+            !!row.conversationId && acceptanceIds.has(row.conversationId),
+        ).length;
+        if (stale.length > 0) {
+          await tx.aiProblemEvent.deleteMany({
+            where: { id: { in: stale.map((row) => row.id) } },
+          });
+        }
+        for (const chunk of this.chunk(events, 100)) {
+          await Promise.all(
+            chunk.map((event) =>
+              tx.aiProblemEvent.upsert({
+                where: {
+                  type_sourceId: {
+                    type: event.type,
+                    sourceId: event.sourceId,
+                  },
+                },
+                create: {
+                  occurredAt: event.occurredAt,
+                  windowStart,
+                  windowType: 'DAY',
+                  type: event.type,
+                  severity: event.severity,
+                  confidence: event.confidence,
+                  source: event.source,
+                  sourceId: event.sourceId,
+                  conversationId: event.conversationId ?? null,
+                  messageId: event.messageId ?? null,
+                  traceId: event.traceId ?? null,
+                  intent: event.intent ?? null,
+                  domain: event.domain ?? null,
+                  failureKind: event.failureKind ?? null,
+                  metadata: (event.metadata ?? undefined) as never,
+                },
+                update: {
+                  occurredAt: event.occurredAt,
+                  severity: event.severity,
+                  confidence: event.confidence,
+                  conversationId: event.conversationId ?? null,
+                  messageId: event.messageId ?? null,
+                  traceId: event.traceId ?? null,
+                  intent: event.intent ?? null,
+                  domain: event.domain ?? null,
+                  failureKind: event.failureKind ?? null,
+                  metadata: (event.metadata ?? undefined) as never,
+                },
+              }),
+            ),
+          );
+        }
+        const affectedClusters = [
+          ...new Set(
+            stale
+              .map((row) => row.clusterId)
+              .filter((id): id is string => typeof id === 'string'),
+          ),
+        ];
+        return { affectedClusters, deletedAcceptanceEvents };
+      },
+      { timeout: 60_000 },
+    );
   }
 
   /** 被清理事件原先挂靠的簇不在本轮聚类触碰范围内，需要单独重算计数。 */
@@ -1083,7 +1106,7 @@ export class AiAnalysisService {
     return 'UNKNOWN';
   }
 
-  /** 与过去 7 天同指标均值比较；样本太少不告警。 */
+  /** 与过去 7 天同指标均值比较；只在显著高于基线且达到绝对水位时告警。 */
   private async evaluateAlerts(
     windowStart: Date,
     metrics: MetricDraft[],
@@ -1091,6 +1114,12 @@ export class AiAnalysisService {
     const candidates = metrics.filter(
       (row) => row.dimension === 'ALL' && row.denominator >= 5,
     );
+    const alertKey = (row: {
+      metric: string;
+      dimension: string;
+      dimensionValue: string;
+    }) => `${row.metric}\u0000${row.dimension}\u0000${row.dimensionValue}`;
+    const kept = new Set<string>();
     for (const row of candidates) {
       const previous = await this.prisma.aiMetricWindow.findMany({
         where: {
@@ -1109,9 +1138,11 @@ export class AiAnalysisService {
         previous.reduce((sum, item) => sum + item.value, 0) / previous.length;
       const value = row.denominator > 0 ? row.numerator / row.denominator : 0;
       if (value <= 0.05) continue;
-      if (value <= baseline * 1.5 && value < 0.2) continue;
+      if (value <= baseline * 1.5 || value < 0.2) continue;
+      kept.add(alertKey(row));
       const severity = value > Math.max(baseline * 2, 0.3) ? 'HIGH' : 'MEDIUM';
-      const message = `${row.metric} ${(value * 100).toFixed(1)}% 高于近 7 天基线 ${(baseline * 100).toFixed(1)}%（样本 ${row.denominator}）`;
+      const deltaPp = ((value - baseline) * 100).toFixed(1);
+      const message = `${row.metric} ${(value * 100).toFixed(1)}% 高于近 7 天基线 ${(baseline * 100).toFixed(1)}%（+${deltaPp} 个百分点，样本 ${row.denominator}）`;
       await this.prisma.aiAnalysisAlert.upsert({
         where: {
           windowStart_metric_dimension_dimensionValue: {
@@ -1141,16 +1172,35 @@ export class AiAnalysisService {
         },
       });
     }
+
+    // 对账：本轮不再满足条件的旧告警必须撤销，避免重跑后继续可见。
+    const existing = await this.prisma.aiAnalysisAlert.findMany({
+      where: { windowStart },
+      select: { id: true, metric: true, dimension: true, dimensionValue: true },
+    });
+    const staleIds = existing
+      .filter((row) => !kept.has(alertKey(row)))
+      .map((row) => row.id);
+    if (staleIds.length > 0) {
+      await this.prisma.aiAnalysisAlert.deleteMany({
+        where: { id: { in: staleIds } },
+      });
+    }
   }
 
   async listClusters(input: {
     status?: string;
+    /** 调试用：包含 count=0 的空簇；默认不展示。 */
+    includeEmpty?: boolean;
     page?: number;
     pageSize?: number;
   }) {
     const page = Math.max(1, input.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
-    const where = input.status ? { status: input.status } : {};
+    const where = {
+      ...(input.status ? { status: input.status } : {}),
+      ...(input.includeEmpty ? {} : { count: { gt: 0 } }),
+    };
     const [list, total] = await Promise.all([
       this.prisma.aiProblemCluster.findMany({
         where,
@@ -1224,9 +1274,12 @@ export class AiAnalysisService {
   ) {
     const cluster = await this.prisma.aiProblemCluster.findUnique({
       where: { id },
-      select: { id: true, representativeText: true },
+      select: { id: true, representativeText: true, count: true },
     });
     if (!cluster) throw new NotFoundException('Cluster not found');
+    if (cluster.count <= 0) {
+      throw new BadRequestException('cluster has no problem events');
+    }
     if (!expected.trim()) {
       throw new BadRequestException('expected answer is required');
     }
@@ -1297,6 +1350,10 @@ export class AiAnalysisService {
       });
       await this.prisma.aiProblemClusterDay.deleteMany({
         where: { day: { lt: daysAgo(365) } },
+      });
+      // 重跑对账可能留下 count=0 的簇；保留 30 天供追溯后清理。
+      await this.prisma.aiProblemCluster.deleteMany({
+        where: { count: 0, updatedAt: { lt: daysAgo(30) } },
       });
       await this.prisma.aiAnalysisAlert.deleteMany({
         where: { createdAt: { lt: daysAgo(180) } },
