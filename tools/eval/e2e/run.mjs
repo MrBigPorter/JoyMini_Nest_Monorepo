@@ -132,7 +132,7 @@ function gitInfo() {
  * - codeVersion：服务端 health 的 commitSha 优先（部署真值），其次
  *   `GIT_SHA`（CI 里没有 .git 也能记），最后本地 git sha
  * - gateMode：发布门禁当前模式（shadow 时数字与 enforce 不可直接对比）
- * - judgeSpecVersion：判官输入规范版本（Phase 2 起默认 v2，v1 仅回滚用）
+ * - judgeSpecVersion：判官输入规范版本（v3 起默认；v1/v2 仅历史对照用）
  * - metricSpecVersion：指标定义版本（当前为 3）
  */
 export function buildRunMetadata({
@@ -145,7 +145,7 @@ export function buildRunMetadata({
     codeVersion:
       serverCommitSha || env.GIT_SHA || git.fullSha || git.sha || "unknown",
     gateMode: readEnv("AI_GROUNDING_GATE") || "shadow",
-    judgeSpecVersion: readEnv("EVAL_JUDGE_SPEC") || "v2",
+    judgeSpecVersion: readEnv("EVAL_JUDGE_SPEC") || "v3",
     metricSpecVersion: env.E2E_METRIC_SPEC_VERSION || HARNESS_METRIC_SPEC_VERSION,
   };
 }

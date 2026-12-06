@@ -268,8 +268,10 @@ A 不是正确率。报告里把两者分开写，避免「拿忠实度冒充正
 - 脱敏：answer 与 sources 用同一个 `redactForJudge()`，同一邮箱在两处形态一致。
 - 响应带 `judgeInputHash`、`judgeSpecVersion`、`sourceCount`；run 元数据记录同一个版本。
 
-版本：`EVAL_JUDGE_SPEC=v1` 保留旧口径（不脱敏、按传入顺序截断），**默认 v2**。
-v1 与 v2 的准确率不可混比——换口径必须同时换 `metricSpecVersion`，历史结果按版本分组。
+版本：`EVAL_JUDGE_SPEC=v1` 保留旧口径（不脱敏、按传入顺序截断），
+`EVAL_JUDGE_SPEC=v2` 保留旧版来源解析，**默认 v3**：docId 指向的文档只取
+`activeVersion` 的 chunk，A 判定由 harness 传 `citedDocIds` 取全文。
+v1/v2/v3 的准确率不可混比——换口径必须同时换 `judgeSpecVersion`，历史结果按版本分组。
 
 旧实现让长文档后半段的事实永远判「无依据」；v2 由端点按相关度挑 chunk 填满预算，
 `goldenSources()` 已移除。

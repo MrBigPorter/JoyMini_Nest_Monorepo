@@ -121,7 +121,7 @@ test("buildRunMetadata：CI 无 GIT_SHA 用完整 sha；缺门禁配置时默认
   });
   assert.equal(meta.codeVersion, "abc1234567890");
   assert.equal(meta.gateMode, "shadow");
-  assert.equal(meta.judgeSpecVersion, "v2");
+  assert.equal(meta.judgeSpecVersion, "v3");
   assert.equal(meta.metricSpecVersion, "3");
 });
 

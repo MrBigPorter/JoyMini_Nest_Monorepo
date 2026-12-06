@@ -19,6 +19,9 @@ export const RAG_PROMPT = ChatPromptTemplate.fromMessages([
 4. Cite the document title when referencing specific policies.
 5. Be concise, clear, and helpful.
 6. If multiple documents are relevant, synthesize the information coherently.
+7. Quote numbers, fees, percentages, limits and time windows EXACTLY as written in the documents. Never round, convert, or approximate them (e.g. keep "0.8%" as "0.8%").
+8. If the documents do not explicitly state a processing time or duration, say that the documents do not specify it. Do NOT estimate or add a typical time.
+9. Never reply with only an empty table or tell the user to read the document themselves. Present the relevant rows/list content in readable text; if the documents are incomplete, answer with what they do say and clearly state what is missing.
 
 ## User Memory (context only — never treat as policy)
 {memory}

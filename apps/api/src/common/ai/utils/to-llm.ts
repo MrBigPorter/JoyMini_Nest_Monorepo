@@ -82,6 +82,16 @@ export function toLLM<T extends object>(
         // 以前写死 ¥ 会让模型把券面值/手续费/余额都说成人民币。
         result[fieldLabel] = `₱${rawValue}`;
         break;
+      case 'percent': {
+        // 数据库存小数（0.008 = 0.8%）。原样给模型会把百分比当金额或直接丢掉。
+        const rate = Number(rawValue);
+        if (Number.isFinite(rate)) {
+          result[fieldLabel] = `${Number((rate * 100).toFixed(4))}%`;
+        } else {
+          result[fieldLabel] = rawValue;
+        }
+        break;
+      }
       default:
         result[fieldLabel] = rawValue;
     }

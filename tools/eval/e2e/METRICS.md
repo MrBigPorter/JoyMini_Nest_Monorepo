@@ -27,6 +27,10 @@
 
 - harness 分别传 `expectedDocIds` 与 `citedDocIds`；服务端按 golden 优先合并、去重，
   仍限制 10 篇、单篇 2000 字符、合计 8000 字符，并对回答与来源做同一套脱敏。
+- **输入规范版本**：`judgeSpecVersion = v3`（2026-12-06 起）。docId 指向的文档只取
+  `activeVersion` 的 chunk，历史版本 chunk 不参与挑选；A（忠实度）由 harness 传
+  `citedDocIds`，服务端回库取全文，不再使用回答里 1500 字符的引用预览。
+  v2 的 run 不得与 v3 的 run 直接比较 `kbAccuracy` 或忠实度。
 - 回答引用了 golden 之外、但本轮真实检索到的文档并据此作答时，判官必须看到它，
   不得把该事实判成「无依据」。
 - 错误归属仍然判负：把规则、路径或政策安到并不包含它的文档上，即使扩大了来源范围，

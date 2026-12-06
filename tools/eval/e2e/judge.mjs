@@ -131,6 +131,37 @@ export function sourcesForJudge(sources) {
     .filter((item) => item.content.length > 0);
 }
 
+/** 回答实际引用的文档 id：去重，只保留非空字符串。 */
+export function sourceDocIdsFor(sources) {
+  return [
+    ...new Set(
+      (Array.isArray(sources) ? sources : [])
+        .map((item) => item?.docId)
+        .filter((docId) => typeof docId === "string" && docId.length > 0),
+    ),
+  ];
+}
+
+/**
+ * A（忠实度）判定的来源输入。
+ *
+ * v3 起优先传 `citedDocIds`，让服务端按 activeVersion 回库取全文；
+ * 回答里下发的 `content` 是被截断到 1500 字符的引用预览，直接送给
+ * 判官会把文档后半段的事实误判成「无依据」（r33/r71/rz49 假阴性）。
+ * 任一来源缺 docId 时退回预览，保证判官至少能看到回答自带的内容。
+ */
+export function faithfulnessJudgeInput({ question, answer, sources }) {
+  const list = Array.isArray(sources) ? sources : [];
+  const docIds = sourceDocIdsFor(list);
+  const allHaveDocId = list.every(
+    (item) => typeof item?.docId === "string" && item.docId.length > 0,
+  );
+  if (docIds.length > 0 && allHaveDocId) {
+    return { question, answer, citedDocIds: docIds };
+  }
+  return { question, answer, sources: sourcesForJudge(list) };
+}
+
 /**
  * golden 文档 + 本轮实际引用文档 → 判官。
  *
@@ -319,14 +350,9 @@ export async function judgeKnowledgeCase({
   const judgeCalls = [];
 
   if (sources.length > 0) {
-    const judgeSources = sourcesForJudge(sources);
     judgeCalls.push(
       admin
-        .judgeFaithfulness({
-          question,
-          answer,
-          sources: judgeSources,
-        })
+        .judgeFaithfulness(faithfulnessJudgeInput({ question, answer, sources }))
         .then((data) => {
           result.faithfulness = data;
         })

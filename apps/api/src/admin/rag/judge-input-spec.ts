@@ -7,23 +7,25 @@
  *
  * v1 保留旧行为（不脱敏、按传入顺序截断），仅用于历史对照；
  * v2 是 `ai-eval-loop` 的正式口径：relatedness 排序 + 同一
- * `redactForJudge()` 处理 answer 与 sources。
+ * `redactForJudge()` 处理 answer 与 sources；
+ * v3 起来源只取文档 `activeVersion` 的 chunk（`getChunksByDocId`），
+ * A 判定由 harness 传 `citedDocIds` 取全文，避免 1500 字符预览截断。
  */
 
 import { createHash } from 'node:crypto';
 import { redactPiiText } from '@api/common/utils/pii-redaction';
 
-export const JUDGE_INPUT_SPEC_VERSION = 'v2';
+export const JUDGE_INPUT_SPEC_VERSION = 'v3';
 
-/** 允许显式切回 v1 做历史对照；非法值回落 v2。 */
-export type JudgeSpecVersion = 'v1' | 'v2';
+/** 允许显式切回 v1/v2 做历史对照；非法值回落 v3。 */
+export type JudgeSpecVersion = 'v1' | 'v2' | 'v3';
 
 export function resolveJudgeSpecVersion(raw?: string | null): JudgeSpecVersion {
-  return String(raw ?? '')
+  const value = String(raw ?? '')
     .trim()
-    .toLowerCase() === 'v1'
-    ? 'v1'
-    : 'v2';
+    .toLowerCase();
+  if (value === 'v1' || value === 'v2' || value === 'v3') return value;
+  return 'v3';
 }
 
 export const JUDGE_MAX_SOURCE_CHARS = 2000;
@@ -203,7 +205,7 @@ function buildV1Input({ question, answer, sources = [] }: JudgeInputOptions) {
   };
 }
 
-/** v2：answer 与 sources 同一脱敏；sources 由规范挑选与截断。 */
+/** v2/v3：answer 与 sources 同一脱敏；sources 由规范挑选与截断。 */
 function buildV2Input({ question, answer, sources = [] }: JudgeInputOptions) {
   const selectedSources = selectJudgeSources(sources, { question, answer });
   const blocks = selectedSources.map(

@@ -7,6 +7,7 @@ import {
   checkLanguage,
   citedDocIdsFor,
   classifyGrounding,
+  faithfulnessJudgeInput,
   fingerprint,
   judgeActionCase,
   judgeBoundaryCase,
@@ -16,6 +17,7 @@ import {
   leakCheck,
   retrievalCheck,
   similarity,
+  sourceDocIdsFor,
   sourcesForJudge,
   tokenize,
 } from "./judge.mjs";
@@ -91,6 +93,39 @@ test("sourcesForJudge：空 content 的 source 不进判定", () => {
   ]);
   assert.equal(sources.length, 1);
   assert.equal(sources[0].content, "有内容");
+});
+
+test("sourceDocIdsFor/faithfulnessJudgeInput：全带 docId 时传 citedDocIds，不发预览", () => {
+  const sources = [
+    { docId: "d1", content: "预览一" },
+    { docId: "d2", content: "预览二" },
+    { docId: "d1", content: "重复文档" },
+  ];
+  assert.deepEqual(sourceDocIdsFor(sources), ["d1", "d2"]);
+  const input = faithfulnessJudgeInput({ question: "q", answer: "a", sources });
+  assert.deepEqual(input, { question: "q", answer: "a", citedDocIds: ["d1", "d2"] });
+  assert.equal("sources" in input, false);
+});
+
+test("faithfulnessJudgeInput：有来源缺 docId 时退回预览", () => {
+  const input = faithfulnessJudgeInput({
+    question: "q",
+    answer: "a",
+    sources: [
+      { docId: "d1", content: "预览一" },
+      { content: "没有 docId 的预览" },
+    ],
+  });
+  assert.equal(input.citedDocIds, undefined);
+  assert.equal(input.sources.length, 2);
+  assert.equal(input.sources[1].content, "没有 docId 的预览");
+});
+
+test("faithfulnessJudgeInput：空来源不产生判定输入", () => {
+  assert.deepEqual(
+    faithfulnessJudgeInput({ question: "q", answer: "a", sources: [] }),
+    { question: "q", answer: "a", sources: [] },
+  );
 });
 
 test("judgeKnowledgeCase：没引用就不判忠实度，golden 一致性单独判", async () => {

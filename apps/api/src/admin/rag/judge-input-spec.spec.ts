@@ -12,11 +12,13 @@ import {
 } from './judge-input-spec';
 
 describe('judge-input-spec', () => {
-  it('版本号：默认 v2，非法值回落 v2，显式 v1 保留', () => {
-    expect(JUDGE_INPUT_SPEC_VERSION).toBe('v2');
-    expect(resolveJudgeSpecVersion(undefined)).toBe('v2');
-    expect(resolveJudgeSpecVersion('garbage')).toBe('v2');
+  it('版本号：默认 v3，非法值回落 v3，显式 v1/v2 保留', () => {
+    expect(JUDGE_INPUT_SPEC_VERSION).toBe('v3');
+    expect(resolveJudgeSpecVersion(undefined)).toBe('v3');
+    expect(resolveJudgeSpecVersion('garbage')).toBe('v3');
     expect(resolveJudgeSpecVersion('v1')).toBe('v1');
+    expect(resolveJudgeSpecVersion('v2')).toBe('v2');
+    expect(resolveJudgeSpecVersion('v3')).toBe('v3');
   });
 
   it('answer 与 sources 用同一脱敏：同一邮箱两处形态一致', () => {

@@ -355,6 +355,48 @@ describe('RagService 入队与失败可见', () => {
       deletedAt: null,
     });
   });
+
+  it('getChunksByDocId 只取 activeVersion 的 chunk', async () => {
+    const { service, prisma } = buildService();
+    prisma.knowledgeDocument.findFirst.mockResolvedValue({
+      id: 'doc-1',
+      title: 't',
+      docId: 'refund-policy',
+      activeVersion: 2,
+    });
+    prisma.documentChunk.findMany.mockResolvedValue([
+      {
+        chunkIndex: 0,
+        content: 'active chunk',
+        documentVersion: 2,
+      },
+    ]);
+
+    await service.getChunksByDocId('refund-policy');
+
+    const [docArgs] = prisma.knowledgeDocument.findFirst.mock.calls[0];
+    expect(docArgs.select).toMatchObject({ activeVersion: true });
+    const [chunkArgs] = prisma.documentChunk.findMany.mock.calls[0];
+    expect(chunkArgs.where).toMatchObject({
+      documentId: 'doc-1',
+      documentVersion: 2,
+    });
+  });
+
+  it('getChunksByDocId activeVersion 非法时返回空且不查 chunk', async () => {
+    const { service, prisma } = buildService();
+    prisma.knowledgeDocument.findFirst.mockResolvedValue({
+      id: 'doc-1',
+      title: 't',
+      docId: 'refund-policy',
+      activeVersion: 0,
+    });
+
+    await expect(service.getChunksByDocId('refund-policy')).resolves.toEqual(
+      [],
+    );
+    expect(prisma.documentChunk.findMany).not.toHaveBeenCalled();
+  });
 });
 
 describe('RagService 正文写入与版本保留', () => {

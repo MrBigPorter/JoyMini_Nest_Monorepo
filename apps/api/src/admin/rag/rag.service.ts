@@ -679,19 +679,33 @@ export class RagService {
    *
    * `KnowledgeDocument.docId` 不是全局唯一，唯一约束是 `[docId, locale]`；
    * 先按 `docId + locale + isActive` 定位文档，再取该文档的 chunk。
+   * 只取 `activeVersion` 那一版：历史版本的 chunk 会保留 7 天用于回滚，
+   * 混进判官输入会把 8000 字符预算耗在重复内容上，费用表之类靠后的
+   * chunk 永远选不中（r109 假阴性）。
    * 找不到返回空数组，由调用方决定是「无来源」还是判官错误。
    */
   async getChunksByDocId(docId: string, locale = 'en') {
     const doc = await this.prisma.knowledgeDocument.findFirst({
       // 回收站文档的 chunk 不作为判官输入。
       where: { docId, locale, isActive: true, deletedAt: null },
-      select: { id: true, title: true, docId: true },
+      select: { id: true, title: true, docId: true, activeVersion: true },
       orderBy: { updatedAt: 'desc' },
     });
     if (!doc) return [];
+    if (!Number.isInteger(doc.activeVersion) || doc.activeVersion < 1) {
+      this.logger.warn(
+        `[judge] doc=${docId} locale=${locale} has invalid activeVersion=${String(
+          doc.activeVersion,
+        )}; returning no chunks`,
+      );
+      return [];
+    }
 
     const chunks = await this.prisma.documentChunk.findMany({
-      where: { documentId: doc.id },
+      where: {
+        documentId: doc.id,
+        documentVersion: doc.activeVersion,
+      },
       orderBy: { chunkIndex: 'asc' },
       select: { chunkIndex: true, content: true, documentVersion: true },
     });

@@ -234,10 +234,12 @@ export async function main(env = process.env, argv = process.argv.slice(2)) {
 
   const detail = loadDetail(args.input);
   const config = loadConfig(env);
-  // 判官输入规范由后端环境决定（默认 v2）；报告记录实际口径，便于两次
-  // 重判之间确认用的是同一版本。
-  const judgeSpecVersion =
-    readBackendEnv("JUDGE_INPUT_SPEC_VERSION") === "v1" ? "v1" : "v2";
+  // 判官输入规范由后端环境决定（默认 v3）；这里只做兜底记录，
+  // 服务端每个判决都会回传实际的 judgeSpecVersion，以响应为准。
+  const reportedSpec = readBackendEnv("EVAL_JUDGE_SPEC");
+  const fallbackJudgeSpecVersion = ["v1", "v2", "v3"].includes(reportedSpec)
+    ? reportedSpec
+    : "v3";
   // 与实时运行共用同一套节流：后端全局限流是 60 次/分/IP
   const stats = { requests: 0, throttled: 0, retries: 0 };
   const admin = createAdminApi(config, {
@@ -322,6 +324,9 @@ export async function main(env = process.env, argv = process.argv.slice(2)) {
   const runDir = path.dirname(path.resolve(args.input));
   const out =
     args.out ?? path.join(path.dirname(runDir), `${path.basename(runDir)}-rejudged`);
+  const observedJudgeSpecVersion =
+    cases.find((item) => item.rejudge?.goldenAgreement?.judgeSpecVersion)?.rejudge
+      .goldenAgreement.judgeSpecVersion ?? fallbackJudgeSpecVersion;
   const result = {
     meta: {
       ...detail.meta,
@@ -330,7 +335,7 @@ export async function main(env = process.env, argv = process.argv.slice(2)) {
         input: args.input,
         rejudgedCases: targets.length,
         withStrict: args.withStrict,
-        judgeSpecVersion,
+        judgeSpecVersion: observedJudgeSpecVersion,
         judgePromptVersion:
           cases.find(
             (item) => item.rejudge?.goldenAgreement?.judgePromptVersion,

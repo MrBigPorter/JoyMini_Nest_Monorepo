@@ -145,7 +145,7 @@ describe('RagFaithfulnessService', () => {
     expect(rag.getChunksByDocId).toHaveBeenCalledWith('refund-policy');
     expect(chainInvoke).toHaveBeenCalledTimes(1);
     expect(result.faithful).toBe(true);
-    expect(result.judgeSpecVersion).toBe('v2');
+    expect(result.judgeSpecVersion).toBe('v3');
     expect(result.judgePromptVersion).toBe(JUDGE_PROMPT_VERSION);
     expect(result.judgeInputHash).toMatch(/^[a-f0-9]{64}$/);
   });
@@ -183,7 +183,7 @@ describe('RagFaithfulnessService', () => {
     expect(result.faithful).toBeNull();
     expect(result.score).toBeNull();
     expect(result.errorKind).toBe('not_applicable');
-    expect(result.judgeSpecVersion).toBe('v2');
+    expect(result.judgeSpecVersion).toBe('v3');
     expect(result.judgeRepeats).toBeUndefined();
   });
 
