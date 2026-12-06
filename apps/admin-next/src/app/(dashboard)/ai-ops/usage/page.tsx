@@ -125,7 +125,9 @@ export default function AiUsagePage() {
             口径：{summary?.coverage.note}
             {!summary?.pricing.configured
               ? ' 成本需要配置 AI_PRICE_INPUT_PER_1M / AI_PRICE_OUTPUT_PER_1M。'
-              : ` 单价：输入 ${summary.pricing.inputPer1M}/${summary.pricing.currency}/1M，输出 ${summary.pricing.outputPer1M}/${summary.pricing.currency}/1M。`}
+              : summary.pricing.source === 'default'
+                ? ` 按 ${summary.pricing.model ?? '当前聊天模型'} 默认价目估算：输入 ${summary.pricing.inputPer1M}/${summary.pricing.currency}/1M，输出 ${summary.pricing.outputPer1M}/${summary.pricing.currency}/1M。`
+                : ` 单价：输入 ${summary.pricing.inputPer1M}/${summary.pricing.currency}/1M，输出 ${summary.pricing.outputPer1M}/${summary.pricing.currency}/1M。`}
           </div>
 
           {summary?.daily?.length ? (

@@ -2342,6 +2342,10 @@ export interface AiUsageSummary {
     outputPer1M: number;
     currency: string;
     configured: boolean;
+    /** 价格来源：env=显式环境变量；default=按聊天模型默认/覆盖价目；null=未配置 */
+    source: 'env' | 'default' | null;
+    /** 默认价目命中的模型名；env 来源为 null */
+    model: string | null;
   };
   cost: {
     inputCost: number;
