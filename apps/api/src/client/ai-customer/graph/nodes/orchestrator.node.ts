@@ -62,9 +62,9 @@ import {
   DEPENDENCY_MAP,
 } from '@api/client/ai-customer/graph/config/orchestrator.config';
 import {
-  INTENT_EXECUTION_MIN_SCORE,
+  intentExecutionMinScore,
+  intentScoreMargin,
   meetsExecutionThreshold,
-  INTENT_SCORE_MARGIN,
 } from '@api/client/ai-customer/graph/config/intent-thresholds';
 
 import { resolveExecutionOrder } from './orchestrator-utils/dependency-resolver';
@@ -173,7 +173,7 @@ const MAX_ITERATIONS_NOTICE: { zh: string; en: string } = {
  *     tools = registry.getToolsByTag('product')
  *     → [searchProducts, getProductDetail, getGroupBuyProducts, ...]
  *     buildAgentPrompt(entry.promptConfig) → systemPrompt
- *     contextMessages = state.messages.slice(-MAX_CONTEXT_MESSAGES)
+ *     contextMessages = assembleAgentContext(...) 按分段预算裁剪后的历史
  *     runAgentLoop({ llmWithTools, initialMessages, tools, agentName:'product', ... })
  *     → LLM 思考: "用户要买 Women Crossbody Bag Set，查团购价"
  *     → tool_call: searchProducts({ query: "Women Crossbody Bag Set" })
@@ -509,6 +509,9 @@ export const createOrchestratorNode =
     // ================================================================
 
     // Step 1: 按分数降序排列
+    // 阈值从配置中心解析一次，本次编排内保持一致。
+    const executionMinScore = intentExecutionMinScore();
+    const scoreMargin = intentScoreMargin();
     const sortedLabels = [...labels].sort((a, b) => b.score - a.score);
 
     // Step 2: INTENT_EXECUTION_MIN_SCORE 过滤 — 去掉低分噪音标签
@@ -530,7 +533,7 @@ export const createOrchestratorNode =
           labels: top3(sortedLabels),
           fallback: 'below_min_score',
           score: Number(topScore.toFixed(2)),
-          threshold: INTENT_EXECUTION_MIN_SCORE,
+          threshold: executionMinScore,
           destination: 'general_chat',
           latencyMs: Date.now() - nodeStartedAt,
         },
@@ -540,7 +543,7 @@ export const createOrchestratorNode =
         `[orchestrator] intent fallback: ${JSON.stringify({
           reason: 'below_execution_threshold',
           score: Number(topScore.toFixed(2)),
-          threshold: INTENT_EXECUTION_MIN_SCORE,
+          threshold: executionMinScore,
           destination: 'general_chat',
         })}`,
       );
@@ -575,7 +578,7 @@ export const createOrchestratorNode =
     if (droppedLabels.length > 0) {
       logger.debug(
         `[orchestrator] dropped ${droppedLabels.length} label(s) below ` +
-          `INTENT_EXECUTION_MIN_SCORE (${INTENT_EXECUTION_MIN_SCORE}): ` +
+          `INTENT_EXECUTION_MIN_SCORE (${executionMinScore}): ` +
           droppedLabels
             .map((l) => `${l.label}:${l.score.toFixed(2)}`)
             .join(', '),
@@ -602,7 +605,7 @@ export const createOrchestratorNode =
       );
     } else if (
       domainLabels.length > 1 &&
-      domainLabels[0].score - domainLabels[1].score < INTENT_SCORE_MARGIN
+      domainLabels[0].score - domainLabels[1].score < scoreMargin
     ) {
       // TOP1 和 TOP2 差距 < margin → 不确定，问用户
 
@@ -845,7 +848,7 @@ export const createOrchestratorNode =
           //
           // runStandardAgent 封装了以下逻辑:
           //   - buildAgentPrompt(entry.promptConfig) → systemPrompt
-          //   - state.messages.slice(-MAX_CONTEXT_MESSAGES) → contextMessages
+          //   - assembleAgentContext(...) → contextMessages（含分段预算裁剪）
           //   - createLLM(...).bindTools(tools) → llmWithTools
           //   - runAgentLoop({ llmWithTools, initialMessages, tools, agentName })
           // Merge DB prompt override over TS defaults (if PromptResolver available)
@@ -1083,6 +1086,7 @@ export const createOrchestratorNode =
       finalOutputs,
       userInput,
       state.userMemory,
+      logger,
     );
 
     // 触顶且这一轮没有拿到任何可用文本 → 在兜底句后追加固定说明。

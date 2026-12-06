@@ -7,6 +7,14 @@ import {
   AgentState,
   DebugAgentExecution,
 } from '@api/client/ai-customer/graph/state';
+import { CONTEXT_BUDGET_PROFILES } from '@api/client/ai-customer/graph/constants';
+import {
+  ContextBudgetReport,
+  fitTextSegments,
+  reportContextBudget,
+  truncateTextToTokenBudget,
+} from '@api/client/ai-customer/graph/utils/context-budget';
+import { safeEstimateText } from '@api/client/ai-customer/graph/utils/context-manager';
 
 /** 一个 Agent 的一轮输出；success/error 用于失败计数。 */
 export interface AgentOutput {
@@ -14,6 +22,60 @@ export interface AgentOutput {
   content: string;
   success?: boolean;
   error?: string;
+}
+
+/**
+ * 合成路径的文本段组装：先给每条 Agent 输出分均等上限，再对合计做段预算裁剪。
+ * 标注（`[label]: `）不参与截断，保证截断后仍能看出内容来自哪个 Agent。
+ */
+export function prepareSynthesizerInput(
+  agentOutputs: AgentOutput[],
+  userMemory = '',
+): {
+  agentOutput: string;
+  memory: string;
+  report: ContextBudgetReport;
+  /** 只有一路输出时直接返回正文（不含标注），与原行为一致。 */
+  single?: string;
+} {
+  const valid = agentOutputs.filter(
+    (output) => output.content && output.content.length > 0,
+  );
+  const turnBudget = CONTEXT_BUDGET_PROFILES.synthesizer.segmentBudgets.turn;
+  const perOutputBudget = Math.max(
+    1,
+    Math.floor(turnBudget / Math.max(1, valid.length)),
+  );
+
+  const blocks = valid.map((output) => {
+    if (valid.length === 1) {
+      return truncateTextToTokenBudget(output.content, perOutputBudget).text;
+    }
+    const marker = `[${output.label}]: `;
+    const bodyBudget = Math.max(
+      1,
+      perOutputBudget - safeEstimateText(marker).tokens,
+    );
+    return `${marker}${truncateTextToTokenBudget(output.content, bodyBudget).text}`;
+  });
+
+  const fitted = fitTextSegments({
+    path: 'synthesizer',
+    segments: [
+      { kind: 'memory', content: userMemory ?? '' },
+      { kind: 'turn', content: blocks.join('\n\n') },
+    ],
+  });
+  const turn =
+    fitted.segments.find((segment) => segment.kind === 'turn')?.content ?? '';
+  return {
+    agentOutput: turn,
+    memory:
+      fitted.segments.find((segment) => segment.kind === 'memory')?.content ??
+      '',
+    report: fitted.report,
+    single: valid.length === 1 ? turn : undefined,
+  };
 }
 
 /**
@@ -25,6 +87,7 @@ export async function synthesizeAnswers(
   agentOutputs: AgentOutput[],
   userInput: string,
   userMemory = '',
+  logger?: Logger,
 ): Promise<string> {
   const validOutputs = agentOutputs.filter(
     (o) => o.content && o.content.length > 0,
@@ -32,18 +95,17 @@ export async function synthesizeAnswers(
   if (validOutputs.length === 0) {
     return 'Sorry, I could not find the information you requested. Please try again later or contact our customer support team for assistance.';
   }
-  if (validOutputs.length === 1) {
-    return validOutputs[0].content;
+  const prepared = prepareSynthesizerInput(validOutputs, userMemory);
+  reportContextBudget(prepared.report, logger);
+  if (prepared.single !== undefined) {
+    return prepared.single;
   }
-  const agentOutput = validOutputs
-    .map((o) => `[${o.label}]: ${o.content}`)
-    .join('\n\n');
   const model = createLlmFromConfig(llmConfig, { temperature: 0.5 });
   const chain = SYNTHESIZER_PROMPT.pipe(model).pipe(new StringOutputParser());
   return chain.invoke({
-    agentOutput: agentOutput || 'No results found.',
+    agentOutput: prepared.agentOutput || 'No results found.',
     userInput,
-    memory: userMemory,
+    memory: prepared.memory,
   });
 }
 

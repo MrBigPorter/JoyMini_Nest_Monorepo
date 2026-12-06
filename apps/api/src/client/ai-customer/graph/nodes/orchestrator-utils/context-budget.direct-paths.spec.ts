@@ -1,0 +1,230 @@
+import {
+  renderMetrics,
+  resetMetricsForTest,
+} from '@api/common/metrics/metrics';
+import { CONTEXT_BUDGET_PROFILES } from '@api/client/ai-customer/graph/constants';
+import {
+  assembleAgentContext,
+  reportContextBudget,
+} from '@api/client/ai-customer/graph/utils/context-budget';
+import { safeEstimateText } from '@api/client/ai-customer/graph/utils/context-manager';
+import {
+  buildGeneralChatContext,
+  buildRagDocuments,
+  handleRagQuery,
+  prepareRagContext,
+} from './direct-handlers';
+import { prepareSynthesizerInput } from './result-utils';
+
+const invokeMock = jest.fn(async () => ({ content: 'fallback 答案' }));
+jest.mock('@api/client/ai-customer/graph/llm-factory', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { RunnableLambda } = require('@langchain/core/runnables');
+  const createModel = jest.fn(() => RunnableLambda.from(invokeMock));
+  return { createLLM: createModel, createLlmFromConfig: createModel };
+});
+
+const chunk = {
+  chunkId: 'chunk-1',
+  chunkIndex: 0,
+  content: 'Delivery takes 5-8 business days.',
+  documentId: 'doc-1',
+  title: 'Shipping Policy',
+  domain: 'order',
+  docId: 'shipping-policy',
+  keywords: ['shipping'],
+  priority: 'P0',
+  contentType: 'policy',
+  score: 0.9,
+};
+
+function state(messages: any[], userMemory = '') {
+  return { messages, userMemory } as any;
+}
+
+function human(content: string) {
+  return { type: 'human', content };
+}
+
+function ai(content: string) {
+  return { type: 'ai', content };
+}
+
+describe('handleGeneralChat · 文本段预算', () => {
+  it('历史为空时仍给出兜底上下文，不添加占位到预算外', () => {
+    const { conversationContext, report } = buildGeneralChatContext(
+      state([], ''),
+    );
+
+    expect(conversationContext).toContain('(no recent conversation)');
+    expect(report.path).toBe('general_chat');
+    expect(report.segments.history).toBeGreaterThan(0);
+  });
+
+  it('只有记忆时记忆进入上下文且受段预算约束', () => {
+    const memory = 'city=Manila; language=en';
+    const { conversationContext, report } = buildGeneralChatContext(
+      state([], memory),
+    );
+
+    expect(conversationContext).toContain(memory);
+    expect(report.segments.memory).toBeLessThanOrEqual(
+      CONTEXT_BUDGET_PROFILES.general_chat.segmentBudgets.memory,
+    );
+  });
+
+  it('超预算时记忆与历史分别截断', () => {
+    const messages: any[] = [];
+    for (let i = 0; i < 100; i += 1) {
+      messages.push(human(`u-${i}-${'a'.repeat(1000)}`));
+      messages.push(ai(`a-${i}-${'b'.repeat(1000)}`));
+    }
+    const { report } = buildGeneralChatContext(
+      state(messages, 'm'.repeat(20_000)),
+    );
+
+    expect(report.segments.memory).toBeLessThanOrEqual(
+      CONTEXT_BUDGET_PROFILES.general_chat.segmentBudgets.memory,
+    );
+    expect(report.segments.history).toBeLessThanOrEqual(
+      CONTEXT_BUDGET_PROFILES.general_chat.segmentBudgets.history,
+    );
+  });
+});
+
+describe('handleRagQuery · chunk 截断', () => {
+  it('超长 chunk 被截断但保留来源行', () => {
+    const documents = buildRagDocuments([
+      { ...chunk, content: 'x'.repeat(20_000) } as any,
+    ]);
+
+    expect(documents).toContain(
+      '## Shipping Policy (domain: order, priority: P0)',
+    );
+    expect(documents).toContain('…[truncated]');
+  });
+
+  it('多 chunk 时总量受 RAG 段预算约束', () => {
+    const results = [chunk, chunk, chunk].map((item, index) => ({
+      ...item,
+      chunkId: `chunk-${index}`,
+      content: 'y'.repeat(20_000),
+    }));
+    const prepared = prepareRagContext(
+      state([human('多久发货')], 'm'.repeat(20_000)),
+      results as any,
+    );
+
+    expect(prepared.report.path).toBe('rag');
+    expect(prepared.report.segments.turn).toBeLessThanOrEqual(
+      CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.turn,
+    );
+    expect(prepared.report.segments.memory).toBeLessThanOrEqual(
+      CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.memory,
+    );
+    expect(prepared.documents).toContain('## Shipping Policy');
+  });
+
+  it('空结果不填充占位内容，回答继续走 fallback', async () => {
+    expect(buildRagDocuments([])).toBe('');
+
+    const ragService = { retrieve: jest.fn() };
+    const result = await handleRagQuery(
+      state([human('退款多久到账')]),
+      {} as any,
+      ragService as any,
+      null,
+      { prefetchedResults: [] },
+    );
+
+    expect(ragService.retrieve).not.toHaveBeenCalled();
+    expect(result.ragSources).toEqual([]);
+    const messages = result.messages ?? [];
+    expect(messages[messages.length - 1].content).toBe('fallback 答案');
+  });
+});
+
+describe('synthesizeAnswers · 输出裁剪', () => {
+  it('多路输出超限时总量受控且单路不被整条丢弃', () => {
+    const prepared = prepareSynthesizerInput(
+      [
+        { label: 'order', content: 'o'.repeat(20_000) },
+        { label: 'coupon', content: 'c'.repeat(20_000) },
+      ],
+      '',
+    );
+
+    expect(prepared.report.path).toBe('synthesizer');
+    expect(prepared.report.segments.turn).toBeLessThanOrEqual(
+      CONTEXT_BUDGET_PROFILES.synthesizer.segmentBudgets.turn,
+    );
+    expect(prepared.agentOutput).toContain('[order]: ');
+    expect(prepared.agentOutput).toContain('[coupon]: ');
+    expect(prepared.agentOutput).toContain('…[truncated]');
+  });
+
+  it('单路输出超限时直接返回正文，不添加标注', () => {
+    const prepared = prepareSynthesizerInput(
+      [{ label: 'order', content: 'o'.repeat(20_000) }],
+      '',
+    );
+
+    expect(prepared.single).toBeDefined();
+    expect(prepared.single).not.toContain('[order]: ');
+    expect(
+      safeEstimateText(prepared.single as string).tokens,
+    ).toBeLessThanOrEqual(
+      CONTEXT_BUDGET_PROFILES.synthesizer.segmentBudgets.turn,
+    );
+  });
+});
+
+describe('四条回答路径 · 一致性与 path 标签', () => {
+  beforeEach(() => resetMetricsForTest());
+
+  it('同一份记忆在各路径得到相同分段估算，保护项不截断', () => {
+    const memory = 'language=zh; city=Manila';
+    const messages = [human('你好'), ai('你好，有什么可以帮您？')];
+
+    const react = assembleAgentContext({
+      path: 'react',
+      systemPrompt: 'system',
+      injections: [
+        { kind: 'memory', content: memory },
+        { kind: 'action', content: 'a'.repeat(20_000) },
+      ],
+      history: messages,
+    });
+    const general = buildGeneralChatContext(state(messages, memory));
+    const rag = prepareRagContext(state(messages, memory), [chunk]);
+    const synthesizer = prepareSynthesizerInput(
+      [{ label: 'order', content: 'hello' }],
+      memory,
+    );
+
+    const memoryTokens = react.report.segments.memory;
+    expect(general.report.segments.memory).toBe(memoryTokens);
+    expect(rag.report.segments.memory).toBe(memoryTokens);
+    expect(synthesizer.report.segments.memory).toBe(memoryTokens);
+
+    // 动作上下文属于保护项：即便远超预算也原样保留。
+    expect(react.report.segments.action).toBe(
+      safeEstimateText('a'.repeat(20_000)).tokens,
+    );
+
+    for (const report of [
+      react.report,
+      general.report,
+      rag.report,
+      synthesizer.report,
+    ]) {
+      reportContextBudget(report);
+    }
+
+    const text = renderMetrics();
+    expect(text).toContain('path="react"');
+    expect(text).toContain('path="general_chat"');
+    expect(text).toContain('path="rag"');
+    expect(text).toContain('path="synthesizer"');
+  });
+});

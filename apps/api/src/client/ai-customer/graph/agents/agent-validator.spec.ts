@@ -100,14 +100,12 @@ describe('Layer 1: Agent Source Validation', () => {
       expect(content).toContain('runStandardAgent({');
     });
 
-    test('R7: uses messages.slice() for context filtering', () => {
-      const hasDirect = content.includes(
-        'state.messages.slice(-MAX_CONTEXT_MESSAGES)',
-      );
-      const hasDestructured = content.includes(
-        'messages.slice(-MAX_CONTEXT_MESSAGES)',
-      );
-      expect(hasDirect || hasDestructured).toBe(true);
+    test('R7: delegates context filtering to runStandardAgent', () => {
+      // 上下文预算与裁剪统一由 agent-factory 的 assembleAgentContext 处理，
+      // orchestrator 不再自己做 slice 截断。
+      const deadConstant = ['MAX', 'CONTEXT', 'MESSAGES'].join('_');
+      expect(content).not.toContain(deadConstant);
+      expect(content).toContain('runStandardAgent(');
     });
   });
 

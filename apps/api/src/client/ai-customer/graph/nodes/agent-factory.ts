@@ -4,11 +4,11 @@
  * ── 是什么？ ──
  * 封装 orchestrator 流水线中"标准 Agent"的执行逻辑，消除每次循环中的重复代码。
  * 标准 Agent 的 5 步流程：
- *   ① Prompt 构建（buildAgentPrompt）
- *   ② 上下文过滤（messages.slice）
- *   ③ 初始消息构建（buildInitialMessages）
- *   ④ 工具获取（getToolsByTag）
- *   ⑤ Agent 循环执行（runAgentLoop）
+ *   ① 工具获取（getToolsByTag）
+ *   ② 系统提示词构建（buildAgentPrompt）
+ *   ③ 上下文预算裁剪（assembleAgentContext + buildInitialMessages）
+ *   ④ Agent 循环执行（runAgentLoop）
+ *   ⑤ 结果构建（buildAgentResult）
  *
  * ── 为什么不在 graph 节点层用？ ──
  * 参见 orchestrator.node.ts 的注释：
@@ -53,13 +53,15 @@ import {
 } from '@api/client/ai-customer/graph/agents/agent-runner';
 import { ToolRegistryService } from '@api/client/ai-customer/graph/tools/tool-registry.service';
 import { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
-import { CONTEXT_TOKEN_BUDGET } from '@api/client/ai-customer/graph/constants';
+import { CONTEXT_BUDGET_PROFILES } from '@api/client/ai-customer/graph/constants';
 import { AgentNodeOutput } from '@api/client/ai-customer/graph/types/agent-types';
 import { ConversationContextState } from '@api/client/ai-customer/graph/state';
+import { formatContextSummary } from '@api/client/ai-customer/graph/utils/context-manager';
 import {
-  formatContextSummary,
-  trimContextToBudget,
-} from '@api/client/ai-customer/graph/utils/context-manager';
+  ContextBudgetReport,
+  assembleAgentContext,
+  reportContextBudget,
+} from '@api/client/ai-customer/graph/utils/context-budget';
 import {
   ActionContext,
   formatActionContext,
@@ -117,6 +119,8 @@ export interface RunStandardAgentResult {
   contextMessagesCount: number;
   /** 本次执行期间累积的 flow 状态（可能被工具更新） */
   flowDataAccumulator?: FlowDataAccumulator;
+  /** 本轮上下文分段估算与裁剪报告。 */
+  contextBudgetReport: ContextBudgetReport;
 }
 
 /**
@@ -125,19 +129,37 @@ export interface RunStandardAgentResult {
  * 这些消息不写进 state.messages：下一轮不会伪装成用户/AI 原话重复出现。
  * 顺序固定为：结构化上下文 → 权威动作状态 → 用户长期记忆。
  */
+export interface AgentInjectedSegment {
+  kind: 'summary' | 'action' | 'memory';
+  message: SystemMessage;
+}
+
+export function buildAgentInjectedSegments(opts: {
+  contextState?: ConversationContextState;
+  pendingConfirm?: { action?: string } | null;
+  actionContext?: ActionContext | null;
+  userMemory?: string;
+}): AgentInjectedSegment[] {
+  const summary = formatContextSummary(opts.contextState, opts.pendingConfirm);
+  const actionContext = formatActionContext(opts.actionContext ?? null);
+  const segments: AgentInjectedSegment[] = [];
+  if (summary) segments.push({ kind: 'summary', message: new SystemMessage(summary) });
+  if (actionContext) {
+    segments.push({ kind: 'action', message: new SystemMessage(actionContext) });
+  }
+  if (opts.userMemory) {
+    segments.push({ kind: 'memory', message: new SystemMessage(opts.userMemory) });
+  }
+  return segments;
+}
+
 export function buildAgentInjectedMessages(opts: {
   contextState?: ConversationContextState;
   pendingConfirm?: { action?: string } | null;
   actionContext?: ActionContext | null;
   userMemory?: string;
 }): SystemMessage[] {
-  const summary = formatContextSummary(opts.contextState, opts.pendingConfirm);
-  const actionContext = formatActionContext(opts.actionContext ?? null);
-  return [
-    summary ? new SystemMessage(summary) : null,
-    actionContext ? new SystemMessage(actionContext) : null,
-    opts.userMemory ? new SystemMessage(opts.userMemory) : null,
-  ].filter((item): item is SystemMessage => item !== null);
+  return buildAgentInjectedSegments(opts).map((segment) => segment.message);
 }
 
 // ============================================================
@@ -156,8 +178,8 @@ export function buildAgentInjectedMessages(opts: {
  *
  * ── 5 步流程详解 ──
  * ① Handoff（工具获取）: registry.getToolsByTag(tag) 获取域工具
- * ② Filter（上下文过滤）: messages.slice(-MAX_CONTEXT_MESSAGES)
- * ③ Prompt（系统提示词）: buildAgentPrompt + buildInitialMessages
+ * ② Prompt（系统提示词）: buildAgentPrompt（system 也计入输入预算）
+ * ③ Filter（上下文预算）: 估算 system/工具/注入/历史，按分段预算裁剪
  * ④ Loop（ReAct 循环）: runAgentLoop
  * ⑤ Output（结果构建）: buildAgentResult
  */
@@ -183,12 +205,7 @@ export async function runStandardAgent(
   });
   const llmWithTools = createAgentLLM(opts.llmConfig, allTools);
 
-  // ② Filter — 按 token 预算裁剪，工具调用与结果成组保留
-  const contextMessages = trimContextToBudget(opts.messages, {
-    maxTokens: opts.contextTokenBudget ?? CONTEXT_TOKEN_BUDGET,
-  });
-
-  // ③ Prompt — 构建系统提示词 + 初始消息
+  // ② Prompt — 构建系统提示词（放在预算估算之前，system 也计入输入）
   // flowContext 由 promptConfig 声明（order/wallet/kyc 等需要），
   // 不再在这里强制关闭；当前值来自 accumulator，第二轮能看到第一轮状态。
   const lastHuman = [...opts.messages]
@@ -217,17 +234,42 @@ export async function runStandardAgent(
   })}
 
 ${replyLanguageInstruction(lastHumanText)}`;
-  // 结构化摘要 + 权威动作状态作为独立 system 消息注入：
-  // 不写进 state.messages，下一轮不会伪装成用户/AI 原话重复出现。
-  const injected = buildAgentInjectedMessages({
+
+  // ③ Filter — 估算完整输入并按分段预算裁剪；工具调用与结果成组保留。
+  const injectedSegments = buildAgentInjectedSegments({
     contextState: opts.contextState,
     pendingConfirm: opts.pendingConfirm,
     actionContext: opts.actionContext,
     userMemory: opts.userMemory,
   });
+  const profile = opts.contextTokenBudget
+    ? {
+        ...CONTEXT_BUDGET_PROFILES.react,
+        inputTokenBudget: opts.contextTokenBudget,
+      }
+    : CONTEXT_BUDGET_PROFILES.react;
+  const assembled = assembleAgentContext({
+    path: 'react',
+    systemPrompt,
+    tools: allTools,
+    injections: injectedSegments.map((segment) => ({
+      kind: segment.kind,
+      content: String(segment.message.content),
+    })),
+    history: opts.messages,
+    profile,
+    logger,
+  });
+  reportContextBudget(assembled.report, logger);
+
+  // 结构化摘要 + 权威动作状态作为独立 system 消息注入：
+  // 不写进 state.messages，下一轮不会伪装成用户/AI 原话重复出现。
+  const injected = assembled.injections.map(
+    (segment) => new SystemMessage(segment.content),
+  );
   const initialMessages = buildInitialMessages(
     systemPrompt,
-    contextMessages,
+    assembled.history,
     injected.length > 0 ? { inject: injected } : undefined,
   );
 
@@ -252,7 +294,8 @@ ${replyLanguageInstruction(lastHumanText)}`;
     result,
     output,
     tools: allTools,
-    contextMessagesCount: contextMessages.length,
+    contextMessagesCount: assembled.history.length,
     flowDataAccumulator: opts.flowDataAccumulator,
+    contextBudgetReport: assembled.report,
   };
 }

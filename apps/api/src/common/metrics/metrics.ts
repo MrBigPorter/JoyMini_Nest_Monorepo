@@ -245,6 +245,40 @@ registerMetric(
   true,
 );
 registerMetric(
+  'ai_context_tokens_total',
+  'Estimated context tokens by segment and answer path',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_context_trim_total',
+  'Context trims by reason and answer path',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_context_trimmed_groups_total',
+  'Message groups dropped by context trimming',
+  'counter',
+);
+registerMetric(
+  'ai_context_trimmed_tokens_total',
+  'Tokens released by context trimming',
+  'counter',
+);
+registerMetric(
+  'ai_context_estimate_fallback_total',
+  'Context estimates that fell back to conservative counting',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_context_budget_exceeded_total',
+  'Rounds where protected context exceeded the input budget or the system/tools segment cap',
+  'counter',
+  true,
+);
+registerMetric(
   'withdraw_otp_missing_total',
   'Withdraw applications accepted without OTP while WITHDRAW_OTP_ENFORCE is off',
   'counter',

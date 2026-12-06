@@ -21,7 +21,52 @@ import {
   formatContextSummary,
   trimContextToBudget,
 } from '@api/client/ai-customer/graph/utils/context-manager';
+import {
+  ContextBudgetReport,
+  fitTextSegments,
+  reportContextBudget,
+  truncateTextToTokenBudget,
+} from '@api/client/ai-customer/graph/utils/context-budget';
+import { CONTEXT_BUDGET_PROFILES } from '@api/client/ai-customer/graph/constants';
 import { Logger } from '@nestjs/common';
+
+const GENERAL_CHAT_HISTORY_TOKEN_BUDGET = 3_000;
+
+/**
+ * 闲聊路径的文本段组装：记忆、结构化摘要、最近历史分别估算，超段预算才截断。
+ * 单独抽出来是为了不经过 LLM 也能验证预算行为。
+ */
+export function buildGeneralChatContext(state: typeof AgentState.State): {
+  conversationContext: string;
+  report: ContextBudgetReport;
+} {
+  const contextMessages = trimContextToBudget(state.messages, {
+    maxTokens: GENERAL_CHAT_HISTORY_TOKEN_BUDGET,
+  })
+    .filter((m: any) => m.type === 'human' || m.type === 'ai')
+    .slice(0, -1);
+  const historyText =
+    contextMessages.length > 0
+      ? contextMessages.map(formatMessage).join('\n')
+      : '(no recent conversation)';
+
+  const fitted = fitTextSegments({
+    path: 'general_chat',
+    segments: [
+      { kind: 'memory', content: state.userMemory ?? '' },
+      { kind: 'summary', content: formatContextSummary(state.contextState) },
+      { kind: 'history', content: historyText },
+    ],
+  });
+
+  return {
+    conversationContext: fitted.segments
+      .map((segment) => segment.content)
+      .filter((content) => content.length > 0)
+      .join('\n\n'),
+    report: fitted.report,
+  };
+}
 
 /**
  * handleGeneralChat — 无标签匹配时的 fallback 通用对话处理器
@@ -29,22 +74,11 @@ import { Logger } from '@nestjs/common';
 export async function handleGeneralChat(
   state: typeof AgentState.State,
   llmConfig: LlmProviderConfig,
+  logger: Logger = new Logger('Orchestrator'),
 ): Promise<OrchestratorStateUpdate> {
   const userInput = extractUserInput(state);
-  const contextMessages = trimContextToBudget(state.messages, {
-    maxTokens: 3_000,
-  })
-    .filter((m: any) => m.type === 'human' || m.type === 'ai')
-    .slice(0, -1);
-  const conversationContext = [
-    state.userMemory,
-    formatContextSummary(state.contextState),
-    contextMessages.length > 0
-      ? contextMessages.map(formatMessage).join('\n')
-      : '(no recent conversation)',
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  const { conversationContext, report } = buildGeneralChatContext(state);
+  reportContextBudget(report, logger);
   const model = createLlmFromConfig(llmConfig, { temperature: 0.7 });
   const chain = GENERAL_CHAT_PROMPT.pipe(model).pipe(new StringOutputParser());
   const result = await chain.invoke({ input: userInput, conversationContext });
@@ -91,6 +125,54 @@ export interface RagQueryOptions {
 }
 
 /**
+ * 把检索结果按 topK 均分 RAG 段预算后逐条截断。
+ * 标题/来源行始终保留；正文按句子或字符边界截断并带标记。
+ */
+export function buildRagDocuments(
+  results: RetrievedChunk[],
+  versionNotice?: string | null,
+): string {
+  if (results.length === 0) return '';
+  const turnBudget = CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.turn;
+  const perChunkBudget = Math.max(1, Math.floor(turnBudget / results.length));
+  const blocks = results.map((r: any) => {
+    const header = `## ${r.title} (domain: ${r.domain}, priority: ${r.priority})\n`;
+    const bodyBudget = Math.max(
+      1,
+      perChunkBudget - Math.ceil(header.length / 2.5) - 8,
+    );
+    const body = truncateTextToTokenBudget(r.content ?? '', bodyBudget).text;
+    return `${header}${body}`;
+  });
+  return [versionNotice ?? null, ...blocks]
+    .filter(Boolean)
+    .join('\n\n---\n\n');
+}
+
+/**
+ * RAG 文本段组装：文档块和记忆分别受各自分段预算约束。
+ * 空检索结果不做任何占位填充，由调用方走既有 fallback。
+ */
+export function prepareRagContext(
+  state: typeof AgentState.State,
+  results: RetrievedChunk[],
+  versionNotice?: string | null,
+): { documents: string; memory: string; report: ContextBudgetReport } {
+  const fitted = fitTextSegments({
+    path: 'rag',
+    segments: [
+      { kind: 'memory', content: state.userMemory ?? '' },
+      { kind: 'turn', content: buildRagDocuments(results, versionNotice) },
+    ],
+  });
+  return {
+    documents: fitted.segments.find((segment) => segment.kind === 'turn')?.content ?? '',
+    memory: fitted.segments.find((segment) => segment.kind === 'memory')?.content ?? '',
+    report: fitted.report,
+  };
+}
+
+/**
  * 检索知识库：原问句 + 英文改写变体。
  *
  * 单独抽出来是为了让「预取」和「真正生成回答」共用同一次检索，
@@ -134,13 +216,20 @@ export async function handleRagQuery(
     logger.log(
       '[orchestrator] RAG: no relevant documents found, using fallback',
     );
+    const fallbackContext = fitTextSegments({
+      path: 'rag',
+      segments: [{ kind: 'memory', content: state.userMemory ?? '' }],
+    });
+    reportContextBudget(fallbackContext.report, logger);
     const model = createLlmFromConfig(llmConfig, { temperature: 0.3 });
     const chain = RAG_FALLBACK_PROMPT.pipe(model).pipe(
       new StringOutputParser(),
     );
     const result = await chain.invoke({
       input: userInput,
-      memory: state.userMemory ?? '',
+      memory:
+        fallbackContext.segments.find((segment) => segment.kind === 'memory')
+          ?.content ?? '',
     });
     return {
       messages: [...state.messages, new AIMessage(result)],
@@ -158,21 +247,14 @@ export async function handleRagQuery(
       maxIterationsReached: false,
     };
   }
-  const documents = [
-    versionNotice ?? null,
-    ...results.map(
-      (r: any) =>
-        `## ${r.title} (domain: ${r.domain}, priority: ${r.priority})\n${r.content}`,
-    ),
-  ]
-    .filter(Boolean)
-    .join('\n\n---\n\n');
+  const prepared = prepareRagContext(state, results, versionNotice);
+  reportContextBudget(prepared.report, logger);
   const model = createLlmFromConfig(llmConfig, { temperature: 0.3 });
   const chain = RAG_PROMPT.pipe(model).pipe(new StringOutputParser());
   const result = await chain.invoke({
     input: userInput,
-    documents,
-    memory: state.userMemory ?? '',
+    documents: prepared.documents,
+    memory: prepared.memory,
   });
   return {
     messages: [...state.messages, new AIMessage(result)],

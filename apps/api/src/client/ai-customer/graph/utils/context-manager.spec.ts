@@ -130,4 +130,11 @@ describe('context-manager · 结构化摘要', () => {
       }),
     ).toBe('');
   });
+
+  it('只有 pendingConfirm 时也生成摘要，且放在第一行', () => {
+    const summary = formatContextSummary(undefined, { action: 'withdraw' });
+
+    expect(summary).toContain('pendingConfirm: withdraw');
+    expect(summary.split('\n')[1]).toBe('pendingConfirm: withdraw');
+  });
 });
