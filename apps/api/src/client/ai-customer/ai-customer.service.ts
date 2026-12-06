@@ -17,6 +17,7 @@ import {
   SupportQueueChangedEvent,
 } from '@api/common/chat/events/chat.events';
 import {
+  classifyProviderFailure,
   describeProvider,
   LlmProviderConfig,
 } from '@api/client/ai-customer/graph/llm-factory';
@@ -1706,6 +1707,9 @@ export class AiCustomerService implements OnModuleDestroy {
             status: 'ERROR',
             error:
               this.truncateText(redactPiiText(errorMessage), 500) ?? undefined,
+            // 质检建议归因用：把 provider 故障分类写进证据，
+            // 前端不必再靠错误文本猜「服务故障」还是「模型答错」。
+            metadata: { failureKind: classifyProviderFailure(params.error) },
             startedAt: new Date(params.startedAt),
             endedAt: new Date(),
             durationMs: latencyMs,

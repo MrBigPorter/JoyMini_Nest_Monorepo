@@ -716,6 +716,58 @@ describe('AiQualityPage', () => {
     expect(within(panel).getByText('推断')).toBeTruthy();
   });
 
+  it('失败 span 带 provider 故障分类时建议失败类型而不是阶段名', async () => {
+    mockGetTraces.mockResolvedValue({
+      list: [
+        {
+          id: 'trace-network',
+          conversationId: 'conv-1',
+          aiMessageId: 'msg-1',
+          triggerMessageId: 'msg-0',
+          status: 'ERROR',
+          createdAt: '2026-11-25T08:00:00.000Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    });
+    mockGetTrace.mockResolvedValue({
+      id: 'trace-network',
+      conversationId: 'conv-1',
+      status: 'ERROR',
+      spans: [
+        {
+          id: 'span-1',
+          traceId: 'trace-network',
+          type: 'llm',
+          name: 'llm-response',
+          status: 'ERROR',
+          input: null,
+          output: null,
+          error: 'Connection error.',
+          startedAt: '2026-11-25T08:00:00.000Z',
+          endedAt: null,
+          durationMs: 15000,
+          metadata: { failureKind: 'network' },
+        },
+      ],
+    });
+    wireFeedback();
+    render(<AiQualityPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '开始质检' }));
+
+    const panel = await screen.findByLabelText('证据面板');
+    await waitFor(() =>
+      expect(within(panel).getByText(/Connection error/)).toBeTruthy(),
+    );
+    // 连接失败属于服务故障，不能诱导运营选「模型答错」。
+    expect(
+      within(panel).getByText(/建议归因：服务故障（模型生成阶段）/),
+    ).toBeTruthy();
+  });
+
   it('证据只能回退会话最新链路时标注近似', async () => {
     mockGetTraces.mockResolvedValue({
       list: [
