@@ -6,6 +6,10 @@ import { useRequest } from 'ahooks';
 import { Button } from '@repo/ui';
 import { aiOpsApi, clientUserApi } from '@/api';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
+import {
+  formatImportance,
+  MemoryHistoryDrawer,
+} from '@/components/ai-ops/MemoryHistoryDrawer';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import {
   canDeleteMemory,
@@ -177,6 +181,9 @@ export default function AiMemoryPage() {
   );
   const [directUserId, setDirectUserId] = useState('');
   const profileSeq = useRef(0);
+
+  // 变更历史抽屉：只看当前点击的那条记忆。
+  const [historyTarget, setHistoryTarget] = useState<AiMemoryRow | null>(null);
 
   const { data, loading, error, refresh } = useRequest(
     () =>
@@ -524,31 +531,44 @@ export default function AiMemoryPage() {
                                   {memory.value || '（空值）'}
                                 </p>
                               </div>
-                              {canDelete ? (
-                                memory.status === 'DELETED' ? (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => void restoreOne(memory.id)}
-                                  >
-                                    恢复
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => void deleteOne(memory.id)}
-                                  >
-                                    删除
-                                  </Button>
-                                )
-                              ) : null}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => setHistoryTarget(memory)}
+                                >
+                                  变更历史
+                                </Button>
+                                {canDelete ? (
+                                  memory.status === 'DELETED' ? (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => void restoreOne(memory.id)}
+                                    >
+                                      恢复
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => void deleteOne(memory.id)}
+                                    >
+                                      删除
+                                    </Button>
+                                  )
+                                ) : null}
+                              </div>
                             </div>
 
                             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500">
                               <span>
                                 置信度 {formatConfidence(memory.confidence)}
                               </span>
+                              <span>
+                                重要度 {formatImportance(memory.importance)}
+                              </span>
+                              <span>版本 v{memory.version}</span>
                               <span className={statusClass(memory.status)}>
                                 状态 {statusLabel(memory.status)}
                               </span>
@@ -569,6 +589,14 @@ export default function AiMemoryPage() {
                                 >
                                   查看来源会话
                                 </Link>
+                              ) : null}
+                              {memory.sourceMessageId ? (
+                                <span
+                                  className="font-mono"
+                                  title={memory.sourceMessageId}
+                                >
+                                  来源消息 {memory.sourceMessageId.slice(0, 8)}…
+                                </span>
                               ) : null}
                             </div>
                           </article>
@@ -674,6 +702,13 @@ export default function AiMemoryPage() {
           )}
         </>
       )}
+
+      {historyTarget ? (
+        <MemoryHistoryDrawer
+          memory={historyTarget}
+          onClose={() => setHistoryTarget(null)}
+        />
+      ) : null}
     </div>
   );
 }

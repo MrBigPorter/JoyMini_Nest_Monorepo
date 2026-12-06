@@ -144,6 +144,22 @@ describe('ai-config.registry', () => {
     expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'env' });
   });
 
+  it('记忆 v2 开关默认关闭、热生效，可用 env 兜底', () => {
+    const def = defOf('switches.memoryV2Enabled');
+    expect(def.type).toBe('boolean');
+    expect(def.defaultValue).toBe(false);
+    expect(def.highRisk).toBe(true);
+    expect(def.appliesAt).toBe('runtime');
+    expect(def.env).toBe('AI_MEMORY_V2_ENABLED');
+    expect(validateAiConfigValue(def, 'true')).toEqual({
+      ok: true,
+      value: true,
+    });
+
+    process.env.AI_MEMORY_V2_ENABLED = 'true';
+    expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'env' });
+  });
+
   it('schema 视图不包含任何密钥字段', () => {
     const defs = listAiConfigDefinitions();
     expect(defs.length).toBeGreaterThanOrEqual(25);

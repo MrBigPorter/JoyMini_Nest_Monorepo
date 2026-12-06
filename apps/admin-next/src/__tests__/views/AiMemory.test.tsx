@@ -78,6 +78,7 @@ function memory(overrides: Partial<AiMemoryRow> = {}): AiMemoryRow {
     key: 'language',
     value: 'zh',
     confidence: 0.9,
+    importance: 0.6,
     sourceConversationId: 'conv-1',
     sourceMessageId: null,
     version: 1,
@@ -212,6 +213,12 @@ describe('AiMemoryPage', () => {
     expect(screen.getByTitle('所在城市（city）')).toBeTruthy();
     expect(screen.getByTitle('unknown_key（unknown_key）')).toBeTruthy();
     expect(screen.getByText(/软删除（需后台恢复）/)).toBeTruthy();
+    // v2：重要度、版本与变更历史入口都要可见。
+    expect(screen.getAllByText(/重要度 60%/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('版本 v1').length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByRole('button', { name: '变更历史' }).length,
+    ).toBeGreaterThan(0);
   });
 
   it('shows an API error instead of an empty-state message', () => {
@@ -234,7 +241,7 @@ describe('AiMemoryPage', () => {
     openByDirectUserId();
 
     expect(screen.getByText('该用户暂无长期记忆')).toBeTruthy();
-    expect(screen.getByText('暂无摘要落库')).toBeTruthy();
+    expect(screen.getByText('尚未生成')).toBeTruthy();
   });
 
   it('hides every delete action when the role cannot delete memories', () => {

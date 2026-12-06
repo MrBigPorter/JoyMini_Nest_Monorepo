@@ -22,6 +22,7 @@
     "pr:dev": "prisma migrate dev",
     "pr:deploy": "prisma migrate deploy",
     "codes:gen": "node scripts/gen-error-codes.mjs",
+    "memory:eval": "tsx scripts/memory-eval.ts",
     "prebuild": "node scripts/gen-error-codes.mjs",
     "seed": "tsx scripts/seed/run-seed.ts",
     "seed:treasures": "tsx scripts/seed/seed-treasures.ts",

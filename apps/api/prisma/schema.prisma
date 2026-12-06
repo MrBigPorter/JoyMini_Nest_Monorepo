@@ -3033,6 +3033,8 @@ model AiUserMemory {
   value  String @db.VarChar(500)
 
   confidence           Float     @default(1)
+  /// 合并排序用重要度，0–1；抽取时由模型给出，缺省 0.5
+  importance           Float     @default(0.5)
   /// 来源：哪条用户消息触发写入（唯一，重复写入幂等）
   sourceConversationId String?   @map("source_conversation_id") @db.VarChar(64)
   sourceMessageId      String?   @map("source_message_id") @db.VarChar(64)
@@ -3049,6 +3051,28 @@ model AiUserMemory {
   @@unique([sourceMessageId, kind, key], map: "idx_ai_memory_source_message")
   @@index([userId, status, expiresAt], map: "idx_ai_memory_lookup")
   @@map("ai_user_memories")
+}
+
+/// 记忆合并历史（ADD/UPDATE/DELETE/NO-OP），用于管理端回溯与审计。
+model AiMemoryEvent {
+  id                   String   @id @default(cuid()) @db.VarChar(32)
+  userId               String   @map("user_id") @db.VarChar(32)
+  kind                 String   @db.VarChar(16)
+  key                  String   @db.VarChar(64)
+  /// ADD | UPDATE | DELETE | NO-OP
+  action               String   @db.VarChar(16)
+  oldValue             String?  @map("old_value") @db.VarChar(500)
+  newValue             String?  @map("new_value") @db.VarChar(500)
+  confidence           Float?
+  sourceConversationId String?  @map("source_conversation_id") @db.VarChar(64)
+  sourceMessageId      String?  @map("source_message_id") @db.VarChar(64)
+  /// system | admin
+  actor                String   @default("system") @db.VarChar(16)
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  @@index([userId, kind, key, createdAt], map: "idx_ai_memory_events_lookup")
+  @@index([createdAt], map: "idx_ai_memory_events_created")
+  @@map("ai_memory_events")
 }
 
 /// 会话级摘要记忆（与短期 checkpointer 分开；可单独清理）。

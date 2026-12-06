@@ -125,6 +125,20 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     appliesAt: 'runtime',
   }),
   define({
+    key: 'switches.memoryV2Enabled',
+    group: 'switches',
+    label: '记忆 v2 开关',
+    description:
+      '开启后用 LLM 抽取并合并长期记忆、核心记忆常驻 + 相关检索；关闭时回落到正则白名单抽取与旧排序。',
+    type: 'boolean',
+    defaultValue: false,
+    env: 'AI_MEMORY_V2_ENABLED',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: true,
+    appliesAt: 'runtime',
+  }),
+  define({
     key: 'switches.evalEnabled',
     group: 'switches',
     label: '评测功能总开关',

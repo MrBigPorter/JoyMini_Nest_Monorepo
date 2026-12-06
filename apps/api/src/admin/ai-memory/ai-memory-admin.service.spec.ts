@@ -1,5 +1,7 @@
 import { AiMemoryAdminService } from './ai-memory-admin.service';
-import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
+import { AiMemoryAdminController } from './ai-memory-admin.controller';
+import { AUDIT_ACTION, AUDIT_MODULE, Role } from '@lucky/shared';
+import { ROLES_KEY } from '../auth/roles.decorator';
 
 function makeService() {
   const prisma: any = {
@@ -9,6 +11,9 @@ function makeService() {
       update: jest.fn(),
     },
     aiMemorySummary: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    aiMemoryEvent: {
       findMany: jest.fn().mockResolvedValue([]),
     },
     conversation: {
@@ -40,9 +45,64 @@ describe('AiMemoryAdminService', () => {
 
     expect(result.userId).toBe('u1');
     expect(result.memories).toHaveLength(1);
+    // v2 字段必须显式透出，避免默认 select 变化时静默丢失。
+    expect(prisma.aiUserMemory.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          importance: true,
+          version: true,
+          sourceConversationId: true,
+          sourceMessageId: true,
+        }),
+      }),
+    );
     expect(prisma.aiMemorySummary.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { userId: 'u1' } }),
     );
+  });
+
+  it('按记忆查变更历史，按 userId/kind/key 过滤', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiUserMemory.findUnique.mockResolvedValue({
+      id: 'm1',
+      userId: 'u1',
+      kind: 'preference',
+      key: 'addressAs',
+    });
+    prisma.aiMemoryEvent.findMany.mockResolvedValue([
+      { id: 'e1', action: 'UPDATE', oldValue: '小明', newValue: '小红' },
+    ]);
+
+    const result = await service.getMemoryEvents('m1');
+
+    expect(result.events).toHaveLength(1);
+    expect(prisma.aiMemoryEvent.findMany).toHaveBeenCalledWith({
+      where: { userId: 'u1', kind: 'preference', key: 'addressAs' },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+  });
+
+  it('记忆不存在时查历史返回 404', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiUserMemory.findUnique.mockResolvedValue(null);
+
+    await expect(service.getMemoryEvents('missing')).rejects.toThrow(
+      'Memory not found',
+    );
+    expect(prisma.aiMemoryEvent.findMany).not.toHaveBeenCalled();
+  });
+
+  it('管理端读接口仅 ADMIN/SUPER_ADMIN 可访问（角色元数据）', () => {
+    const controller = AiMemoryAdminController.prototype;
+    expect(Reflect.getMetadata(ROLES_KEY, controller.getUserMemories)).toEqual([
+      Role.SUPER_ADMIN,
+      Role.ADMIN,
+    ]);
+    expect(Reflect.getMetadata(ROLES_KEY, controller.getMemoryEvents)).toEqual([
+      Role.SUPER_ADMIN,
+      Role.ADMIN,
+    ]);
   });
 
   it('摘要返回覆盖游标/状态/错误码，并一次批量查询计算滞后', async () => {
@@ -153,6 +213,7 @@ describe('AiMemoryAdminService', () => {
       target: 'u1',
       from: 'user-memories',
       to: 'memories=3,summaries=2',
+      reason: 'admin:delete-user-memories',
       actorId: 'admin-1',
     });
   });

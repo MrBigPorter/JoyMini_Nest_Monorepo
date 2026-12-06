@@ -2578,6 +2578,8 @@ export interface AiMemoryRow {
   key: string;
   value: string;
   confidence: number;
+  /** 0–1，合并排序用重要度。 */
+  importance: number;
   sourceConversationId: string | null;
   sourceMessageId: string | null;
   version: number;
@@ -2586,6 +2588,23 @@ export interface AiMemoryRow {
   lastUsedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 单条记忆的合并历史（ADD / UPDATE / DELETE / NO-OP）。 */
+export interface AiMemoryEventRow {
+  id: string;
+  userId: string;
+  kind: string;
+  key: string;
+  action: string;
+  oldValue: string | null;
+  newValue: string | null;
+  confidence: number | null;
+  sourceConversationId: string | null;
+  sourceMessageId: string | null;
+  /** system | admin */
+  actor: string;
+  createdAt: string;
 }
 
 export interface AiMemorySummaryRow {

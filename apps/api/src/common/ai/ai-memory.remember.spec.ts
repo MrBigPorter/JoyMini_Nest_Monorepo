@@ -15,6 +15,11 @@ function makeService() {
     },
     aiMemorySummary: {
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
+    aiMemoryEvent: {
+      create: jest.fn().mockResolvedValue({}),
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
   };
   const service = new AiMemoryService(prisma);
@@ -168,9 +173,12 @@ describe('AiMemoryService · 删除与清理', () => {
 
     await service.clearConversationSummaries('u1', 'c1');
 
-    expect(prisma.aiMemorySummary.deleteMany).toHaveBeenCalledWith({
+    // 清历史把摘要标记 CLEARED 并清空内容，保留行供管理端空态展示。
+    expect(prisma.aiMemorySummary.updateMany).toHaveBeenCalledWith({
       where: { userId: 'u1', conversationId: 'c1' },
+      data: expect.objectContaining({ summary: '', status: 'CLEARED' }),
     });
+    expect(prisma.aiMemorySummary.deleteMany).not.toHaveBeenCalled();
     expect(prisma.aiUserMemory.deleteMany).not.toHaveBeenCalled();
   });
 

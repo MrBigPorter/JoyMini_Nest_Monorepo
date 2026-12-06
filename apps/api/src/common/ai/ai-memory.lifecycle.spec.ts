@@ -15,6 +15,9 @@ function makeService() {
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
+    aiMemoryEvent: {
+      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
   };
   const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new AiMemoryService(prisma, auditLog as any);
@@ -72,6 +75,10 @@ describe('deleteUserMemories · 注销（3.2）', () => {
     expect(prisma.aiMemorySummary.deleteMany).toHaveBeenCalledWith({
       where: { userId: 'u1' },
     });
+    // 变更历史随注销一并物理删除，避免残留可回溯的个人数据。
+    expect(prisma.aiMemoryEvent.deleteMany).toHaveBeenCalledWith({
+      where: { userId: 'u1' },
+    });
   });
 });
 
@@ -82,6 +89,17 @@ describe('purgeExpiredMemories · 每日清理（3.2）', () => {
     prisma.aiMemorySummary.deleteMany.mockResolvedValue({ count: 1 });
 
     await service.purgeExpiredMemories();
+
+    // 过期行立即清理；软删行保留 30 天后物理清理。
+    const purgeArgs = prisma.aiUserMemory.deleteMany.mock.calls[0][0];
+    expect(purgeArgs.where.OR).toEqual([
+      { expiresAt: { lt: expect.any(Date) } },
+      { status: 'DELETED', updatedAt: { lt: expect.any(Date) } },
+    ]);
+    const deletedBefore = purgeArgs.where.OR[1].updatedAt.lt as Date;
+    expect(
+      Math.round((Date.now() - deletedBefore.getTime()) / 86_400_000),
+    ).toBe(30);
 
     expect(auditLog.record).toHaveBeenCalledWith({
       module: AUDIT_MODULE.MEMORY,

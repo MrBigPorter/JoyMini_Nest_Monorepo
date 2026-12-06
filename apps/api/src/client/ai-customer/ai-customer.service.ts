@@ -806,7 +806,11 @@ export class AiCustomerService implements OnModuleDestroy {
 
       // Step 4 — 执行 LangGraph 流式推理（逐 token 推给前端）
       // 每轮读取一次长期记忆，覆盖注入；读取失败返回空串，不阻断对话。
-      const userMemory = await this.aiMemoryService.getMemoryPrompt(userId);
+      // 传入本轮用户消息，v2 用它做核心常驻 + 相关检索排序。
+      const userMemory = await this.aiMemoryService.getMemoryPrompt(
+        userId,
+        message,
+      );
 
       // 滚动摘要：开关开启时按历史 token 占比决定读取/后台预生成/同步兜底。
       const rollingSummary = await this.resolveRollingSummary({

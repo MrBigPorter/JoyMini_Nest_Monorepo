@@ -328,6 +328,23 @@ registerMetric(
   'Latest conversation seqId minus the summary mirrored covered seqId',
   'gauge',
 );
+registerMetric(
+  'ai_memory_extract_total',
+  'Memory extraction outcomes (ok/sensitive/timeout/parse_failed/llm_error/skipped)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_memory_consolidate_total',
+  'Memory merge verdicts (ADD/UPDATE/DELETE/NO_OP/failed)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_memory_injected_items',
+  'Memory items injected into the current answer context',
+  'gauge',
+);
 setGauge('ai_active_streams', {}, 0);
 setGauge('support_queue_waiting', {}, 0);
 setGauge('support_sla_breaches', {}, 0);

@@ -1969,6 +1969,16 @@ export const aiOpsApi = {
       memories: import('@/type/types').AiMemoryRow[];
       summaries: import('@/type/types').AiMemorySummaryRow[];
     }>(`/v1/admin/ai-memory/users/${userId}`),
+  getMemoryEvents: (id: string) =>
+    http.get<{
+      memory: {
+        id: string;
+        userId: string;
+        kind: string;
+        key: string;
+      };
+      events: import('@/type/types').AiMemoryEventRow[];
+    }>(`/v1/admin/ai-memory/${id}/events`),
   restoreMemory: (id: string) =>
     http.patch(`/v1/admin/ai-memory/${id}/restore`),
   deleteMemory: (id: string) => http.delete(`/v1/admin/ai-memory/${id}`),

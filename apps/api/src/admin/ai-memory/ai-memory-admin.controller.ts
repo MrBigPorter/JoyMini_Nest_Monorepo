@@ -28,6 +28,13 @@ export class AiMemoryAdminController {
     return this.memory.getUserMemories(userId);
   }
 
+  @Get(':id/events')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @ApiOperation({ summary: '查看单条记忆的变更历史' })
+  async getMemoryEvents(@Param('id') id: string) {
+    return this.memory.getMemoryEvents(id);
+  }
+
   @Delete(':id')
   @Roles(Role.SUPER_ADMIN)
   @Audit({

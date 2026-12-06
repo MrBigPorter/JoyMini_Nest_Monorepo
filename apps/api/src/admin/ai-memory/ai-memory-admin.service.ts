@@ -18,6 +18,24 @@ export class AiMemoryAdminService {
         where: { userId },
         orderBy: [{ status: 'asc' }, { updatedAt: 'desc' }],
         take: 500,
+        // 显式透出 v2 字段，避免上游默认 select 变化时管理端静默丢字段。
+        select: {
+          id: true,
+          userId: true,
+          kind: true,
+          key: true,
+          value: true,
+          confidence: true,
+          importance: true,
+          version: true,
+          status: true,
+          sourceConversationId: true,
+          sourceMessageId: true,
+          expiresAt: true,
+          lastUsedAt: true,
+          createdAt: true,
+          updatedAt: true,
+        },
       }),
       this.prisma.aiMemorySummary.findMany({
         where: { userId },
@@ -57,6 +75,26 @@ export class AiMemoryAdminService {
     });
 
     return { userId, memories, summaries: summariesWithLag };
+  }
+
+  /** 单条记忆的变更历史（ADD/UPDATE/DELETE/NO-OP），按时间倒序。 */
+  async getMemoryEvents(id: string) {
+    const memory = await this.prisma.aiUserMemory.findUnique({
+      where: { id },
+      select: { id: true, userId: true, kind: true, key: true },
+    });
+    if (!memory) throw new NotFoundException('Memory not found');
+
+    const events = await this.prisma.aiMemoryEvent.findMany({
+      where: {
+        userId: memory.userId,
+        kind: memory.kind,
+        key: memory.key,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+    return { memory, events };
   }
 
   async deleteMemory(id: string, adminId: string) {
@@ -113,6 +151,7 @@ export class AiMemoryAdminService {
       target: userId,
       from: 'user-memories',
       to: `memories=${result.memories},summaries=${result.summaries}`,
+      reason: 'admin:delete-user-memories',
       actorId: adminId,
     });
     return result;
