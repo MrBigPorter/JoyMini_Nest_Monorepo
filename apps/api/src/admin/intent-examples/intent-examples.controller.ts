@@ -19,7 +19,8 @@ import {
 import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
-import { Role } from '@lucky/shared';
+import { Audit } from '@api/common/audit/audit.decorator';
+import { AUDIT_ACTION, AUDIT_MODULE, Role } from '@lucky/shared';
 
 import { IntentExamplesService } from './intent-examples.service';
 import { CreateIntentExamplesDto } from './dto/create-intent-examples.dto';
@@ -58,6 +59,11 @@ export class IntentExamplesController {
 
   @Post()
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.INTENT_EXAMPLES,
+    action: AUDIT_ACTION.INTENT_CREATE,
+    targetParam: 'domain',
+  })
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary:
@@ -76,6 +82,11 @@ export class IntentExamplesController {
 
   @Put(':domain')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.INTENT_EXAMPLES,
+    action: AUDIT_ACTION.INTENT_REPLACE,
+    targetParam: 'domain',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
@@ -96,6 +107,11 @@ export class IntentExamplesController {
 
   @Post(':domain/reindex')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.INTENT_EXAMPLES,
+    action: AUDIT_ACTION.INTENT_REINDEX,
+    targetParam: 'domain',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Re-generate embeddings for a domain (e.g. after model change)',

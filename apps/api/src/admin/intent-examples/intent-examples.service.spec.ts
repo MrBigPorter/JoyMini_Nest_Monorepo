@@ -36,6 +36,9 @@ function build(
       update: jest.fn(async () => ({})),
       upsert: jest.fn(async () => ({})),
     },
+    intentExample: {
+      count: jest.fn(async () => options.existingSentences?.length ?? 0),
+    },
   } as any;
 
   const meilisearchService = {
@@ -46,15 +49,18 @@ function build(
     add: jest.fn(async () => ({ id: 'job-1' })),
   } as any;
 
+  const auditLog = { record: jest.fn(async () => undefined) } as any;
+
   const service = new IntentExamplesService(
     prisma,
     {} as any,
     meilisearchService,
     { get: jest.fn(() => 'local') } as any,
     embeddingQueue,
+    auditLog,
   );
 
-  return { service, prisma, meilisearchService, embeddingQueue };
+  return { service, prisma, meilisearchService, embeddingQueue, auditLog };
 }
 
 beforeEach(() => {
@@ -198,5 +204,73 @@ describe('IntentExamplesService.reindexDomain', () => {
     ]);
     // reindex 不携带候选溯源：它是全量重建，不是一次候选应用。
     expect(embeddingQueue.add.mock.calls[0][1].candidateId).toBeUndefined();
+  });
+
+  it('records the reindex action with sentence counts', async () => {
+    const { service, auditLog } = build({
+      existingSentences: ['existing question', 'approved candidate question'],
+      config: {
+        domain: 'rag',
+        sentences: JSON.stringify({
+          flat: ['existing question', 'approved candidate question'],
+        }),
+      },
+    });
+
+    await service.reindexDomain('rag');
+
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: 'ai-intent-examples',
+      action: 'reindex',
+      target: 'rag',
+      from: 'sentences=2',
+      to: 'sentences=2',
+    });
+  });
+});
+
+describe('IntentExamplesService audit', () => {
+  it('records replace with before/after sentence counts', async () => {
+    const { service, auditLog } = build({
+      existingSentences: ['old-1', 'old-2', 'old-3'],
+    });
+
+    await service.updateDomain('rag', ['new-1', 'new-2'], 'replace');
+
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: 'ai-intent-examples',
+      action: 'replace',
+      target: 'rag',
+      from: 'sentences=3',
+      to: 'sentences=2',
+    });
+  });
+
+  it('records append with the resulting sentence count', async () => {
+    const { service, auditLog } = build({
+      existingSentences: ['old-1', 'old-2'],
+    });
+
+    await service.updateDomain('rag', ['new-1'], 'append');
+
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: 'ai-intent-examples',
+      action: 'append',
+      target: 'rag',
+      from: 'sentences=2',
+      to: 'sentences=3',
+    });
+  });
+
+  it('does not add a second audit when the append comes from candidate approval', async () => {
+    const { service, auditLog } = build({
+      existingSentences: ['old-1'],
+    });
+
+    await service.appendCandidateExample('rag', 'candidate-1', {
+      id: 'cand-9',
+    });
+
+    expect(auditLog.record).not.toHaveBeenCalled();
   });
 });

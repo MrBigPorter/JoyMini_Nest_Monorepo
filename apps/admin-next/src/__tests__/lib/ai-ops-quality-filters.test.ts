@@ -8,7 +8,7 @@ import {
 } from '@/lib/ai-ops-quality-filters';
 
 describe('ai-ops-quality-filters', () => {
-  it('解析合法参数', () => {
+  it('解析合法参数；未带 queue 时默认落在待办队列', () => {
     expect(
       parseFeedbackFilters(
         '?reviewStatus=PENDING&failureKind=SERVICE_ERROR&resolution=OPEN&signal=abandoned',
@@ -18,10 +18,16 @@ describe('ai-ops-quality-filters', () => {
       failureKind: 'SERVICE_ERROR',
       resolution: 'OPEN',
       signal: 'abandoned',
-      queue: '',
+      queue: 'TODO',
       from: '',
       to: '',
     });
+  });
+
+  it('显式 queue=ALL 才是全量；非法队列值退回默认待办', () => {
+    expect(parseFeedbackFilters('?queue=ALL').queue).toBe('ALL');
+    expect(parseFeedbackFilters('?queue=SIGNAL').queue).toBe('SIGNAL');
+    expect(parseFeedbackFilters('?queue=BOGUS').queue).toBe('TODO');
   });
 
   it('接受人工复核用的归因值', () => {
@@ -48,7 +54,7 @@ describe('ai-ops-quality-filters', () => {
       failureKind: '',
       resolution: '',
       signal: '',
-      queue: '',
+      queue: 'TODO',
       from: '',
       to: '',
     });
@@ -97,14 +103,14 @@ describe('ai-ops-quality-filters', () => {
     expect(parseFeedbackFilters('?from=2026-13-99').from).toBe('');
   });
 
-  it('hasFeedbackFilters 只在有筛选时为 true', () => {
+  it('hasFeedbackFilters 只在有筛选时为 true（默认待办队列不算筛选）', () => {
     expect(
       hasFeedbackFilters({
         reviewStatus: '',
         failureKind: '',
         resolution: '',
         signal: '',
-        queue: '',
+        queue: 'TODO',
         from: '',
         to: '',
       }),
@@ -115,7 +121,18 @@ describe('ai-ops-quality-filters', () => {
         failureKind: '',
         resolution: '',
         signal: '',
-        queue: '',
+        queue: 'TODO',
+        from: '',
+        to: '',
+      }),
+    ).toBe(true);
+    expect(
+      hasFeedbackFilters({
+        reviewStatus: '',
+        failureKind: '',
+        resolution: '',
+        signal: '',
+        queue: 'ALL',
         from: '',
         to: '',
       }),

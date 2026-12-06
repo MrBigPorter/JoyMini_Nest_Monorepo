@@ -63,11 +63,7 @@ export class SupportSlaService {
 
   @Cron(CronExpression.EVERY_MINUTE)
   async checkQueue(): Promise<void> {
-    const configured = Number(
-      this.configService.get<string>('SUPPORT_SLA_MINUTES') ?? 5,
-    );
-    const thresholdMinutes =
-      Number.isFinite(configured) && configured > 0 ? configured : 5;
+    const thresholdMinutes = this.getThresholdMinutes();
     const thresholdMs = thresholdMinutes * 60_000;
 
     try {
@@ -120,7 +116,12 @@ export class SupportSlaService {
     }
   }
 
-  private getThresholdMinutes(): number {
+  /**
+   * 转人工 SLA 阈值（分钟）。工作台与队列页都读这一个值，
+   * 避免前端各自猜默认值导致「同一会话两种超时口径」。
+   * 非法/缺失配置回落 5 分钟。
+   */
+  getThresholdMinutes(): number {
     const configured = Number(
       this.configService.get<string>('SUPPORT_SLA_MINUTES') ?? 5,
     );

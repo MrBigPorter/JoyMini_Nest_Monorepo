@@ -26,6 +26,7 @@ import {
   evalPassRateText,
   evalPercentText,
   evalRateText,
+  evalRunOptionLabel,
 } from '@/lib/ai-ops-eval';
 import {
   applyFeedbackFilters,
@@ -70,7 +71,7 @@ const SOURCE_LABELS: Record<string, string> = {
 };
 
 const REVIEW_STATUS_LABELS: Record<ReviewStatus, string> = {
-  PENDING: '待处理',
+  PENDING: '待分诊',
   REVIEWED: '已确认',
   IGNORED: '已排除',
 };
@@ -102,7 +103,7 @@ const FAILURE_KIND_LABELS: Record<string, string> = {
 };
 
 const RESOLUTION_LABELS: Record<string, string> = {
-  OPEN: '待处理',
+  OPEN: '未处理',
   CONFIRMED: '确认问题',
   EXCLUDED: '已排除',
   ADDED_TO_EVAL: '已进回归',
@@ -589,7 +590,7 @@ function feedbackOutcomeLabel(item: {
 }): string {
   if (item.reviewStatus === 'IGNORED') return '已排除';
   if (item.reviewStatus !== 'REVIEWED') {
-    return (item.claimedBy ?? item.ownerAdminId) ? '已认领' : '待处理';
+    return (item.claimedBy ?? item.ownerAdminId) ? '已认领' : '待分诊';
   }
   switch (item.resolution) {
     case 'NO_ISSUE':
@@ -741,8 +742,22 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
   // 开关未加载或加载失败时按关闭处理，避免渲染写按钮后 403。
   const { data: featuresData } = useRequest(aiOpsApi.getFeatures);
   const feedbackUiEnabled = featuresData?.feedbackUiEnabled === true;
+  const evalEnabled = featuresData?.evalEnabled === true;
   const featuresReady = featuresData != null;
   const canTriage = canTriageFeedback(role) && feedbackUiEnabled;
+  // 「加入回归」写的是评测集，评测关闭时后端必 403；提前禁用并说明原因。
+  const regressionWriteReason = !featuresReady
+    ? '功能开关加载中…'
+    : !evalEnabled
+      ? 'AI 评测未启用（AI_EVAL_ENABLED=false），不能沉淀回归用例'
+      : null;
+  const canAddToRegression = (item: FeedbackRow) =>
+    !regressionWriteReason && isModelProblem(item);
+  const addToRegressionReason = (item: FeedbackRow) =>
+    regressionWriteReason ??
+    (isModelProblem(item)
+      ? '将这条反馈加入回归评测集'
+      : '仅模型答错、知识缺失、路由、提示词、语言或判定错误的反馈可加入回归');
   const rawTextPlaceholder = role === 'VIEWER' ? '只读账号不显示原文' : null;
 
   const updateFilter = (patch: Partial<FeedbackFilters>) => {
@@ -798,7 +813,7 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
         ...(failureKindFilter ? { failureKind: failureKindFilter } : {}),
         ...(resolutionFilter ? { resolution: resolutionFilter } : {}),
         ...(signalFilter ? { signal: signalFilter } : {}),
-        ...(queueFilter ? { queue: queueFilter } : {}),
+        ...(queueFilter !== 'ALL' ? { queue: queueFilter } : {}),
         ...dayRange,
       } as any),
     {
@@ -856,21 +871,33 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
     error,
     isEmpty: list.length === 0,
   });
-  const kpis: Array<{ label: string; value?: number; href: string }> = [
+  // KPI 与下钻必须同口径：
+  // - 「待分诊」是 actionable 队列（= summary.pending = 默认列表总数）；
+  // - 按归因/处理结果的计数是全队列口径，下钻必须显式 `queue=ALL`，
+  //   否则点进去会被默认 TODO 过滤，卡片数字和列表总数对不上。
+  const kpis: Array<{
+    label: string;
+    value?: number;
+    href: string;
+    hint: string;
+  }> = [
     {
-      label: '待处理',
+      label: '待分诊',
       value: summary?.pending,
       href: withRange({ queue: 'TODO' }),
+      hint: '可执行 · 未处理',
     },
     {
       label: '系统信号',
       value: summary?.signals,
       href: withRange({ queue: 'SIGNAL' }),
+      hint: '隐式线索 · 未认领',
     },
     {
       label: '模型答错',
       value: countByValue(summary?.byFailureKind, 'failureKind', 'MODEL_ERROR'),
-      href: withRange({ failureKind: 'MODEL_ERROR' }),
+      href: withRange({ queue: 'ALL', failureKind: 'MODEL_ERROR' }),
+      hint: '全部队列',
     },
     {
       label: '服务故障',
@@ -879,7 +906,8 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
         'failureKind',
         'SERVICE_ERROR',
       ),
-      href: withRange({ failureKind: 'SERVICE_ERROR' }),
+      href: withRange({ queue: 'ALL', failureKind: 'SERVICE_ERROR' }),
+      hint: '全部队列',
     },
     {
       label: '误转',
@@ -888,12 +916,14 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
         'failureKind',
         'UNEXPECTED_TRANSFER',
       ),
-      href: withRange({ failureKind: 'UNEXPECTED_TRANSFER' }),
+      href: withRange({ queue: 'ALL', failureKind: 'UNEXPECTED_TRANSFER' }),
+      hint: '全部队列',
     },
     {
       label: '已进回归',
       value: countByValue(summary?.byResolution, 'resolution', 'ADDED_TO_EVAL'),
-      href: withRange({ resolution: 'ADDED_TO_EVAL' }),
+      href: withRange({ queue: 'ALL', resolution: 'ADDED_TO_EVAL' }),
+      hint: '全部队列',
     },
   ];
 
@@ -1059,6 +1089,11 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
   };
 
   const openAddToRegression = (item: FeedbackRow) => {
+    // 按钮已禁用；这里再挡一次，防止程序化触发写出必 403 的请求。
+    if (regressionWriteReason) {
+      setActionError(regressionWriteReason);
+      return;
+    }
     setAddTarget(item);
     setAddDatasetId((current) =>
       writableDatasets.some((dataset) => dataset.id === current)
@@ -1071,6 +1106,10 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
 
   const addToRegression = async () => {
     if (!addTarget) return;
+    if (regressionWriteReason) {
+      setActionError(regressionWriteReason);
+      return;
+    }
     if (!addDatasetId) {
       setActionError('请先选择评测集');
       return;
@@ -1256,7 +1295,7 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
         </div>
       ) : null}
       <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        {kpis.map(({ label, value, href }) => (
+        {kpis.map(({ label, value, href, hint }) => (
           <Link
             key={label}
             href={href}
@@ -1267,9 +1306,17 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
             <div className="text-lg font-semibold">
               {formatKnownCount(value, summaryState)}
             </div>
+            <div className="text-[10px] text-gray-400">{hint}</div>
           </Link>
         ))}
       </div>
+
+      {queueFilter === 'SIGNAL' ? (
+        <div className="text-xs text-gray-500">
+          系统信号 = 隐式线索（转人工 / 重复追问 / 中途放弃）且尚未认领、未被排除的记录；
+          与「待分诊」队列不重叠。
+        </div>
+      ) : null}
 
       {summaryError ? (
         <AiErrorBanner
@@ -1375,9 +1422,10 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
               });
             }}
           >
-            <option value="">全部队列</option>
-            <option value="TODO">待办</option>
+            {/* 默认待办：与 KPI「待分诊」同口径；全部队列要显式选择。 */}
+            <option value="TODO">待分诊待办</option>
             <option value="SIGNAL">系统信号</option>
+            <option value="ALL">全部队列</option>
           </select>
         </label>
         <label className="flex items-center gap-2 text-xs text-gray-500">
@@ -1653,12 +1701,8 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!isModelProblem(current)}
-                  title={
-                    isModelProblem(current)
-                      ? '将这条反馈加入回归评测集'
-                      : '仅模型答错、知识缺失、路由、提示词、语言或判定错误的反馈可加入回归'
-                  }
+                  disabled={!canAddToRegression(current)}
+                  title={addToRegressionReason(current)}
                   onClick={() => openAddToRegression(current)}
                 >
                   加入回归
@@ -1909,12 +1953,8 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
                           <Button
                             size="sm"
                             variant="outline"
-                            disabled={!isModelProblem(item)}
-                            title={
-                              isModelProblem(item)
-                                ? '将这条反馈加入回归评测集'
-                                : '仅模型答错、知识缺失、路由、提示词、语言或判定错误的反馈可加入回归'
-                            }
+                            disabled={!canAddToRegression(item)}
+                            title={addToRegressionReason(item)}
                             onClick={() => openAddToRegression(item)}
                           >
                             加入回归
@@ -1993,20 +2033,28 @@ function kbTriggerErrorMessage(err: any): string {
  * 有变更（列出文档与受影响用例，并给出可复制的子集命令）。
  */
 function KbRegressionCard() {
+  const { data: featuresData } = useRequest(aiOpsApi.getFeatures);
+  // 评测关闭时后端对状态/触发接口一律 403；不发必失败的请求，直接说明原因。
+  // undefined（加载中）按关闭处理，宁可晚一点显示，也不闪一下错误。
+  const evalEnabled = featuresData?.evalEnabled === true;
+  const featuresReady = featuresData != null;
   const { data, loading, error, refresh } = useRequest(
     aiQualityApi.kbRegressionStatus,
+    { ready: evalEnabled },
   );
   const status = data as KbRegressionStatus | undefined;
   const role = useAiOpsRole();
-  const { data: featuresData } = useRequest(aiOpsApi.getFeatures);
   // 自动触发关闭时保留降级入口：本地给 shell 命令，远程给 Actions 链接。
   const triggerEnabled = featuresData?.evalTriggerEnabled === true;
   const canTrigger =
-    (role === 'SUPER_ADMIN' || role === 'ADMIN') && triggerEnabled;
+    (role === 'SUPER_ADMIN' || role === 'ADMIN') &&
+    evalEnabled &&
+    triggerEnabled;
   const localAdmin = isLocalAdmin();
 
   const { data: triggerData, refresh: refreshTrigger } = useRequest(
     aiQualityApi.kbRegressionTrigger,
+    { ready: evalEnabled },
   );
   const trigger = triggerData as KbRegressionTriggerSummary | undefined;
   const active = trigger?.active ?? null;
@@ -2114,21 +2162,30 @@ function KbRegressionCard() {
     <div className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="text-sm font-semibold">知识库回归</h3>
-        <Button size="sm" variant="outline" onClick={refresh}>
-          刷新状态
-        </Button>
-        {loading ? (
+        {evalEnabled ? (
+          <Button size="sm" variant="outline" onClick={refresh}>
+            刷新状态
+          </Button>
+        ) : null}
+        {loading && evalEnabled ? (
           <span className="text-xs text-gray-500">加载中…</span>
         ) : null}
       </div>
 
-      {error ? (
+      {featuresReady && !evalEnabled ? (
+        <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+          评测未启用（AI_EVAL_ENABLED=false），知识库回归状态与触发不可用。
+          开启后刷新本页即可查看。
+        </div>
+      ) : null}
+
+      {error && evalEnabled ? (
         <div className="mt-3">
           <AiErrorBanner message="回归状态加载失败，请重试" onRetry={refresh} />
         </div>
       ) : null}
 
-      {status ? (
+      {status && evalEnabled ? (
         <div className="mt-3 space-y-3 text-sm">
           <div className="space-y-1">
             <div className="text-xs text-gray-500">
@@ -2891,9 +2948,8 @@ function EvalPanel() {
                   <option value="">不对比基线</option>
                   {completedRuns.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {/* 按族读数字：EXTERNAL 是准确率，内部是通过率，不能互相顶替。 */}
-                      {item.id.slice(0, 8)} · {evalRateText(item)}（
-                      {item.mode === 'EXTERNAL' ? '准确率' : '通过率'}）
+                      {/* 时间·模式·用例数·指标 + 当前基线标记：运营无需认 runId。 */}
+                      {evalRunOptionLabel(item)}
                     </option>
                   ))}
                 </select>

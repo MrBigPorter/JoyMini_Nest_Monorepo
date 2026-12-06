@@ -64,6 +64,31 @@ const FIX_TYPE_LABELS: Record<string, string> = {
   UNKNOWN: '待判断',
 };
 
+/** 事件/问题簇的 severity 是 1/2/3（119 规格），不是英文枚举。 */
+const SEVERITY_LABELS: Record<number, string> = {
+  1: '低',
+  2: '中',
+  3: '高',
+};
+
+/** 告警 severity 是 HIGH/MEDIUM 字符串。 */
+const ALERT_SEVERITY_LABELS: Record<string, string> = {
+  HIGH: '高',
+  MEDIUM: '中',
+};
+
+const EVENT_STATUS_LABELS: Record<string, string> = {
+  NEW: '待处理',
+  ACK: '已确认',
+};
+
+function severityText(value: number | string): string {
+  if (typeof value === 'number') {
+    return SEVERITY_LABELS[value] ?? `等级 ${value}`;
+  }
+  return ALERT_SEVERITY_LABELS[value] ?? value;
+}
+
 function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -239,7 +264,7 @@ export default function AiAnalysisPage() {
       <section className={card}>
         <h2 className="text-sm font-semibold">分析任务</h2>
         {runsLoading ? (
-          <div className="py-4 text-sm text-gray-400">Loading...</div>
+          <div className="py-4 text-sm text-gray-400">加载中…</div>
         ) : runs.length === 0 ? (
           <div className="py-4 text-sm text-gray-500">
             还没有分析运行，选择日期后点「运行分析」。
@@ -319,7 +344,7 @@ export default function AiAnalysisPage() {
           </p>
         ) : null}
         {metricsLoading ? (
-          <div className="py-4 text-sm text-gray-400">Loading...</div>
+          <div className="py-4 text-sm text-gray-400">加载中…</div>
         ) : metrics.length === 0 ? (
           <div className="py-4 text-sm text-gray-500">
             该日期还没有指标，先运行分析。
@@ -352,7 +377,9 @@ export default function AiAnalysisPage() {
                       )}
                     </td>
                     <td className="px-2 py-2 font-medium">
-                      {item.denominator === 0 ? '—' : formatPercent(item.value)}
+                      {item.denominator === 0
+                        ? '暂无样本'
+                        : formatPercent(item.value)}
                     </td>
                     <td className="px-2 py-2">
                       {item.numerator} / {item.denominator}
@@ -382,7 +409,7 @@ export default function AiAnalysisPage() {
           </span>
         </div>
         {eventsLoading ? (
-          <div className="py-4 text-sm text-gray-400">Loading...</div>
+          <div className="py-4 text-sm text-gray-400">加载中…</div>
         ) : events.length === 0 ? (
           <div className="py-4 text-sm text-gray-500">该日期没有问题事件。</div>
         ) : (
@@ -410,12 +437,16 @@ export default function AiAnalysisPage() {
                     <td className="px-2 py-2">
                       {TYPE_LABELS[item.type] ?? item.type}
                     </td>
-                    <td className="px-2 py-2">{item.severity}</td>
+                    <td className="px-2 py-2" title={String(item.severity)}>
+                      {severityText(item.severity)}
+                    </td>
                     <td className="px-2 py-2">{aiIntentLabel(item.intent)}</td>
                     <td className="px-2 py-2 font-mono text-xs">
                       {item.conversationId ?? '—'}
                     </td>
-                    <td className="px-2 py-2">{item.status}</td>
+                    <td className="px-2 py-2" title={item.status}>
+                      {EVENT_STATUS_LABELS[item.status] ?? item.status}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -440,7 +471,7 @@ export default function AiAnalysisPage() {
           </span>
         </div>
         {clustersLoading ? (
-          <div className="py-4 text-sm text-gray-400">Loading...</div>
+          <div className="py-4 text-sm text-gray-400">加载中…</div>
         ) : clusters.length === 0 ? (
           <div className="py-4 text-sm text-gray-500">
             当前没有问题簇；先运行分析。
@@ -475,7 +506,9 @@ export default function AiAnalysisPage() {
                       </div>
                     </td>
                     <td className="px-2 py-2">{item.count}</td>
-                    <td className="px-2 py-2">{item.severity}</td>
+                    <td className="px-2 py-2" title={String(item.severity)}>
+                      {severityText(item.severity)}
+                    </td>
                     <td className="px-2 py-2">{aiIntentLabel(item.intent)}</td>
                     <td className="px-2 py-2">
                       {FIX_TYPE_LABELS[item.suggestedCause ?? ''] ??
@@ -577,7 +610,7 @@ export default function AiAnalysisPage() {
           </span>
         </div>
         {alertsLoading ? (
-          <div className="py-4 text-sm text-gray-400">Loading...</div>
+          <div className="py-4 text-sm text-gray-400">加载中…</div>
         ) : alerts.length === 0 ? (
           <div className="py-4 text-sm text-gray-500">没有待确认告警。</div>
         ) : (
@@ -618,7 +651,9 @@ export default function AiAnalysisPage() {
                       {formatPercent(item.baseline)}
                     </td>
                     <td className="px-2 py-2">{item.sampleSize}</td>
-                    <td className="px-2 py-2">{item.severity}</td>
+                    <td className="px-2 py-2" title={item.severity}>
+                      {severityText(item.severity)}
+                    </td>
                     <td className="max-w-[360px] px-2 py-2 text-xs">
                       {item.message}
                     </td>

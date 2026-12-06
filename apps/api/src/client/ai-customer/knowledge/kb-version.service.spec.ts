@@ -17,7 +17,7 @@ describe('KbVersionService（Task 6）', () => {
     casCount?: number;
     meiliRejects?: boolean;
   }) => {
-    const prisma = {
+    const prisma: any = {
       knowledgeDocument: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'doc_1',
@@ -42,6 +42,9 @@ describe('KbVersionService（Task 6）', () => {
         .fn()
         .mockResolvedValue([{ count: opts.ready ?? 2 }]),
     };
+    prisma.$transaction = jest.fn(async (fn: (tx: unknown) => Promise<void>) =>
+      fn(prisma),
+    );
 
     const meilisearch = {
       setChunkActiveFlags: opts.meiliRejects
@@ -52,13 +55,15 @@ describe('KbVersionService（Task 6）', () => {
     };
 
     const redis = { set: jest.fn().mockResolvedValue('OK') };
+    const auditLog = { recordTx: jest.fn().mockResolvedValue(undefined) };
 
     const service = new KbVersionService(
       prisma as any,
       meilisearch as any,
+      auditLog as any,
       redis as any,
     );
-    return { service, prisma, meilisearch, redis };
+    return { service, prisma, meilisearch, redis, auditLog };
   };
 
   it('有 chunk 还没向量化 → 不切换，旧版本继续服务', async () => {
@@ -115,8 +120,8 @@ describe('KbVersionService（Task 6）', () => {
     ]);
   });
 
-  it('回滚到旧版本：把标记翻回去，不需要重建索引', async () => {
-    const { service, prisma, meilisearch } = build({
+  it('回滚到旧版本：把标记翻回去，不需要重建索引，并在同事务写审计', async () => {
+    const { service, prisma, meilisearch, auditLog } = build({
       total: 2,
       ready: 2,
       activeVersion: 4,
@@ -133,6 +138,34 @@ describe('KbVersionService（Task 6）', () => {
       where: { id: 'doc_1', activeVersion: 4 },
       data: { activeVersion: 3, activeVersionAt: expect.any(Date) },
     });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(auditLog.recordTx).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({
+        module: 'knowledge-base',
+        action: 'rollback',
+        target: 'doc_1',
+        from: 'v4',
+        to: 'v3',
+      }),
+    );
+  });
+
+  it('回滚审计写失败：切换失败（fail-closed）并补偿 Meili 标记', async () => {
+    const { service, meilisearch, auditLog } = build({
+      total: 2,
+      ready: 2,
+      activeVersion: 4,
+    });
+    auditLog.recordTx.mockRejectedValue(new Error('audit down'));
+
+    await expect(service.rollback('doc_1', 3)).rejects.toThrow('audit down');
+
+    // 事务未提交，Meili 必须翻回切换前的状态。
+    expect(meilisearch.setChunkActiveFlags).toHaveBeenLastCalledWith([
+      { chunkId: 'c_old', isActiveVersion: false },
+      { chunkId: 'c_new', isActiveVersion: true },
+    ]);
   });
 
   it('切换成功 → 记录知识库纪元（供跨版本告知）', async () => {
@@ -225,7 +258,11 @@ describe('KbVersionService.purgeStaleVersions（Task 7）', () => {
           : jest.fn().mockResolvedValue(undefined),
       deleteChunksByDocument: jest.fn(),
     };
-    const service = new KbVersionService(prisma as any, meilisearch as any);
+    const service = new KbVersionService(
+      prisma as any,
+      meilisearch as any,
+      {} as any,
+    );
     return { service, prisma, meilisearch };
   };
 

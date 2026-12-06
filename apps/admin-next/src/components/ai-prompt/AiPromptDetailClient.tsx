@@ -31,6 +31,7 @@ import { aiPromptApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { errorMessage } from '@/lib/ai-ops-render-state';
+import { canManagePrompts, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import { useTranslation } from '@/hooks/useTranslation';
 import type { TFunc } from '@/hooks/useTranslation';
 import type {
@@ -47,6 +48,21 @@ import { PromptContentTab } from './PromptContentTab';
 import { ScopeTab } from './ScopeTab';
 import { AdvancedTab } from './AdvancedTab';
 import { PreviewTab } from './PreviewTab';
+
+// ───────── 展示用枚举映射（接口仍使用内部 code） ─────────
+
+const CATEGORY_LABELS: Record<string, string> = {
+  agent: 'Agent 提示词',
+  system: '系统提示词',
+  intent: '意图提示词',
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  active: '启用中',
+  inactive: '已停用',
+  draft: '草稿',
+  archived: '已归档',
+};
 
 // ───────── Section keys for collapsible sections ─────────
 
@@ -204,14 +220,14 @@ function DiffView({
           >
             {versions.map((v) => (
               <option key={v.version} value={v.version}>
-                v{v.version} {v.isActive ? '(active)' : ''}
+                v{v.version} {v.isActive ? '（当前）' : ''}
               </option>
             ))}
           </select>
         </div>
         <span className="text-gray-400 mt-6">→</span>
         <div className="flex flex-col gap-1">
-          <label className="text-xs font-medium text-gray-500">Version 2</label>
+          <label className="text-xs font-medium text-gray-500">对比版本</label>
           <select
             value={v2}
             onChange={(e) => setV2(Number(e.target.value))}
@@ -219,7 +235,7 @@ function DiffView({
           >
             {versions.map((v) => (
               <option key={v.version} value={v.version}>
-                v{v.version} {v.isActive ? '(active)' : ''}
+                v{v.version} {v.isActive ? '（当前）' : ''}
               </option>
             ))}
           </select>
@@ -493,6 +509,9 @@ export function AiPromptDetailClient() {
   const router = useRouter();
   const { t } = useTranslation();
   const promptId = params.id;
+  // VIEWER 只读：版本创建/激活/回滚均要求 ADMIN/EDITOR。
+  const role = useAiOpsRole();
+  const canWrite = canManagePrompts(role);
 
   const [showCreateVersion, setShowCreateVersion] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState<Set<SectionKey>>(
@@ -602,7 +621,9 @@ export function AiPromptDetailClient() {
       {/* Header */}
       <PageHeader
         title={prompt.displayName}
-        description={`${prompt.name} · v${prompt.activeVersion} · ${prompt.category}`}
+        description={`${prompt.name} · v${prompt.activeVersion} · ${
+          CATEGORY_LABELS[prompt.category] ?? prompt.category
+        }`}
         showBackButton
         onBack={() => router.push('/ai-prompt')}
         backButtonLabel="Back to prompts"
@@ -643,9 +664,12 @@ export function AiPromptDetailClient() {
                   <span>{prompt.displayName}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-gray-500">Category</span>
-                  <span className="px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
-                    {prompt.category}
+                  <span className="text-gray-500">分类</span>
+                  <span
+                    title={prompt.category}
+                    className="px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
+                  >
+                    {CATEGORY_LABELS[prompt.category] ?? prompt.category}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -663,8 +687,9 @@ export function AiPromptDetailClient() {
                   <span className="font-mono">v{prompt.activeVersion}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-gray-500">Status</span>
+                  <span className="text-gray-500">状态</span>
                   <span
+                    title={prompt.status}
                     className={cn(
                       'px-2 py-0.5 rounded text-xs font-medium',
                       prompt.status === 'active'
@@ -672,7 +697,7 @@ export function AiPromptDetailClient() {
                         : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400',
                     )}
                   >
-                    {prompt.status}
+                    {STATUS_LABELS[prompt.status] ?? prompt.status}
                   </span>
                 </div>
                 {prompt.description && (
@@ -713,30 +738,34 @@ export function AiPromptDetailClient() {
             <h3 className="text-sm font-semibold">Version History</h3>
           </div>
           <div className="flex items-center gap-3">
-            <Button
-              size="sm"
-              variant="outline"
-              className="gap-1"
-              onClick={(e) => {
-                e.stopPropagation();
-                doRollback();
-              }}
-              disabled={rollingBack || activating}
-            >
-              <ArrowLeft size={14} />
-              回滚到上一版
-            </Button>
-            <Button
-              size="sm"
-              className="gap-1"
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowCreateVersion(true);
-              }}
-            >
-              <Plus size={14} />
-              New Version
-            </Button>
+            {canWrite && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="gap-1"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  doRollback();
+                }}
+                disabled={rollingBack || activating}
+              >
+                <ArrowLeft size={14} />
+                回滚到上一版
+              </Button>
+            )}
+            {canWrite && (
+              <Button
+                size="sm"
+                className="gap-1"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowCreateVersion(true);
+                }}
+              >
+                <Plus size={14} />
+                New Version
+              </Button>
+            )}
             <span
               className="text-gray-400 text-lg transition-transform duration-200"
               style={{
@@ -800,7 +829,7 @@ export function AiPromptDetailClient() {
                       {new Date(v.createdAt).toLocaleDateString()}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {!v.isActive && (
+                      {canWrite && !v.isActive && (
                         <Button
                           variant="ghost"
                           size="sm"
@@ -914,10 +943,10 @@ const FORM_TABS: {
   label: string;
   icon: React.ComponentType<{ size?: number }>;
 }[] = [
-  { key: 'content', label: 'Prompt Content', icon: FileText },
-  { key: 'scope', label: 'Scope', icon: Shield },
-  { key: 'advanced', label: 'Advanced', icon: SlidersHorizontal },
-  { key: 'preview', label: 'Preview', icon: Eye },
+  { key: 'content', label: 'Prompt 内容', icon: FileText },
+  { key: 'scope', label: '适用范围', icon: Shield },
+  { key: 'advanced', label: '高级设置', icon: SlidersHorizontal },
+  { key: 'preview', label: '预览', icon: Eye },
 ];
 
 function VersionFormContent({

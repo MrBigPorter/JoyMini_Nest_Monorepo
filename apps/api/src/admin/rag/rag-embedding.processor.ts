@@ -30,7 +30,7 @@ export interface RagEmbeddingJobData {
    */
   targetVersion?: number;
   /** 发布来源，决定发布事件是否触发候选生成；缺省 upload */
-  trigger?: 'upload' | 'reindex' | 'manual' | 'rollback';
+  trigger?: 'upload' | 'reindex' | 'manual' | 'rollback' | 'create';
 }
 
 /**

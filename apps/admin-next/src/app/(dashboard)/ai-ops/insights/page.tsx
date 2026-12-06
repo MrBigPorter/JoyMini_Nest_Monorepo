@@ -42,7 +42,11 @@ function formatNumber(value: number | undefined): string {
 }
 
 function formatRate(rate: AiInsightsRate | undefined): string {
-  return rate ? `${(rate.rate * 100).toFixed(1)}%` : '—';
+  if (!rate) return '—';
+  // 后端在分母为 0 时固定返回 rate=0；直接格式化会显示成「0.0%」，
+  // 运营会把「没有样本」读成「错误率极低」。必须如实说明没有样本。
+  if (rate.denominator === 0) return '暂无样本';
+  return `${(rate.rate * 100).toFixed(1)}%`;
 }
 
 function formatFraction(rate: AiInsightsRate | undefined): string {
@@ -52,7 +56,7 @@ function formatFraction(rate: AiInsightsRate | undefined): string {
 function formatTransferRate(overview: AiInsightsOverview): string {
   const numerator = overview.transfers.numerator ?? overview.transfers.total;
   const denominator = overview.transfers.denominator ?? overview.conversations;
-  if (!denominator) return '—';
+  if (!denominator) return '暂无样本';
   const pct = (numerator / denominator) * 100;
   return `${pct.toFixed(1)}% (${numerator}/${denominator})`;
 }

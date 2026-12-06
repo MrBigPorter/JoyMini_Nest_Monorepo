@@ -8,6 +8,7 @@ import {
   evalPassRateText,
   evalPercentText,
   evalRateText,
+  evalRunOptionLabel,
 } from '@/lib/ai-ops-eval';
 
 describe('ai-ops-eval 展示口径', () => {
@@ -116,5 +117,51 @@ describe('ai-ops-eval 展示口径', () => {
     expect(evalJudgeStatus({ judged: 0, judgeErrors: 0 })).toBe('ok');
     expect(evalJudgeStatus({ judged: 3, judgeErrors: 1 })).toBe('ok');
     expect(evalJudgeStatusText('unrecorded')).toBe('判官状态未记录');
+  });
+});
+
+describe('evalRunOptionLabel 基线下拉可读标签', () => {
+  it('时间 · 模式 · 用例数 · 指标，默认不出现 runId', () => {
+    const label = evalRunOptionLabel({
+      id: 'internal-run-1',
+      mode: 'STORED',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      summary: { passRate: 0.5, total: 2, solved: 1 },
+    });
+
+    expect(label).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} · 历史回答/);
+    expect(label).toContain('2 例');
+    expect(label).toContain('通过率 50.0%');
+    expect(label).not.toContain('internal');
+  });
+
+  it('EXTERNAL 运行读准确率，并在当前基线后追加标记', () => {
+    const label = evalRunOptionLabel({
+      id: 'ext-run-1',
+      mode: 'EXTERNAL',
+      startedAt: '2026-01-02T00:00:00.000Z',
+      summary: { accuracy: 0.9565, total: 23 },
+      isBaseline: true,
+    });
+
+    expect(label).toContain('外部 harness');
+    expect(label).toContain('23 例');
+    expect(label).toContain('准确率 95.7%');
+    expect(label.endsWith('当前基线')).toBe(true);
+  });
+
+  it('缺时间/用例数时给出明确兜底，不显示 NaN 或 undefined', () => {
+    const label = evalRunOptionLabel({
+      id: 'abcdef123456',
+      mode: 'LIVE',
+      summary: {},
+    });
+
+    expect(label).toContain('abcdef12');
+    expect(label).toContain('实时跑 AI');
+    expect(label).toContain('例数未知');
+    expect(label).toContain('通过率 -');
+    expect(label).not.toContain('undefined');
+    expect(label).not.toContain('NaN');
   });
 });

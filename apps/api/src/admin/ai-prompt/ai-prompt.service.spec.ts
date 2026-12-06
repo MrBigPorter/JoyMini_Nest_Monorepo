@@ -32,9 +32,9 @@ function makeHarness(init: {
 
   // 事务内的“数据库”：只实现本用例用到的查询语义。
   const tx = {
-    $queryRawUnsafe: jest.fn(
-      async (_sql: string, _promptId: string) => [{ lock: 'ok' }],
-    ),
+    $queryRawUnsafe: jest.fn(async (_sql: string, _promptId: string) => [
+      { lock: 'ok' },
+    ]),
     knowledgePrompt: {
       findUnique: jest.fn(async ({ where }: any) => {
         if (!prompt || prompt.id !== where.id) return null;
@@ -74,18 +74,31 @@ function makeHarness(init: {
     },
   };
 
-  // 串行化事务，等价于 advisory lock 让同一 prompt 的激活排队。
+  // 串行化事务，等价于 advisory lock 让同一 prompt 的激活排队；
+  // 回调抛错时恢复快照，模拟事务回滚（fail-closed 审计用例需要）。
   let chain: Promise<unknown> = Promise.resolve();
   const prisma: any = {
     ...tx,
     $transaction: jest.fn((cb: any) => {
-      const run = chain.then(() => cb(tx));
+      const run = chain.then(async () => {
+        const snapPrompt = prompt ? { ...prompt } : null;
+        const snapVersions = versions.map((v) => ({ ...v }));
+        try {
+          return await cb(tx);
+        } catch (error) {
+          if (snapPrompt) Object.assign(prompt!, snapPrompt);
+          versions.splice(0, versions.length, ...snapVersions);
+          throw error;
+        }
+      });
       chain = run.catch(() => undefined);
       return run;
     }),
   };
 
-  const audit = { record: jest.fn().mockResolvedValue(undefined) };
+  const audit = {
+    recordTx: jest.fn().mockResolvedValue({ id: 'audit-1' }),
+  };
   const service = new AiPromptService(
     prisma,
     {} as any,
@@ -107,7 +120,7 @@ function versionsOf(...list: Array<[number, boolean]>): FakeVersion[] {
 }
 
 describe('AiPromptService 激活', () => {
-  it('激活 v2：切换唯一 active、更新 activeVersion，并在提交后写审计', async () => {
+  it('激活 v2：切换唯一 active、更新 activeVersion，并在同事务内写审计', async () => {
     const { service, prompt, versions, audit, tx } = makeHarness({
       prompt: { id: 'p1', name: 'order', activeVersion: 1 },
       versions: versionsOf([1, true], [2, false]),
@@ -122,7 +135,7 @@ describe('AiPromptService 激活', () => {
     expect(prompt?.activeVersion).toBe(2);
     expect(versions.filter((v) => v.isActive)).toHaveLength(1);
     expect(versions.find((v) => v.version === 2)?.isActive).toBe(true);
-    expect(audit.record).toHaveBeenCalledWith({
+    expect(audit.recordTx).toHaveBeenCalledWith(tx, {
       module: 'ai-prompt',
       action: 'activate',
       target: 'p1',
@@ -147,7 +160,7 @@ describe('AiPromptService 激活', () => {
     const activeRows = versions.filter((v) => v.isActive);
     expect(activeRows).toHaveLength(1);
     expect(activeRows[0].version).toBe(prompt?.activeVersion);
-    expect(audit.record).toHaveBeenCalledTimes(2);
+    expect(audit.recordTx).toHaveBeenCalledTimes(2);
   });
 
   it('激活不存在的版本：抛 NotFound，active 不变，不写审计', async () => {
@@ -161,26 +174,28 @@ describe('AiPromptService 激活', () => {
     );
     expect(prompt?.activeVersion).toBe(1);
     expect(versions.find((v) => v.version === 1)?.isActive).toBe(true);
-    expect(audit.record).not.toHaveBeenCalled();
+    expect(audit.recordTx).not.toHaveBeenCalled();
   });
 
-  it('审计写失败不影响已生效的激活', async () => {
-    const { service, prompt, audit } = makeHarness({
+  it('审计写失败时激活整体回滚（fail-closed）', async () => {
+    const { service, prompt, versions, audit } = makeHarness({
       prompt: { id: 'p1', name: 'order', activeVersion: 1 },
       versions: versionsOf([1, true], [2, false]),
     });
-    audit.record.mockRejectedValue(new Error('audit down'));
+    audit.recordTx.mockRejectedValueOnce(new Error('audit down'));
 
-    await expect(service.activateVersion('p1', 2)).resolves.toMatchObject({
-      activeVersion: 2,
-    });
-    expect(prompt?.activeVersion).toBe(2);
+    await expect(service.activateVersion('p1', 2)).rejects.toThrow(
+      'audit down',
+    );
+    expect(prompt?.activeVersion).toBe(1);
+    expect(versions.find((v) => v.version === 1)?.isActive).toBe(true);
+    expect(versions.find((v) => v.version === 2)?.isActive).toBe(false);
   });
 });
 
 describe('AiPromptService 回滚', () => {
-  it('回滚到小于当前 active 的最大版本，版本内容不变，提交后写审计', async () => {
-    const { service, prompt, versions, audit } = makeHarness({
+  it('回滚到小于当前 active 的最大版本，版本内容不变，同事务写审计', async () => {
+    const { service, prompt, versions, audit, tx } = makeHarness({
       prompt: { id: 'p1', name: 'order', activeVersion: 3 },
       versions: versionsOf([1, false], [2, false], [3, true]),
     });
@@ -193,7 +208,7 @@ describe('AiPromptService 回滚', () => {
       2,
     ]);
     expect(versions.map((v) => JSON.stringify(v.config))).toEqual(configBefore);
-    expect(audit.record).toHaveBeenCalledWith({
+    expect(audit.recordTx).toHaveBeenCalledWith(tx, {
       module: 'ai-prompt',
       action: 'rollback',
       target: 'p1',
@@ -218,7 +233,7 @@ describe('AiPromptService 回滚', () => {
     );
     expect(prompt?.activeVersion).toBe(1);
     expect(versions.find((v) => v.version === 1)?.isActive).toBe(true);
-    expect(audit.record).not.toHaveBeenCalled();
+    expect(audit.recordTx).not.toHaveBeenCalled();
   });
 
   it('prompt 不存在：抛 NotFound，不写审计', async () => {
@@ -227,6 +242,6 @@ describe('AiPromptService 回滚', () => {
     await expect(service.rollbackVersion('missing')).rejects.toBeInstanceOf(
       NotFoundException,
     );
-    expect(audit.record).not.toHaveBeenCalled();
+    expect(audit.recordTx).not.toHaveBeenCalled();
   });
 });

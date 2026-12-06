@@ -666,14 +666,21 @@ export const adminOperationLogApi = {
   // 获取操作日志列表
   getList: (params: import('@/type/types').AdminOperationLogListParams) => {
     const { module, ...rest } = params;
+    // 后端按逗号拆分；显式 join 避免 axios 生成 module[]= 形式。
+    const moduleParam = Array.isArray(module) ? module.join(',') : module;
     return http.get<
       PaginatedResponse<import('@/type/types').AdminOperationLog>
     >('/v1/admin/operation-logs/list', {
       ...rest,
-      // 后端按逗号拆分；显式 join 避免 axios 生成 module[]= 形式
-      ...(module && module.length > 0 ? { module: module.join(',') } : {}),
+      ...(moduleParam ? { module: moduleParam } : {}),
     });
   },
+  // 获取审计分面（module/action 计数，默认 7 天窗口）
+  getFacets: (params?: { days?: number }) =>
+    http.get<import('@/type/types').AuditFacets>(
+      '/v1/admin/operation-logs/facets',
+      params,
+    ),
 };
 
 /**
@@ -1255,9 +1262,11 @@ export const knowledgeApi = {
   /** Re-chunk and re-embed a document */
   reindex: (documentId: string) =>
     http.post<{
-      successCount: number;
-      failCount: number;
-      errors: { chunkIndex: number; reason: string }[];
+      queued: boolean;
+      chunksCreated: number;
+      documentVersion: number;
+      /** 未入队原因（如正文为空）；queued=true 时为空 */
+      error?: string;
     }>(`/v1/admin/rag/documents/${documentId}/reindex`),
 
   /** Bulk reindex all active documents */
@@ -1750,10 +1759,13 @@ export const aiOpsApi = {
     http.post(`/v1/admin/queues/ai/${messageId}/replay`),
 
   getOutbox: (status?: string, limit = 50) =>
-    http.get<import('@/type/types').AiOutboxItem[]>(
-      '/v1/admin/queues/ai/outbox',
-      { ...(status ? { status } : {}), limit },
-    ),
+    http.get<{
+      items: import('@/type/types').AiOutboxItem[];
+      limit: number;
+    }>('/v1/admin/queues/ai/outbox', {
+      ...(status ? { status } : {}),
+      limit,
+    }),
   replayOutbox: (messageId: string) =>
     http.post(`/v1/admin/queues/ai/outbox/${messageId}/replay`),
 
@@ -2049,6 +2061,9 @@ export const aiQualityApi = {
       '/v1/admin/ai-security/summary',
       params,
     ),
+
+  slaThreshold: () =>
+    http.get<{ thresholdMinutes: number }>('/v1/admin/chat/sla/threshold'),
 
   slaQueue: () =>
     http.get<{

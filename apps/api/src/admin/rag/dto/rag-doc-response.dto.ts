@@ -60,9 +60,25 @@ export class RagDocResponseDto {
   @Expose()
   version!: number;
 
-  @ApiProperty({ description: '处理状态: uploaded → parsed → chunked → embedded → indexed' })
+  @ApiProperty({ description: '处理状态: uploaded → parsed → chunked → embedded → indexed；入队失败为 failed' })
   @Expose()
   processStatus!: string;
+
+  @ApiProperty({ description: '最近一次处理失败原因（截断 500 字符）；成功路径清空' })
+  @Expose()
+  processError!: string | null;
+
+  @ApiProperty({ description: '最近一次处理失败时间；成功路径清空' })
+  @Expose()
+  processFailedAt!: Date | null;
+
+  @ApiProperty({ description: '失败阶段: enqueue / embedding / activate' })
+  @Expose()
+  processFailedStage!: string | null;
+
+  @ApiProperty({ description: '已失败尝试次数；成功路径归零' })
+  @Expose()
+  processAttempts!: number;
 
   @ApiProperty({ description: '质量评分 0-100（null=未检查）' })
   @Expose()
@@ -71,6 +87,14 @@ export class RagDocResponseDto {
   @ApiProperty({ description: '质量标记（逗号分隔）' })
   @Expose()
   qualityFlags!: string | null;
+
+  @ApiProperty({ description: '解析质量四项检查明细；null=未采集' })
+  @Expose()
+  parseChecks!: any;
+
+  @ApiProperty({ description: '当前对外服务的版本' })
+  @Expose()
+  activeVersion!: number;
 
   @ApiProperty()
   @Expose()

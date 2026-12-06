@@ -9,7 +9,8 @@ import {
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '@api/common/prisma/prisma.service';
-import { OperationLogService } from '../operation-log/operation-log.service';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { UpdateRagDocDto } from './dto/update-rag-doc.dto';
 import { QueryRagDocDto } from './dto/query-rag-doc.dto';
 import { CreateRagDocDto } from '@api/admin/rag/dto/create-rag-doc.dto';
@@ -18,6 +19,7 @@ import { RagEmbeddingService } from './rag-embedding.service';
 import { RagQualityService } from './rag-quality.service';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
 import { RAG_EMBEDDING_QUEUE } from './rag-embedding-queue.constants';
+import { enqueueDocumentProcessing } from './rag-enqueue.util';
 import { KnowledgeDomainService } from './knowledge-domain.service';
 import { sha256 } from '@api/common/crypto.util';
 import { Prisma } from '@prisma/client';
@@ -103,7 +105,7 @@ export class RagService {
     private readonly knowledgeDomainService: KnowledgeDomainService,
     @InjectQueue(RAG_EMBEDDING_QUEUE)
     private readonly ragEmbeddingQueue: Queue,
-    private readonly operationLog: OperationLogService,
+    private readonly auditLog: AuditLogService,
   ) {}
 
   /** 直接建/改文档时也跑同一套解析质量检查，避免分数只在上传时更新。 */
@@ -141,7 +143,7 @@ export class RagService {
     }
 
     const domain = await this.knowledgeDomainService.resolve(dto.domain);
-    return this.prisma.knowledgeDocument.create({
+    const document = await this.prisma.knowledgeDocument.create({
       data: {
         ...this.qualityFields(dto.content),
         title: dto.title,
@@ -160,6 +162,56 @@ export class RagService {
         activeVersion: 0,
       },
     });
+
+    // 与上传走同一条流水线：先切片，再入队向量化与激活。
+    // 不要求运营建完文档再手动点一次重建——否则新文档在列表里永远停在 uploaded。
+    const chunks = await this.ragChunkService.chunkText(document.content);
+    if (chunks.length > 0) {
+      await this.prisma.documentChunk.createMany({
+        data: chunks.map((chunk) => ({
+          documentId: document.id,
+          chunkIndex: chunk.index,
+          content: chunk.content,
+          tokenCount: chunk.tokenCount,
+          documentVersion: document.version,
+        })),
+      });
+    }
+
+    await this.prisma.knowledgeDocument.update({
+      where: { id: document.id },
+      data: { processStatus: 'chunked' },
+    });
+
+    if (chunks.length === 0) {
+      return { ...document, processStatus: 'chunked' };
+    }
+
+    try {
+      await enqueueDocumentProcessing(this.ragEmbeddingQueue, {
+        documentId: document.id,
+        targetVersion: document.version,
+        trigger: 'create',
+      });
+      await this.clearProcessFailure(document.id);
+      return { ...document, processStatus: 'chunked' };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(
+        `Failed to submit create embedding job for ${document.id}: ${message}`,
+      );
+      // 文档已经创建成功：不能因为队列不可用把创建判失败（重试会撞 409）。
+      // 失败字段落库，页面显示「已创建，索引失败可重试」。
+      await this.markProcessFailure(document.id, 'enqueue', message);
+      return {
+        ...document,
+        processStatus: 'failed',
+        processError: message.slice(0, 500),
+        processFailedAt: new Date(),
+        processFailedStage: 'enqueue',
+        processAttempts: (document.processAttempts ?? 0) + 1,
+      };
+    }
   }
 
   async list(query: QueryRagDocDto) {
@@ -256,7 +308,7 @@ export class RagService {
    * 数据库是权威存储，标记一旦写入就立即对列表与检索生效；
    * Meili 删除是异步任务，失败只告警、不回滚，检索侧读时会兜底过滤。
    */
-  async delete(id: string, adminId?: string | null) {
+  async delete(id: string) {
     const doc = await this.getById(id, { includeDeleted: true });
 
     // 幂等：已删直接返回，不刷新删除时间。
@@ -269,11 +321,13 @@ export class RagService {
 
     await this.deleteMeilisearchChunks(id);
 
-    await this.writeOperationLog(
-      adminId,
-      'delete',
-      `软删除文档 ${doc.docId}(${doc.locale}) id=${doc.id}`,
-    );
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KNOWLEDGE,
+      action: AUDIT_ACTION.KNOWLEDGE_DELETE,
+      target: doc.id,
+      from: 'active',
+      to: 'deleted',
+    });
 
     return deleted;
   }
@@ -284,7 +338,7 @@ export class RagService {
    * 目标版本取最后已激活版本（activeVersion > 0），避免把尚未通过版本门禁的
    * 最新版本直接推上线；只有从未激活过时才退回 version。
    */
-  async restore(id: string, adminId?: string | null) {
+  async restore(id: string) {
     const doc = await this.getById(id, { includeDeleted: true });
     if (!doc.deletedAt) {
       return { document: doc, reindexQueued: false };
@@ -308,9 +362,8 @@ export class RagService {
     // 入队失败不抛 500：文档已经恢复，失败状态可观察、可重试。
     let reindexQueued = false;
     try {
-      await this.ragEmbeddingQueue.add('embed', {
+      await enqueueDocumentProcessing(this.ragEmbeddingQueue, {
         documentId: id,
-        force: true,
         targetVersion,
         trigger: 'reindex',
       });
@@ -323,11 +376,13 @@ export class RagService {
       await this.markProcessFailure(id, 'enqueue', message);
     }
 
-    await this.writeOperationLog(
-      adminId,
-      'restore',
-      `恢复文档 ${doc.docId}(${doc.locale}) id=${doc.id} targetVersion=${targetVersion}`,
-    );
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KNOWLEDGE,
+      action: AUDIT_ACTION.KNOWLEDGE_RESTORE,
+      target: doc.id,
+      from: 'deleted',
+      to: `active(v${targetVersion})`,
+    });
 
     return { document: restored, reindexQueued };
   }
@@ -348,6 +403,9 @@ export class RagService {
         processFailedAt: new Date(),
         processFailedStage: stage,
         processAttempts: { increment: 1 },
+        // 入队失败意味着这一版根本没进流水线，状态必须明确为 failed；
+        // 向量化/激活失败保留最后成功阶段（chunked/embedded），由阶段字段表达。
+        ...(stage === 'enqueue' ? { processStatus: 'failed' } : {}),
       },
     });
   }
@@ -363,26 +421,6 @@ export class RagService {
         processAttempts: 0,
       },
     });
-  }
-
-  /** 操作日志失败不应影响主流程，只告警。 */
-  private async writeOperationLog(
-    adminId: string | null | undefined,
-    action: 'delete' | 'restore' | 'purge',
-    details: string,
-  ): Promise<void> {
-    try {
-      await this.operationLog.log({
-        adminId: adminId ?? 'system',
-        adminName: adminId ?? 'system',
-        module: 'knowledge-base',
-        action,
-        details,
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      this.logger.warn(`Failed to write operation log (${action}): ${message}`);
-    }
   }
 
   /**
@@ -666,7 +704,20 @@ export class RagService {
     }));
   }
 
-  async reindex(documentId: string) {
+  /**
+   * 重建单篇文档索引。
+   * `audit=false` 仅供 `reindexAll` 内部批量复用，由批量入口写一条聚合审计，
+   * 避免一次全量重建产生 N 条记录。
+   */
+  async reindex(
+    documentId: string,
+    options: { audit?: boolean } = {},
+  ): Promise<{
+    queued: boolean;
+    chunksCreated: number;
+    documentVersion: number;
+    error?: string;
+  }> {
     const doc = await this.getById(documentId);
 
     // 1. 只删当前版本在 Meilisearch 的条目，旧版本留给回滚与读请求。
@@ -675,7 +726,7 @@ export class RagService {
     await this.meilisearchService.deleteChunkVersion(documentId, doc.version);
 
     // 2. 只删除 PostgreSQL 中当前版本的 chunks
-    await this.prisma.documentChunk.deleteMany({
+    const removed = await this.prisma.documentChunk.deleteMany({
       where: { documentId, documentVersion: doc.version },
     });
 
@@ -683,7 +734,18 @@ export class RagService {
     const chunks = await this.ragChunkService.chunkText(doc.content);
 
     if (chunks.length === 0) {
-      return { chunksCreated: 0, documentVersion: doc.version };
+      // 没有分块就没有可向量化的内容；如实返回未入队，而不是假装成功。
+      await this.prisma.knowledgeDocument.update({
+        where: { id: documentId },
+        data: { processStatus: 'chunked' },
+      });
+      if (options.audit !== false) await this.recordReindex(doc.id, removed.count, 0);
+      return {
+        queued: false,
+        chunksCreated: 0,
+        documentVersion: doc.version,
+        error: '文档正文为空，未生成任何分块',
+      };
     }
 
     // 3. 批量创建新 chunks
@@ -696,13 +758,19 @@ export class RagService {
         documentVersion: doc.version,
       })),
     });
+
+    // 重建开始后状态必须回落：旧索引已删、新向量未就绪，不能继续显示 indexed。
+    await this.prisma.knowledgeDocument.update({
+      where: { id: documentId },
+      data: { processStatus: 'chunked' },
+    });
+
     // ── Phase 4b: 提交向量化任务到队列 ──
-    // 改为异步：提交 BullMQ job 到 rag-embedding 队列，立即返回。
-    // force: true 表示覆盖已有向量（因为旧 chunks 已被删除，全新生成）
+    // 使用确定性 jobId 去重：同一文档同一版本重复点击只产生一个任务。
     try {
-      await this.ragEmbeddingQueue.add('embed', {
+      await enqueueDocumentProcessing(this.ragEmbeddingQueue, {
         documentId,
-        force: true,
+        targetVersion: doc.version,
         trigger: 'reindex',
       });
       // 入队成功不代表向量化完成，状态由 processor 在真实完成后推进。
@@ -722,10 +790,30 @@ export class RagService {
       );
     }
 
+    if (options.audit !== false) {
+      await this.recordReindex(doc.id, removed.count, chunks.length);
+    }
+
     return {
+      queued: true,
       chunksCreated: chunks.length,
       documentVersion: doc.version,
     };
+  }
+
+  /** 单篇重建索引的审计：from/to 用分块数表达，直观看出是否真的重建了。 */
+  private async recordReindex(
+    documentId: string,
+    beforeChunks: number,
+    afterChunks: number,
+  ): Promise<void> {
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KNOWLEDGE,
+      action: AUDIT_ACTION.KNOWLEDGE_REINDEX,
+      target: documentId,
+      from: `chunks=${beforeChunks}`,
+      to: `chunks=${afterChunks}`,
+    });
   }
 
   // ==================== 分步处理状态机 ====================
@@ -795,12 +883,12 @@ export class RagService {
    */
   async processStepEmbed(documentId: string): Promise<void> {
     // 已删/不存在直接拒绝，不把回收站文档重新投进队列。
-    await this.getById(documentId);
+    const doc = await this.getById(documentId);
 
     try {
-      await this.ragEmbeddingQueue.add('embed', {
+      await enqueueDocumentProcessing(this.ragEmbeddingQueue, {
         documentId,
-        force: true,
+        targetVersion: doc.version,
         trigger: 'manual',
       });
       await this.clearProcessFailure(documentId);
@@ -902,7 +990,8 @@ export class RagService {
 
     for (const doc of docs) {
       try {
-        await this.reindex(doc.id);
+        // 批量入口只留一条聚合审计，单篇不重复记。
+        await this.reindex(doc.id, { audit: false });
         submitted++;
         this.logger.log(
           `[reindexAll] Submitted reindex for "${doc.title}" (${doc.id})`,
@@ -920,6 +1009,14 @@ export class RagService {
     this.logger.log(
       `[reindexAll] Done: ${submitted} submitted, ${failed} failed (of ${docs.length} total)`,
     );
+
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KNOWLEDGE,
+      action: AUDIT_ACTION.KNOWLEDGE_REINDEX,
+      target: 'all-active-documents',
+      from: `documents=${docs.length}`,
+      to: `submitted=${submitted},failed=${failed}`,
+    });
 
     return { total: docs.length, submitted, failed };
   }
@@ -951,12 +1048,21 @@ export class RagService {
       doc.content,
     );
 
+    // 审核结果必须能回答「这是哪一版正文的审核」：
+    // 版本与生成时间随结果一起落库，正文再变时页面据此标「已过期」。
+    const auditedAt = new Date();
+    const stampedResult = {
+      ...diffResult,
+      documentVersion: doc.version,
+      auditedAt: auditedAt.toISOString(),
+    };
+
     // 将对比结果存入 auditResult（异步，不阻塞返回）
     try {
       await this.prisma.knowledgeDocument.update({
         where: { id: documentId },
         data: {
-          auditResult: diffResult as any,
+          auditResult: stampedResult as any,
         },
       });
     } catch (error) {
@@ -971,7 +1077,7 @@ export class RagService {
       documentId,
       rawContent: doc.rawContent,
       content: doc.content,
-      ...diffResult,
+      ...stampedResult,
     };
   }
 
@@ -1020,9 +1126,8 @@ export class RagService {
 
     // 3. 提交向量化任务，只处理这一版，完成后才能切 activeVersion。
     try {
-      await this.ragEmbeddingQueue.add('embed', {
+      await enqueueDocumentProcessing(this.ragEmbeddingQueue, {
         documentId,
-        force: true,
         targetVersion: updated.version,
         trigger: 'manual',
       });
@@ -1043,6 +1148,14 @@ export class RagService {
       updated.processFailedStage = 'enqueue';
       updated.processAttempts += 1;
     }
+
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KNOWLEDGE,
+      action: AUDIT_ACTION.KNOWLEDGE_UPDATE_CONTENT,
+      target: updated.id,
+      from: `v${updated.version - 1}`,
+      to: `v${updated.version}`,
+    });
 
     return updated;
   }

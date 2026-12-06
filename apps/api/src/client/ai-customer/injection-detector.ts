@@ -56,10 +56,29 @@ const logger = new Logger('InjectionDetector');
 let warnedWeakenedMode: InjectionDetectionMode | null = null;
 let warnedInvalidMode: string | null = null;
 
-export function injectionDetectionMode(): InjectionDetectionMode {
+export interface InjectionModeResolution {
+  /** 生效值：detector 实际使用的档位 */
+  mode: InjectionDetectionMode;
+  /** 环境变量原值（trim + 小写）；未配置为 null */
+  configured: string | null;
+  /**
+   * 配置值与生效值不一致（拼错/未知值）。
+   * 页面必须展示生效值并提示配置异常，不能只回显环境变量。
+   */
+  mismatch: boolean;
+}
+
+/**
+ * detector 与安全汇总共用的唯一解析入口。
+ *
+ * 两处各读一次 env 会漂移：detector 默认 enforce、summary 曾默认 off，
+ * 页面就会把「正在拦截」显示成「检测关闭」。必须只保留这一份。
+ */
+export function resolveInjectionMode(): InjectionModeResolution {
   const raw = (process.env.AI_INJECTION_DETECTION_MODE ?? '')
     .trim()
     .toLowerCase();
+  const configured = raw || null;
   let mode: InjectionDetectionMode;
   if (raw === 'off' || raw === 'log' || raw === 'enforce') {
     mode = raw;
@@ -88,7 +107,15 @@ export function injectionDetectionMode(): InjectionDetectionMode {
     );
   }
 
-  return mode;
+  return {
+    mode,
+    configured,
+    mismatch: configured !== null && configured !== mode,
+  };
+}
+
+export function injectionDetectionMode(): InjectionDetectionMode {
+  return resolveInjectionMode().mode;
 }
 
 /** 仅供测试：重置「已告警」状态，避免模块级缓存影响用例。 */

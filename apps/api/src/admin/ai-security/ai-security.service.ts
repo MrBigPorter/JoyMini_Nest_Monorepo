@@ -1,10 +1,16 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { resolveInjectionMode } from '@api/client/ai-customer/injection-detector';
 import { QuerySecurityEventsDto } from './dto/query-security.dto';
 
 @Injectable()
 export class AiSecurityService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditLog: AuditLogService,
+  ) {}
 
   async list(query: QuerySecurityEventsDto) {
     const page = query.page ?? 1;
@@ -22,20 +28,46 @@ export class AiSecurityService {
     return { list, total, page, pageSize };
   }
 
+  /**
+   * 安全事件处置是高风险写：事件状态与审计同一事务。
+   * 审计写失败则处置回滚（fail-closed），不留下无法追责的状态变更。
+   */
   async triage(
     id: string,
     input: { status?: string; note?: string },
     adminId: string,
   ) {
-    return this.prisma.aiSecurityEvent.update({
-      where: { id },
-      data: {
-        ...(input.status ? { status: input.status } : {}),
-        ...(input.note !== undefined ? { note: input.note.slice(0, 500) } : {}),
-        ...(input.status
-          ? { reviewedBy: adminId, reviewedAt: new Date() }
-          : {}),
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.aiSecurityEvent.findUnique({
+        where: { id },
+        select: { id: true, status: true },
+      });
+      if (!existing) throw new NotFoundException('Security event not found');
+
+      const updated = await tx.aiSecurityEvent.update({
+        where: { id },
+        data: {
+          ...(input.status ? { status: input.status } : {}),
+          ...(input.note !== undefined
+            ? { note: input.note.slice(0, 500) }
+            : {}),
+          ...(input.status
+            ? { reviewedBy: adminId, reviewedAt: new Date() }
+            : {}),
+        },
+      });
+
+      await this.auditLog.recordTx(tx, {
+        module: AUDIT_MODULE.SECURITY,
+        action: AUDIT_ACTION.SECURITY_TRIAGE,
+        target: id,
+        from: `status=${existing.status}`,
+        to: `status=${updated.status}`,
+        reason: input.note ?? null,
+        actorId: adminId,
+      });
+
+      return updated;
     });
   }
 
@@ -65,6 +97,8 @@ export class AiSecurityService {
       }),
     ]);
 
+    const injectionMode = resolveInjectionMode();
+
     return {
       total,
       byType: byType.map((row) => ({
@@ -80,7 +114,11 @@ export class AiSecurityService {
         count: row._count.id,
       })),
       latestAt: latest?.createdAt ?? null,
-      mode: process.env.AI_INJECTION_DETECTION_MODE ?? 'off',
+      // 必须展示 detector 的生效值：只回显环境变量会把「落地 enforce」
+      // 显示成配置原值，拼错时甚至显示成 off。
+      mode: injectionMode.mode,
+      configuredMode: injectionMode.configured,
+      modeMismatch: injectionMode.mismatch,
     };
   }
 

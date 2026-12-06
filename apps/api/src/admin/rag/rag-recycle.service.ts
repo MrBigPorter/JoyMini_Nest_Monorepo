@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
-import { OperationLogService } from '../operation-log/operation-log.service';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import {
   RAG_DELETED_PURGE_BATCH_SIZE,
   RAG_DELETED_RETENTION_DAYS,
@@ -33,7 +34,7 @@ export class RagRecycleService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly meilisearchService: MeilisearchService,
-    private readonly operationLog: OperationLogService,
+    private readonly auditLog: AuditLogService,
   ) {}
 
   /** 清理截止时间：now - 保留期。单独抽出便于用固定时间做边界测试。 */
@@ -100,6 +101,16 @@ export class RagRecycleService {
               where: { id: doc.id, deletedAt: { lte: cutoff } },
             });
             if (count === 0) throw new RestoredConcurrentlyError();
+
+            // 永久删除不可撤销：审计与删除同事务，写不进去就整体回滚。
+            await this.auditLog.recordTx(tx, {
+              module: AUDIT_MODULE.KNOWLEDGE,
+              action: AUDIT_ACTION.KNOWLEDGE_PURGE,
+              target: doc.id,
+              from: 'deleted',
+              to: 'purged',
+            });
+
             return count;
           },
           { timeout: 30_000 },
@@ -125,29 +136,8 @@ export class RagRecycleService {
       this.logger.log(
         `[rag.recycle] purged doc=${doc.id} (${doc.docId}/${doc.locale})`,
       );
-      await this.writeOperationLog(doc);
     }
 
     return { documents, skipped };
-  }
-
-  /** 清理属于系统动作；日志失败不影响清理结果。 */
-  private async writeOperationLog(doc: {
-    id: string;
-    docId: string;
-    locale: string;
-  }): Promise<void> {
-    try {
-      await this.operationLog.log({
-        adminId: 'system',
-        adminName: 'system',
-        module: 'knowledge-base',
-        action: 'purge',
-        details: `清理超期已删文档 ${doc.docId}(${doc.locale}) id=${doc.id}`,
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      this.logger.warn(`[rag.recycle] operation log failed: ${message}`);
-    }
   }
 }

@@ -91,6 +91,8 @@ export default function AiSecurityPage() {
   );
 
   const summary = summaryData as AiSecuritySummary | undefined;
+  const injectionOff = summary?.mode === 'off';
+  const modeMismatch = summary?.modeMismatch === true;
   const list = (data?.list ?? []) as AiSecurityEventRow[];
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -111,9 +113,30 @@ export default function AiSecurityPage() {
         />
       ) : null}
 
+      {injectionOff ? (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+        >
+          注入检测未启用（off）。当前命中数为 0
+          不代表安全，不能作为防护效果的依据。
+        </div>
+      ) : null}
+
+      {modeMismatch ? (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+        >
+          配置值「{summary?.configuredMode ?? '空'}」无法识别，检测实际按「
+          {labelOf(SECURITY_MODE_LABELS, summary?.mode ?? '')}
+          」生效；请修正环境变量，页面不按配置原值显示。
+        </div>
+      ) : null}
+
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="rounded-xl border p-4 dark:border-white/10">
-          <div className="text-xs text-gray-500">Detection mode</div>
+          <div className="text-xs text-gray-500">检测模式（生效值）</div>
           <div
             className="mt-1 text-xl font-semibold"
             title={summary?.mode ?? undefined}
@@ -126,7 +149,7 @@ export default function AiSecurityPage() {
           </div>
         </div>
         <div className="rounded-xl border p-4 dark:border-white/10">
-          <div className="text-xs text-gray-500">Total hits</div>
+          <div className="text-xs text-gray-500">命中总数</div>
           <div className="mt-1 text-xl font-semibold">
             {summary
               ? summary.total.toLocaleString()
@@ -136,7 +159,7 @@ export default function AiSecurityPage() {
           </div>
         </div>
         <div className="rounded-xl border p-4 dark:border-white/10">
-          <div className="text-xs text-gray-500">Latest hit</div>
+          <div className="text-xs text-gray-500">最近命中</div>
           <div className="mt-1 text-sm">
             {summary?.latestAt
               ? new Date(summary.latestAt).toLocaleString()

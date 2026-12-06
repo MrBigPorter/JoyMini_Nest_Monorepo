@@ -15,6 +15,19 @@ function normalizeQueues(data: unknown): AiQueueStats[] {
     []) as AiQueueStats[];
 }
 
+const OUTBOX_STATUS_LABELS: Record<string, string> = {
+  PENDING: '待投递',
+  SENDING: '投递中',
+  SENT: '已投递',
+  FAILED: '失败',
+};
+
+function redisConnection(data: unknown): boolean | undefined {
+  if (Array.isArray(data)) return undefined;
+  return (data as { system?: { redisConnected?: boolean } })?.system
+    ?.redisConnected;
+}
+
 export default function AiRuntimePage() {
   const [outboxStatus, setOutboxStatus] = useState('');
   const role = useAiOpsRole();
@@ -43,8 +56,19 @@ export default function AiRuntimePage() {
   });
 
   const queues = normalizeQueues(queueData);
+  const redisConnected = redisConnection(queueData);
+  // 读不到队列（Redis 断）时接口仍返回 200，计数只是占位 0；
+  // 这里必须把「未知」和「确实是 0」区分开。
+  const queuesUnavailable =
+    redisConnected === false || queues.some((q) => q.available === false);
   const failedJobs = (failed as AiFailedJob[] | undefined) ?? [];
-  const outboxRows = (outbox as AiOutboxItem[] | undefined) ?? [];
+  const outboxPayload = outbox as
+    | { items?: AiOutboxItem[]; limit?: number }
+    | undefined;
+  const outboxRows = outboxPayload?.items ?? [];
+  const outboxLimit = outboxPayload?.limit;
+  const outboxAtCap =
+    outboxLimit != null && outboxLimit > 0 && outboxRows.length >= outboxLimit;
   const hasError = Boolean(queueError || failedError || outboxError);
 
   const runQueueAction = async (
@@ -128,24 +152,34 @@ export default function AiRuntimePage() {
       ) : null}
 
       <section className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
-        <h2 className="mb-3 text-sm font-semibold">队列</h2>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-sm font-semibold">队列</h2>
+          {queuesUnavailable ? (
+            <Button size="sm" variant="outline" onClick={refreshQueues}>
+              重试
+            </Button>
+          ) : null}
+        </div>
+        {queuesUnavailable ? (
+          <div
+            role="alert"
+            className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+          >
+            Redis 连接失败，队列状态未知。下面的「未知」不代表
+            0，请恢复依赖后重试。
+          </div>
+        ) : null}
         <div className="overflow-x-auto">
           <table className="min-w-full text-sm">
             <thead className="bg-gray-50 text-left dark:bg-white/5">
               <tr>
-                {[
-                  'Queue',
-                  'Waiting',
-                  'Active',
-                  'Failed',
-                  'Delayed',
-                  'Paused',
-                  'Actions',
-                ].map((h) => (
-                  <th key={h} className="px-3 py-2">
-                    {h}
-                  </th>
-                ))}
+                {['队列', '等待', '处理中', '失败', '延迟', '暂停', '操作'].map(
+                  (h) => (
+                    <th key={h} className="px-3 py-2">
+                      {h}
+                    </th>
+                  ),
+                )}
               </tr>
             </thead>
             <tbody>
@@ -155,7 +189,7 @@ export default function AiRuntimePage() {
                     colSpan={7}
                     className="px-3 py-6 text-center text-gray-400"
                   >
-                    Loading...
+                    加载中…
                   </td>
                 </tr>
               )}
@@ -174,15 +208,36 @@ export default function AiRuntimePage() {
                   key={q.name}
                   className="border-t border-gray-100 dark:border-white/5"
                 >
-                  <td className="px-3 py-2 font-mono text-xs">{q.name}</td>
-                  <td className="px-3 py-2">{q.waiting}</td>
-                  <td className="px-3 py-2">{q.active}</td>
-                  <td className="px-3 py-2">{q.failed}</td>
-                  <td className="px-3 py-2">{q.delayed}</td>
-                  <td className="px-3 py-2">{q.isPaused ? '是' : '否'}</td>
+                  <td className="px-3 py-2 font-mono text-xs">
+                    {q.name}
+                    {q.available === false ? (
+                      <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-[11px] text-red-600 dark:bg-red-500/15 dark:text-red-300">
+                        连接失败
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="px-3 py-2">
+                    {q.available === false ? '未知' : q.waiting}
+                  </td>
+                  <td className="px-3 py-2">
+                    {q.available === false ? '未知' : q.active}
+                  </td>
+                  <td className="px-3 py-2">
+                    {q.available === false ? '未知' : q.failed}
+                  </td>
+                  <td className="px-3 py-2">
+                    {q.available === false ? '未知' : q.delayed}
+                  </td>
+                  <td className="px-3 py-2">
+                    {q.available === false ? '未知' : q.isPaused ? '是' : '否'}
+                  </td>
                   <td className="px-3 py-2">
                     <div className="flex gap-2">
-                      {canWrite ? (
+                      {q.available === false ? (
+                        <span className="text-xs text-gray-400">
+                          状态未知，不可操作
+                        </span>
+                      ) : canWrite ? (
                         <>
                           <Button
                             size="sm"
@@ -230,12 +285,12 @@ export default function AiRuntimePage() {
             <thead className="bg-gray-50 text-left dark:bg-white/5">
               <tr>
                 {[
-                  'Message',
-                  'Conversation',
-                  'Attempts',
-                  'Reason',
-                  'Failed At',
-                  'Action',
+                  '消息',
+                  '会话',
+                  '尝试次数',
+                  '失败原因',
+                  '失败时间',
+                  '操作',
                 ].map((h) => (
                   <th key={h} className="px-3 py-2">
                     {h}
@@ -250,7 +305,7 @@ export default function AiRuntimePage() {
                     colSpan={6}
                     className="px-3 py-6 text-center text-gray-400"
                   >
-                    Loading...
+                    加载中…
                   </td>
                 </tr>
               )}
@@ -305,36 +360,52 @@ export default function AiRuntimePage() {
 
       <section className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
         <div className="mb-3 flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">Outbox</h2>
+          <h2 className="text-sm font-semibold">
+            Outbox
+            {outboxLimit != null ? (
+              <span className="ml-2 text-xs font-normal text-gray-400">
+                最多 {outboxLimit} 条
+              </span>
+            ) : null}
+          </h2>
           <div className="flex items-center gap-2">
             <select
               className="rounded-lg border px-3 py-1.5 text-sm dark:border-white/10 dark:bg-gray-800"
               value={outboxStatus}
               onChange={(e) => setOutboxStatus(e.target.value)}
             >
-              <option value="">All</option>
-              <option value="PENDING">PENDING</option>
-              <option value="SENDING">SENDING</option>
-              <option value="SENT">SENT</option>
-              <option value="FAILED">FAILED</option>
+              <option value="">全部</option>
+              <option value="PENDING">待投递</option>
+              <option value="SENDING">投递中</option>
+              <option value="SENT">已投递</option>
+              <option value="FAILED">失败</option>
             </select>
             <Button size="sm" variant="outline" onClick={refreshOutbox}>
               刷新
             </Button>
           </div>
         </div>
+        {outboxAtCap ? (
+          <div
+            role="status"
+            className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+          >
+            已显示满 {outboxLimit}{' '}
+            条，可能还有未显示记录；请用状态筛选缩小范围。
+          </div>
+        ) : null}
         <div className="overflow-x-auto">
           <table className="min-w-full text-sm">
             <thead className="bg-gray-50 text-left dark:bg-white/5">
               <tr>
                 {[
-                  'Message',
-                  'Conversation',
-                  'Status',
-                  'Attempts',
-                  'Last Error',
-                  'Next Attempt',
-                  'Action',
+                  '消息',
+                  '会话',
+                  '状态',
+                  '尝试次数',
+                  '最近错误',
+                  '下次尝试',
+                  '操作',
                 ].map((h) => (
                   <th key={h} className="px-3 py-2">
                     {h}
@@ -349,7 +420,7 @@ export default function AiRuntimePage() {
                     colSpan={7}
                     className="px-3 py-6 text-center text-gray-400"
                   >
-                    Loading...
+                    加载中…
                   </td>
                 </tr>
               )}
@@ -376,7 +447,9 @@ export default function AiRuntimePage() {
                   <td className="px-3 py-2 font-mono text-xs">
                     {item.conversationId}
                   </td>
-                  <td className="px-3 py-2">{item.status}</td>
+                  <td className="px-3 py-2">
+                    {OUTBOX_STATUS_LABELS[item.status] ?? item.status}
+                  </td>
                   <td className="px-3 py-2">{item.attempts}</td>
                   <td
                     className="max-w-[240px] truncate px-3 py-2"

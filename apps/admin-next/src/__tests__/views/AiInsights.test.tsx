@@ -137,7 +137,7 @@ describe('AiInsightsPage', () => {
     ).toBe('/customer-service');
   });
 
-  it('shows 0.0% instead of NaN when denominators are 0', () => {
+  it('shows 暂无样本 instead of 0.0% when denominators are 0', () => {
     const zeroOverview = {
       ...overview,
       transfers: {
@@ -159,7 +159,9 @@ describe('AiInsightsPage', () => {
     render(<AiInsightsPage />);
 
     expect(screen.queryByText(/NaN/)).toBeNull();
-    expect(screen.getAllByText('0.0%').length).toBeGreaterThanOrEqual(3);
+    // 没有样本时不能显示 0.0%：那会被读成「错误率极低」。
+    expect(screen.queryByText('0.0%')).toBeNull();
+    expect(screen.getAllByText('暂无样本').length).toBeGreaterThanOrEqual(3);
   });
 
   it('validates from <= to and does not call the API with an invalid range', async () => {

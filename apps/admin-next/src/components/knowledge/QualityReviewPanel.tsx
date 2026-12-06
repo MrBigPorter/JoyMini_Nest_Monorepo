@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { QualityBadge } from './QualityBadge';
 import { knowledgeApi } from '@/api';
+import { canManageKnowledge, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import type { KnowledgeDocument, DiffResponse, DiffRange } from '@/type/types';
 
 interface QualityReviewPanelProps {
@@ -190,6 +191,8 @@ export function QualityReviewPanel({
   onReupload,
   onIgnore,
 }: QualityReviewPanelProps) {
+  const role = useAiOpsRole();
+  const canWrite = canManageKnowledge(role);
   const [diffData, setDiffData] = useState<DiffResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -540,7 +543,7 @@ export function QualityReviewPanel({
           {/* Action buttons */}
           <div className="flex items-center justify-end gap-2">
             {/* Save content button */}
-            {editableContent.trim() !== document.content.trim() && (
+            {canWrite && editableContent.trim() !== document.content.trim() && (
               <button
                 onClick={handleSave}
                 disabled={saving}

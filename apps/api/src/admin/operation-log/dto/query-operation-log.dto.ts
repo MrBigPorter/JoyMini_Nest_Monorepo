@@ -1,10 +1,4 @@
-import {
-  IsOptional,
-  IsString,
-  IsInt,
-  IsArray,
-  Min,
-} from 'class-validator';
+import { IsOptional, IsString, IsInt, IsArray, Min } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 
 export class QueryOperationLogDto {
@@ -47,6 +41,15 @@ export class QueryOperationLogDto {
   @IsOptional()
   @IsString()
   action?: string;
+
+  /** 目标对象过滤：匹配 details 中的 target（如文档 id、会话 id）。 */
+  @IsOptional()
+  @IsString()
+  target?: string;
+
+  @IsOptional()
+  @IsString()
+  requestId?: string;
 
   /** 关键词搜索（匹配 adminName / details / module） */
   @IsOptional()

@@ -29,6 +29,8 @@ import {
 import { HandoffLifecycleService } from '@api/common/chat/handoff/handoff-lifecycle.service';
 import { markHandoffCallbackHandled as markCallbackHandledAtomic } from '@api/common/chat/handoff/ai-metadata';
 import { deriveHandoffState } from '@api/common/chat/handoff/handoff-state';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 
 /** Conversation.status 枚举值 */
 const CONV_STATUS = { NORMAL: 1, CLOSED: 2 } as const;
@@ -50,6 +52,7 @@ export class AdminChatService {
     private readonly supportHandlerService: SupportHandlerService,
     private readonly eventEmitter: EventEmitter2,
     private readonly handoffLifecycleService: HandoffLifecycleService,
+    private readonly auditLog: AuditLogService,
   ) {}
 
   /**
@@ -179,6 +182,10 @@ export class AdminChatService {
       list: list.map((c) => {
         const autoReturnAt =
           this.handoffLifecycleService.getAutoReturnAt(c) ?? null;
+        // 排队起点：转人工时间优先；人工接管后用接管时间。
+        // waitingSince 供前端按当前时间实时算等待时长，waitingSeconds 作为
+        // 响应时刻快照保留（列表轮询间隔内也能显示准确值）。
+        const waitingSince = c.transferredAt ?? c.handlerAssignedAt ?? null;
         return {
           id: c.id,
           type: c.type,
@@ -191,12 +198,10 @@ export class AdminChatService {
           handoffState: deriveHandoffState(c),
           autoReturnAt: autoReturnAt?.getTime() ?? null,
           transferReason: c.transferReason,
-          waitingSeconds: (() => {
-            const since = c.transferredAt ?? c.handlerAssignedAt;
-            return since
-              ? Math.max(0, Math.floor((now - since.getTime()) / 1000))
-              : null;
-          })(),
+          waitingSince: waitingSince?.getTime() ?? null,
+          waitingSeconds: waitingSince
+            ? Math.max(0, Math.floor((now - waitingSince.getTime()) / 1000))
+            : null,
           lastMsgContent: c.lastMsgContent,
           lastMsgTime: c.lastMsgTime?.getTime() ?? 0,
           trafficSource:
@@ -441,6 +446,14 @@ export class AdminChatService {
       },
     });
 
+    await this.auditLog.record({
+      module: AUDIT_MODULE.SUPPORT_CHAT,
+      action: AUDIT_ACTION.SUPPORT_RECALL,
+      target: messageId,
+      from: `recalled=${message.isRecalled}`,
+      to: 'recalled=true',
+    });
+
     this.logger.warn(`Admin force-recalled message ${messageId}`);
 
     // 🔔 推送撤回事件到会话房间
@@ -501,6 +514,15 @@ export class AdminChatService {
           meta: { closedBy: adminName, isClose: true },
         },
       });
+    });
+
+    await this.auditLog.record({
+      module: AUDIT_MODULE.SUPPORT_CHAT,
+      action: AUDIT_ACTION.SUPPORT_CLOSE,
+      target: conversationId,
+      from: `status=${conv.status}`,
+      to: `status=${CONV_STATUS.CLOSED}`,
+      reason,
     });
 
     this.logger.log(

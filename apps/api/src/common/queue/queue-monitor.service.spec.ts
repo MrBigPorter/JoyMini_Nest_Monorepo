@@ -107,6 +107,42 @@ describe('QueueMonitorService · AI 死信重放', () => {
     );
   });
 
+  it('队列读取失败时标记 available=false，不伪造 0 条', async () => {
+    const { service, blogQueue } = makeService();
+    jest.spyOn((service as any).logger, 'error').mockImplementation(() => {});
+    blogQueue.getWaitingCount = jest
+      .fn()
+      .mockRejectedValue(new Error('redis down'));
+    // 其余计数保持可解析，避免未消费的 rejected promise 触发未处理拒绝。
+    blogQueue.getActiveCount = jest.fn().mockResolvedValue(0);
+    blogQueue.getCompletedCount = jest.fn().mockResolvedValue(0);
+    blogQueue.getFailedCount = jest.fn().mockResolvedValue(0);
+    blogQueue.getDelayedCount = jest.fn().mockResolvedValue(0);
+    blogQueue.isPaused = jest.fn().mockResolvedValue(false);
+
+    const stats = await (service as any).getQueueStatsByName('blog-ai');
+
+    expect(stats.available).toBe(false);
+    expect(stats.name).toBe('blog-ai');
+    expect(stats.total).toBe(0);
+  });
+
+  it('队列读取成功时 available=true', async () => {
+    const { service, blogQueue } = makeService();
+    blogQueue.getWaitingCount = jest.fn().mockResolvedValue(2);
+    blogQueue.getActiveCount = jest.fn().mockResolvedValue(1);
+    blogQueue.getCompletedCount = jest.fn().mockResolvedValue(10);
+    blogQueue.getFailedCount = jest.fn().mockResolvedValue(3);
+    blogQueue.getDelayedCount = jest.fn().mockResolvedValue(0);
+    blogQueue.isPaused = jest.fn().mockResolvedValue(false);
+
+    const stats = await (service as any).getQueueStatsByName('blog-ai');
+
+    expect(stats.available).toBe(true);
+    expect(stats.waiting).toBe(2);
+    expect(stats.failed).toBe(3);
+  });
+
   it('失败列表只暴露排查所需字段', async () => {
     const { service, aiQueue } = makeService();
     aiQueue.getFailed.mockResolvedValue([

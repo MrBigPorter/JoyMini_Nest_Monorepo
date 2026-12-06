@@ -20,6 +20,7 @@ import {
   parseOperationLogsSearchParams,
 } from '@/lib/cache/operation-logs-cache';
 import { useTranslation } from '@/hooks/useTranslation';
+import { AUDIT_MODULE_OPTIONS } from '@/lib/audit-labels';
 
 /** Safe date formatter — returns '—' for null, undefined, or invalid dates */
 function safeFormat(val: string | null | undefined, fmt: string): string {
@@ -46,6 +47,7 @@ export const OperationLogList: React.FC<OperationLogListProps> = ({
       page: typeof input.page === 'string' ? input.page : undefined,
       pageSize: typeof input.pageSize === 'string' ? input.pageSize : undefined,
       adminId: typeof input.adminId === 'string' ? input.adminId : undefined,
+      module: typeof input.module === 'string' ? input.module : undefined,
       action: typeof input.action === 'string' ? input.action : undefined,
       keyword: typeof input.keyword === 'string' ? input.keyword : undefined,
       startDate:
@@ -74,6 +76,8 @@ export const OperationLogList: React.FC<OperationLogListProps> = ({
         pageSize: String(params.pageSize ?? 10),
         adminId:
           typeof params.adminId === 'string' ? params.adminId : undefined,
+        module:
+          typeof params.module === 'string' ? params.module : undefined,
         action: typeof params.action === 'string' ? params.action : undefined,
         keyword:
           typeof params.keyword === 'string' ? params.keyword : undefined,
@@ -255,19 +259,19 @@ export const OperationLogList: React.FC<OperationLogListProps> = ({
       },
       {
         type: 'select',
-        key: 'action',
-        label: t('operationLogs.actionType'),
+        key: 'module',
+        label: t('operationLogs.module'),
         defaultValue: 'ALL',
         options: [
-          { label: t('operationLogs.allActions'), value: 'ALL' },
-          { label: t('operationLogs.login'), value: 'LOGIN' },
-          { label: t('operationLogs.logout'), value: 'LOGOUT' },
-          { label: t('operationLogs.create'), value: 'CREATE' },
-          { label: t('operationLogs.update'), value: 'UPDATE' },
-          { label: t('operationLogs.delete'), value: 'DELETE' },
-          { label: t('operationLogs.audit'), value: 'AUDIT' },
-          { label: t('operationLogs.export'), value: 'EXPORT' },
+          { label: '全部模块', value: 'ALL' },
+          ...AUDIT_MODULE_OPTIONS,
         ],
+      },
+      {
+        type: 'input',
+        key: 'action',
+        label: t('operationLogs.actionType'),
+        placeholder: '如 promote / CREATE / rollback',
       },
       {
         type: 'date',

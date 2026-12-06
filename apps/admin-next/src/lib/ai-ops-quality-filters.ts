@@ -35,14 +35,25 @@ export const SIGNAL_VALUES = [
 ] as const;
 export type FeedbackSignal = (typeof SIGNAL_VALUES)[number];
 
-export const QUEUE_VALUES = ['TODO', 'SIGNAL'] as const;
+export const QUEUE_VALUES = ['ALL', 'TODO', 'SIGNAL'] as const;
 export type FeedbackQueue = (typeof QUEUE_VALUES)[number];
+
+/**
+ * 质量页是「待分诊」工作台：URL 不带 `queue` 时默认落在待办队列，
+ * 这样 KPI「待分诊」= `summary.pending` = 列表总数（同一 actionable 口径）。
+ * 要看全量必须先显式选 `queue=ALL`，空参数不再表示「全部」——
+ * 否则「打开页面看到待办」与「KPI 口径」会互相打架。
+ *
+ * `ALL` 只是前端哨兵，请求列表时不发送该值。
+ */
+export const DEFAULT_FEEDBACK_QUEUE: FeedbackQueue = 'TODO';
 
 export interface FeedbackFilters {
   reviewStatus: '' | FeedbackReviewStatus;
   failureKind: '' | FeedbackFailureKind;
   resolution: '' | FeedbackResolution;
   signal: '' | FeedbackSignal;
+  /** 解析结果永远有值（缺省 TODO）；`''` 只用于「清除筛选」删除 URL key。 */
   queue: '' | FeedbackQueue;
   from: string;
   to: string;
@@ -53,7 +64,7 @@ export const EMPTY_FEEDBACK_FILTERS: FeedbackFilters = {
   failureKind: '',
   resolution: '',
   signal: '',
-  queue: '',
+  queue: DEFAULT_FEEDBACK_QUEUE,
   from: '',
   to: '',
 };
@@ -124,6 +135,7 @@ function pick<T extends readonly string[]>(
 /** 解析 URL 参数；非法值静默忽略，避免脏链接让页面报错。 */
 export function parseFeedbackFilters(search: string): FeedbackFilters {
   const params = new URLSearchParams(search);
+  const queue = pick(QUEUE_VALUES, params.get('queue'));
   return {
     reviewStatus: pick(
       REVIEW_STATUS_VALUES,
@@ -141,7 +153,8 @@ export function parseFeedbackFilters(search: string): FeedbackFilters {
       SIGNAL_VALUES,
       params.get('signal'),
     ) as FeedbackFilters['signal'],
-    queue: pick(QUEUE_VALUES, params.get('queue')) as FeedbackFilters['queue'],
+    // 缺失/非法都退回默认待办队列；只有显式 `queue=ALL` 才是全量。
+    queue: queue || DEFAULT_FEEDBACK_QUEUE,
     from: parseDate(params.get('from')),
     to: parseDate(params.get('to')),
   };
@@ -195,7 +208,8 @@ export function hasFeedbackFilters(filters: FeedbackFilters): boolean {
     filters.failureKind ||
     filters.resolution ||
     filters.signal ||
-    filters.queue ||
+    // 默认待办队列不算筛选条件，「清除筛选」后应回到默认待办。
+    filters.queue !== DEFAULT_FEEDBACK_QUEUE ||
     filters.from ||
     filters.to,
   );

@@ -1,4 +1,4 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import axios from 'axios';
@@ -9,6 +9,7 @@ import { UploadService } from '@api/common/upload/upload.service';
 import { AiService } from '@api/common/ai/ai.service';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { RAG_EMBEDDING_QUEUE } from './rag-embedding-queue.constants';
+import { enqueueDocumentProcessing } from './rag-enqueue.util';
 import { mergeKnowledgeMetadata } from './knowledge-metadata.util';
 import { KnowledgeDomainService } from './knowledge-domain.service';
 import { sha256 } from '@api/common/crypto.util';
@@ -554,18 +555,19 @@ export class RagSyncService {
     // 错误隔离：如果队列不可用，记录日志但不抛异常。
     // 未向量化的 chunks 可以通过前端的"reindex"按钮手动重试。
     try {
-      await this.ragEmbeddingQueue.add('embed', {
+      await enqueueDocumentProcessing(this.ragEmbeddingQueue, {
         documentId: document.id,
         // 让 worker 知道这次要处理的是哪一版：只给这一版做向量化与索引，
         // 完成后才能拿它去过门、切 activeVersion。
         targetVersion: document.version,
+        trigger: 'upload',
       });
       this.logger.log(
         `Submitted embedding job for document ${document.id} (${chunks.length} chunks)`,
       );
     } catch (error) {
-      // 队列不可用时（如 Redis 宕机），不阻塞上传流程：文件与分块都已落库。
-      // 但失败必须持久化到文档上，否则页面会显示"处理中"，永远等不到结果。
+      // 队列不可用时（如 Redis 宕机），文件与分块都已落库，但入队依赖失败
+      // 必须如实返回非 200：不能让运营以为「已上传」而实际永远不会被索引。
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(
         `Failed to submit embedding job for document ${document.id}: ${message}`,
@@ -576,6 +578,7 @@ export class RagSyncService {
         await this.prisma.knowledgeDocument.updateMany({
           where: { id: document.id, deletedAt: null },
           data: {
+            processStatus: 'failed',
             processError: message.slice(0, 500),
             processFailedAt: failedAt,
             processFailedStage: 'enqueue',
@@ -590,11 +593,9 @@ export class RagSyncService {
         );
       }
 
-      // 返回值与库内一致，前端据此显示"已上传，索引失败可重试"。
-      document.processError = message.slice(0, 500);
-      document.processFailedAt = failedAt;
-      document.processFailedStage = 'enqueue';
-      document.processAttempts = (document.processAttempts ?? 0) + 1;
+      throw new ServiceUnavailableException(
+        `Uploaded file could not be queued for indexing: ${message}`,
+      );
     }
 
     // ==================== 第 7 步：返回结果 ====================

@@ -4,6 +4,7 @@ export interface AuditDetails {
   from?: string | number | null;
   to?: string | number | null;
   reason?: string | null;
+  role?: string | null;
   actorId?: string | null;
 }
 

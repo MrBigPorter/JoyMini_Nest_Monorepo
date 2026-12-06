@@ -45,7 +45,7 @@ function buildService() {
     deleteChunksByDocument: jest.fn().mockResolvedValue(true),
   };
   const queue = { add: jest.fn().mockResolvedValue({ id: 'job-1' }) };
-  const operationLog = { log: jest.fn().mockResolvedValue(undefined) };
+  const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
 
   const service = new RagService(
     prisma as any,
@@ -55,17 +55,17 @@ function buildService() {
     meilisearch as any,
     {} as any,
     queue as any,
-    operationLog as any,
+    auditLog as any,
   );
 
-  return { service, prisma, meilisearch, queue, operationLog };
+  return { service, prisma, meilisearch, queue, auditLog };
 }
 
 describe('RagService.delete 软删除', () => {
-  it('只写 deletedAt，保留候选/运行/黄金数据，清 Meili 并写操作日志', async () => {
-    const { service, prisma, meilisearch, operationLog } = buildService();
+  it('只写 deletedAt，保留候选/运行/黄金数据，清 Meili 并写审计', async () => {
+    const { service, prisma, meilisearch, auditLog } = buildService();
 
-    await service.delete('doc-1', 'admin-1');
+    await service.delete('doc-1');
 
     expect(prisma.knowledgeDocument.update).toHaveBeenCalledWith({
       where: { id: 'doc-1' },
@@ -77,17 +77,19 @@ describe('RagService.delete 软删除', () => {
     expect(prisma.kbSyntheticGolden.deleteMany).not.toHaveBeenCalled();
     expect(prisma.knowledgeDocument.delete).not.toHaveBeenCalled();
     expect(meilisearch.deleteChunksByDocument).toHaveBeenCalledWith('doc-1');
-    expect(operationLog.log).toHaveBeenCalledWith(
+    expect(auditLog.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        adminId: 'admin-1',
         module: 'knowledge-base',
         action: 'delete',
+        target: 'doc-1',
+        from: 'active',
+        to: 'deleted',
       }),
     );
   });
 
-  it('已删文档重复删除是幂等的：不刷新时间、不重复写日志', async () => {
-    const { service, prisma, meilisearch, operationLog } = buildService();
+  it('已删文档重复删除是幂等的：不刷新时间、不重复写审计', async () => {
+    const { service, prisma, meilisearch, auditLog } = buildService();
     prisma.knowledgeDocument.findUnique.mockResolvedValue({
       id: 'doc-1',
       docId: 'refund-policy',
@@ -100,7 +102,7 @@ describe('RagService.delete 软删除', () => {
     expect(result.deletedAt).toEqual(new Date('2026-01-01T00:00:00Z'));
     expect(prisma.knowledgeDocument.update).not.toHaveBeenCalled();
     expect(meilisearch.deleteChunksByDocument).not.toHaveBeenCalled();
-    expect(operationLog.log).not.toHaveBeenCalled();
+    expect(auditLog.record).not.toHaveBeenCalled();
   });
 
   it('Meili 删除失败不阻断软删', async () => {
@@ -117,13 +119,13 @@ describe('RagService.delete 软删除', () => {
   });
 
   it('文档不存在时报 404，不写任何数据', async () => {
-    const { service, prisma, meilisearch, operationLog } = buildService();
+    const { service, prisma, meilisearch, auditLog } = buildService();
     prisma.knowledgeDocument.findUnique.mockResolvedValue(null);
 
     await expect(service.delete('nope')).rejects.toThrow('not found');
     expect(meilisearch.deleteChunksByDocument).not.toHaveBeenCalled();
     expect(prisma.knowledgeDocument.update).not.toHaveBeenCalled();
-    expect(operationLog.log).not.toHaveBeenCalled();
+    expect(auditLog.record).not.toHaveBeenCalled();
   });
 });
 
@@ -138,10 +140,10 @@ describe('RagService.restore 恢复', () => {
   };
 
   it('清删除标记与失败字段，目标版本取最后已激活版本', async () => {
-    const { service, prisma, queue, operationLog } = buildService();
+    const { service, prisma, queue, auditLog } = buildService();
     prisma.knowledgeDocument.findUnique.mockResolvedValue(deletedDoc);
 
-    const result = await service.restore('doc-1', 'admin-1');
+    const result = await service.restore('doc-1');
 
     expect(prisma.knowledgeDocument.update).toHaveBeenCalledWith({
       where: { id: 'doc-1' },
@@ -154,15 +156,24 @@ describe('RagService.restore 恢复', () => {
         processAttempts: 0,
       }),
     });
-    expect(queue.add).toHaveBeenCalledWith('embed', {
-      documentId: 'doc-1',
-      force: true,
-      targetVersion: 2,
-      trigger: 'reindex',
-    });
+    expect(queue.add).toHaveBeenCalledWith(
+      'embed',
+      {
+        documentId: 'doc-1',
+        force: true,
+        targetVersion: 2,
+        trigger: 'reindex',
+      },
+      { jobId: 'rag-doc-doc-1-v2' },
+    );
     expect(result.reindexQueued).toBe(true);
-    expect(operationLog.log).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'restore', adminId: 'admin-1' }),
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'restore',
+        target: 'doc-1',
+        from: 'deleted',
+        to: 'active(v2)',
+      }),
     );
   });
 
@@ -178,6 +189,7 @@ describe('RagService.restore 恢复', () => {
     expect(queue.add).toHaveBeenCalledWith(
       'embed',
       expect.objectContaining({ targetVersion: 5 }),
+      { jobId: 'rag-doc-doc-1-v5' },
     );
   });
 
@@ -297,11 +309,16 @@ describe('RagService 入队与失败可见', () => {
 
     await service.processStepEmbed('doc-1');
 
-    expect(queue.add).toHaveBeenCalledWith('embed', {
-      documentId: 'doc-1',
-      force: true,
-      trigger: 'manual',
-    });
+    expect(queue.add).toHaveBeenCalledWith(
+      'embed',
+      {
+        documentId: 'doc-1',
+        force: true,
+        targetVersion: 3,
+        trigger: 'manual',
+      },
+      { jobId: 'rag-doc-doc-1-v3' },
+    );
     // 入队 ≠ 向量化完成；状态由 processor 在真实完成后推进。
     const writes = prisma.knowledgeDocument.updateMany.mock.calls.map(
       ([args]: any[]) => args.data,
@@ -362,6 +379,8 @@ describe('RagService 正文写入与版本保留', () => {
         findUnique: jest.fn().mockResolvedValue(doc),
         create: jest.fn().mockImplementation(async ({ data }: any) => ({
           id: 'doc-1',
+          version: 1,
+          processAttempts: 0,
           ...data,
         })),
         update: jest.fn().mockImplementation(async ({ data }: any) => ({
@@ -389,7 +408,7 @@ describe('RagService 正文写入与版本保留', () => {
     };
     const queue = { add: jest.fn().mockResolvedValue({ id: 'job-1' }) };
     const domains = { resolve: jest.fn(async (domain: string) => domain) };
-    const operationLog = { log: jest.fn().mockResolvedValue(undefined) };
+    const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
 
     const service = new RagService(
       prisma as any,
@@ -399,10 +418,10 @@ describe('RagService 正文写入与版本保留', () => {
       meilisearch as any,
       domains as any,
       queue as any,
-      operationLog as any,
+      auditLog as any,
     );
 
-    return { service, prisma, chunkService, meilisearch, queue, doc };
+    return { service, prisma, chunkService, meilisearch, queue, auditLog, doc };
   }
 
   it('create 写入正文 sha256，而不是只写正文', async () => {
@@ -420,6 +439,82 @@ describe('RagService 正文写入与版本保留', () => {
 
     const [args] = prisma.knowledgeDocument.create.mock.calls[0];
     expect(args.data.contentHash).toBe(sha256(content));
+  });
+
+  it('create 自动切片并入队，运营不需要再手动重建', async () => {
+    const { service, prisma, chunkService, queue } = buildContentService();
+    prisma.knowledgeDocument.findUnique.mockResolvedValue(null);
+
+    const result = await service.create({
+      title: '退款政策',
+      domain: 'wallet',
+      docId: 'refund-policy',
+      content: '# 退款\n5 个工作日到账',
+    } as any);
+
+    expect(chunkService.chunkText).toHaveBeenCalled();
+    const [chunkArgs] = prisma.documentChunk.createMany.mock.calls[0];
+    expect(chunkArgs.data[0].documentVersion).toBe(1);
+    expect(queue.add).toHaveBeenCalledWith(
+      'embed',
+      expect.objectContaining({
+        documentId: 'doc-1',
+        targetVersion: 1,
+        trigger: 'create',
+      }),
+      { jobId: 'rag-doc-doc-1-v1' },
+    );
+    expect(result.processStatus).toBe('chunked');
+  });
+
+  it('create 入队失败：文档保留并写失败字段，不把创建判失败', async () => {
+    const { service, prisma, queue } = buildContentService();
+    prisma.knowledgeDocument.findUnique.mockResolvedValue(null);
+    queue.add.mockRejectedValue(new Error('redis down'));
+
+    const result = await service.create({
+      title: '退款政策',
+      domain: 'wallet',
+      docId: 'refund-policy',
+      content: '# 退款\n5 个工作日到账',
+    } as any);
+
+    expect(result.processStatus).toBe('failed');
+    expect(result.processFailedStage).toBe('enqueue');
+    expect(prisma.knowledgeDocument.updateMany).toHaveBeenCalledWith({
+      where: { id: 'doc-1', deletedAt: null },
+      data: expect.objectContaining({
+        processStatus: 'failed',
+        processFailedStage: 'enqueue',
+      }),
+    });
+  });
+
+  it('getDiff 在审核结果里写入版本与时间戳', async () => {
+    const { service, prisma, doc } = buildContentService();
+    (service as any).ragQualityService = {
+      check: jest.fn(),
+      computeDiff: jest.fn().mockReturnValue({
+        contentMatch: false,
+        diffRanges: [],
+        numberErrors: [],
+        wer: 0.1,
+      }),
+    };
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      ...doc,
+      rawContent: '旧文本',
+    });
+
+    const result = await service.getDiff('doc-1');
+
+    expect(result.documentVersion).toBe(2);
+    expect(typeof result.auditedAt).toBe('string');
+    const [updateArgs] = prisma.knowledgeDocument.update.mock.calls[0];
+    expect(updateArgs.data.auditResult).toMatchObject({
+      documentVersion: 2,
+      auditedAt: result.auditedAt,
+    });
   });
 
   it('纯元数据编辑不写正文、也不改写 contentHash', async () => {
@@ -446,7 +541,7 @@ describe('RagService 正文写入与版本保留', () => {
   });
 
   it('updateContent 刷新哈希、追加新版本分块且不删旧版本', async () => {
-    const { service, prisma, queue } = buildContentService();
+    const { service, prisma, queue, auditLog } = buildContentService();
     const newContent = '# 新退款政策\n7 个工作日到账';
 
     await service.updateContent('doc-1', newContent);
@@ -462,16 +557,29 @@ describe('RagService 正文写入与版本保留', () => {
     const [createArgs] = prisma.documentChunk.createMany.mock.calls[0];
     expect(createArgs.data[0].documentVersion).toBe(3);
 
-    expect(queue.add).toHaveBeenCalledWith('embed', {
-      documentId: 'doc-1',
-      force: true,
-      targetVersion: 3,
-      trigger: 'manual',
-    });
+    expect(queue.add).toHaveBeenCalledWith(
+      'embed',
+      {
+        documentId: 'doc-1',
+        force: true,
+        targetVersion: 3,
+        trigger: 'manual',
+      },
+      { jobId: 'rag-doc-doc-1-v3' },
+    );
+
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'update-content',
+        target: 'doc-1',
+        from: 'v2',
+        to: 'v3',
+      }),
+    );
   });
 
   it('reindex 只重建当前版本，旧版本分块与索引都保留', async () => {
-    const { service, prisma, meilisearch } = buildContentService();
+    const { service, prisma, meilisearch, auditLog } = buildContentService();
 
     await service.reindex('doc-1');
 
@@ -483,6 +591,36 @@ describe('RagService 正文写入与版本保留', () => {
 
     const [createArgs] = prisma.documentChunk.createMany.mock.calls[0];
     expect(createArgs.data[0].documentVersion).toBe(2);
+
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'reindex',
+        target: 'doc-1',
+        from: 'chunks=1',
+        to: 'chunks=1',
+      }),
+    );
+  });
+
+  it('reindex 返回 queued/chunksCreated/documentVersion，且状态回落 chunked', async () => {
+    const { service, prisma, queue } = buildContentService();
+
+    const result = await service.reindex('doc-1');
+
+    expect(result).toEqual({
+      queued: true,
+      chunksCreated: 1,
+      documentVersion: 2,
+    });
+    expect(queue.add).toHaveBeenCalledWith(
+      'embed',
+      expect.objectContaining({ documentId: 'doc-1', targetVersion: 2 }),
+      { jobId: 'rag-doc-doc-1-v2' },
+    );
+    expect(prisma.knowledgeDocument.update).toHaveBeenCalledWith({
+      where: { id: 'doc-1' },
+      data: { processStatus: 'chunked' },
+    });
   });
 
   it('reindex 入队失败：持久化 enqueue 并返回 503', async () => {

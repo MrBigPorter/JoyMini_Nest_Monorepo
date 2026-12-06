@@ -12,6 +12,8 @@ export const KB_DOCUMENT_PUBLISHED = 'kb.document.published.v1';
 
 export type KbPublishTrigger =
   | 'upload'
+  /** 手工创建文档后自动入队的首轮发布 */
+  | 'create'
   | 'reindex'
   | 'manual'
   /** 回滚也会切换版本，但旧内容不该重新生成候选，监听器会跳过 */

@@ -29,11 +29,9 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
-import { Role } from '@lucky/shared';
-import {
-  CurrentRole,
-  CurrentUserId,
-} from '@api/common/decorators/user.decorator';
+import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
+import { Audit } from '@api/common/audit/audit.decorator';
+import { CurrentRole } from '@api/common/decorators/user.decorator';
 
 import { RagService } from './rag.service';
 import { RagSyncService } from './rag-sync.service';
@@ -128,6 +126,10 @@ export class RagController {
 
   @Post()
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_CREATE,
+  })
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Create a knowledge document' })
   @ApiCreatedResponse({ type: RagDocResponseDto })
@@ -197,6 +199,11 @@ export class RagController {
   @Patch(':id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @UseGuards(RejectRagContentGuard)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_UPDATE,
+    targetParam: 'id',
+  })
   @ApiOperation({
     summary:
       'Update document metadata (content must use upload or :id/content)',
@@ -211,31 +218,34 @@ export class RagController {
 
   @Delete(':id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_DELETE,
+    targetParam: 'id',
+  })
   @ApiOperation({
     summary: 'Soft delete document (moves to recycle bin, keeps children)',
   })
   @ApiParam({ name: 'id', description: 'Document UUID' })
-  async delete(
-    @Param('id') id: string,
-    @CurrentUserId() adminId: string,
-  ): Promise<RagDocResponseDto> {
-    return this.ragService.delete(id, adminId);
+  async delete(@Param('id') id: string): Promise<RagDocResponseDto> {
+    return this.ragService.delete(id);
   }
 
   @Patch(':id/restore')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_RESTORE,
+    targetParam: 'id',
+  })
   @ApiOperation({
     summary: 'Restore a soft-deleted document and re-queue indexing',
   })
   @ApiParam({ name: 'id', description: 'Document UUID' })
   async restore(
     @Param('id') id: string,
-    @CurrentUserId() adminId: string,
   ): Promise<RagDocResponseDto & { reindexQueued: boolean }> {
-    const { document, reindexQueued } = await this.ragService.restore(
-      id,
-      adminId,
-    );
+    const { document, reindexQueued } = await this.ragService.restore(id);
     return { ...document, reindexQueued };
   }
 
@@ -278,6 +288,10 @@ export class RagController {
 
   @Post('upload')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_UPLOAD,
+  })
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 10 * 1024 * 1024 }, // 10MB max
@@ -357,6 +371,11 @@ export class RagController {
 
   @Post(':id/reindex')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_REINDEX,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Re-chunk and re-embed a document (delete old + recreate)',
@@ -368,6 +387,12 @@ export class RagController {
 
   @Post(':id/rollback')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_ROLLBACK,
+    targetParam: 'id',
+    risk: 'high',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Roll back to a previous version (flags only, no re-index)',
@@ -384,6 +409,11 @@ export class RagController {
 
   @Post(':id/process/chunk')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_PROCESS,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Chunk a document (parsed → chunked)' })
   async processChunk(@Param('id') id: string) {
@@ -392,6 +422,11 @@ export class RagController {
 
   @Post(':id/process/embed')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_PROCESS,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Embed a document (chunked → embedded), submit to BullMQ',
@@ -411,6 +446,10 @@ export class RagController {
 
   @Post('reindex-all')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_REINDEX,
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
@@ -438,6 +477,11 @@ export class RagController {
 
   @Patch(':id/content')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_UPDATE_CONTENT,
+    targetParam: 'id',
+  })
   @ApiOperation({
     summary:
       'Update document content (after manual review), triggers re-chunk + re-embed',

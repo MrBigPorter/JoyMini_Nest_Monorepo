@@ -99,7 +99,7 @@ export function KbCandidatesClient() {
     [domainGroups],
   );
 
-  const { data, loading, refresh } = useRequest(
+  const { data, loading, error, refresh } = useRequest(
     () =>
       kbCandidatesApi.list({
         page,
@@ -590,7 +590,21 @@ export function KbCandidatesClient() {
         </div>
       ) : null}
 
-      {loading && items.length === 0 ? (
+      {error && items.length === 0 ? (
+        <div
+          className={`${cardClass} flex flex-col items-center gap-2 py-10 text-sm text-red-500`}
+        >
+          <AlertTriangle size={20} />
+          <p className="font-medium">候选加载失败</p>
+          <p className="max-w-md truncate text-xs text-red-400">
+            {error.message}
+          </p>
+          <Button variant="outline" size="sm" onClick={() => void refresh()}>
+            <RefreshCw size={14} className="mr-1" />
+            重试
+          </Button>
+        </div>
+      ) : loading && items.length === 0 ? (
         <div className="py-10 text-center text-sm text-gray-400">加载中…</div>
       ) : items.length === 0 ? (
         <div className={`${cardClass} py-10 text-center text-sm text-gray-500`}>

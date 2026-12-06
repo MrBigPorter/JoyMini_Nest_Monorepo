@@ -1,4 +1,5 @@
 import { AiMemoryAdminService } from './ai-memory-admin.service';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 
 function makeService() {
   const prisma: any = {
@@ -16,13 +17,13 @@ function makeService() {
       .fn()
       .mockResolvedValue({ memories: 3, summaries: 2 }),
   };
-  const operationLog = { log: jest.fn().mockResolvedValue(undefined) };
+  const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
   const service = new AiMemoryAdminService(
     prisma,
     memory as any,
-    operationLog as any,
+    auditLog as any,
   );
-  return { service, prisma, memory, operationLog };
+  return { service, prisma, memory, auditLog };
 }
 
 describe('AiMemoryAdminService', () => {
@@ -41,11 +42,12 @@ describe('AiMemoryAdminService', () => {
     );
   });
 
-  it('单条删除为软删并写操作日志', async () => {
-    const { service, prisma, operationLog } = makeService();
+  it('单条删除为软删并写审计', async () => {
+    const { service, prisma, auditLog } = makeService();
     prisma.aiUserMemory.findUnique.mockResolvedValue({
       id: 'm1',
       userId: 'u1',
+      status: 'ACTIVE',
     });
     prisma.aiUserMemory.update.mockResolvedValue({
       id: 'm1',
@@ -58,20 +60,31 @@ describe('AiMemoryAdminService', () => {
       where: { id: 'm1' },
       data: { status: 'DELETED' },
     });
-    expect(operationLog.log).toHaveBeenCalledWith(
-      expect.objectContaining({ module: 'ai-memory', action: 'delete' }),
-    );
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: AUDIT_MODULE.MEMORY,
+      action: AUDIT_ACTION.MEMORY_DELETE,
+      target: 'm1',
+      from: 'status=ACTIVE',
+      to: 'status=DELETED',
+      reason: 'user=u1',
+      actorId: 'admin-1',
+    });
   });
 
-  it('整用户删除走 AiMemoryService 并写审计', async () => {
-    const { service, memory, operationLog } = makeService();
+  it('整用户删除走 AiMemoryService 并写一条带数量的聚合审计', async () => {
+    const { service, memory, auditLog } = makeService();
 
     const result = await service.deleteUserMemories('u1', 'admin-1');
 
     expect(result).toEqual({ memories: 3, summaries: 2 });
     expect(memory.deleteUserMemories).toHaveBeenCalledWith('u1');
-    expect(operationLog.log).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'delete-all' }),
-    );
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: AUDIT_MODULE.MEMORY,
+      action: AUDIT_ACTION.MEMORY_PURGE,
+      target: 'u1',
+      from: 'user-memories',
+      to: 'memories=3,summaries=2',
+      actorId: 'admin-1',
+    });
   });
 });

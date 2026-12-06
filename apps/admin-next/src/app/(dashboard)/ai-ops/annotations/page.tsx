@@ -29,6 +29,18 @@ function keyOf(row: AiAnnotationRow): string {
   return `${row.caseId}#${row.turn}`;
 }
 
+/** 保存失败要说清楚是「冲突」还是普通失败，否则标注者只会反复点保存。 */
+function saveErrorMessage(error: unknown): string {
+  const status =
+    (error as { response?: { status?: number } })?.response?.status ??
+    (error as { status?: number })?.status;
+  if (status === 409) {
+    return '该样本已被其他管理员修改，请刷新队列后重试。';
+  }
+  const message = (error as { message?: string })?.message;
+  return message || '保存失败，请重试';
+}
+
 export default function AiAnnotationsPage() {
   const role = useAiOpsRole();
   const allowed = canAnnotate(role);
@@ -86,7 +98,7 @@ export default function AiAnnotationsPage() {
       await refresh();
       selectNext();
     } catch (err: any) {
-      setSaveError(err?.message ?? '保存失败，请重试');
+      setSaveError(saveErrorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -303,7 +315,10 @@ export default function AiAnnotationsPage() {
                 </label>
 
                 {saveError ? (
-                  <p className="text-sm text-red-600 dark:text-red-300">
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+                  >
                     {saveError}
                   </p>
                 ) : null}

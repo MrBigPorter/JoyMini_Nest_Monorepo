@@ -10,8 +10,9 @@ import { CacheModule } from '@nestjs/cache-manager';
 import { redisStore } from 'cache-manager-redis-yet';
 import { ClientModule } from '@api/client/client.module';
 import { AdminModule } from '@api/admin/admin.module';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { OtpThrottlerGuard } from '@api/common/guards/otp-throttler.guard';
+import { AuditContextInterceptor } from '@api/common/audit/audit-context.interceptor';
 import { UploadModule } from '@api/common/upload/upload.module';
 import { PaymentModule } from '@api/common/payment/payment.module';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -48,6 +49,11 @@ const cacheRedisLogger = new Logger('CacheRedis');
       useFactory: (config: ConfigService) => ({
         connection: {
           url: config.get<string>('REDIS_URL'),
+          // Redis 断开时不要让 queue.add 把命令缓冲在本地内存里一直等：
+          // 入队失败必须快速暴露给调用方，页面才能在有限时间内提示重试。
+          enableOfflineQueue: false,
+          // 单条命令最多重试 1 次；配合入队侧的 3s 墙钟，避免请求挂到超时。
+          maxRetriesPerRequest: 1,
           socket: {
             connectTimeout: 10000,
             reconnectStrategy: (retries: number) => {
@@ -207,6 +213,8 @@ const cacheRedisLogger = new Logger('CacheRedis');
     AppService,
     //让限流生效：把 ThrottlerGuard 设为全局守卫，否则 @Throttle 不会拦截。
     { provide: APP_GUARD, useClass: OtpThrottlerGuard },
+    // 全局审计上下文：在 guard 之后建立身份上下文，成功后补基线审计。
+    { provide: APP_INTERCEPTOR, useClass: AuditContextInterceptor },
   ],
 })
 export class AppModule {}

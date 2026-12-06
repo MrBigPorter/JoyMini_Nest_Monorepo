@@ -197,7 +197,7 @@ describe('AiTracesPage', () => {
   it('shows a loading state', () => {
     wireList({ data: undefined, loading: true });
     render(<AiTracesPage />);
-    expect(screen.getByText('Loading...')).toBeTruthy();
+    expect(screen.getByText('加载中…')).toBeTruthy();
   });
 
   it('shows an explicit empty state', () => {
@@ -241,7 +241,12 @@ describe('AiTracesPage', () => {
     expect(screen.getByText('model timeout')).toBeTruthy();
     expect(mockGetTrace).toHaveBeenCalledWith('trace-1');
     expect(screen.getByText('原始 spans JSON（工程师）')).toBeTruthy();
-    expect(screen.getByText('Spans（2）')).toBeTruthy();
+    expect(screen.getByText('链路节点（2）')).toBeTruthy();
+    // span 类型与状态中文化，未知值才有原始枚举
+    expect(screen.getAllByText('意图路由').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('模型生成').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('成功').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('失败').length).toBeGreaterThan(0);
   });
 
   it('shows a detail error when the detail request fails', async () => {

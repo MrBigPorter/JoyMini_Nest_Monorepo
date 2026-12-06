@@ -1,14 +1,15 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { AiMemoryService } from '@api/common/ai/ai-memory.service';
-import { OperationLogService } from '../operation-log/operation-log.service';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
 
 @Injectable()
 export class AiMemoryAdminService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly memory: AiMemoryService,
-    private readonly operationLog: OperationLogService,
+    private readonly auditLog: AuditLogService,
   ) {}
 
   async getUserMemories(userId: string) {
@@ -35,12 +36,14 @@ export class AiMemoryAdminService {
       where: { id },
       data: { status: 'DELETED' },
     });
-    await this.operationLog.log({
-      adminId,
-      adminName: adminId,
-      module: 'ai-memory',
-      action: 'delete',
-      details: `soft delete memory ${id} for user ${memory.userId}`,
+    await this.auditLog.record({
+      module: AUDIT_MODULE.MEMORY,
+      action: AUDIT_ACTION.MEMORY_DELETE,
+      target: id,
+      from: `status=${memory.status}`,
+      to: 'status=DELETED',
+      reason: `user=${memory.userId}`,
+      actorId: adminId,
     });
     return updated;
   }
@@ -50,30 +53,36 @@ export class AiMemoryAdminService {
     if (!memory) throw new NotFoundException('Memory not found');
 
     const expiresAt = new Date(
-      Math.max(Date.now() + 30 * 24 * 60 * 60 * 1000, memory.expiresAt.getTime()),
+      Math.max(
+        Date.now() + 30 * 24 * 60 * 60 * 1000,
+        memory.expiresAt.getTime(),
+      ),
     );
     const updated = await this.prisma.aiUserMemory.update({
       where: { id },
       data: { status: 'ACTIVE', expiresAt },
     });
-    await this.operationLog.log({
-      adminId,
-      adminName: adminId,
-      module: 'ai-memory',
-      action: 'restore',
-      details: `restore memory ${id} for user ${memory.userId}`,
+    await this.auditLog.record({
+      module: AUDIT_MODULE.MEMORY,
+      action: AUDIT_ACTION.MEMORY_RESTORE,
+      target: id,
+      from: `status=${memory.status}`,
+      to: 'status=ACTIVE',
+      reason: `user=${memory.userId}`,
+      actorId: adminId,
     });
     return updated;
   }
 
   async deleteUserMemories(userId: string, adminId: string) {
     const result = await this.memory.deleteUserMemories(userId);
-    await this.operationLog.log({
-      adminId,
-      adminName: adminId,
-      module: 'ai-memory',
-      action: 'delete-all',
-      details: `delete memories=${result.memories}, summaries=${result.summaries} for user ${userId}`,
+    await this.auditLog.record({
+      module: AUDIT_MODULE.MEMORY,
+      action: AUDIT_ACTION.MEMORY_PURGE,
+      target: userId,
+      from: 'user-memories',
+      to: `memories=${result.memories},summaries=${result.summaries}`,
+      actorId: adminId,
     });
     return result;
   }

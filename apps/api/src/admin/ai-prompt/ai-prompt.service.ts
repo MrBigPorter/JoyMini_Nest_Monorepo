@@ -8,11 +8,11 @@ import {
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
 import {
-  AuditLogService,
-  type AuditRecordParams,
-} from '@api/common/audit/audit-log.service';
-import { AUDIT_ACTION, AUDIT_MODULE } from '@api/common/audit/audit-log.constants';
+  AUDIT_ACTION,
+  AUDIT_MODULE,
+} from '@api/common/audit/audit-log.constants';
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { createLLM } from '@api/client/ai-customer/graph/llm-factory';
 import { buildAgentPrompt } from '@api/client/ai-customer/graph/agents/prompt-builder';
@@ -258,7 +258,7 @@ export class AiPromptService implements OnApplicationBootstrap {
    * 交互式事务内完成，保证并发激活后至多一个 isActive=true。版本内容不可变，
    * 这里只切换 isActive 标记与 KnowledgePrompt.activeVersion。
    *
-   * 审计在事务提交之后写：写失败不影响已生效的激活。
+   * 审计与激活同事务：审计写失败则激活整体回滚（fail-closed）。
    */
   async activateVersion(
     promptId: string,
@@ -299,17 +299,18 @@ export class AiPromptService implements OnApplicationBootstrap {
         data: { activeVersion: version },
       });
 
-      return { from: prompt.activeVersion };
-    });
+      // 高风险：审计与激活同事务，写不进去就整体回滚。
+      await this.audit.recordTx(tx, {
+        module: AUDIT_MODULE.PROMPT,
+        action: AUDIT_ACTION.PROMPT_ACTIVATE,
+        target: promptId,
+        from: prompt.activeVersion,
+        to: version,
+        reason: 'manual-activate',
+        actorId,
+      });
 
-    await this.auditSafely({
-      module: AUDIT_MODULE.PROMPT,
-      action: AUDIT_ACTION.PROMPT_ACTIVATE,
-      target: promptId,
-      from,
-      to: version,
-      reason: 'manual-activate',
-      actorId,
+      return { from: prompt.activeVersion };
     });
 
     this.logger.log(
@@ -361,22 +362,21 @@ export class AiPromptService implements OnApplicationBootstrap {
         data: { activeVersion: target.version },
       });
 
+      // 高风险：审计与回滚同事务，写不进去就整体回滚。
+      await this.audit.recordTx(tx, {
+        module: AUDIT_MODULE.PROMPT,
+        action: AUDIT_ACTION.PROMPT_ROLLBACK,
+        target: promptId,
+        from: prompt.activeVersion,
+        to: target.version,
+        reason: 'rollback-to-previous-version',
+        actorId,
+      });
+
       return { from: prompt.activeVersion, to: target.version };
     });
 
-    await this.auditSafely({
-      module: AUDIT_MODULE.PROMPT,
-      action: AUDIT_ACTION.PROMPT_ROLLBACK,
-      target: promptId,
-      from,
-      to,
-      reason: 'rollback-to-previous-version',
-      actorId,
-    });
-
-    this.logger.log(
-      `Rolled back prompt ${promptId} from v${from} to v${to}`,
-    );
+    this.logger.log(`Rolled back prompt ${promptId} from v${from} to v${to}`);
     return { promptId, previousVersion: from, activeVersion: to };
   }
 
@@ -389,10 +389,6 @@ export class AiPromptService implements OnApplicationBootstrap {
       'SELECT pg_advisory_xact_lock(hashtext($1))::text',
       promptId,
     );
-  }
-
-  private auditSafely(params: AuditRecordParams): Promise<void> {
-    return this.audit.record(params).catch(() => undefined);
   }
 
   async diffVersions(promptId: string, v1: number, v2: number) {

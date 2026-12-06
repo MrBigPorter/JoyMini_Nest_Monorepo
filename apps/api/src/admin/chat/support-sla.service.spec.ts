@@ -99,6 +99,24 @@ describe('SupportSlaService.getHistory', () => {
   });
 });
 
+describe('SupportSlaService.getThresholdMinutes', () => {
+  function createService(value: string | undefined) {
+    const config: any = { get: jest.fn().mockReturnValue(value) };
+    return new SupportSlaService({} as any, config);
+  }
+
+  it('读取 SUPPORT_SLA_MINUTES', () => {
+    expect(createService('8').getThresholdMinutes()).toBe(8);
+  });
+
+  it('缺失或非法配置回落 5 分钟', () => {
+    expect(createService(undefined).getThresholdMinutes()).toBe(5);
+    expect(createService('abc').getThresholdMinutes()).toBe(5);
+    expect(createService('0').getThresholdMinutes()).toBe(5);
+    expect(createService('-2').getThresholdMinutes()).toBe(5);
+  });
+});
+
 describe('SupportSlaService.waitingQueue', () => {
   it('返回等待秒数和是否超 SLA，不返回用户隐私', async () => {
     const prisma: any = {

@@ -99,10 +99,16 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
     const [createArgs] = prisma.documentChunk.createMany.mock.calls[0];
     expect(createArgs.data[0].documentVersion).toBe(3);
 
-    expect(queue.add).toHaveBeenCalledWith('embed', {
-      documentId: 'doc_1',
-      targetVersion: 3,
-    });
+    expect(queue.add).toHaveBeenCalledWith(
+      'embed',
+      {
+        documentId: 'doc_1',
+        targetVersion: 3,
+        force: true,
+        trigger: 'upload',
+      },
+      { jobId: 'rag-doc-doc_1-v3' },
+    );
   });
 
   it('上传写入的 contentHash 等于正文 sha256', async () => {
@@ -149,22 +155,23 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
     expect(prisma.knowledgeDocument.create).not.toHaveBeenCalled();
   });
 
-  it('入队失败持久化 enqueue 失败，上传本身仍然成功', async () => {
+  it('入队失败持久化 enqueue 失败并返回 503，不假装上传成功', async () => {
     const { service, prisma, queue } = build();
     queue.add.mockRejectedValue(new Error('redis down'));
 
-    const result = await service.uploadFile(file);
+    await expect(service.uploadFile(file)).rejects.toMatchObject({
+      status: 503,
+    });
 
-    // 文件与分块已落库，上传不能整体判失败；但失败必须可见。
+    // 文件与分块已落库，但入队失败必须如实回报；失败字段供页面提示重试。
     expect(prisma.knowledgeDocument.updateMany).toHaveBeenCalledWith({
       where: { id: 'doc_1', deletedAt: null },
       data: expect.objectContaining({
+        processStatus: 'failed',
         processFailedStage: 'enqueue',
         processError: 'redis down',
         processAttempts: { increment: 1 },
       }),
     });
-    expect(result.document.processFailedStage).toBe('enqueue');
-    expect(result.document.processError).toBe('redis down');
   });
 });

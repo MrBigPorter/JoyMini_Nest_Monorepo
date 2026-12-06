@@ -126,6 +126,39 @@ describe('AiSecurityPage', () => {
     );
   });
 
+  it('mode=off 时明确提示检测未启用，不把 0 命中当安全', () => {
+    wireRequests({
+      summaryData: {
+        ...summary,
+        total: 0,
+        byType: [],
+        byMode: [],
+        mode: 'off',
+      },
+    });
+
+    render(<AiSecurityPage />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent('注入检测未启用');
+  });
+
+  it('配置值与生效值不一致时展示生效值并提示配置异常', () => {
+    wireRequests({
+      summaryData: {
+        ...summary,
+        mode: 'enforce',
+        configuredMode: 'strict',
+        modeMismatch: true,
+      },
+    });
+
+    render(<AiSecurityPage />);
+
+    const notice = screen.getByRole('status');
+    expect(notice).toHaveTextContent('无法识别');
+    expect(notice).toHaveTextContent('拦截（拒绝并降级）');
+  });
+
   it('sends page/pageSize and no optional filters initially', () => {
     render(<AiSecurityPage />);
 

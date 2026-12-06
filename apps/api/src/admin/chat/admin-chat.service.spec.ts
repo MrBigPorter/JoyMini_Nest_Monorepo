@@ -32,6 +32,7 @@ function createService(claimResult: any) {
     supportHandler as any,
     { emit: jest.fn() } as any,
     { getAutoReturnAt: jest.fn().mockReturnValue(null) } as any,
+    { record: jest.fn().mockResolvedValue(undefined) } as any,
   );
   return { service, prisma, supportHandler };
 }
@@ -130,6 +131,7 @@ function createListService(rows: any[] = [], admins: any[] = []) {
     {} as any,
     { emit: jest.fn() } as any,
     handoff as any,
+    { record: jest.fn().mockResolvedValue(undefined) } as any,
   );
   return { service, prisma, handoff };
 }
@@ -201,6 +203,9 @@ describe('AdminChatService.getConversations 队列筛选（T2-5 / S2-A）', () =
     // 写成 () => number 时 Jest 也会显示 "not a function"，而 JSON 里字段会整个消失
     expect(typeof res.list[0].waitingSeconds).toBe('number');
     expect(res.list[0].waitingSeconds).toBeGreaterThanOrEqual(120);
+    // 前端用 waitingSince 实时重算等待时长，必须是 epoch ms 数字
+    expect(typeof res.list[0].waitingSince).toBe('number');
+    expect(res.list[0].waitingSince).toBeLessThanOrEqual(Date.now());
   });
 
   it('没有排队时间（AI 会话）→ waitingSeconds 是 null，不是 0', async () => {
@@ -220,6 +225,7 @@ describe('AdminChatService.getConversations 队列筛选（T2-5 / S2-A）', () =
 
     // null = 没在排队；0 = 刚排队。两者不能混
     expect(res.list[0].waitingSeconds).toBeNull();
+    expect(res.list[0].waitingSince).toBeNull();
   });
 });
 
@@ -285,6 +291,7 @@ function createReplyService(opts: {
     supportHandler as any,
     { emit: jest.fn() } as any,
     { getAutoReturnAt: jest.fn().mockReturnValue(null) } as any,
+    { record: jest.fn().mockResolvedValue(undefined) } as any,
   );
   return { service, prisma, chatService, supportHandler };
 }
@@ -529,6 +536,7 @@ function createSwitchService(conv: any) {
     {} as any,
     eventEmitter as any,
     handoff as any,
+    { record: jest.fn().mockResolvedValue(undefined) } as any,
   );
   return { service, prisma, handoff, eventEmitter };
 }
@@ -638,5 +646,80 @@ describe('AdminChatService.getConversations handoff 字段（Task 4）', () => {
     });
     // callback 队列不按 handlerId 筛选：离线留言时 AI 仍持有会话（handlerId=null）
     expect(whereOf(prisma)).not.toHaveProperty('handlerId');
+  });
+});
+
+describe('AdminChatService 审计', () => {
+  function createWriteService(options: { message?: any; conversation?: any }) {
+    const prisma: any = {
+      chatMessage: {
+        findUnique: jest.fn(async () => options.message ?? null),
+        update: jest.fn(async () => ({})),
+        create: jest.fn(async () => ({})),
+      },
+      conversation: {
+        findUnique: jest.fn(async () => options.conversation ?? null),
+        update: jest.fn(async () => ({ lastMsgSeqId: 5 })),
+      },
+    };
+    prisma.$transaction = jest.fn(async (cb: (tx: unknown) => Promise<void>) =>
+      cb(prisma),
+    );
+    const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
+    const eventsGateway = { dispatch: jest.fn() };
+    const eventEmitter = { emit: jest.fn() };
+    const service = new AdminChatService(
+      prisma,
+      {} as any,
+      eventsGateway as any,
+      {} as any,
+      {} as any,
+      eventEmitter as any,
+      {} as any,
+      auditLog as any,
+    );
+    return { service, prisma, auditLog };
+  }
+
+  it('强制撤回写入 recalled 状态变化', async () => {
+    const { service, auditLog } = createWriteService({
+      message: {
+        id: 'msg-1',
+        conversationId: 'conv-1',
+        seqId: 9,
+        isRecalled: false,
+      },
+    });
+
+    await service.forceRecallMessage('msg-1');
+
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: 'ai-support-chat',
+      action: 'recall',
+      target: 'msg-1',
+      from: 'recalled=false',
+      to: 'recalled=true',
+    });
+  });
+
+  it('关闭会话写入状态与原因', async () => {
+    const { service, auditLog } = createWriteService({
+      conversation: { id: 'conv-1', status: 1 },
+    });
+
+    await service.closeConversation(
+      'conv-1',
+      { reason: 'duplicate' } as any,
+      'alice',
+    );
+
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: 'ai-support-chat',
+      action: 'close',
+      target: 'conv-1',
+      from: 'status=1',
+      to: 'status=2',
+      reason: 'duplicate',
+    });
   });
 });

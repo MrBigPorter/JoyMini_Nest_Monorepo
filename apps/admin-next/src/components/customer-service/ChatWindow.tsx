@@ -34,6 +34,19 @@ interface ChatWindowProps {
   ) => void;
 }
 
+/** 从业务错误里取出可读信息；缺省用本地化兜底文案。 */
+function actionErrorMessage(err: unknown, fallback: string): string {
+  const e = err as any;
+  const raw = e?.response?.data?.message ?? e?.message;
+  if (Array.isArray(raw)) return raw.join('；');
+  return typeof raw === 'string' && raw.trim() ? raw : fallback;
+}
+
+type RetryableAction =
+  | { kind: 'send'; text: string; clearInput: boolean }
+  | { kind: 'upload'; file: File; msgType: number }
+  | { kind: 'close' };
+
 export function ChatWindow({
   conversation,
   onMessageSentAction,
@@ -48,6 +61,9 @@ export function ChatWindow({
   const [uploading, setUploading] = useState(false);
   const [nowTick, setNowTick] = useState(Date.now());
   const [claiming, setClaiming] = useState(false);
+  // 写操作失败：保留错误文案与可重试动作，失败输入不被清空。
+  const [actionError, setActionError] = useState('');
+  const [retryAction, setRetryAction] = useState<RetryableAction | null>(null);
   useEffect(() => {
     const timer = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(timer);
@@ -162,15 +178,29 @@ export function ChatWindow({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [allMessages]);
 
-  const handleSend = async (text?: string) => {
+  const handleSend = async (text?: string, clearInput?: boolean) => {
     const content = (text ?? replyText).trim();
     if (!content || sending) return;
+    // 从输入框发送成功后才清空；快捷回复/重试不能顺手清掉用户正在写的草稿。
+    const shouldClearInput = clearInput ?? text === undefined;
     setSending(true);
+    setActionError('');
     try {
       await chatApi.reply(conversation.id, { content, type: 0 });
-      if (!text) setReplyText('');
+      if (shouldClearInput) setReplyText('');
+      setRetryAction(null);
       fetchMessages();
       onMessageSentAction();
+    } catch (err) {
+      const message = actionErrorMessage(err, t('customerService.sendFailed'));
+      // 失败时保留输入（replyText 不动），并给出可重试入口。
+      setActionError(message);
+      setRetryAction({
+        kind: 'send',
+        text: content,
+        clearInput: shouldClearInput,
+      });
+      addToast('error', message);
     } finally {
       setSending(false);
     }
@@ -178,6 +208,7 @@ export function ChatWindow({
 
   const handleFileUpload = async (file: File, msgType: number) => {
     setUploading(true);
+    setActionError('');
     try {
       const tokenResult = await chatApi.getUploadToken(file.name, file.type);
       await fetch(tokenResult.url, {
@@ -205,8 +236,17 @@ export function ChatWindow({
         type: msgType,
         meta,
       });
+      setRetryAction(null);
       fetchMessages();
       onMessageSentAction();
+    } catch (err) {
+      const message = actionErrorMessage(
+        err,
+        t('customerService.uploadFailed'),
+      );
+      setActionError(message);
+      setRetryAction({ kind: 'upload', file, msgType });
+      addToast('error', message);
     } finally {
       setUploading(false);
     }
@@ -231,14 +271,32 @@ export function ChatWindow({
   const handleClose = async () => {
     if (closing) return;
     setClosing(true);
+    setActionError('');
     try {
       await chatApi.closeConversation(conversation.id, {
         reason: t('customerService.closeTicket'),
       });
+      setRetryAction(null);
       onMessageSentAction();
       fetchMessages();
+    } catch (err) {
+      const message = actionErrorMessage(err, t('customerService.closeFailed'));
+      setActionError(message);
+      setRetryAction({ kind: 'close' });
+      addToast('error', message);
     } finally {
       setClosing(false);
+    }
+  };
+
+  const retryLastAction = () => {
+    if (!retryAction) return;
+    if (retryAction.kind === 'send') {
+      void handleSend(retryAction.text, retryAction.clearInput);
+    } else if (retryAction.kind === 'upload') {
+      void handleFileUpload(retryAction.file, retryAction.msgType);
+    } else {
+      void handleClose();
     }
   };
 
@@ -451,6 +509,36 @@ export function ChatWindow({
           />
 
           <div className="relative">
+            {actionError ? (
+              <div
+                role="alert"
+                className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
+              >
+                <span className="min-w-0 break-words">{actionError}</span>
+                <span className="flex flex-shrink-0 items-center gap-2">
+                  {retryAction ? (
+                    <button
+                      type="button"
+                      onClick={retryLastAction}
+                      disabled={sending || uploading || closing}
+                      className="rounded-md border border-red-300 px-2 py-0.5 transition-colors hover:bg-red-100 disabled:opacity-40 dark:border-red-800 dark:hover:bg-red-900/40"
+                    >
+                      {t('customerService.retry')}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionError('');
+                      setRetryAction(null);
+                    }}
+                    className="text-red-400 transition-colors hover:text-red-600 dark:hover:text-red-300"
+                  >
+                    {t('customerService.dismiss')}
+                  </button>
+                </span>
+              </div>
+            ) : null}
             {showQuickReplies && (
               <QuickRepliesPanel
                 onSelectAction={(text) => setReplyText(text)}

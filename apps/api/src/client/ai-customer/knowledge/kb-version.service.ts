@@ -3,6 +3,8 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
 import { RedisService } from '@api/common/redis/redis.service';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { KB_EPOCH_KEY } from './kb-version-notice';
 import {
   KB_DOCUMENT_PUBLISHED,
@@ -23,6 +25,9 @@ export interface ActivateOptions {
    */
   trigger?: KbPublishTrigger;
 }
+
+/** CAS 抢输的内部信号：只用于区分「并发失败」与「审计写失败」。 */
+class CasConflictError extends Error {}
 
 /** 发布事件需要的文档字段（switchTo 首查时一并取出，避免二次查询） */
 interface PublishedDocumentMeta {
@@ -63,6 +68,7 @@ export class KbVersionService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly meilisearchService: MeilisearchService,
+    private readonly auditLog: AuditLogService,
     // Redis 只用于记录「知识库变过」的纪元，供跨版本告知使用。
     // 拿不到就跳过告知，不影响切换本身，所以是可选的。
     @Optional() private readonly redisService?: RedisService,
@@ -226,18 +232,36 @@ export class KbVersionService {
     // 先做会失败的那一步：它抛了，PG 还没动，等于什么都没发生。
     await this.meilisearchService.setChunkActiveFlags(flagsFor(targetVersion));
 
-    // CAS：以「当前 activeVersion」为条件，防止两个请求同时切换。
-    const { count } = await this.prisma.knowledgeDocument.updateMany({
-      where: { id: documentId, activeVersion: previousVersion },
-      data: { activeVersion: targetVersion, activeVersionAt: new Date() },
-    });
+    // CAS + 审计同事务：
+    // - CAS 以「当前 activeVersion」为条件，防止两个请求同时切换；
+    // - 回滚是高风险操作，审计写失败必须让整个切换失败（fail-closed）。
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        const { count } = await tx.knowledgeDocument.updateMany({
+          where: { id: documentId, activeVersion: previousVersion },
+          data: { activeVersion: targetVersion, activeVersionAt: new Date() },
+        });
+        if (count !== 1) throw new CasConflictError();
 
-    if (count !== 1) {
-      // 抢输了（别人先切了）：把 Meili 标记补偿回切换前的状态
+        if (trigger === 'rollback') {
+          await this.auditLog.recordTx(tx, {
+            module: AUDIT_MODULE.KNOWLEDGE,
+            action: AUDIT_ACTION.KNOWLEDGE_ROLLBACK,
+            target: documentId,
+            from: `v${previousVersion}`,
+            to: `v${targetVersion}`,
+          });
+        }
+      });
+    } catch (error) {
+      // 事务没提交：Meili 标记已经翻过，必须补偿回切换前的状态。
       await this.meilisearchService.setChunkActiveFlags(
         flagsFor(previousVersion),
       );
-      return { switched: false, reason: 'cas-failed' };
+      if (error instanceof CasConflictError) {
+        return { switched: false, reason: 'cas-failed' };
+      }
+      throw error;
     }
 
     this.logger.log(

@@ -11,14 +11,14 @@ import {
 } from '@nestjs/common';
 import { Request } from 'express';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Role } from '@lucky/shared';
+import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
+import { Audit } from '@api/common/audit/audit.decorator';
 import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { AiSecurityService } from './ai-security.service';
 import { QuerySecurityEventsDto } from './dto/query-security.dto';
 import { UpdateSecurityEventDto } from './dto/update-security-event.dto';
-
 
 interface AdminRequest extends Request {
   user?: { userId?: string };
@@ -46,6 +46,13 @@ export class AiSecurityController {
 
   @Patch('events/:id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.SECURITY,
+    action: AUDIT_ACTION.SECURITY_TRIAGE,
+    targetParam: 'id',
+    reasonParam: 'note',
+    risk: 'high',
+  })
   @ApiOperation({ summary: '安全事件处置（确认/误报/拦截）' })
   async triage(
     @Param('id') id: string,

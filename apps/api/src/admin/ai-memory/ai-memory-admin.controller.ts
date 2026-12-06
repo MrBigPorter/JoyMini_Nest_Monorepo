@@ -1,6 +1,14 @@
-import { Controller, Delete, Get, Param, Patch, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Role } from '@lucky/shared';
+import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
+import { Audit } from '@api/common/audit/audit.decorator';
 import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -22,6 +30,11 @@ export class AiMemoryAdminController {
 
   @Delete(':id')
   @Roles(Role.SUPER_ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.MEMORY,
+    action: AUDIT_ACTION.MEMORY_DELETE,
+    targetParam: 'id',
+  })
   @ApiOperation({ summary: '软删除单条用户记忆' })
   async deleteMemory(
     @Param('id') id: string,
@@ -32,6 +45,11 @@ export class AiMemoryAdminController {
 
   @Patch(':id/restore')
   @Roles(Role.SUPER_ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.MEMORY,
+    action: AUDIT_ACTION.MEMORY_RESTORE,
+    targetParam: 'id',
+  })
   @ApiOperation({ summary: '恢复单条软删除的用户记忆' })
   async restoreMemory(
     @Param('id') id: string,
@@ -42,6 +60,11 @@ export class AiMemoryAdminController {
 
   @Delete('users/:userId')
   @Roles(Role.SUPER_ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.MEMORY,
+    action: AUDIT_ACTION.MEMORY_PURGE,
+    targetParam: 'userId',
+  })
   @ApiOperation({ summary: '删除用户全部长期记忆与会话摘要' })
   async deleteUserMemories(
     @Param('userId') userId: string,

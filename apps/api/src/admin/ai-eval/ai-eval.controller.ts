@@ -14,7 +14,8 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Role } from '@lucky/shared';
+import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
+import { Audit } from '@api/common/audit/audit.decorator';
 import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -98,6 +99,10 @@ export class AiEvalController {
   @Post('kb-regression/trigger')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @HttpCode(HttpStatus.ACCEPTED)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_RUN,
+  })
   @ApiOperation({ summary: '触发一次知识库子集回归' })
   async triggerKbRegression(
     @CurrentUserId() adminId: string,
@@ -116,6 +121,11 @@ export class AiEvalController {
 
   @Post('datasets')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_CREATE,
+    targetParam: 'name',
+  })
   @ApiOperation({ summary: '创建评测集' })
   async createDataset(
     @Body() dto: CreateEvalDatasetDto,
@@ -144,6 +154,11 @@ export class AiEvalController {
 
   @Post('datasets/:id/cases')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+    targetParam: 'id',
+  })
   @ApiOperation({ summary: '批量添加评测用例' })
   async addCases(@Param('id') id: string, @Body() dto: AddEvalCasesDto) {
     this.assertEnabled();
@@ -152,6 +167,11 @@ export class AiEvalController {
 
   @Patch('datasets/:id/cases/:caseId')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+    targetParam: 'caseId',
+  })
   @ApiOperation({ summary: '编辑评测用例（期望答案/要点等）' })
   async updateCase(
     @Param('id') id: string,
@@ -164,6 +184,11 @@ export class AiEvalController {
 
   @Delete('datasets/:id/cases/:caseId')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+    targetParam: 'caseId',
+  })
   @ApiOperation({ summary: '删除评测用例' })
   async deleteCase(@Param('id') id: string, @Param('caseId') caseId: string) {
     this.assertEnabled();
@@ -172,6 +197,11 @@ export class AiEvalController {
 
   @Post('datasets/:id/runs')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_RUN,
+    targetParam: 'id',
+  })
   @ApiOperation({
     summary: '启动一次批量评测（STORED 历史回答 / LIVE 实时跑 AI）',
   })
@@ -193,6 +223,10 @@ export class AiEvalController {
    */
   @Post('runs/external')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_RUN,
+  })
   @ApiOperation({ summary: '创建一次外部评测运行（harness 写入）' })
   async createExternalRun(
     @Body() dto: CreateExternalRunDto,
@@ -204,6 +238,11 @@ export class AiEvalController {
 
   @Post('runs/:id/external-results')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_RUN,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '写入外部评测结果并收尾' })
   async ingestExternalResults(
@@ -216,24 +255,28 @@ export class AiEvalController {
 
   @Post('runs/:id/promote')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_PROMOTE,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '把一次运行登记为当前评测基线' })
-  async promoteRun(
-    @Param('id') id: string,
-    @CurrentUserId() adminId: string,
-  ) {
+  async promoteRun(@Param('id') id: string, @CurrentUserId() adminId: string) {
     this.assertEnabled();
     return this.datasetService.promoteRun(id, adminId);
   }
 
   @Post('runs/:id/cancel')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_CANCEL,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '取消一次运行中的评测' })
-  async cancelRun(
-    @Param('id') id: string,
-    @CurrentUserId() adminId: string,
-  ) {
+  async cancelRun(@Param('id') id: string, @CurrentUserId() adminId: string) {
     // 取消是安全阀：即使功能开关已关闭，也要能停掉已在运行、仍在烧 token 的 run。
     return this.datasetService.cancelRun(id, adminId);
   }
@@ -248,6 +291,12 @@ export class AiEvalController {
 
   @Put('release-gate-mode')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_SET_RELEASE_GATE_MODE,
+    toParam: 'mode',
+    risk: 'high',
+  })
   @ApiOperation({ summary: '切换发布门禁模式（写审计）' })
   async setReleaseGateMode(
     @Body() dto: SetReleaseGateModeDto,

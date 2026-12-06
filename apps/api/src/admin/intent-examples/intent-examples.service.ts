@@ -8,6 +8,8 @@ import {
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { AiService } from '@api/common/ai/ai.service';
 import { ConfigService } from '@nestjs/config';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
@@ -41,6 +43,7 @@ export class IntentExamplesService {
     private readonly configService: ConfigService,
     @InjectQueue(EMBEDDING_QUEUE)
     private readonly embeddingQueue: Queue<EmbeddingJobData>,
+    private readonly auditLog: AuditLogService,
   ) {}
 
   /**
@@ -208,6 +211,13 @@ export class IntentExamplesService {
       `Created domain "${domain}": ${jobCount}/${flatSentences.length} embedding jobs submitted to queue`,
     );
 
+    await this.recordSentenceCount(
+      domain,
+      AUDIT_ACTION.INTENT_CREATE,
+      0,
+      flatSentences.length,
+    );
+
     return { domain, count: jobCount };
   }
 
@@ -279,6 +289,16 @@ export class IntentExamplesService {
 
     const existingSet = new Set(existing.map((r) => r.sentence));
     const trulyNew = newSentences.filter((s) => !existingSet.has(s));
+
+    // 候选批准链路（meta 存在）由候选审核自己写审计，这里不重复记。
+    if (!meta) {
+      await this.recordSentenceCount(
+        domain,
+        AUDIT_ACTION.INTENT_APPEND,
+        existing.length,
+        existing.length + trulyNew.length,
+      );
+    }
 
     if (trulyNew.length === 0) {
       this.logger.log(
@@ -363,11 +383,17 @@ export class IntentExamplesService {
     domain: string,
     sentences: string[],
     userId?: string,
+    auditAction: string = AUDIT_ACTION.INTENT_REPLACE,
   ): Promise<UpdateIntentExamplesResponseDto> {
     // Parse into sections
     const sections = this.parseIntoSections(sentences);
     const flatSentences = sections.flatMap((s) => s.sentences);
     const newHash = md5(JSON.stringify(flatSentences));
+
+    // 替换前句子数：审计要能回答「这次替换改变了多少」。
+    const beforeCount = await this.prisma.intentExample.count({
+      where: { domain },
+    });
 
     // Save config with structured sections
     await this.prisma.intentExampleConfig.upsert({
@@ -405,6 +431,13 @@ export class IntentExamplesService {
       `Replaced domain "${domain}": ${jobCount}/${flatSentences.length} embedding jobs submitted to queue`,
     );
 
+    await this.recordSentenceCount(
+      domain,
+      auditAction,
+      beforeCount,
+      flatSentences.length,
+    );
+
     return { domain, count: jobCount };
   }
 
@@ -423,7 +456,12 @@ export class IntentExamplesService {
       // No admin override — re-index from TS constants
       const group = INTENT_EXAMPLE_GROUPS.find((g) => g.name === domain);
       if (group) {
-        return this.replaceDomain(domain, group.examples);
+        return this.replaceDomain(
+          domain,
+          group.examples,
+          undefined,
+          AUDIT_ACTION.INTENT_REINDEX,
+        );
       }
       // Domain has no code examples and no admin config — nothing to reindex
       const domains = await getIntentDomains(this.prisma);
@@ -436,7 +474,12 @@ export class IntentExamplesService {
     }
 
     const parsed = this.parseConfigSentences(config.sentences);
-    return this.replaceDomain(domain, parsed?.flat ?? []);
+    return this.replaceDomain(
+      domain,
+      parsed?.flat ?? [],
+      undefined,
+      AUDIT_ACTION.INTENT_REINDEX,
+    );
   }
 
   /**
@@ -466,6 +509,22 @@ export class IntentExamplesService {
   // ============================================================
   // Private helpers
   // ============================================================
+
+  /** 写一条意图示例审计：只记句子数变化，不落句子正文。 */
+  private async recordSentenceCount(
+    domain: string,
+    action: string,
+    before: number,
+    after: number,
+  ): Promise<void> {
+    await this.auditLog.record({
+      module: AUDIT_MODULE.INTENT_EXAMPLES,
+      action,
+      target: domain,
+      from: `sentences=${before}`,
+      to: `sentences=${after}`,
+    });
+  }
 
   /**
    * Submit embedding jobs to BullMQ queue.

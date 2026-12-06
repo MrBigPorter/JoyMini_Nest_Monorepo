@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { knowledgeApi } from '@/api';
+import { canManageKnowledge, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import type { KnowledgeDocument, DiffResponse, DiffRange } from '@/type/types';
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -544,6 +545,9 @@ function QualityFlagsBanner({ flags }: { flags: string[] }) {
 
 export function DiffReviewFull({ document }: { document: KnowledgeDocument }) {
   const router = useRouter();
+  // VIEWER 只读：后端写接口要求 ADMIN/SUPER_ADMIN，入口必须一致。
+  const role = useAiOpsRole();
+  const canWrite = canManageKnowledge(role);
   const [diffData, setDiffData] = useState<DiffResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -765,6 +769,36 @@ export function DiffReviewFull({ document }: { document: KnowledgeDocument }) {
             </span>
           </span>
 
+          {/* 审核结果版本与时间：与当前版本不一致时明确标过期 */}
+          {diffData.documentVersion == null ? (
+            <span
+              className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
+              title="该审核结果创建于版本标记上线前，无法确认是否对应当前正文"
+            >
+              审核记录无版本信息，可能已过期
+            </span>
+          ) : (
+            <span
+              className={
+                diffData.documentVersion !== document.version
+                  ? 'rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+                  : 'text-[10px] text-gray-400'
+              }
+              title={
+                diffData.auditedAt
+                  ? `审核时间 ${new Date(diffData.auditedAt).toLocaleString()}`
+                  : undefined
+              }
+            >
+              {diffData.documentVersion !== document.version
+                ? `审核已过期（审核 v${diffData.documentVersion} · 当前 v${document.version}）`
+                : `审核基于 v${diffData.documentVersion}`}
+              {diffData.auditedAt
+                ? ` · ${new Date(diffData.auditedAt).toLocaleString()}`
+                : ''}
+            </span>
+          )}
+
           {/* Diff counts */}
           <span className="flex items-center gap-1 text-red-500">
             <span className="h-2 w-2 rounded-full bg-red-500" />
@@ -801,7 +835,7 @@ export function DiffReviewFull({ document }: { document: KnowledgeDocument }) {
             </label>
 
             {/* Save button */}
-            {hasChanges && (
+            {hasChanges && canWrite && (
               <button
                 onClick={handleSaveAll}
                 disabled={saving}

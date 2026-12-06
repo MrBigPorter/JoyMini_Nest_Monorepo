@@ -380,7 +380,7 @@ export default function AiContextPage() {
       ) : null}
 
       {loading ? (
-        <div className="py-6 text-center text-sm text-gray-400">Loading...</div>
+        <div className="py-6 text-center text-sm text-gray-400">加载中…</div>
       ) : !queryId ? (
         <div className="py-6 text-center text-sm text-gray-400">
           输入 conversationId 查询

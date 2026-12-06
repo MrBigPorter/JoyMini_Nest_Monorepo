@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { ModalManager, Button, cn } from '@repo/ui';
 import { aiPromptApi } from '@/api';
+import { canManagePrompts, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { useTranslation } from '@/hooks/useTranslation';
 import type { TFunc } from '@/hooks/useTranslation';
@@ -40,6 +41,20 @@ import { PreviewTab } from './PreviewTab';
 
 const CATEGORY_OPTIONS = ['agent', 'system', 'intent'];
 const STATUS_OPTIONS = ['active', 'inactive', 'draft', 'archived'];
+
+/** 分类与状态只做展示映射；接口仍使用内部 code。 */
+const CATEGORY_LABELS: Record<string, string> = {
+  agent: 'Agent 提示词',
+  system: '系统提示词',
+  intent: '意图提示词',
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  active: '启用中',
+  inactive: '已停用',
+  draft: '草稿',
+  archived: '已归档',
+};
 
 const STATUS_BADGE: Record<string, string> = {
   active:
@@ -67,10 +82,10 @@ const FORM_TABS: {
   label: string;
   icon: React.ComponentType<{ size?: number }>;
 }[] = [
-  { key: 'content', label: 'Prompt Content', icon: FileText },
-  { key: 'scope', label: 'Scope', icon: Shield },
-  { key: 'advanced', label: 'Advanced', icon: SlidersHorizontal },
-  { key: 'preview', label: 'Preview', icon: Eye },
+  { key: 'content', label: 'Prompt 内容', icon: FileText },
+  { key: 'scope', label: '适用范围', icon: Shield },
+  { key: 'advanced', label: '高级设置', icon: SlidersHorizontal },
+  { key: 'preview', label: '预览', icon: Eye },
 ];
 
 // ───────── Create/Edit Modal ─────────
@@ -83,8 +98,6 @@ interface FormModalProps {
 }
 
 function FormModal({ editing, onClose, onSaved, t }: FormModalProps) {
-  console.log('>>> FormModal MOUNTED, isEdit:', !!editing); // ← 加这行
-
   const isEdit = !!editing;
 
   // ── Metadata fields ──
@@ -269,7 +282,7 @@ function FormModal({ editing, onClose, onSaved, t }: FormModalProps) {
             <div className="grid grid-cols-2 gap-4">
               <div className="flex flex-col gap-1">
                 <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                  Category <span className="text-red-500">*</span>
+                  分类 <span className="text-red-500">*</span>
                 </label>
                 <select
                   value={category}
@@ -279,7 +292,7 @@ function FormModal({ editing, onClose, onSaved, t }: FormModalProps) {
                 >
                   {CATEGORY_OPTIONS.map((c) => (
                     <option key={c} value={c}>
-                      {c}
+                      {CATEGORY_LABELS[c] ?? c}
                     </option>
                   ))}
                 </select>
@@ -317,7 +330,7 @@ function FormModal({ editing, onClose, onSaved, t }: FormModalProps) {
         {/* ── Version Config Section ── */}
         <>
           <h3 className="text-sm font-semibold text-gray-500 dark:text-gray-400 mb-3 uppercase tracking-wide">
-            Version Config
+            版本配置
           </h3>
 
           {/* Tab Bar */}
@@ -385,6 +398,9 @@ function FormModal({ editing, onClose, onSaved, t }: FormModalProps) {
 export function AiPromptClient() {
   const router = useRouter();
   const { t } = useTranslation();
+  // VIEWER 只读：创建/编辑/删除与后端写权限保持一致。
+  const role = useAiOpsRole();
+  const canWrite = canManagePrompts(role);
 
   // Filters
   const [search, setSearch] = useState('');
@@ -449,8 +465,8 @@ export function AiPromptClient() {
             />
           </div>
         }
-        buttonText={t('knowledgeBase.create')}
-        buttonOnClick={() => setFormModal(null)}
+        buttonText={canWrite ? t('knowledgeBase.create') : undefined}
+        buttonOnClick={canWrite ? () => setFormModal(null) : undefined}
         secondaryButtonText={t('knowledgeBase.refresh')}
         secondaryButtonOnClick={refresh}
       />
@@ -462,10 +478,10 @@ export function AiPromptClient() {
           onChange={(e) => setCategoryFilter(e.target.value)}
           className="px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg bg-transparent text-sm"
         >
-          <option value="">All Categories</option>
+          <option value="">全部分类</option>
           {CATEGORY_OPTIONS.map((c) => (
             <option key={c} value={c}>
-              {c}
+              {CATEGORY_LABELS[c] ?? c}
             </option>
           ))}
         </select>
@@ -475,10 +491,10 @@ export function AiPromptClient() {
           onChange={(e) => setStatusFilter(e.target.value)}
           className="px-3 py-2 border border-gray-200 dark:border-gray-700 rounded-lg bg-transparent text-sm"
         >
-          <option value="">All Status</option>
+          <option value="">全部状态</option>
           {STATUS_OPTIONS.map((s) => (
             <option key={s} value={s}>
-              {s}
+              {STATUS_LABELS[s] ?? s}
             </option>
           ))}
         </select>
@@ -548,12 +564,13 @@ export function AiPromptClient() {
                     </td>
                     <td className="px-4 py-4">
                       <span
+                        title={prompt.category}
                         className={cn(
                           'inline-block px-2 py-0.5 rounded text-xs font-medium',
                           CATEGORY_BADGE[prompt.category] ?? '',
                         )}
                       >
-                        {prompt.category}
+                        {CATEGORY_LABELS[prompt.category] ?? prompt.category}
                       </span>
                     </td>
                     <td className="px-4 py-4 text-gray-500">
@@ -564,12 +581,13 @@ export function AiPromptClient() {
                     </td>
                     <td className="px-4 py-4">
                       <span
+                        title={prompt.status}
                         className={cn(
                           'inline-block px-2 py-0.5 rounded text-xs font-medium',
                           STATUS_BADGE[prompt.status] ?? '',
                         )}
                       >
-                        {prompt.status}
+                        {STATUS_LABELS[prompt.status] ?? prompt.status}
                       </span>
                     </td>
                     <td className="px-4 py-4 text-right">
@@ -584,17 +602,19 @@ export function AiPromptClient() {
                         >
                           <Eye size={16} />
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={(e: React.MouseEvent) => {
-                            e.stopPropagation();
-                            setFormModal(prompt);
-                          }}
-                        >
-                          <Edit2 size={16} />
-                        </Button>
-                        {prompt.status !== 'archived' && (
+                        {canWrite && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={(e: React.MouseEvent) => {
+                              e.stopPropagation();
+                              setFormModal(prompt);
+                            }}
+                          >
+                            <Edit2 size={16} />
+                          </Button>
+                        )}
+                        {canWrite && prompt.status !== 'archived' && (
                           <Button
                             variant="ghost"
                             size="sm"

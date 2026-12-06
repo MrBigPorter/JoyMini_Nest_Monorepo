@@ -1,4 +1,9 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { AiFeedbackService } from './ai-feedback.service';
 
 function createService() {
@@ -65,7 +70,12 @@ function createService() {
   prisma.$transaction.mockImplementation(async (arg: any) =>
     typeof arg === 'function' ? arg(prisma) : Promise.all(arg),
   );
-  return { prisma, service: new AiFeedbackService(prisma as any) };
+  const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
+  return {
+    prisma,
+    auditLog,
+    service: new AiFeedbackService(prisma as any, auditLog as any),
+  };
 }
 
 /** 统计所有 Prisma mock 方法被调用的总次数（含 $transaction/$queryRaw）。 */
@@ -600,7 +610,10 @@ describe('AiFeedbackService（ai-quality-loop 4.x）', () => {
           }
         }),
       };
-      const service = new AiFeedbackService(prisma as any);
+      const service = new AiFeedbackService(
+        prisma as any,
+        { record: jest.fn().mockResolvedValue(undefined) } as any,
+      );
 
       await expect(
         service.updateTriage('fb-1', { verdict: 'correct' }, 'admin-1'),
@@ -668,7 +681,10 @@ describe('AiFeedbackService（ai-quality-loop 4.x）', () => {
         ...tx,
         $transaction: jest.fn(async (fn: any) => fn(tx)),
       };
-      const service = new AiFeedbackService(prisma as any);
+      const service = new AiFeedbackService(
+        prisma as any,
+        { record: jest.fn().mockResolvedValue(undefined) } as any,
+      );
 
       const results = await Promise.allSettled([
         service.updateTriage('fb-1', { ownerAdminId: 'admin-1' }, 'admin-1'),
@@ -934,7 +950,11 @@ describe('AiFeedbackService · 批量排除（quality-console-trust 3.2）', () 
 
   it('已排除的条目跳过，不重复写库', async () => {
     const { service, prisma } = arrange([
-      { ...feedbackRow('fb-1'), resolution: 'EXCLUDED', reviewStatus: 'IGNORED' },
+      {
+        ...feedbackRow('fb-1'),
+        resolution: 'EXCLUDED',
+        reviewStatus: 'IGNORED',
+      },
     ]);
 
     const result = await service.batchExclude(['fb-1'], 'admin-1');
@@ -944,5 +964,89 @@ describe('AiFeedbackService · 批量排除（quality-console-trust 3.2）', () 
       { id: 'fb-1', reason: 'ALREADY_EXCLUDED' },
     ]);
     expect(prisma.aiAnswerFeedback.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('AiFeedbackService · 审计（ai-ops-audit-coverage 4.2/4.3）', () => {
+  function feedbackRow(
+    overrides: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      id: 'fb-1',
+      conversationId: 'c1',
+      messageId: 'ai-1',
+      traceId: null,
+      verdict: null,
+      failureKind: 'SERVICE_ERROR',
+      resolution: 'OPEN',
+      reviewStatus: 'PENDING',
+      note: null,
+      ownerAdminId: null,
+      claimedBy: null,
+      claimedAt: null,
+      version: 1,
+      ...overrides,
+    };
+  }
+
+  it('分诊显式写一条审计，含 before/after 状态与原因', async () => {
+    const { service, prisma, auditLog } = createService();
+    prisma.aiAnswerFeedback.findUnique
+      .mockResolvedValueOnce(feedbackRow())
+      .mockResolvedValueOnce(
+        feedbackRow({ reviewStatus: 'REVIEWED', resolution: 'NO_ISSUE' }),
+      );
+
+    await service.updateTriage(
+      'fb-1',
+      { resolution: 'NO_ISSUE', note: '已确认无问题' },
+      'admin-1',
+    );
+
+    expect(auditLog.record).toHaveBeenCalledTimes(1);
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: AUDIT_MODULE.FEEDBACK,
+      action: AUDIT_ACTION.FEEDBACK_TRIAGE,
+      target: 'fb-1',
+      from: 'PENDING/OPEN',
+      to: 'REVIEWED/NO_ISSUE',
+      reason: '已确认无问题',
+    });
+  });
+
+  it('分诊失败时不写审计（失败零条）', async () => {
+    const { service, prisma, auditLog } = createService();
+    prisma.aiAnswerFeedback.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.updateTriage('fb-404', { verdict: 'correct' }, 'admin-1'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(auditLog.record).not.toHaveBeenCalled();
+  });
+
+  it('批量排除只写一条聚合审计，逐条不单独写', async () => {
+    const { service, prisma, auditLog } = createService();
+    const rows = [feedbackRow({ id: 'fb-1' }), feedbackRow({ id: 'fb-2' })];
+    prisma.aiAnswerFeedback.findMany.mockResolvedValue(rows);
+    prisma.aiAnswerFeedback.findUnique.mockImplementation(
+      async ({ where }: any) => rows.find((row) => row.id === where.id) ?? null,
+    );
+
+    const result = await service.batchExclude(
+      ['fb-1', 'fb-2', 'fb-404'],
+      'admin-1',
+    );
+
+    expect(result.succeeded).toEqual(['fb-1', 'fb-2']);
+    expect(result.skipped).toEqual([{ id: 'fb-404', reason: 'NOT_FOUND' }]);
+    // 逐条走 updateTriage({audit:false})，整批只留一条聚合记录。
+    expect(auditLog.record).toHaveBeenCalledTimes(1);
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: AUDIT_MODULE.FEEDBACK,
+      action: AUDIT_ACTION.FEEDBACK_BATCH_EXCLUDE,
+      target: 'fb-1,fb-2,fb-404',
+      from: 'requested=3',
+      to: 'excluded=2,skipped=1',
+    });
   });
 });

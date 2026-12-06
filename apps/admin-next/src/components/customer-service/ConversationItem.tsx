@@ -10,27 +10,40 @@ import {
   formatCountdown,
   handoffLabel,
 } from './handoff-display';
+import { describeWait } from './sla-display';
 
 export function ConversationItem({
   conv,
   isActive,
   unreadCount = 0,
+  slaThresholdMinutes,
   onClickAction,
 }: {
   conv: ChatConversation;
   isActive: boolean;
   unreadCount?: number;
+  /** 转人工 SLA 阈值（分钟）；null/未加载时只显示等待时长，不判断超时 */
+  slaThresholdMinutes?: number | null;
   onClickAction: () => void;
 }) {
   const { t } = useTranslation();
   const [now, setNow] = useState(Date.now());
-  const ticking = conv.autoReturnAt != null;
+  // 待接入会话也要每秒刷新：等待时长与 SLA 标识必须实时推进。
+  const isWaitingConv =
+    conv.status !== 2 &&
+    (conv.handoffState === 'WAITING_HUMAN' ||
+      conv.handlerId === 'awaiting_human');
+  const ticking = conv.autoReturnAt != null || isWaitingConv;
   useEffect(() => {
     if (!ticking) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [ticking]);
   const handoff = describeHandoff(conv, now);
+  const wait =
+    handoff.tone === 'waiting'
+      ? describeWait(conv, slaThresholdMinutes ?? null, now)
+      : null;
   const countdown = formatCountdown(handoff.countdownSeconds);
   const label = handoffLabel(handoff, t);
   const user = conv.members.find((m) => m.role !== 'OWNER') ?? conv.members[0];
@@ -103,6 +116,20 @@ export function ConversationItem({
                 {countdown ? ` · ${countdown}` : ''}
               </span>
             )}
+            {wait ? (
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                  wait.breached === true
+                    ? 'bg-red-50 text-red-600 dark:bg-red-500/10 dark:text-red-400'
+                    : 'bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400'
+                }`}
+              >
+                {t('customerService.waitingFor', { time: wait.text })}
+                {wait.breached === true
+                  ? ` · ${t('customerService.slaBreached')}`
+                  : ''}
+              </span>
+            ) : null}
           </div>
         </div>
       </div>

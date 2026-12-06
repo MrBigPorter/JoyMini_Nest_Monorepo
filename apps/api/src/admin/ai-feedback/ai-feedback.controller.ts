@@ -15,7 +15,8 @@ import {
 import { Request } from 'express';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ForbiddenException } from '@nestjs/common';
-import { Role } from '@lucky/shared';
+import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
+import { Audit } from '@api/common/audit/audit.decorator';
 import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -64,6 +65,11 @@ export class AiFeedbackController {
 
   @Post()
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.FEEDBACK,
+    action: AUDIT_ACTION.FEEDBACK_CREATE,
+    targetParam: 'messageId',
+  })
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: '提交一条显式回答反馈（正确 / 有误 + 类型）' })
   async create(
@@ -103,6 +109,11 @@ export class AiFeedbackController {
 
   @Post(':id/regression-case')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.FEEDBACK,
+    action: AUDIT_ACTION.FEEDBACK_REGRESSION_CASE,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: '把一条反馈沉淀为回归用例（事务 + 幂等）' })
   async createRegressionCase(
@@ -117,6 +128,11 @@ export class AiFeedbackController {
 
   @Patch('batch-exclude')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.FEEDBACK,
+    action: AUDIT_ACTION.FEEDBACK_BATCH_EXCLUDE,
+    targetParam: 'ids',
+  })
   @ApiOperation({ summary: '批量排除服务故障反馈，逐条返回结果' })
   async batchExclude(
     @Body() dto: BatchExcludeDto,
@@ -128,6 +144,12 @@ export class AiFeedbackController {
 
   @Patch(':id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.FEEDBACK,
+    action: AUDIT_ACTION.FEEDBACK_TRIAGE,
+    targetParam: 'id',
+    reasonParam: 'note',
+  })
   @ApiOperation({ summary: '反馈分诊：状态/结论/错误类型/备注' })
   async update(
     @Param('id') id: string,

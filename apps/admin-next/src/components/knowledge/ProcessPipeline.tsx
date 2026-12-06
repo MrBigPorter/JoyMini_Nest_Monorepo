@@ -100,6 +100,12 @@ export function ProcessPipeline({
 
       {/* 操作按钮 */}
       <div className="space-y-2">
+        {processStatus === 'failed' && (
+          <div className="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-300">
+            处理失败。失败阶段与原因见上方，可点击「重新切片并入队」重试。
+          </div>
+        )}
+
         {processStatus === 'uploaded' && (
           <div className="rounded-lg bg-blue-50 p-3 text-sm text-blue-700 dark:bg-blue-900/20 dark:text-blue-300">
             Uploaded. Next: Chunk (no extra services needed)

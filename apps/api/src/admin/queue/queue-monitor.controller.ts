@@ -14,14 +14,15 @@ import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { Roles } from '../auth/roles.decorator';
 import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
-import { Role } from '@lucky/shared';
+import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import {
   QueueMonitorService,
   QueueMonitoringResponse,
 } from '@api/common/queue/queue-monitor.service';
 import { AiTaskOutboxService } from '@api/common/queue/ai-task-outbox.service';
 import { CurrentUserId } from '@api/common/decorators/user.decorator';
-import { OperationLogService } from '../operation-log/operation-log.service';
+import { Audit } from '@api/common/audit/audit.decorator';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
 import { QueueActionDto } from './dto/queue-action.dto';
 
 @ApiTags('Admin - Queue Monitor')
@@ -33,16 +34,24 @@ export class QueueMonitorController {
   constructor(
     private readonly queueMonitorService: QueueMonitorService,
     private readonly aiTaskOutboxService: AiTaskOutboxService,
-    private readonly operationLog: OperationLogService,
+    private readonly auditLog: AuditLogService,
   ) {}
 
-  private writeLog(adminId: string, action: string, details: string) {
-    void this.operationLog.log({
-      adminId,
-      adminName: adminId,
-      module: 'ai-queues',
+  /** 审计保持 fail-open；await 保证响应返回前已尝试写入。 */
+  private async writeAudit(
+    action: string,
+    actorId: string,
+    target: string,
+    from?: string,
+    to?: string,
+  ) {
+    await this.auditLog.record({
+      module: AUDIT_MODULE.QUEUES,
       action,
-      details,
+      target,
+      from,
+      to,
+      actorId,
     });
   }
 
@@ -56,6 +65,11 @@ export class QueueMonitorController {
 
   @Patch('pause')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.QUEUES,
+    action: AUDIT_ACTION.QUEUE_PAUSE,
+    targetParam: 'queueName',
+  })
   @ApiOperation({ summary: '暂停指定队列' })
   @ApiResponse({ status: 200, description: '队列已暂停' })
   async pauseQueue(
@@ -63,7 +77,15 @@ export class QueueMonitorController {
     @CurrentUserId() adminId: string,
   ) {
     const success = await this.queueMonitorService.pauseQueue(body.queueName);
-    if (success) this.writeLog(adminId, 'pause', body.queueName);
+    if (success) {
+      await this.writeAudit(
+        AUDIT_ACTION.QUEUE_PAUSE,
+        adminId,
+        body.queueName,
+        'state=running',
+        'state=paused',
+      );
+    }
     return {
       success,
       message: success ? 'Queue paused' : 'Failed to pause queue',
@@ -72,6 +94,11 @@ export class QueueMonitorController {
 
   @Patch('resume')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.QUEUES,
+    action: AUDIT_ACTION.QUEUE_RESUME,
+    targetParam: 'queueName',
+  })
   @ApiOperation({ summary: '恢复指定队列' })
   @ApiResponse({ status: 200, description: '队列已恢复' })
   async resumeQueue(
@@ -79,7 +106,15 @@ export class QueueMonitorController {
     @CurrentUserId() adminId: string,
   ) {
     const success = await this.queueMonitorService.resumeQueue(body.queueName);
-    if (success) this.writeLog(adminId, 'resume', body.queueName);
+    if (success) {
+      await this.writeAudit(
+        AUDIT_ACTION.QUEUE_RESUME,
+        adminId,
+        body.queueName,
+        'state=paused',
+        'state=running',
+      );
+    }
     return {
       success,
       message: success ? 'Queue resumed' : 'Failed to resume queue',
@@ -88,6 +123,11 @@ export class QueueMonitorController {
 
   @Delete('clean')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.QUEUES,
+    action: AUDIT_ACTION.QUEUE_CLEAN,
+    targetParam: 'queueName',
+  })
   @ApiOperation({ summary: '清理队列中的旧任务' })
   @ApiResponse({ status: 200, description: '清理完成' })
   async cleanQueue(
@@ -103,10 +143,12 @@ export class QueueMonitorController {
           graceMs,
           includeFailed,
         );
-      this.writeLog(
+      await this.writeAudit(
+        AUDIT_ACTION.QUEUE_CLEAN,
         adminId,
-        'clean',
-        `${query.queueName}, grace=${graceMs}, includeFailed=${includeFailed}`,
+        query.queueName,
+        `grace=${graceMs},includeFailed=${includeFailed}`,
+        `completed=${cleanedCount},failed=${failedCleanedCount}`,
       );
       return {
         success: true,
@@ -140,13 +182,26 @@ export class QueueMonitorController {
 
   @Post('ai/:messageId/replay')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.QUEUES,
+    action: AUDIT_ACTION.QUEUE_REPLAY,
+    targetParam: 'messageId',
+  })
   @ApiOperation({ summary: '按 messageId 重放 AI 死信' })
   async replayAiJob(
     @Param('messageId') messageId: string,
     @CurrentUserId() adminId: string,
   ) {
     const result = await this.queueMonitorService.replayAiJob(messageId);
-    if (result.ok) this.writeLog(adminId, 'replay-ai', messageId);
+    if (result.ok) {
+      await this.writeAudit(
+        AUDIT_ACTION.QUEUE_REPLAY,
+        adminId,
+        messageId,
+        'state=failed',
+        'state=replayed',
+      );
+    }
     return result;
   }
 
@@ -169,13 +224,26 @@ export class QueueMonitorController {
 
   @Post('ai/outbox/:messageId/replay')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.QUEUES,
+    action: AUDIT_ACTION.QUEUE_REPLAY,
+    targetParam: 'messageId',
+  })
   @ApiOperation({ summary: '重放 Outbox 入队失败任务' })
   async replayAiOutbox(
     @Param('messageId') messageId: string,
     @CurrentUserId() adminId: string,
   ) {
     const ok = await this.aiTaskOutboxService.replayFailed(messageId);
-    if (ok) this.writeLog(adminId, 'replay-outbox', messageId);
+    if (ok) {
+      await this.writeAudit(
+        AUDIT_ACTION.QUEUE_REPLAY,
+        adminId,
+        messageId,
+        'state=outbox-failed',
+        'state=replayed',
+      );
+    }
     return { ok, reason: ok ? undefined : 'not_failed_or_missing' };
   }
 

@@ -31,6 +31,7 @@ function createController() {
     }),
   };
   const supportSlaService = {
+    getThresholdMinutes: jest.fn().mockReturnValue(5),
     waitingQueue: jest.fn().mockResolvedValue({
       thresholdMinutes: 5,
       items: [
@@ -118,5 +119,14 @@ describe('AdminChatController VIEWER 脱敏', () => {
     const result: any = await controller.getSlaQueue('ADMIN');
 
     expect(result.items[0].lastMessage).toBe('等待中的最后一条');
+  });
+
+  it('SLA 阈值：EDITOR 也能读取，工作台与队列同一口径', async () => {
+    const { controller, supportSlaService } = createController();
+
+    const result = controller.getSlaThreshold();
+
+    expect(supportSlaService.getThresholdMinutes).toHaveBeenCalled();
+    expect(result).toEqual({ thresholdMinutes: 5 });
   });
 });

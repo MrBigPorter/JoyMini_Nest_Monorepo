@@ -19,6 +19,19 @@ const STATUS_LABELS: Record<string, string> = {
   ERROR: '失败',
 };
 
+/** 链路 span 类型：后端目前只产出这四类，未知值回落原值。 */
+const SPAN_TYPE_LABELS: Record<string, string> = {
+  intent: '意图路由',
+  rag: '知识检索',
+  tool: '工具调用',
+  llm: '模型生成',
+};
+
+const SPAN_STATUS_LABELS: Record<string, string> = {
+  OK: '成功',
+  ERROR: '失败',
+};
+
 const STATUS_STYLES: Record<string, string> = {
   SUCCESS:
     'bg-green-100 text-green-700 dark:bg-green-500/15 dark:text-green-300',
@@ -189,9 +202,7 @@ export default function AiTracesPage() {
 
       <section className={cardClass}>
         {loading ? (
-          <div className="py-8 text-center text-sm text-gray-400">
-            Loading...
-          </div>
+          <div className="py-8 text-center text-sm text-gray-400">加载中…</div>
         ) : list.length === 0 ? (
           <div className="py-8 text-center text-sm text-gray-500">
             {hasFilters ? '没有匹配的链路记录。' : '暂无链路记录。'}
@@ -315,7 +326,7 @@ export default function AiTracesPage() {
 
           {detailLoading ? (
             <div className="py-6 text-center text-sm text-gray-400">
-              Loading...
+              加载中…
             </div>
           ) : detailError ? (
             <div className="mt-3">
@@ -442,7 +453,7 @@ function TraceDetailBody({ detail }: { detail: AiTraceDetail }) {
 
       <div className="mt-5">
         <h3 className="text-sm font-semibold">
-          Spans（{detail.spans?.length ?? 0}）
+          链路节点（{detail.spans?.length ?? 0}）
         </h3>
         {detail.spans?.length ? (
           <div className="mt-2 space-y-2">
@@ -480,12 +491,18 @@ function SpanRow({ span }: { span: AiSpanRow }) {
       }`}
     >
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <span className="rounded bg-gray-100 px-2 py-0.5 font-mono text-gray-600 dark:bg-white/10 dark:text-gray-300">
-          {span.type}
+        <span
+          className="rounded bg-gray-100 px-2 py-0.5 text-gray-600 dark:bg-white/10 dark:text-gray-300"
+          title={span.type}
+        >
+          {SPAN_TYPE_LABELS[span.type] ?? span.type}
         </span>
         <span className="font-medium">{span.name}</span>
-        <span className={isError ? 'text-red-600' : 'text-gray-500'}>
-          {span.status}
+        <span
+          className={isError ? 'text-red-600' : 'text-gray-500'}
+          title={span.status}
+        >
+          {SPAN_STATUS_LABELS[span.status] ?? span.status}
         </span>
         <span className="ml-auto text-gray-400">
           {span.durationMs != null ? `${span.durationMs} ms` : '—'}
@@ -501,18 +518,16 @@ function SpanRow({ span }: { span: AiSpanRow }) {
         </div>
       ) : null}
       <details className="mt-2 text-xs">
-        <summary className="cursor-pointer text-gray-500">
-          input / output
-        </summary>
+        <summary className="cursor-pointer text-gray-500">输入 / 输出</summary>
         <div className="mt-1 grid gap-2 lg:grid-cols-2">
           <div>
-            <div className="text-[11px] text-gray-400">input</div>
+            <div className="text-[11px] text-gray-400">输入</div>
             <pre className="mt-1 max-h-48 overflow-auto rounded bg-gray-50 p-2 dark:bg-gray-950/40">
               {rawTextPlaceholder ?? jsonBlock(span.input)}
             </pre>
           </div>
           <div>
-            <div className="text-[11px] text-gray-400">output</div>
+            <div className="text-[11px] text-gray-400">输出</div>
             <pre className="mt-1 max-h-48 overflow-auto rounded bg-gray-50 p-2 dark:bg-gray-950/40">
               {rawTextPlaceholder ?? jsonBlock(span.output)}
             </pre>

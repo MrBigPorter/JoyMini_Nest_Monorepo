@@ -543,7 +543,7 @@ describe('AiQualityPage', () => {
   it('renders feedback summary KPI cards from the taxonomy summary', () => {
     render(<AiQualityPage />);
 
-    expect(screen.getAllByText('待处理').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('待分诊').length).toBeGreaterThan(0);
     expect(screen.getAllByText('模型答错').length).toBeGreaterThan(0);
     expect(screen.getAllByText('服务故障').length).toBeGreaterThan(0);
     expect(screen.getAllByText('误转').length).toBeGreaterThan(0);
@@ -552,6 +552,34 @@ describe('AiQualityPage', () => {
     expect(screen.getByText('2')).toBeTruthy();
     expect(screen.getByText('4')).toBeTruthy();
     expect(mockGetFeedbackSummary).toHaveBeenCalled();
+  });
+
+  it('opens on the TODO queue so the pending KPI matches the list total', () => {
+    render(<AiQualityPage />);
+
+    // KPI「待分诊」读 summary.pending（actionable 口径），默认列表也必须同口径。
+    expect(mockGetFeedbackList).toHaveBeenCalledWith(
+      expect.objectContaining({ queue: 'TODO' }),
+    );
+    const queueSelect = screen.getByLabelText(
+      '反馈队列筛选',
+    ) as HTMLSelectElement;
+    expect(queueSelect.value).toBe('TODO');
+    expect(
+      Array.from(queueSelect.options).map((option) => option.value),
+    ).toEqual(['TODO', 'SIGNAL', 'ALL']);
+  });
+
+  it('does not send the ALL sentinel to the feedback list endpoint', () => {
+    (useSearchParams as any).mockReturnValue(new URLSearchParams('queue=ALL'));
+
+    render(<AiQualityPage />);
+
+    const request = mockGetFeedbackList.mock.calls.at(-1)?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(request.queue).toBeUndefined();
   });
 
   it('reads drill-down filters from the URL and requests them', () => {
@@ -596,10 +624,10 @@ describe('AiQualityPage', () => {
       screen
         .getByRole('link', { name: '服务故障，查看对应反馈' })
         .getAttribute('href'),
-    ).toBe('/ai-ops/quality?failureKind=SERVICE_ERROR');
+    ).toBe('/ai-ops/quality?failureKind=SERVICE_ERROR&queue=ALL');
     expect(
       screen
-        .getByRole('link', { name: '待处理，查看对应反馈' })
+        .getByRole('link', { name: '待分诊，查看对应反馈' })
         .getAttribute('href'),
     ).toBe('/ai-ops/quality?queue=TODO');
     expect(
@@ -611,7 +639,7 @@ describe('AiQualityPage', () => {
       screen
         .getByRole('link', { name: '已进回归，查看对应反馈' })
         .getAttribute('href'),
-    ).toBe('/ai-ops/quality?resolution=ADDED_TO_EVAL');
+    ).toBe('/ai-ops/quality?resolution=ADDED_TO_EVAL&queue=ALL');
   });
 
   it('marks a correct answer as NO_ISSUE instead of CONFIRMED', async () => {
@@ -804,7 +832,7 @@ describe('AiQualityPage', () => {
     expect(within(table).getByText('隐式信号')).toBeTruthy();
     expect(within(table).getByText('转人工')).toBeTruthy();
     expect(within(table).getAllByText('误转').length).toBeGreaterThan(0);
-    expect(within(table).getAllByText('待处理').length).toBeGreaterThan(0);
+    expect(within(table).getAllByText('待分诊').length).toBeGreaterThan(0);
     expect(within(table).getAllByText('-').length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: '确认问题' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '排除' })).toBeTruthy();
@@ -1035,13 +1063,13 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
 
     const row = screen.getByText('我的券怎么还不发').closest('tr')!;
-    // 认领是分派，不是处理完成；状态列必须与「待处理」区分开。
+    // 认领是分派，不是处理完成；状态列必须与「待分诊」区分开。
     expect(within(row).getByText('已认领')).toBeTruthy();
-    expect(within(row).queryByText('待处理')).toBeNull();
-    // 未处理的记录仍计入待处理筛选，计数不因展示口径变化。
+    expect(within(row).queryByText('待分诊')).toBeNull();
+    // 未处理的记录仍计入待分诊筛选，计数不因展示口径变化。
     expect(
       (screen.getByLabelText('反馈分诊状态') as HTMLSelectElement).textContent,
-    ).toContain('待处理（7）');
+    ).toContain('待分诊（7）');
 
     // 卡片同样把认领与处理结果分开：负责人有名字，处理结果仍标已认领。
     fireEvent.click(screen.getByRole('button', { name: '开始质检' }));
@@ -1184,7 +1212,7 @@ describe('AiQualityPage', () => {
       .getByText('已认领')
       .closest('tr')!;
     // 认领不等于处理完成：状态标已认领，负责人单独展示，不冒充已确认。
-    expect(within(row).queryByText('待处理')).toBeNull();
+    expect(within(row).queryByText('待分诊')).toBeNull();
     expect(within(row).queryByText('已确认')).toBeNull();
     expect(within(row).getByText('我')).toBeTruthy();
   });
@@ -1192,7 +1220,7 @@ describe('AiQualityPage', () => {
   it('shows counts on the triage and resolution filters', () => {
     render(<AiQualityPage />);
 
-    expect(screen.getByRole('option', { name: '待处理（7）' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: '待分诊（7）' })).toBeTruthy();
     expect(screen.getByRole('option', { name: '已确认（4）' })).toBeTruthy();
     expect(screen.getByRole('option', { name: '已进回归（4）' })).toBeTruthy();
   });
@@ -1323,6 +1351,23 @@ describe('AiQualityPage', () => {
     expect((actions[0] as HTMLButtonElement).disabled).toBe(true);
     expect((actions[1] as HTMLButtonElement).disabled).toBe(true);
     expect((actions[2] as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('评测关闭时禁用「加入回归」并说明原因，不发必 403 的请求', () => {
+    wireFeedback({
+      listData: {
+        list: [{ ...feedback, failureKind: 'MODEL_ERROR' }],
+        total: 1,
+      },
+      featuresData: { feedbackUiEnabled: true, evalEnabled: false },
+    });
+    render(<AiQualityPage />);
+
+    const action = screen.getByRole('button', { name: '加入回归' });
+    expect((action as HTMLButtonElement).disabled).toBe(true);
+    // 按钮禁用即不打开面板；即使程序化触发也不能发出请求。
+    expect(screen.queryByText('确认加入回归')).toBeNull();
+    expect(mockCreateRegressionCase).not.toHaveBeenCalled();
   });
 
   it('creates a regression case and links it back to the feedback', async () => {
@@ -1462,7 +1507,7 @@ describe('AiQualityPage', () => {
     expect(screen.queryByRole('button', { name: '开始质检' })).toBeNull();
     expect(screen.queryByLabelText('主要原因')).toBeNull();
     expect(screen.getByText('只读')).toBeTruthy();
-    expect(screen.getAllByText('待处理').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('待分诊').length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: '查看上下文' })).toBeTruthy();
   });
 
@@ -1511,7 +1556,7 @@ describe('AiQualityPage', () => {
     });
     render(<AiQualityPage />);
 
-    const pending = screen.getByRole('link', { name: '待处理，查看对应反馈' });
+    const pending = screen.getByRole('link', { name: '待分诊，查看对应反馈' });
     expect(within(pending).getByText('未知')).toBeTruthy();
     expect(within(pending).queryByText('—')).toBeNull();
   });
@@ -2579,6 +2624,7 @@ describe('AiQualityPage', () => {
         },
       ],
     };
+
     const enterEval = wireEvalTab(detailWithMixedRuns);
     render(<AiQualityPage />);
     enterEval();
@@ -2591,8 +2637,73 @@ describe('AiQualityPage', () => {
     const select = screen.getByLabelText('对比基线') as HTMLSelectElement;
     const options = Array.from(select.options).map((option) => option.text);
     // 内部 run 读 passRate，EXTERNAL run 读 accuracy，同一 key 不跨族顶替。
-    expect(options).toContain('internal · 50.0%（通过率）');
-    expect(options).toContain('external · 90.0%（准确率）');
+    // 标签同时带时间/模式/用例数，运营不用认 runId 也能区分两次运行。
+    expect(
+      options.some((text) =>
+        / · 实时跑 AI · 2 例 · 通过率 50\.0%$/.test(text),
+      ),
+    ).toBe(true);
+    expect(
+      options.some((text) =>
+        / · 外部 harness · 20 例 · 准确率 90\.0%$/.test(text),
+      ),
+    ).toBe(true);
+    expect(options.some((text) => text.includes('internal-run'))).toBe(false);
+  });
+
+  it('marks the current baseline in the dropdown and keeps runs distinguishable', () => {
+    const detail = {
+      ...evalDatasetDetail,
+      runs: [
+        {
+          id: 'run-baseline',
+          datasetId: 'ds-1',
+          status: 'COMPLETED',
+          mode: 'LIVE',
+          scope: 'full',
+          baselineRunId: null,
+          isBaseline: true,
+          createdBy: 'admin',
+          summary: { passRate: 0.5, total: 2, solved: 1 },
+          startedAt: '2026-01-01T00:00:00.000Z',
+          finishedAt: '2026-01-01T01:00:00.000Z',
+        },
+        {
+          id: 'run-newer',
+          datasetId: 'ds-1',
+          status: 'COMPLETED',
+          mode: 'LIVE',
+          scope: 'full',
+          baselineRunId: 'run-baseline',
+          isBaseline: false,
+          createdBy: 'admin',
+          summary: { passRate: 0.75, total: 8, solved: 6 },
+          startedAt: '2026-01-05T03:00:00.000Z',
+          finishedAt: '2026-01-05T04:00:00.000Z',
+        },
+      ],
+    };
+    const enterEval = wireEvalTab(detail);
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+
+    const options = Array.from(
+      (screen.getByLabelText('对比基线') as HTMLSelectElement).options,
+    ).map((option) => ({ value: option.value, text: option.text }));
+    const baseline = options.find((option) => option.value === 'run-baseline');
+    const newer = options.find((option) => option.value === 'run-newer');
+
+    expect(baseline?.text.endsWith('当前基线')).toBe(true);
+    expect(baseline?.text).toContain('2 例');
+    expect(newer?.text).toContain('8 例');
+    expect(newer?.text).toContain('通过率 75.0%');
+    expect(newer?.text).not.toContain('当前基线');
+    expect(baseline?.text).not.toBe(newer?.text);
   });
 
   it('shows judge failure accounting, valid pass rate, sample count and run scope', () => {
@@ -3520,6 +3631,14 @@ describe('AiQualityPage', () => {
       expect(screen.queryByRole('button', { name: '创建评测集' })).toBeNull();
       expect(screen.queryByRole('button', { name: '启动批量评测' })).toBeNull();
       expect(screen.queryByRole('button', { name: '高级模式' })).toBeNull();
+
+      // 知识库回归卡也不该保留「刷新/触发」这类必 403 的入口。
+      expect(
+        screen.getByText(/知识库回归状态与触发不可用/),
+      ).toBeTruthy();
+      expect(screen.queryByRole('button', { name: '刷新状态' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '运行子集回归' })).toBeNull();
+      expect(screen.queryByText(/当前语料指纹/)).toBeNull();
     });
   });
 });

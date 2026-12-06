@@ -69,6 +69,62 @@ export function evalRateText(
     : percentText(run?.summary?.passRate);
 }
 
+const EVAL_MODE_LABELS: Record<string, string> = {
+  STORED: '历史回答',
+  LIVE: '实时跑 AI',
+  EXTERNAL: '外部 harness',
+};
+
+function formatRunTime(value?: string | Date | null): string {
+  if (!value) return '时间未知';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '时间未知';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate(),
+  )} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * 基线下拉的单行标签：时间 · 模式 · 用例数 · 指标（含当前基线标记）。
+ *
+ * 同一个 runId 前缀在两次运行之间可能完全一样，而运营认不出 8 位十六进制；
+ * 时间、模式和用例数才是能区分「哪次跑的」的信息。runId 只在时间缺失时兜底。
+ */
+export function evalRunOptionLabel(
+  run?: {
+    id?: string | null;
+    mode?: string | null;
+    startedAt?: string | Date | null;
+    summary?: EvalSummary;
+    isBaseline?: boolean | null;
+  } | null,
+): string {
+  if (!run) return '';
+  const timeText = run.startedAt
+    ? formatRunTime(run.startedAt)
+    : (run.id?.slice(0, 8) ?? '时间未知');
+  const modeText = run.mode
+    ? (EVAL_MODE_LABELS[run.mode] ?? run.mode)
+    : '模式未知';
+  const total =
+    typeof run.summary?.total === 'number'
+      ? run.summary.total
+      : typeof run.summary?.casesTotal === 'number'
+        ? run.summary.casesTotal
+        : null;
+  const casesText = total != null ? `${total} 例` : '例数未知';
+  const metricLabel = run.mode === 'EXTERNAL' ? '准确率' : '通过率';
+  const parts = [
+    timeText,
+    modeText,
+    casesText,
+    `${metricLabel} ${evalRateText(run)}`,
+  ];
+  if (run.isBaseline) parts.push('当前基线');
+  return parts.join(' · ');
+}
+
 export type EvalJudgeStatus = 'ok' | 'unavailable' | 'unrecorded';
 
 /**

@@ -42,6 +42,9 @@ function build(options: { candidate?: any; candidates?: any[] } = {}) {
       count: jest.fn(async () => 10),
     },
   } as any;
+  prisma.$transaction = jest.fn(async (fn: (tx: unknown) => Promise<void>) =>
+    fn(prisma),
+  );
 
   const intentExamplesService = {
     appendCandidateExample: jest.fn(async () => ({ domain: 'rag', count: 1 })),
@@ -60,12 +63,18 @@ function build(options: { candidate?: any; candidates?: any[] } = {}) {
     regenerate: jest.fn(async () => ({ enqueued: true, runId: 'run-1' })),
   } as any;
 
+  const auditLog = {
+    recordTx: jest.fn(async () => ({ id: 'audit-1' })),
+    finalizeDetails: jest.fn(async () => undefined),
+  } as any;
+
   const service = new KbCandidatesService(
     prisma,
     intentExamplesService,
     intentDomainService,
     keywordAutoApply,
     generationService,
+    auditLog,
   );
 
   return {
@@ -75,6 +84,7 @@ function build(options: { candidate?: any; candidates?: any[] } = {}) {
     intentDomainService,
     keywordAutoApply,
     generationService,
+    auditLog,
   };
 }
 
@@ -320,7 +330,7 @@ describe('KbCandidatesService.batch', () => {
   });
 
   it('allows the growth override and applies each candidate', async () => {
-    const { service, intentExamplesService } = build({
+    const { service, intentExamplesService, auditLog } = build({
       candidates: [
         { ...PENDING_EXAMPLE, id: 'a', needsReview: false },
         { ...PENDING_EXAMPLE, id: 'b', needsReview: false },
@@ -341,5 +351,43 @@ describe('KbCandidatesService.batch', () => {
     expect(intentExamplesService.appendCandidateExample).toHaveBeenCalledTimes(
       2,
     );
+    // 批量批准只写一条聚合审计，不逐条写。
+    expect(auditLog.recordTx).toHaveBeenCalledTimes(1);
+    expect(auditLog.recordTx).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        module: 'ai-kb-candidates',
+        action: 'batch-approve',
+        from: 'pending=2',
+      }),
+    );
+    // 收尾把真实结果补回同一条审计，不新增第二条。
+    expect(auditLog.finalizeDetails).toHaveBeenCalledWith('audit-1', {
+      to: 'applied=2,rejected=0,failed=0',
+    });
+  });
+
+  it('audit write failure blocks the whole batch (fail-closed)', async () => {
+    const { service, intentExamplesService, auditLog } = build({
+      candidates: [
+        { ...PENDING_EXAMPLE, id: 'a', needsReview: false },
+        { ...PENDING_EXAMPLE, id: 'b', needsReview: false },
+      ],
+    });
+    auditLog.recordTx.mockRejectedValueOnce(new Error('audit down'));
+
+    await expect(
+      service.batch(
+        {
+          ids: ['a', 'b'],
+          action: 'approve',
+          confirm: true,
+          allowDomainGrowth: true,
+        } as any,
+        'admin-1',
+      ),
+    ).rejects.toThrow('audit down');
+
+    expect(intentExamplesService.appendCandidateExample).not.toHaveBeenCalled();
   });
 });

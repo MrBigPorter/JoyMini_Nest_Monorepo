@@ -16,4 +16,14 @@ export class OperationLogController {
   async getList(@Query() query: QueryOperationLogDto) {
     return this.operationLogService.getList(query);
   }
+
+  /** 审计分面：时间窗内出现过的 module/action 及计数（缓存 60s）。 */
+  @Get('facets')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  async getFacets(@Query('days') days?: string) {
+    const parsed = days ? parseInt(days, 10) : undefined;
+    return this.operationLogService.getFacets({
+      days: Number.isFinite(parsed) ? parsed : undefined,
+    });
+  }
 }

@@ -1,6 +1,9 @@
 import {
+  getAuditContext,
   getRequestUserId,
   getTraceId,
+  markAuditHandled,
+  runWithAuditContext,
   runWithContext,
   runWithTrace,
 } from './trace-context';
@@ -131,5 +134,63 @@ describe('trace-context', () => {
         expect(getRequestUserId()).toBe('user-1');
       });
     });
+  });
+
+  it('runWithAuditContext 绑定审计字段，退出后清空', async () => {
+    expect(getAuditContext()).toBeUndefined();
+
+    const inside = await runWithAuditContext(
+      {
+        actorId: 'admin-1',
+        actorName: 'ops',
+        role: 'ADMIN',
+        ip: '10.0.0.1',
+        requestId: 'req-1',
+        route: '/admin/rag/documents',
+      },
+      async () => {
+        await Promise.resolve();
+        return getAuditContext();
+      },
+    );
+
+    expect(inside).toMatchObject({
+      actorId: 'admin-1',
+      actorName: 'ops',
+      role: 'ADMIN',
+      ip: '10.0.0.1',
+      requestId: 'req-1',
+      route: '/admin/rag/documents',
+    });
+    expect(getAuditContext()).toBeUndefined();
+  });
+
+  it('markAuditHandled 在当前上下文置位', async () => {
+    await runWithAuditContext({ actorId: 'admin-1' }, async () => {
+      expect(getAuditContext()?.auditHandled).toBeUndefined();
+      markAuditHandled();
+      expect(getAuditContext()?.auditHandled).toBe(true);
+    });
+  });
+
+  it('并发审计上下文互相隔离', async () => {
+    const ids = ['a-1', 'a-2', 'a-3'];
+
+    const results = await Promise.all(
+      ids.map((actorId) =>
+        runWithAuditContext(
+          { actorId },
+          () =>
+            new Promise<string | undefined>((resolve) => {
+              setTimeout(
+                () => resolve(getAuditContext()?.actorId),
+                Math.random() * 15,
+              );
+            }),
+        ),
+      ),
+    );
+
+    expect(results).toEqual(ids);
   });
 });

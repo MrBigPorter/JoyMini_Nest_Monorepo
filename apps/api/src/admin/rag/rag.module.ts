@@ -14,7 +14,6 @@ import { RagRecycleService } from './rag-recycle.service';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import { RagFaithfulnessService } from './rag-faithfulness.service';
 import { KnowledgeDomainService } from './knowledge-domain.service';
-import { OperationLogModule } from '../operation-log/operation-log.module';
 
 @Module({
   imports: [
@@ -22,8 +21,6 @@ import { OperationLogModule } from '../operation-log/operation-log.module';
     RagEmbeddingQueueModule,
     UploadModule,
     CorpusFingerprintModule,
-    // 删除/恢复写操作日志，记录操作人。
-    OperationLogModule,
   ],
   controllers: [RagController],
   providers: [

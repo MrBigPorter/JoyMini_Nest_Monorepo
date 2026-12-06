@@ -5,6 +5,10 @@ import { useRequest } from 'ahooks';
 import { Button, cn, ModalManager } from '@repo/ui';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { intentExamplesApi } from '@/api';
+import {
+  canManageIntentExamples,
+  useAiOpsRole,
+} from '@/lib/ai-ops-permissions';
 import type {
   IntentExampleGroup,
   IntentExampleSection,
@@ -137,10 +141,10 @@ function CreateModal({ onClose, onSaved }: CreateModalProps) {
         <div className="flex items-center justify-between mb-6">
           <div>
             <h2 className="text-lg font-bold text-gray-900 dark:text-white">
-              Create New Domain
+              新建意图域
             </h2>
             <p className="text-sm text-gray-500 mt-1">
-              Add a new intent classification domain
+              新增一个用于意图分类的域
             </p>
           </div>
           <button
@@ -154,14 +158,14 @@ function CreateModal({ onClose, onSaved }: CreateModalProps) {
         {/* Domain name */}
         <div className="mb-4">
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            Domain Name
+            域名称
           </label>
           <input
             value={domain}
             onChange={(e) =>
               setDomain(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))
             }
-            placeholder="e.g. shipping, support, referral"
+            placeholder="例如：shipping、support、referral"
             className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
           />
         </div>
@@ -169,7 +173,7 @@ function CreateModal({ onClose, onSaved }: CreateModalProps) {
         {/* Paste TS format */}
         <div className="mb-4">
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            Paste Sentences (coupon.ts format or plain list)
+            粘贴例句（coupon.ts 格式或纯文本列表）
           </label>
           <textarea
             value={rawText}
@@ -177,7 +181,7 @@ function CreateModal({ onClose, onSaved }: CreateModalProps) {
               setRawText(e.target.value);
               setParsed(false);
             }}
-            placeholder={`// ── Section Name ──\n'Sentence one',\n'Sentence two',\n\n// ── Another Section ──\n'Sentence three',`}
+            placeholder={`// ── 分节名 ──\n'例句一',\n'例句二',\n\n// ── 另一个分节 ──\n'例句三',`}
             className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-y font-mono"
             rows={6}
           />
@@ -189,11 +193,11 @@ function CreateModal({ onClose, onSaved }: CreateModalProps) {
             className="mt-2 gap-2"
           >
             <FileText size={14} />
-            Parse Sections
+            解析分节
           </Button>
           {parsed && (
             <span className="ml-3 text-sm text-green-600 dark:text-green-400">
-              Parsed {totalSentences} sentences in {sections.length} sections
+              已解析 {totalSentences} 条例句，共 {sections.length} 个分节
             </span>
           )}
         </div>
@@ -217,7 +221,7 @@ function CreateModal({ onClose, onSaved }: CreateModalProps) {
         {/* Actions */}
         <div className="flex justify-end gap-3 pt-4 border-t border-gray-200 dark:border-gray-700">
           <Button onClick={onClose} variant="outline">
-            Cancel
+            取消
           </Button>
           <Button
             onClick={doCreate}
@@ -225,7 +229,7 @@ function CreateModal({ onClose, onSaved }: CreateModalProps) {
             className="gap-2"
           >
             <Save size={16} />
-            {loading ? 'Creating...' : 'Create & Embed'}
+            {loading ? '保存中…' : '保存并向量化'}
           </Button>
         </div>
       </div>
@@ -292,7 +296,7 @@ function SectionGroup({
             className="gap-1"
           >
             <Plus size={14} />
-            Add Sentence
+            添加例句
           </Button>
         </div>
       )}
@@ -407,12 +411,12 @@ function EditModal({ group, onClose, onSaved }: EditModalProps) {
         <div className="flex items-start justify-between mb-6">
           <div className="flex-1 min-w-0">
             <h2 className="text-lg font-bold text-gray-900 dark:text-white">
-              Edit: {group.name}
+              编辑：{group.name}
             </h2>
             <p className="text-sm text-gray-500 mt-1">
-              {totalSentences} sentences in {sections.length} sections
-              {group.hasAdminOverride ? ' (admin override)' : ' (TS default)'}
-              {group.isAdminCreated && ' (admin-created domain)'}
+              {totalSentences} 条例句，共 {sections.length} 个分节
+              {group.hasAdminOverride ? '（管理员覆盖）' : '（TS 默认）'}
+              {group.isAdminCreated && '（管理员新建的域）'}
             </p>
             <Button
               onClick={handleCopy}
@@ -421,7 +425,7 @@ function EditModal({ group, onClose, onSaved }: EditModalProps) {
               className="mt-2 gap-1.5"
             >
               <FileText size={14} />
-              {copied ? 'Copied!' : 'Copy as TS format'}
+              {copied ? '已复制' : '复制为 TS 格式'}
             </Button>
           </div>
           <button
@@ -435,12 +439,12 @@ function EditModal({ group, onClose, onSaved }: EditModalProps) {
         {/* Paste TS format to add/replace */}
         <div className="mb-4">
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            Paste from TS format (to add or replace sections)
+            从 TS 格式粘贴（新增或替换分节）
           </label>
           <textarea
             value={rawText}
             onChange={(e) => setRawText(e.target.value)}
-            placeholder={`// ── New Section ──\n'Sentence one',\n'Sentence two',`}
+            placeholder={`// ── 新分节 ──\n'例句一',\n'例句二',`}
             className="w-full px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-y font-mono"
             rows={3}
           />
@@ -452,7 +456,7 @@ function EditModal({ group, onClose, onSaved }: EditModalProps) {
             className="mt-2 gap-2"
           >
             <FileText size={14} />
-            {saveMode === 'append' ? 'Append Parsed' : 'Replace with Parsed'}
+            {saveMode === 'append' ? '追加解析结果' : '用解析结果替换'}
           </Button>
         </div>
 
@@ -474,7 +478,7 @@ function EditModal({ group, onClose, onSaved }: EditModalProps) {
         <div className="mb-4 p-3 border border-gray-200 dark:border-gray-700 rounded-lg">
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
             <Layers size={16} className="inline mr-1" />
-            Save Mode
+            保存方式
           </label>
           <div className="flex gap-4">
             <label className="flex items-center gap-2 cursor-pointer">
@@ -487,7 +491,7 @@ function EditModal({ group, onClose, onSaved }: EditModalProps) {
                 className="text-blue-600"
               />
               <span className="text-sm text-gray-700 dark:text-gray-300">
-                <strong>Replace</strong> — delete all existing, insert new
+                <strong>替换</strong>——删除现有例句，写入新例句
               </span>
             </label>
             <label className="flex items-center gap-2 cursor-pointer">
@@ -500,7 +504,7 @@ function EditModal({ group, onClose, onSaved }: EditModalProps) {
                 className="text-blue-600"
               />
               <span className="text-sm text-gray-700 dark:text-gray-300">
-                <strong>Append</strong> — add to existing (deduplicate)
+                <strong>追加</strong>——保留现有例句并去重
               </span>
             </label>
           </div>
@@ -509,7 +513,7 @@ function EditModal({ group, onClose, onSaved }: EditModalProps) {
         {/* Actions */}
         <div className="flex justify-end gap-3 pt-4 border-t border-gray-200 dark:border-gray-700">
           <Button onClick={onClose} variant="outline">
-            Cancel
+            取消
           </Button>
           <Button
             onClick={doSave}
@@ -518,8 +522,8 @@ function EditModal({ group, onClose, onSaved }: EditModalProps) {
           >
             <Save size={16} />
             {loading
-              ? 'Saving...'
-              : `Save & Re-embed (${saveMode === 'append' ? 'Append' : 'Replace'})`}
+              ? '保存中…'
+              : `保存并重新向量化（${saveMode === 'append' ? '追加' : '替换'}）`}
           </Button>
         </div>
       </div>
@@ -552,7 +556,7 @@ function TestPanel() {
       <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
         <h3 className="font-semibold text-gray-900 dark:text-white flex items-center gap-2">
           <TestTube size={18} className="text-purple-500" />
-          Test Classification
+          意图分类测试
         </h3>
       </div>
       <div className="p-5 space-y-4">
@@ -565,7 +569,7 @@ function TestPanel() {
                 doTest();
               }
             }}
-            placeholder="Type a user message to test intent classification..."
+            placeholder="输入一条用户消息，测试意图分类…"
             className="flex-1 px-4 py-2.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
           />
           <Button
@@ -574,7 +578,7 @@ function TestPanel() {
             className="gap-2"
           >
             <TestTube size={16} />
-            {loading ? 'Classifying...' : 'Test'}
+            {loading ? '识别中…' : '测试'}
           </Button>
         </div>
 
@@ -591,7 +595,7 @@ function TestPanel() {
                 }
               />
               <div>
-                <span className="text-sm text-gray-500">Primary Intent:</span>
+                <span className="text-sm text-gray-500">主要意图：</span>
                 <span
                   className={cn(
                     'ml-2 inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium',
@@ -601,7 +605,8 @@ function TestPanel() {
                   {result.intent}
                 </span>
                 <span className="ml-2 text-xs text-gray-400">
-                  (method: {result.method})
+                  （方式：
+                  {result.method === 'embedding' ? '向量匹配' : 'LLM 兜底'}）
                 </span>
               </div>
             </div>
@@ -610,7 +615,7 @@ function TestPanel() {
             {result.labels.length > 0 && (
               <div>
                 <span className="text-sm text-gray-500 mb-2 block">
-                  All Labels:
+                  全部标签：
                 </span>
                 <div className="flex flex-wrap gap-2">
                   {result.labels.map((l) => (
@@ -632,7 +637,7 @@ function TestPanel() {
             {result.rawTop5 && result.rawTop5.length > 0 && (
               <div>
                 <span className="text-sm text-gray-500 mb-2 block">
-                  Raw TOP-5 (pgvector):
+                  原始 Top-5（pgvector）：
                 </span>
                 <div className="space-y-1">
                   {result.rawTop5.map((r, i) => (
@@ -650,7 +655,7 @@ function TestPanel() {
                         {r.domain}
                       </span>
                       <span className="text-gray-500">
-                        similarity={r.similarity.toFixed(4)}
+                        相似度={r.similarity.toFixed(4)}
                       </span>
                     </div>
                   ))}
@@ -696,6 +701,9 @@ function mergeSections(
 // Main Component
 // ============================================================
 export function IntentExamplesClient() {
+  // VIEWER 只读：新建/编辑/重建索引与后端写权限保持一致。
+  const role = useAiOpsRole();
+  const canWrite = canManageIntentExamples(role);
   const [groups, setGroups] = useState<IntentExampleGroup[]>([]);
   const [editing, setEditing] = useState<IntentExampleGroup | null>(null);
   const [creating, setCreating] = useState(false);
@@ -729,8 +737,8 @@ export function IntentExamplesClient() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title="Intent Examples"
-        description="Manage example sentences used for intent classification. Changes trigger automatic re-embedding."
+        title="意图例句"
+        description="管理用于意图分类的例句；修改后会自动重新向量化。"
       />
 
       {/* Test Panel */}
@@ -741,18 +749,20 @@ export function IntentExamplesClient() {
         <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50 flex items-center justify-between">
           <h3 className="font-semibold text-gray-900 dark:text-white flex items-center gap-2">
             <Sparkles size={18} className="text-blue-500" />
-            Domains ({groups.length})
+            意图域（{groups.length}）
           </h3>
           <div className="flex items-center gap-2">
-            <Button
-              onClick={() => setCreating(true)}
-              variant="outline"
-              size="sm"
-              className="gap-2"
-            >
-              <Plus size={14} />
-              Create Domain
-            </Button>
+            {canWrite && (
+              <Button
+                onClick={() => setCreating(true)}
+                variant="outline"
+                size="sm"
+                className="gap-2"
+              >
+                <Plus size={14} />
+                新建意图域
+              </Button>
+            )}
             <Button
               onClick={fetchData}
               disabled={loading}
@@ -761,15 +771,15 @@ export function IntentExamplesClient() {
               className="gap-2"
             >
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-              Refresh
+              刷新
             </Button>
           </div>
         </div>
 
         {loading && groups.length === 0 ? (
-          <div className="p-8 text-center text-gray-400">Loading...</div>
+          <div className="p-8 text-center text-gray-400">加载中…</div>
         ) : groups.length === 0 ? (
-          <div className="p-8 text-center text-gray-400">No domains found</div>
+          <div className="p-8 text-center text-gray-400">暂无意图域</div>
         ) : (
           <div className="divide-y divide-gray-100 dark:divide-gray-800">
             {groups.map((group) => (
@@ -792,18 +802,18 @@ export function IntentExamplesClient() {
                       {group.hasAdminOverride && (
                         <span className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
                           <CheckCircle2 size={12} />
-                          Admin override
+                          管理员覆盖
                         </span>
                       )}
                       {group.isAdminCreated && (
                         <span className="inline-flex items-center gap-1 text-xs text-blue-600 dark:text-blue-400">
                           <Sparkles size={12} />
-                          Admin-created
+                          管理员新建
                         </span>
                       )}
                       {group.requiredTags && group.requiredTags.length > 0 && (
                         <span className="text-xs text-gray-400">
-                          tags: {group.requiredTags.join(', ')}
+                          标签：{group.requiredTags.join('、')}
                         </span>
                       )}
                     </div>
@@ -812,19 +822,19 @@ export function IntentExamplesClient() {
                       {group.examples.length > 3 && (
                         <span className="text-gray-400">
                           {' '}
-                          ... and {group.examples.length - 3} more
+                          …另有 {group.examples.length - 3} 条
                         </span>
                       )}
                     </p>
                     <p className="text-xs text-gray-400 mt-1">
-                      {group.examples.length} sentences
+                      {group.examples.length} 条例句
                       {group.sections && group.sections.length > 0 && (
-                        <> · {group.sections.length} sections</>
+                        <> · {group.sections.length} 个分节</>
                       )}
                       {group.updatedAt && (
                         <>
                           {' '}
-                          · Last updated:{' '}
+                          · 最近更新：{' '}
                           {new Date(group.updatedAt).toLocaleString()}
                         </>
                       )}
@@ -833,28 +843,32 @@ export function IntentExamplesClient() {
 
                   {/* Right: Actions */}
                   <div className="flex items-center gap-2 flex-shrink-0">
-                    <Button
-                      onClick={() => setEditing(group)}
-                      variant="outline"
-                      size="sm"
-                    >
-                      Edit
-                    </Button>
-                    <Button
-                      onClick={() => doReindex(group.name)}
-                      disabled={reindexing === group.name}
-                      variant="ghost"
-                      size="sm"
-                      className="gap-1.5"
-                    >
-                      <RefreshCw
-                        size={14}
-                        className={
-                          reindexing === group.name ? 'animate-spin' : ''
-                        }
-                      />
-                      Re-index
-                    </Button>
+                    {canWrite && (
+                      <Button
+                        onClick={() => setEditing(group)}
+                        variant="outline"
+                        size="sm"
+                      >
+                        编辑
+                      </Button>
+                    )}
+                    {canWrite && (
+                      <Button
+                        onClick={() => doReindex(group.name)}
+                        disabled={reindexing === group.name}
+                        variant="ghost"
+                        size="sm"
+                        className="gap-1.5"
+                      >
+                        <RefreshCw
+                          size={14}
+                          className={
+                            reindexing === group.name ? 'animate-spin' : ''
+                          }
+                        />
+                        重建索引
+                      </Button>
+                    )}
                   </div>
                 </div>
               </div>

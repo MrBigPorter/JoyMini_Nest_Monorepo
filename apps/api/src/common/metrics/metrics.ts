@@ -221,6 +221,12 @@ registerMetric(
   true,
 );
 registerMetric(
+  'ai_audit_baseline_total',
+  'Governance audit records written by the interceptor baseline fallback',
+  'counter',
+  true,
+);
+registerMetric(
   'ai_prompt_resolve_failures_total',
   'Prompt override reads that failed and fell back to code defaults',
   'counter',

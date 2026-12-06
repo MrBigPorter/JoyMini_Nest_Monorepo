@@ -115,7 +115,7 @@ function setupRequests(overrides: RequestOverrides = {}) {
         },
       ]),
     overrides.failed ?? makeUseRequest([]),
-    overrides.outbox ?? makeUseRequest([]),
+    overrides.outbox ?? makeUseRequest({ items: [], limit: 100 }),
     overrides.usage ??
       makeUseRequest({
         totals: { totalTokens: 12345, requests: 7, users: 3 },
@@ -149,7 +149,7 @@ describe('AiOpsOverviewPage', () => {
       },
     ]);
     mockGetAiFailed.mockResolvedValue([]);
-    mockGetOutbox.mockResolvedValue([]);
+    mockGetOutbox.mockResolvedValue({ items: [], limit: 100 });
     mockGetUsageSummary.mockResolvedValue({
       totals: { totalTokens: 12345, requests: 7, users: 3 },
     });
@@ -163,6 +163,9 @@ describe('AiOpsOverviewPage', () => {
     render(<AiOpsOverviewPage />);
     expect(screen.getByText('12')).toBeTruthy();
     expect(screen.getByText('12,345')).toBeTruthy();
+    // 指标提示用中文语义，不把原始枚举/英文短语暴露给运营
+    expect(screen.getByText('处理中 2 / 失败 1')).toBeTruthy();
+    expect(screen.getByText('7 次请求')).toBeTruthy();
 
     const call = mockGetUsageSummary.mock.calls[0]?.[0];
     expect(call.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
@@ -329,6 +332,43 @@ describe('AiOpsOverviewPage', () => {
       within(section).getByText('异常数据加载失败，暂无法确认是否无异常。'),
     ).toBeTruthy();
     expect(within(section).queryByText('今天暂无异常')).toBeNull();
+  });
+
+  it('失败类型提示使用中文，页面不出现原始枚举', () => {
+    setupRequests({
+      feedback: makeUseRequest(
+        feedbackSummary({
+          byFailureKind: [{ failureKind: 'MODEL_ERROR', count: 2 }],
+        }),
+      ),
+    });
+
+    render(<AiOpsOverviewPage />);
+
+    expect(screen.getByText('模型回答错误')).toBeTruthy();
+    expect(screen.queryByText(/MODEL_ERROR/)).toBeNull();
+    expect(screen.queryByText(/SERVICE_ERROR/)).toBeNull();
+    expect(screen.queryByText(/UNEXPECTED_TRANSFER/)).toBeNull();
+  });
+
+  it('队列不可用时显示未知，不把占位 0 当真实值', () => {
+    setupRequests({
+      queues: makeUseRequest([
+        {
+          name: 'ai-processing',
+          available: false,
+          waiting: 0,
+          active: 0,
+          failed: 0,
+          delayed: 0,
+          isPaused: false,
+        },
+      ]),
+    });
+
+    render(<AiOpsOverviewPage />);
+
+    expect(screen.getByText('队列状态未知（连接失败）')).toBeTruthy();
   });
 
   it('hides engineering quick links for VIEWER', () => {

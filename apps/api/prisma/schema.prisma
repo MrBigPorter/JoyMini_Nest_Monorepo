@@ -208,11 +208,16 @@ model AdminOperationLog {
   action    String     @map("action") @db.VarChar(100)
   details   String?    @map("details")
   requestIp String?    @map("request_ip") @db.VarChar(50)
+  /// 请求追踪 ID，便于把审计与日志/链路对上。
+  requestId String?    @map("request_id") @db.VarChar(64)
   admin     AdminUser? @relation(fields: [adminId], references: [id], onDelete: Restrict)
 
   @@index([adminId])
   @@index([module, action])
   @@index([createdAt])
+  @@index([module, createdAt])
+  @@index([action, createdAt])
+  @@index([adminId, createdAt])
   @@map("admin_operation_logs")
 }
 

@@ -32,9 +32,11 @@ import {
 import { ModalManager } from '@repo/ui';
 import { kbCandidatesApi, knowledgeApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
+import { Pagination } from '@/components/scaffold/Pagination';
 import { ServiceStatusBar } from './ServiceStatusBar';
 import { QualityBadge } from './QualityBadge';
 import { DocDetailModal } from './DocDetailModal';
+import { canManageKnowledge, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import { useTranslation } from '@/hooks/useTranslation';
 import type { TFunc } from '@/hooks/useTranslation';
 import type {
@@ -66,6 +68,23 @@ const CONTENT_TYPE_BADGE: Record<string, string> = {
     'bg-orange-100 text-orange-600 dark:bg-orange-900/30 dark:text-orange-400',
   faq: 'bg-teal-100 text-teal-600 dark:bg-teal-900/30 dark:text-teal-400',
   reference: 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400',
+};
+
+/** 处理状态的中文标签；raw enum 不再直接暴露给运营。 */
+const PROCESS_STATUS_LABEL: Record<string, string> = {
+  uploaded: '已上传',
+  parsed: '已解析',
+  chunked: '已切片',
+  embedded: '已向量化',
+  indexed: '已完成',
+  failed: '处理失败',
+};
+
+/** 失败阶段的中文标签，用于状态徽章的悬浮说明。 */
+const FAILED_STAGE_LABEL: Record<string, string> = {
+  enqueue: '入队',
+  embedding: '向量化',
+  activate: '版本切换',
 };
 
 const DOMAIN_OPTIONS = [
@@ -907,12 +926,16 @@ function SyncStatusBar({
 
 export function KnowledgeBaseClient() {
   const { t } = useTranslation();
+  const role = useAiOpsRole();
+  const canWrite = canManageKnowledge(role);
 
   // Filters
   const [search, setSearch] = useState('');
   const [domainFilter, setDomainFilter] = useState('');
   const [priorityFilter, setPriorityFilter] = useState('');
   const [isActiveFilter, setIsActiveFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   // Modal states
   const [formModal, setFormModal] = useState<KnowledgeDocument | null | false>(
@@ -932,22 +955,27 @@ export function KnowledgeBaseClient() {
     onError: () => {}, // silently fail
   });
 
-  // Document list
+  // Document list — 服务端分页与 total；不再把本页长度当总量。
   const queryParams = useMemo<QueryKnowledgeDocParams>(() => {
-    const params: QueryKnowledgeDocParams = { page: 1, pageSize: 100 };
+    const params: QueryKnowledgeDocParams = { page, pageSize };
     if (search.trim()) params.search = search.trim();
     if (domainFilter) params.domain = domainFilter;
     if (priorityFilter) params.priority = priorityFilter;
     if (isActiveFilter) params.isActive = isActiveFilter === 'true';
     return params;
-  }, [search, domainFilter, priorityFilter, isActiveFilter]);
+  }, [page, pageSize, search, domainFilter, priorityFilter, isActiveFilter]);
 
-  const { data, loading, refresh } = useRequest(
-    () => knowledgeApi.list(queryParams),
-    { refreshDeps: [queryParams] },
-  );
+  const {
+    data,
+    loading,
+    error: listError,
+    refresh,
+  } = useRequest(() => knowledgeApi.list(queryParams), {
+    refreshDeps: [queryParams],
+  });
 
   const documents = useMemo(() => data?.list ?? [], [data?.list]);
+  const total = data?.total ?? 0;
 
   // 待审候选数（知识库驱动的自动维护闭环入口）
   const { data: candidateStats } = useRequest(
@@ -976,10 +1004,9 @@ export function KnowledgeBaseClient() {
       onConfirm: async () => {
         const result = await knowledgeApi.reindex(doc.id);
         ModalManager.open({
-          title: t('knowledgeBase.reindexSuccess', {
-            success: result.successCount,
-            fail: result.failCount,
-          }),
+          title: result.queued
+            ? `已加入队列：v${result.documentVersion} · ${result.chunksCreated} 个分块`
+            : `未入队：${result.error ?? '未知原因'}`,
         });
         await refresh();
       },
@@ -1038,17 +1065,19 @@ export function KnowledgeBaseClient() {
       <PageHeader
         title={t('knowledgeBase.pageTitle')}
         description={t('knowledgeBase.pageDescription')}
-        buttonText={t('knowledgeBase.uploadMd')}
-        buttonOnClick={handleUpload}
+        buttonText={canWrite ? t('knowledgeBase.uploadMd') : undefined}
+        buttonOnClick={canWrite ? handleUpload : undefined}
         buttonPrefixIcon={<Upload size={16} />}
-        secondaryButtonText={t('knowledgeBase.newDoc')}
-        secondaryButtonOnClick={handleNewDoc}
+        secondaryButtonText={canWrite ? t('knowledgeBase.newDoc') : undefined}
+        secondaryButtonOnClick={canWrite ? handleNewDoc : undefined}
         tertiaryButtonText={
-          reindexingAll
-            ? t('knowledgeBase.reindexing')
-            : t('knowledgeBase.reindexAll')
+          canWrite
+            ? reindexingAll
+              ? t('knowledgeBase.reindexing')
+              : t('knowledgeBase.reindexAll')
+            : undefined
         }
-        tertiaryButtonOnClick={handleReindexAll}
+        tertiaryButtonOnClick={canWrite ? handleReindexAll : undefined}
         tertiaryButtonIcon={
           reindexingAll ? (
             <Loader2 size={14} className="animate-spin" />
@@ -1079,7 +1108,10 @@ export function KnowledgeBaseClient() {
           />
           <input
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
             placeholder={t('knowledgeBase.searchPlaceholder')}
             className="w-full rounded-xl border border-gray-200 py-2 pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/50 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200"
           />
@@ -1087,7 +1119,10 @@ export function KnowledgeBaseClient() {
 
         <select
           value={domainFilter}
-          onChange={(e) => setDomainFilter(e.target.value)}
+          onChange={(e) => {
+            setDomainFilter(e.target.value);
+            setPage(1);
+          }}
           className="rounded-xl border border-gray-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/50 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200"
         >
           <option value="">{t('knowledgeBase.allDomains')}</option>
@@ -1100,7 +1135,10 @@ export function KnowledgeBaseClient() {
 
         <select
           value={priorityFilter}
-          onChange={(e) => setPriorityFilter(e.target.value)}
+          onChange={(e) => {
+            setPriorityFilter(e.target.value);
+            setPage(1);
+          }}
           className="rounded-xl border border-gray-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/50 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200"
         >
           <option value="">{t('knowledgeBase.allPriorities')}</option>
@@ -1111,7 +1149,10 @@ export function KnowledgeBaseClient() {
 
         <select
           value={isActiveFilter}
-          onChange={(e) => setIsActiveFilter(e.target.value)}
+          onChange={(e) => {
+            setIsActiveFilter(e.target.value);
+            setPage(1);
+          }}
           className="rounded-xl border border-gray-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/50 dark:border-white/10 dark:bg-gray-800 dark:text-gray-200"
         >
           <option value="">{t('knowledgeBase.allStatus')}</option>
@@ -1131,11 +1172,25 @@ export function KnowledgeBaseClient() {
       <section className="rounded-2xl border border-gray-100 bg-white dark:border-white/10 dark:bg-gray-900/50">
         <div className="border-b border-gray-100 px-5 py-3 dark:border-white/10">
           <p className="text-sm text-gray-500">
-            {t('knowledgeBase.totalDocs', { count: documents.length })}
+            {t('knowledgeBase.totalDocs', { count: total })}
           </p>
         </div>
 
-        {loading && documents.length === 0 ? (
+        {listError && documents.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 py-16 text-red-500">
+            <AlertCircle size={28} />
+            <p className="text-sm">文档列表加载失败</p>
+            <p className="max-w-md truncate text-xs text-red-400">
+              {listError.message}
+            </p>
+            <button
+              onClick={() => void refresh()}
+              className="mt-1 rounded-xl border border-red-200 px-4 py-2 text-sm text-red-600 transition-colors hover:bg-red-50 dark:border-red-900/50 dark:hover:bg-red-950/30"
+            >
+              重试
+            </button>
+          </div>
+        ) : loading && documents.length === 0 ? (
           <div className="flex items-center justify-center py-16 text-gray-400">
             <RefreshCw size={18} className="mr-2 animate-spin" />
             {t('knowledgeBase.loading')}
@@ -1144,12 +1199,14 @@ export function KnowledgeBaseClient() {
           <div className="flex flex-col items-center justify-center gap-2 py-16 text-gray-400">
             <FileText size={32} className="opacity-30" />
             <p className="text-sm">{t('knowledgeBase.noDocuments')}</p>
-            <button
-              onClick={handleNewDoc}
-              className="mt-2 rounded-xl bg-teal-500 px-4 py-2 text-sm text-white transition-colors hover:bg-teal-600"
-            >
-              {t('knowledgeBase.newDoc')}
-            </button>
+            {canWrite && (
+              <button
+                onClick={handleNewDoc}
+                className="mt-2 rounded-xl bg-teal-500 px-4 py-2 text-sm text-white transition-colors hover:bg-teal-600"
+              >
+                {t('knowledgeBase.newDoc')}
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -1236,45 +1293,32 @@ export function KnowledgeBaseClient() {
                       {doc.locale}
                     </td>
                     <td className="px-4 py-4">
-                      <div className="flex items-center gap-2">
-                        {/* Diff summary from auditResult */}
-                        {doc.auditResult ? (
-                          <div className="flex items-center gap-1.5">
+                      <div className="flex flex-col items-start gap-1">
+                        {/* 只展示解析质量；WER/数量差属于审核视图，不能冒充当前质量。 */}
+                        <QualityBadge
+                          score={doc.qualityScore}
+                          hasChecks={!!doc.parseChecks}
+                        />
+                        {(() => {
+                          const auditedVersion =
+                            doc.auditResult?.documentVersion;
+                          const stale =
+                            auditedVersion !== undefined &&
+                            auditedVersion !== doc.version;
+                          if (!stale) return null;
+                          return (
                             <span
-                              className={`text-[11px] font-mono font-semibold ${
-                                100 - doc.auditResult.wer >= 98
-                                  ? 'text-green-600 dark:text-green-400'
-                                  : 100 - doc.auditResult.wer >= 90
-                                    ? 'text-yellow-600 dark:text-yellow-400'
-                                    : 'text-red-600 dark:text-red-400'
+                              className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
+                              title={`审核基于 v${auditedVersion}，当前已是 v${doc.version}${
+                                doc.auditResult?.auditedAt
+                                  ? `（审核时间 ${new Date(doc.auditResult.auditedAt).toLocaleString()}）`
+                                  : ''
                               }`}
                             >
-                              {(100 - doc.auditResult.wer).toFixed(1)}%
+                              审核已过期
                             </span>
-                            {doc.auditResult.diffRanges.filter(
-                              (r) =>
-                                r.severity === 'critical' && r.type !== 'equal',
-                            ).length > 0 && (
-                              <span className="text-[10px] text-red-500 font-medium">
-                                {
-                                  doc.auditResult.diffRanges.filter(
-                                    (r) =>
-                                      r.severity === 'critical' &&
-                                      r.type !== 'equal',
-                                  ).length
-                                }{' '}
-                                critical
-                              </span>
-                            )}
-                            {doc.auditResult.numberErrors.length > 0 && (
-                              <span className="text-[10px] text-purple-500">
-                                {doc.auditResult.numberErrors.length} nums
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <QualityBadge score={doc.qualityScore} />
-                        )}
+                          );
+                        })()}
                         <Link
                           href={`/knowledge/documents/${doc.id}/review`}
                           className="text-[10px] text-teal-600 underline transition-colors hover:text-teal-500"
@@ -1294,7 +1338,7 @@ export function KnowledgeBaseClient() {
                     </td>
                     <td className="px-4 py-4">
                       <span
-                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                        className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-medium ${
                           doc.processStatus === 'indexed'
                             ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
                             : doc.processStatus === 'embedded'
@@ -1303,10 +1347,29 @@ export function KnowledgeBaseClient() {
                                 ? 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400'
                                 : doc.processStatus === 'parsed'
                                   ? 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400'
-                                  : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
+                                  : doc.processStatus === 'failed'
+                                    ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'
+                                    : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
                         }`}
+                        title={
+                          doc.processStatus === 'failed'
+                            ? [
+                                doc.processFailedStage
+                                  ? `阶段：${FAILED_STAGE_LABEL[doc.processFailedStage] ?? doc.processFailedStage}`
+                                  : null,
+                                doc.processError ?? null,
+                                doc.processAttempts
+                                  ? `失败 ${doc.processAttempts} 次`
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')
+                            : undefined
+                        }
                       >
-                        {doc.processStatus || 'uploaded'}
+                        {PROCESS_STATUS_LABEL[doc.processStatus] ??
+                          doc.processStatus ??
+                          '已上传'}
                       </span>
                     </td>
                     <td className="px-4 py-4 text-right">
@@ -1318,27 +1381,31 @@ export function KnowledgeBaseClient() {
                         >
                           <Eye size={14} />
                         </button>
-                        <button
-                          onClick={() => handleEdit(doc)}
-                          className="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-teal-50 hover:text-teal-500 dark:hover:bg-teal-900/20"
-                          title={t('edit')}
-                        >
-                          <Edit2 size={14} />
-                        </button>
-                        <button
-                          onClick={() => handleReindex(doc)}
-                          className="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-amber-50 hover:text-amber-500 dark:hover:bg-amber-900/20"
-                          title={t('knowledgeBase.reindex')}
-                        >
-                          <RotateCcw size={14} />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(doc)}
-                          className="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20"
-                          title={t('delete')}
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        {canWrite && (
+                          <>
+                            <button
+                              onClick={() => handleEdit(doc)}
+                              className="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-teal-50 hover:text-teal-500 dark:hover:bg-teal-900/20"
+                              title={t('edit')}
+                            >
+                              <Edit2 size={14} />
+                            </button>
+                            <button
+                              onClick={() => handleReindex(doc)}
+                              className="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-amber-50 hover:text-amber-500 dark:hover:bg-amber-900/20"
+                              title={t('knowledgeBase.reindex')}
+                            >
+                              <RotateCcw size={14} />
+                            </button>
+                            <button
+                              onClick={() => handleDelete(doc)}
+                              className="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20"
+                              title={t('delete')}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -1348,6 +1415,20 @@ export function KnowledgeBaseClient() {
           </div>
         )}
       </section>
+
+      {/* 服务端分页：翻页请求新数据，total 始终来自服务端。 */}
+      {total > 0 && (
+        <Pagination
+          current={page}
+          pageSize={pageSize}
+          total={total}
+          onChange={(nextPage, nextPageSize) => {
+            setPage(nextPage);
+            setPageSize(nextPageSize);
+          }}
+          t={t}
+        />
+      )}
 
       {/* Modals */}
       {formModal !== false && (

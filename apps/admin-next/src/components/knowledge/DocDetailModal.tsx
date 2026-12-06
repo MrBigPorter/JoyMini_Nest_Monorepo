@@ -2,10 +2,14 @@
 
 import React, { useState } from 'react';
 import { useRequest } from 'ahooks';
-import { X, Sparkles, RefreshCw } from 'lucide-react';
+import { X, Sparkles, RefreshCw, AlertTriangle } from 'lucide-react';
 import { ModalManager } from '@repo/ui';
 import { kbCandidatesApi, knowledgeApi } from '@/api';
-import { canReviewKbCandidates, useAiOpsRole } from '@/lib/ai-ops-permissions';
+import {
+  canManageKnowledge,
+  canReviewKbCandidates,
+  useAiOpsRole,
+} from '@/lib/ai-ops-permissions';
 import { useToastStore } from '@/store/useToastStore';
 import { ProcessPipeline } from './ProcessPipeline';
 import type { TFunc } from '@/hooks/useTranslation';
@@ -23,6 +27,13 @@ const PRIORITY_BADGE: Record<string, string> = {
   P3: 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400',
 };
 
+/** 失败阶段中文标签；未知值原样显示，避免把信息吞掉。 */
+const FAILED_STAGE_LABEL: Record<string, string> = {
+  enqueue: '入队',
+  embedding: '向量化',
+  activate: '版本切换',
+};
+
 export function DocDetailModal({
   document: initialDoc,
   onClose,
@@ -33,8 +44,46 @@ export function DocDetailModal({
   t: TFunc;
 }) {
   const [doc, setDoc] = useState(initialDoc);
+  const [retrying, setRetrying] = useState(false);
   const role = useAiOpsRole();
   const canRegenerate = canReviewKbCandidates(role);
+  const canRetry = canManageKnowledge(role);
+  const failed = doc.processStatus === 'failed' || !!doc.processError;
+
+  const refreshDoc = async () => {
+    try {
+      const updated = await knowledgeApi.getById(doc.id);
+      if (updated) setDoc(updated as any);
+    } catch {
+      // 刷新失败不覆盖弹窗现有内容，失败字段仍按上次已知值展示。
+    }
+  };
+
+  const handleRetry = async () => {
+    setRetrying(true);
+    try {
+      const result = await knowledgeApi.reindex(doc.id);
+      if (result.queued) {
+        useToastStore
+          .getState()
+          .addToast(
+            'info',
+            `已重新入队：v${result.documentVersion} · ${result.chunksCreated} 个分块`,
+          );
+      } else {
+        useToastStore
+          .getState()
+          .addToast('error', `未入队：${result.error ?? '未知原因'}`);
+      }
+      await refreshDoc();
+    } catch (error: any) {
+      useToastStore
+        .getState()
+        .addToast('error', `重试失败：${error?.message ?? '未知错误'}`);
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   const { data: runs, refresh: refreshRuns } = useRequest(() =>
     kbCandidatesApi.runs(doc.id).catch(() => []),
@@ -198,15 +247,59 @@ export function DocDetailModal({
           <h3 className="mb-3 text-sm font-medium text-gray-900 dark:text-white">
             Processing
           </h3>
+
+          {failed && (
+            <div className="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/40 dark:bg-red-950/20 dark:text-red-300">
+              <div className="flex items-center gap-1.5 font-medium">
+                <AlertTriangle size={14} />
+                处理失败
+                {doc.processFailedStage && (
+                  <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] dark:bg-red-900/40">
+                    阶段：
+                    {FAILED_STAGE_LABEL[doc.processFailedStage] ??
+                      doc.processFailedStage}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1.5 break-words">
+                原因：{doc.processError ?? '未记录（旧数据）'}
+              </p>
+              <div className="mt-1.5 flex items-center gap-2 text-[10px] text-red-500 dark:text-red-400">
+                {doc.processFailedAt && (
+                  <span>
+                    失败时间：{new Date(doc.processFailedAt).toLocaleString()}
+                  </span>
+                )}
+                {typeof doc.processAttempts === 'number' &&
+                  doc.processAttempts > 0 && (
+                    <span>已尝试 {doc.processAttempts} 次</span>
+                  )}
+              </div>
+              {canRetry ? (
+                <button
+                  type="button"
+                  onClick={() => void handleRetry()}
+                  disabled={retrying}
+                  className="mt-2 inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 text-[11px] font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    size={12}
+                    className={retrying ? 'animate-spin' : ''}
+                  />
+                  {retrying ? '重试中…' : '重新切片并入队'}
+                </button>
+              ) : (
+                <p className="mt-2 text-[10px] text-red-500">
+                  当前角色无权重试，请联系管理员。
+                </p>
+              )}
+            </div>
+          )}
+
           <ProcessPipeline
             documentId={doc.id}
             processStatus={doc.processStatus || 'uploaded'}
-            onRefresh={async () => {
-              try {
-                const updated = await knowledgeApi.getById(doc.id);
-                if (updated) setDoc(updated as any);
-              } catch {}
-            }}
+            onRefresh={refreshDoc}
           />
         </div>
 

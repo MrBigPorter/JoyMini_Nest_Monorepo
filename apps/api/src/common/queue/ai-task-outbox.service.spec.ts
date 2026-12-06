@@ -209,6 +209,31 @@ describe('AiTaskOutboxService · relay', () => {
   });
 });
 
+describe('AiTaskOutboxService · 运营查询', () => {
+  it('列表返回 items 与实际生效上限，便于页面标注「最多 N 条」', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiTaskOutbox.findMany.mockResolvedValue([row({ status: 'FAILED' })]);
+
+    const result = await service.list('failed', 500);
+
+    expect(result.limit).toBe(200);
+    expect(result.items).toHaveLength(1);
+    expect(prisma.aiTaskOutbox.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { status: 'FAILED' }, take: 200 }),
+    );
+  });
+
+  it('listFailed 复用同一结构', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiTaskOutbox.findMany.mockResolvedValue([]);
+
+    await expect(service.listFailed(10)).resolves.toEqual({
+      items: [],
+      limit: 10,
+    });
+  });
+});
+
 describe('AiTaskOutboxService · 死信可见与重放', () => {
   it('replayFailed 只重置 FAILED 行，然后立即尝试投递', async () => {
     const { service, prisma } = makeService();

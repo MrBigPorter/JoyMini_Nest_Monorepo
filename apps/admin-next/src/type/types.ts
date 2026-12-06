@@ -1048,6 +1048,8 @@ export interface AdminOperationLog {
   details: string | null;
   /** 请求 IP */
   requestIp: string | null;
+  /** 请求链路 ID（可为空） */
+  requestId?: string | null;
   /** 来源标识：治理操作走 operation-log，流程绑定走 flow-binding */
   source?: 'operation-log' | 'flow-binding';
   /** 归一化操作者（与 flow 审计同构） */
@@ -1073,16 +1075,43 @@ export interface AdminOperationLogListParams {
   pageSize?: number;
   /** 按管理员 ID 过滤 */
   adminId?: string;
-  /** 模块白名单（命中任一） */
-  module?: string[];
+  /** 模块白名单（命中任一）；数组或逗号分隔字符串 */
+  module?: string[] | string;
   /** 按操作类型过滤，e.g. "CREATE"，传 "ALL" 或不传表示全部 */
   action?: string;
+  /** 目标对象过滤：匹配 details 中的 target（如文档 id、会话 id） */
+  target?: string;
+  /** 请求链路 ID 精确匹配 */
+  requestId?: string;
   /** 关键词搜索（匹配 adminName / details / module） */
   keyword?: string;
   /** 开始日期，ISO 字符串，e.g. "2026-01-01" */
   startDate?: string;
   /** 结束日期，ISO 字符串，e.g. "2026-12-31" */
   endDate?: string;
+}
+
+/** 审计分面里的单个取值及计数 */
+export interface AuditFacetValue {
+  value: string;
+  count: number;
+}
+
+/** module+action 组合计数，供 action 联动 */
+export interface AuditFacetPair {
+  module: string;
+  action: string;
+  count: number;
+}
+
+/** GET /v1/admin/operation-logs/facets 返回结构 */
+export interface AuditFacets {
+  from: string;
+  to: string;
+  days: number;
+  modules: AuditFacetValue[];
+  actions: AuditFacetValue[];
+  pairs: AuditFacetPair[];
 }
 
 // --- CONTENT CMS TYPES ---
@@ -1284,6 +1313,8 @@ export interface ChatConversation {
   transferReason?: string | null;
   /** 转人工排队秒数；非待接入会话为 null */
   waitingSeconds?: number | null;
+  /** 排队起点（epoch ms）；与 waitingSeconds 同源，供前端实时重算等待时长 */
+  waitingSince?: number | null;
   lastMsgContent: string | null;
   lastMsgTime: number;
   lastMsgSeqId: number;
@@ -1833,10 +1864,30 @@ export interface KnowledgeDocument {
   isActive: boolean;
   version: number;
   processStatus: string;
+  /** 最近一次处理失败原因（截断 500 字符）；成功路径为空 */
+  processError?: string | null;
+  /** 最近一次处理失败时间 */
+  processFailedAt?: string | null;
+  /** 失败阶段：enqueue / embedding / activate */
+  processFailedStage?: 'enqueue' | 'embedding' | 'activate' | null;
+  /** 已失败尝试次数 */
+  processAttempts?: number;
+  /** 解析质量四项检查明细；null/缺失 = 未采集 */
+  parseChecks?: ParseChecks | null;
+  /** 当前对外服务的版本 */
+  activeVersion?: number;
   qualityScore: number | null;
   qualityFlags: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 解析质量四项检查（与后端 QualityCheckResult.checks 同构） */
+export interface ParseChecks {
+  truncation?: { passed: boolean; detail?: string };
+  retentionRate?: { passed: boolean; rate?: number; detail?: string };
+  encoding?: { passed: boolean; detail?: string };
+  emptyContent?: { passed: boolean; detail?: string };
 }
 
 // ==================== Dual-Source Diff Types ====================
@@ -1863,6 +1914,10 @@ export interface DiffResponse {
   diffRanges: DiffRange[];
   numberErrors: NumberError[];
   wer: number;
+  /** 生成这次审核结果时的文档版本；与当前 version 不同即为过期 */
+  documentVersion?: number;
+  /** 审核结果生成时间（ISO） */
+  auditedAt?: string;
 }
 
 export interface AuditResult {
@@ -1870,6 +1925,10 @@ export interface AuditResult {
   diffRanges: DiffRange[];
   numberErrors: NumberError[];
   wer: number;
+  /** 审核当时的文档版本；缺失 = 旧数据，无法判断是否过期 */
+  documentVersion?: number;
+  /** 审核生成时间（ISO） */
+  auditedAt?: string;
 }
 
 export interface DocumentChunk {
@@ -2191,6 +2250,8 @@ export interface TestClassificationResponse {
 
 export interface AiQueueStats {
   name: string;
+  /** false/缺失=本轮没读到队列（Redis 不可用），计数不可信，应显示「未知」 */
+  available?: boolean;
   waiting: number;
   active: number;
   completed: number;
@@ -2783,7 +2844,11 @@ export interface AiSecuritySummary {
   byMode: Array<{ mode: string; count: number }>;
   byStatus?: Array<{ status: string; count: number }>;
   latestAt: string | null;
+  /** detector 的生效档位（off/log/enforce） */
   mode: string;
+  /** 环境变量原值；与 mode 不同时说明配置拼错/不可识别 */
+  configuredMode?: string | null;
+  modeMismatch?: boolean;
 }
 
 export interface SupportSlaSnapshotRow {

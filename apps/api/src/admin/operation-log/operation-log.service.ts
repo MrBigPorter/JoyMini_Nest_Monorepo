@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { RedisService } from '@api/common/redis/redis.service';
 import { QueryOperationLogDto } from './dto/query-operation-log.dto';
 import { Prisma } from '@prisma/client';
 import { TimeHelper } from '@lucky/shared';
@@ -42,9 +43,40 @@ export interface WriteLogParams {
   requestIp?: string;
 }
 
+export interface AuditFacetValue {
+  value: string;
+  count: number;
+}
+
+/** module+action 组合计数，供管理端做 action 联动筛选。 */
+export interface AuditFacetPair {
+  module: string;
+  action: string;
+  count: number;
+}
+
+export interface AuditFacets {
+  from: string;
+  to: string;
+  days: number;
+  modules: AuditFacetValue[];
+  actions: AuditFacetValue[];
+  pairs: AuditFacetPair[];
+}
+
+const FACET_DEFAULT_DAYS = 7;
+const FACET_MAX_DAYS = 90;
+const FACET_CACHE_TTL_SECONDS = 60;
+const FACET_CACHE_KEY_PREFIX = 'ai:audit:facets';
+
 @Injectable()
 export class OperationLogService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(OperationLogService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+  ) {}
 
   /**
    * 写入一条操作日志（供其他 Service 调用）
@@ -69,6 +101,8 @@ export class OperationLogService {
       adminId,
       module,
       action,
+      target,
+      requestId,
       keyword,
       startDate,
       endDate,
@@ -99,7 +133,13 @@ export class OperationLogService {
         : { equals: normalizedAction, mode: 'insensitive' };
     }
 
-    // Filter by keyword (search in adminName, details, module)
+    // Filter by keyword/target (search in adminName, details, module)
+    if (target) {
+      where.details = { contains: target.trim(), mode: 'insensitive' };
+    }
+    if (requestId) {
+      where.requestId = requestId.trim();
+    }
     if (keyword) {
       const trimmedKeyword = keyword.trim();
       where.OR = [
@@ -147,6 +187,98 @@ export class OperationLogService {
       page,
       pageSize,
     };
+  }
+
+  /**
+   * 审计分面：时间窗内（默认 7 天）出现过的 module/action 及计数。
+   * 结果缓存 60s；Redis 不可用时直接查库，接口仍返回 200。
+   */
+  async getFacets(input: { days?: number } = {}): Promise<AuditFacets> {
+    const days = Math.min(
+      Math.max(input.days ?? FACET_DEFAULT_DAYS, 1),
+      FACET_MAX_DAYS,
+    );
+    const cacheKey = `${FACET_CACHE_KEY_PREFIX}:${days}`;
+
+    try {
+      const cached = await this.redis.get(cacheKey);
+      if (cached) return JSON.parse(cached) as AuditFacets;
+    } catch (error) {
+      this.logger.warn(
+        `[OperationLog] facets cache read failed, fallback to db: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const where: Prisma.AdminOperationLogWhereInput = {
+      createdAt: { gte: since },
+    };
+    const [moduleRows, actionRows, pairRows] = await Promise.all([
+      this.prisma.adminOperationLog.groupBy({
+        by: ['module'],
+        where,
+        _count: { _all: true },
+      }),
+      this.prisma.adminOperationLog.groupBy({
+        by: ['action'],
+        where,
+        _count: { _all: true },
+      }),
+      this.prisma.adminOperationLog.groupBy({
+        by: ['module', 'action'],
+        where,
+        _count: { _all: true },
+      }),
+    ]);
+
+    const toFacet = (
+      rows: Array<{ _count: { _all: number } } & Record<string, unknown>>,
+      field: 'module' | 'action',
+    ): AuditFacetValue[] =>
+      rows
+        .map((row) => ({
+          value: String(row[field]),
+          count: row._count._all,
+        }))
+        .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+
+    const result: AuditFacets = {
+      from: since.toISOString(),
+      to: new Date().toISOString(),
+      days,
+      modules: toFacet(moduleRows as any, 'module'),
+      actions: toFacet(actionRows as any, 'action'),
+      pairs: (pairRows as any[])
+        .map((row) => ({
+          module: String(row.module),
+          action: String(row.action),
+          count: row._count._all as number,
+        }))
+        .sort(
+          (a, b) =>
+            b.count - a.count ||
+            a.module.localeCompare(b.module) ||
+            a.action.localeCompare(b.action),
+        ),
+    };
+
+    try {
+      await this.redis.set(
+        cacheKey,
+        JSON.stringify(result),
+        FACET_CACHE_TTL_SECONDS,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `[OperationLog] facets cache write failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+
+    return result;
   }
 
   /**

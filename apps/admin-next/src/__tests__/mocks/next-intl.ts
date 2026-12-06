@@ -148,6 +148,22 @@ const TRANSLATION_MAP: Record<string, string> = {
   categories_deleteContent: 'Are you sure you want to delete this category?',
   categories_confirm: 'Confirm',
   categories_cancel: 'Cancel',
+
+  // Customer service workbench
+  'customerService.listLoadFailed': 'Failed to load conversations',
+  'customerService.retry': 'Retry',
+  'customerService.noConversations': 'No conversations',
+  'customerService.noMessages': 'No messages yet',
+  'customerService.unknownUser': 'Unknown user',
+  'customerService.waitingFor': 'Waiting {time}',
+  'customerService.slaBreached': 'Over SLA',
+  'customerService.sendFailed': 'Failed to send message',
+  'customerService.uploadFailed': 'Upload failed',
+  'customerService.closeFailed': 'Failed to close conversation',
+  'customerService.dismiss': 'Dismiss',
+  'customerService.claim': 'Claim',
+  'customerService.claiming': 'Claiming…',
+  'customerService.closeTicket': 'Close Ticket',
 };
 
 // A simple key → value translator that returns human-readable text

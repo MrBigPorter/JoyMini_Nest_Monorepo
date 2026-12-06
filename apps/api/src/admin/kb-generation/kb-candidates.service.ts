@@ -6,6 +6,8 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { IntentExamplesService } from '@api/admin/intent-examples/intent-examples.service';
 import { IntentDomainService } from '@api/admin/intent-domains/intent-domains.service';
 import { KbGenerationService } from './kb-generation.service';
@@ -19,6 +21,18 @@ import {
 } from './dto/kb-candidate.dto';
 
 const GROWTH_LIMIT = 0.1;
+/** 聚合审计里最多列出的目标 id 数，超出只写数量，避免 details 膨胀。 */
+const MAX_AUDIT_TARGET_IDS = 50;
+const MAX_AUDIT_TARGET_LENGTH = 500;
+
+function summarizeIds(ids: string[]): string {
+  const limited = ids.slice(0, MAX_AUDIT_TARGET_IDS);
+  const suffix =
+    ids.length > MAX_AUDIT_TARGET_IDS
+      ? `...(+${ids.length - MAX_AUDIT_TARGET_IDS})`
+      : '';
+  return `${limited.join(',')}${suffix}`.slice(0, MAX_AUDIT_TARGET_LENGTH);
+}
 
 @Injectable()
 export class KbCandidatesService {
@@ -30,6 +44,7 @@ export class KbCandidatesService {
     private readonly intentDomainService: IntentDomainService,
     private readonly keywordAutoApply: KbKeywordAutoApplyService,
     private readonly generationService: KbGenerationService,
+    private readonly auditLog: AuditLogService,
   ) {}
 
   async list(query: ListKbCandidatesDto) {
@@ -243,8 +258,23 @@ export class KbCandidatesService {
     );
     const skipped = candidates.length - eligible.length;
 
+    let created: { id: string } | undefined;
+
     if (dto.action === 'approve') {
       await this.assertBatchGrowth(eligible, dto.allowDomainGrowth ?? false);
+
+      // 高风险：批量批准先写聚合审计，写不进去就不执行任何批准（fail-closed）。
+      // 关键词走 Meili、例句走向量队列，这些外部副作用无法随数据库回滚，
+      // 所以把门放在执行前：审计不可用时业务状态一行不改。
+      created = await this.prisma.$transaction((tx) =>
+        this.auditLog.recordTx(tx, {
+          module: AUDIT_MODULE.KB_CANDIDATES,
+          action: AUDIT_ACTION.KB_CANDIDATE_BATCH_APPROVE,
+          target: summarizeIds(eligible.map((candidate) => candidate.id)),
+          from: `pending=${eligible.length}`,
+          to: 'processing',
+        }),
+      );
     }
 
     const failed: Array<{ id: string; error: string }> = [];
@@ -266,6 +296,13 @@ export class KbCandidatesService {
           error: error instanceof Error ? error.message : 'unknown',
         });
       }
+    }
+
+    if (created) {
+      // 收尾补上真实结果；fail-open —— 预检记录已落库，收尾失败不撤销已执行的批准。
+      await this.auditLog.finalizeDetails(created.id, {
+        to: `applied=${applied},rejected=${rejected},failed=${failed.length}`,
+      });
     }
 
     return { applied, rejected, skipped, failed };

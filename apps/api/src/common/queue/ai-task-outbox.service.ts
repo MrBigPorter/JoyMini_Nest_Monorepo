@@ -87,14 +87,20 @@ export class AiTaskOutboxService {
     return this.list('FAILED', limit);
   }
 
-  /** 运营页：按状态查看 Outbox（PENDING/SENDING/SENT/FAILED）。 */
+  /**
+   * 运营页：按状态查看 Outbox（PENDING/SENDING/SENT/FAILED）。
+   *
+   * 返回实际生效的条数上限，页面据此标注「最多 N 条」；
+   * 命中上限时说明还有未显示记录，不能让运营把一页当成全量。
+   */
   async list(status?: string, limit = 50) {
     const normalized = (status ?? '').toUpperCase();
     const allowed = ['PENDING', 'SENDING', 'SENT', 'FAILED'];
-    return this.prisma.aiTaskOutbox.findMany({
+    const take = Math.min(Math.max(limit, 1), 200);
+    const items = await this.prisma.aiTaskOutbox.findMany({
       where: allowed.includes(normalized) ? { status: normalized } : undefined,
       orderBy: { createdAt: 'desc' },
-      take: Math.min(Math.max(limit, 1), 200),
+      take,
       select: {
         id: true,
         messageId: true,
@@ -108,6 +114,7 @@ export class AiTaskOutboxService {
         createdAt: true,
       },
     });
+    return { items, limit: take };
   }
 
   /**
