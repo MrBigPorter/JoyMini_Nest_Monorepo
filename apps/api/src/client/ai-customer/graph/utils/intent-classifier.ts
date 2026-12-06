@@ -70,10 +70,10 @@ import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service'
 import { Logger } from '@nestjs/common';
 import { deduplicateLabels } from '@api/client/ai-customer/graph/agents/prompts/intent-label-categories';
 import {
-  INTENT_EXECUTION_MIN_SCORE,
-  INTENT_TIE_EPSILON,
-  VECTOR_FUSION_WEIGHT,
-  BM25_FUSION_WEIGHT,
+  bm25FusionWeight,
+  intentExecutionMinScore,
+  intentTieEpsilon,
+  vectorFusionWeight,
 } from '@api/client/ai-customer/graph/config/intent-thresholds';
 import { getIntentDomains } from '@api/client/ai-customer/graph/config/intent-domain-registry';
 import { createLlmFromConfig, LlmProviderConfig } from '../llm-factory';
@@ -351,6 +351,10 @@ export class IntentClassifier {
     }
 
     // ── 加权融合：两边都有 → 加权求和；只有一路 → 按对应权重打折 ──
+    // 阈值与权重从配置中心解析一次，本次分类内保持一致。
+    const vectorWeight = vectorFusionWeight();
+    const bm25Weight = bm25FusionWeight();
+    const executionMinScore = intentExecutionMinScore();
     const fusedMap = new Map<string, number>();
     for (const [domain, vectorScore] of vectorDomainMap) {
       fusedMap.set(domain, vectorScore);
@@ -358,21 +362,19 @@ export class IntentClassifier {
     for (const [domain, bm25Score] of bm25DomainMap) {
       if (fusedMap.has(domain)) {
         const vectorScore = fusedMap.get(domain)!;
-        const combined =
-          VECTOR_FUSION_WEIGHT * vectorScore + BM25_FUSION_WEIGHT * bm25Score;
+        const combined = vectorWeight * vectorScore + bm25Weight * bm25Score;
         const rounded = Math.round(combined * 10000) / 10000;
         fusedMap.set(domain, rounded);
         logger.log(
           `[IntentClassifier] both sources matched ${domain}: ` +
-            `vector=${vectorScore.toFixed(4)} ×${VECTOR_FUSION_WEIGHT} + ` +
-            `bm25=${bm25Score.toFixed(4)} ×${BM25_FUSION_WEIGHT} = ${combined.toFixed(4)}`,
+            `vector=${vectorScore.toFixed(4)} ×${vectorWeight} + ` +
+            `bm25=${bm25Score.toFixed(4)} ×${bm25Weight} = ${combined.toFixed(4)}`,
         );
       } else {
-        // 仅 BM25 命中的意图上限就是 BM25_FUSION_WEIGHT（0.3），
-        // 永远达不到 INTENT_EXECUTION_MIN_SCORE，必然落到 LLM 重判。
+        // 仅 BM25 命中的意图上限就是 bm25Weight（0.3），
+        // 永远达不到 executionMinScore，必然落到 LLM 重判。
         // 这是刻意保留的高召回低精度通道，不要为了“能命中”抬高权重。
-        const score =
-          Math.round(bm25Score * BM25_FUSION_WEIGHT * 10000) / 10000;
+        const score = Math.round(bm25Score * bm25Weight * 10000) / 10000;
         fusedMap.set(domain, score);
         logger.log(
           `[IntentClassifier] bm25-only ${domain}: bm25=${bm25Score.toFixed(4)} → ${score.toFixed(4)} (vector missed)`,
@@ -393,10 +395,10 @@ export class IntentClassifier {
       .sort((a, b) => b.score - a.score);
     // 门槛只在「融合 + 去重」之后判一次
     const labels = deduplicateLabels(sortedLabels).filter(
-      (label) => label.score >= INTENT_EXECUTION_MIN_SCORE,
+      (label) => label.score >= executionMinScore,
     );
     logger.log(
-      `[IntentClassifier] gate: threshold=${INTENT_EXECUTION_MIN_SCORE}, ` +
+      `[IntentClassifier] gate: threshold=${executionMinScore}, ` +
         `raw=${JSON.stringify(Array.from(fusedMap.entries()))}, ` +
         `kept=${JSON.stringify(labels)}`,
     );
@@ -412,7 +414,7 @@ export class IntentClassifier {
         `[IntentClassifier] intent fallback: ${JSON.stringify({
           reason: 'below_accept_threshold',
           topScore: Number(topSimilarity.toFixed(4)),
-          threshold: INTENT_EXECUTION_MIN_SCORE,
+          threshold: executionMinScore,
           destination: 'llm_fallback',
         })}`,
       );
@@ -446,17 +448,18 @@ export class IntentClassifier {
     //   general 同理：它是 LLM fallback 的兜底标签，不应该在
     //   有具体业务意图匹配时胜出。
     const CATCH_ALL_INTENTS = new Set(['rag', 'general']);
+    const tieEpsilon = intentTieEpsilon();
     let primaryLabel = labels[0];
     if (labels.length >= 2) {
       const gap = labels[0].score - labels[1].score;
       if (
         gap >= 0 &&
-        gap < INTENT_TIE_EPSILON &&
+        gap < tieEpsilon &&
         CATCH_ALL_INTENTS.has(labels[0].label)
       ) {
         primaryLabel = labels[1];
         logger.log(
-          `[IntentClassifier] tiebreaker: ${labels[0].label}=${labels[0].score} vs ${labels[1].label}=${labels[1].score} (gap=${gap.toFixed(4)} < ${INTENT_TIE_EPSILON}), chose: ${primaryLabel.label}`,
+          `[IntentClassifier] tiebreaker: ${labels[0].label}=${labels[0].score} vs ${labels[1].label}=${labels[1].score} (gap=${gap.toFixed(4)} < ${tieEpsilon}), chose: ${primaryLabel.label}`,
         );
       }
     }

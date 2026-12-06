@@ -5,6 +5,7 @@ import { UploadModule } from '@api/common/upload/upload.module';
 import { RagController } from './rag.controller';
 import { RagService } from './rag.service';
 import { RagSyncService } from './rag-sync.service';
+import { RagDocumentVersionService } from './rag-document-version.service';
 import { RagChunkService } from './rag-chunk.service';
 import { RagEmbeddingService } from './rag-embedding.service';
 import { RagEmbeddingQueueModule } from './rag-embedding-queue.module';
@@ -26,6 +27,7 @@ import { KnowledgeDomainService } from './knowledge-domain.service';
   providers: [
     RagService,
     RagSyncService,
+    RagDocumentVersionService,
     RagChunkService,
     RagEmbeddingService,
     RagQualityService,

@@ -27,6 +27,7 @@ import {
   AdminUploadTokenDto,
   CloseConversationDto,
   QueryMessagesDto,
+  ReopenConversationDto,
 } from './dto/admin-chat.dto';
 import { CurrentRole } from '@api/common/decorators/user.decorator';
 import { redactSensitiveFields } from '@api/common/utils/data-masking';
@@ -94,7 +95,11 @@ export class AdminChatController {
     @CurrentRole() role: string | null,
   ) {
     const result = await this.service.getMessages(conversationId, query);
-    return redactSensitiveFields(result, role, ['list.content', 'list.meta']);
+    return redactSensitiveFields(result, role, [
+      'list.content',
+      'list.meta',
+      'list.recalledContent',
+    ]);
   }
 
   /** POST /v1/admin/chat/conversations/:id/reply — 客服回复 */
@@ -127,8 +132,35 @@ export class AdminChatController {
     action: AUDIT_ACTION.SUPPORT_RECALL,
     targetParam: 'id',
   })
-  forceRecall(@Param('id') messageId: string) {
-    return this.service.forceRecallMessage(messageId);
+  forceRecall(
+    @Param('id') messageId: string,
+    @CurrentAdminId() adminId: string,
+  ) {
+    return this.service.forceRecallMessage(messageId, adminId);
+  }
+
+  /** PATCH /v1/admin/chat/conversations/:id/reopen — 重开已关闭会话 */
+  @Patch('conversations/:id/reopen')
+  @HttpCode(HttpStatus.OK)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.EDITOR)
+  @Audit({
+    module: AUDIT_MODULE.SUPPORT_CHAT,
+    action: AUDIT_ACTION.SUPPORT_REOPEN,
+    targetParam: 'id',
+    reasonParam: 'reason',
+  })
+  reopenConversation(
+    @Param('id') conversationId: string,
+    @Body() dto: ReopenConversationDto,
+    @CurrentAdminName() adminName: string,
+    @CurrentAdminId() adminId: string,
+  ) {
+    return this.service.reopenConversation(
+      conversationId,
+      dto,
+      adminName,
+      adminId,
+    );
   }
 
   /** PATCH /v1/admin/chat/conversations/:id/close — 关闭会话 */

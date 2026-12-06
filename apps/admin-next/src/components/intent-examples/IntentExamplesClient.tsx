@@ -35,6 +35,7 @@ import {
   serializeToTsFormat,
   type ParsedSection,
 } from './parseSections';
+import { IntentExampleVersionDrawer } from './IntentExampleVersionDrawer';
 
 // ============================================================
 // Domain Tag Color Map
@@ -706,6 +707,7 @@ export function IntentExamplesClient() {
   const canWrite = canManageIntentExamples(role);
   const [groups, setGroups] = useState<IntentExampleGroup[]>([]);
   const [editing, setEditing] = useState<IntentExampleGroup | null>(null);
+  const [versionDomain, setVersionDomain] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [reindexing, setReindexing] = useState<string | null>(null);
 
@@ -843,6 +845,15 @@ export function IntentExamplesClient() {
 
                   {/* Right: Actions */}
                   <div className="flex items-center gap-2 flex-shrink-0">
+                    <Button
+                      onClick={() => setVersionDomain(group.name)}
+                      variant="ghost"
+                      size="sm"
+                      className="gap-1.5"
+                    >
+                      <Layers size={14} />
+                      版本
+                    </Button>
                     {canWrite && (
                       <Button
                         onClick={() => setEditing(group)}
@@ -888,6 +899,16 @@ export function IntentExamplesClient() {
           group={editing}
           onClose={() => setEditing(null)}
           onSaved={fetchData}
+        />
+      )}
+
+      {/* 版本历史抽屉 */}
+      {versionDomain && (
+        <IntentExampleVersionDrawer
+          domain={versionDomain}
+          canWrite={canWrite}
+          onClose={() => setVersionDomain(null)}
+          onRolledBack={fetchData}
         />
       )}
     </div>

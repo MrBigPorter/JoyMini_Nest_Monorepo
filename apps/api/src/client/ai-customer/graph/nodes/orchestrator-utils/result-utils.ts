@@ -15,6 +15,7 @@ import {
   truncateTextToTokenBudget,
 } from '@api/client/ai-customer/graph/utils/context-budget';
 import { safeEstimateText } from '@api/client/ai-customer/graph/utils/context-manager';
+import { formatContextSummary } from '@api/client/ai-customer/graph/utils/context-manager';
 
 /** 一个 Agent 的一轮输出；success/error 用于失败计数。 */
 export interface AgentOutput {
@@ -31,9 +32,16 @@ export interface AgentOutput {
 export function prepareSynthesizerInput(
   agentOutputs: AgentOutput[],
   userMemory = '',
+  options: {
+    contextState?: any;
+    pendingConfirm?: any;
+    rollingSummary?: string;
+  } = {},
 ): {
   agentOutput: string;
   memory: string;
+  /** 任务状态 + 记忆 + 滚动摘要的合并文本，供 prompt 的 memory 占位符使用。 */
+  context: string;
   report: ContextBudgetReport;
   /** 只有一路输出时直接返回正文（不含标注），与原行为一致。 */
   single?: string;
@@ -62,17 +70,34 @@ export function prepareSynthesizerInput(
   const fitted = fitTextSegments({
     path: 'synthesizer',
     segments: [
+      {
+        kind: 'task',
+        content: formatContextSummary(
+          options.contextState,
+          options.pendingConfirm,
+        ),
+      },
       { kind: 'memory', content: userMemory ?? '' },
+      { kind: 'summary', content: options.rollingSummary ?? '' },
       { kind: 'turn', content: blocks.join('\n\n') },
     ],
   });
   const turn =
     fitted.segments.find((segment) => segment.kind === 'turn')?.content ?? '';
+  const memory =
+    fitted.segments.find((segment) => segment.kind === 'memory')?.content ??
+    '';
+  const context = ['task', 'memory', 'summary']
+    .map(
+      (kind) =>
+        fitted.segments.find((segment) => segment.kind === kind)?.content ?? '',
+    )
+    .filter((content) => content.length > 0)
+    .join('\n\n');
   return {
     agentOutput: turn,
-    memory:
-      fitted.segments.find((segment) => segment.kind === 'memory')?.content ??
-      '',
+    memory,
+    context,
     report: fitted.report,
     single: valid.length === 1 ? turn : undefined,
   };
@@ -88,6 +113,11 @@ export async function synthesizeAnswers(
   userInput: string,
   userMemory = '',
   logger?: Logger,
+  context: {
+    contextState?: any;
+    pendingConfirm?: any;
+    rollingSummary?: string;
+  } = {},
 ): Promise<string> {
   const validOutputs = agentOutputs.filter(
     (o) => o.content && o.content.length > 0,
@@ -95,7 +125,7 @@ export async function synthesizeAnswers(
   if (validOutputs.length === 0) {
     return 'Sorry, I could not find the information you requested. Please try again later or contact our customer support team for assistance.';
   }
-  const prepared = prepareSynthesizerInput(validOutputs, userMemory);
+  const prepared = prepareSynthesizerInput(validOutputs, userMemory, context);
   reportContextBudget(prepared.report, logger);
   if (prepared.single !== undefined) {
     return prepared.single;
@@ -105,7 +135,7 @@ export async function synthesizeAnswers(
   return chain.invoke({
     agentOutput: prepared.agentOutput || 'No results found.',
     userInput,
-    memory: prepared.memory,
+    memory: prepared.context,
   });
 }
 

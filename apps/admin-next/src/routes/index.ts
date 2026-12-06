@@ -211,6 +211,14 @@ export const routes: RouteConfig[] = [
     hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
   },
   {
+    // 配置中心读权限对所有角色开放；写按钮按 minRole 禁用，VIEWER/EDITOR 也能
+    // 看到「现在实际生效的是什么」，避免只能从 env 猜。因此不加入工程页隐藏列表。
+    path: '/ai-ops/config',
+    name: 'aiOpsConfig',
+    icon: SlidersHorizontal,
+    group: 'AI Operations · 工程',
+  },
+  {
     path: '/ai-ops/flows',
     name: 'aiOpsFlows',
     icon: Workflow,

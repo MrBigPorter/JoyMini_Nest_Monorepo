@@ -9,6 +9,8 @@ import {
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import {
+  AUDIT_ACTION,
+  AUDIT_MODULE,
   ChatMemberRole,
   CONVERSATION_TYPE,
   ConversationStatus,
@@ -44,6 +46,7 @@ import { ConfigService } from '@nestjs/config';
 import { AiTaskOutboxService } from '@api/common/queue/ai-task-outbox.service';
 import { AiMemoryService } from '@api/common/ai/ai-memory.service';
 import { HandoffLifecycleService } from '@api/common/chat/handoff/handoff-lifecycle.service';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
 
 const SUPPORT_CONVERSATION_STARTED = 'chat.support.conversation.started';
 
@@ -64,6 +67,12 @@ export class ChatService {
      */
     @Optional()
     private readonly handoffLifecycle?: HandoffLifecycleService,
+    /**
+     * 治理审计（可选）：清空历史会清空会话摘要，需留痕。
+     * 单测直接 new 不注入时保持旧行为。
+     */
+    @Optional()
+    private readonly auditLog?: AuditLogService,
   ) {}
 
   // =================================================================
@@ -314,6 +323,11 @@ export class ChatService {
       const msg = await tx.chatMessage.update({
         where: { id: messageId },
         data: {
+          isRecalled: true,
+          // 原文/撤回人/时间仅供管理端追溯；用户侧接口不返回这三个字段。
+          recalledContent: message.recalledContent ?? message.content,
+          recalledBy: message.recalledBy ?? userId,
+          recalledAt: message.recalledAt ?? new Date(),
           content: '[Message Recalled]',
           type: MESSAGE_TYPE.RECALLED,
           meta: {},
@@ -401,13 +415,28 @@ export class ChatService {
     });
 
     // 清历史只清本会话摘要，不删用户偏好/事实（避免“清聊天记录 = 失忆”）。
-    await this.aiMemoryService
+    const cleared = await this.aiMemoryService
       .clearConversationSummaries(userId, conversationId)
       .catch((err: any) => {
         this.logger.warn(
           `[clearHistory] memory summary clear failed: ${err?.message ?? err}`,
         );
+        return 0;
       });
+
+    if (cleared > 0) {
+      void this.auditLog
+        ?.record({
+          module: AUDIT_MODULE.MEMORY,
+          action: AUDIT_ACTION.MEMORY_CLEAR,
+          target: conversationId,
+          from: 'summaries',
+          to: `cleared=${cleared}`,
+          reason: `user=${userId}`,
+          actorId: userId,
+        })
+        .catch(() => undefined);
+    }
 
     return { success: true };
   }

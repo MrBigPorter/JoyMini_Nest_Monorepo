@@ -6,6 +6,7 @@ import { Button } from '@repo/ui';
 import { aiOpsApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
+import { TargetHistoryDrawer } from '@/components/ai-ops/TargetHistoryDrawer';
 import { canAnnotate, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import type { AiAnnotationLabels, AiAnnotationRow } from '@/type/types';
 
@@ -50,6 +51,7 @@ export default function AiAnnotationsPage() {
   const [form, setForm] = useState<AiAnnotationLabels>(EMPTY_LABELS);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const { data: worksheetData } = useRequest(
     () => aiOpsApi.getAnnotationWorksheets(),
@@ -235,7 +237,16 @@ export default function AiAnnotationsPage() {
             ) : (
               <div className="space-y-4">
                 <div>
-                  <h2 className="text-sm font-semibold">样本</h2>
+                  <div className="flex items-start justify-between gap-2">
+                    <h2 className="text-sm font-semibold">样本</h2>
+                    <button
+                      type="button"
+                      onClick={() => setHistoryOpen(true)}
+                      className="rounded-lg border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:text-gray-300 dark:hover:bg-white/5"
+                    >
+                      变更历史
+                    </button>
+                  </div>
                   <p className="mt-1 font-mono text-xs text-gray-500">
                     {selected.caseId}#{selected.turn} · {selected.intent}
                     {selected.guidelineVersion
@@ -342,6 +353,15 @@ export default function AiAnnotationsPage() {
             )}
           </section>
         </div>
+      )}
+
+      {historyOpen && selected && (
+        <TargetHistoryDrawer
+          module="ai-eval"
+          target={`${selected.caseId}#${selected.turn}`}
+          title="标注变更历史"
+          onClose={() => setHistoryOpen(false)}
+        />
       )}
     </div>
   );

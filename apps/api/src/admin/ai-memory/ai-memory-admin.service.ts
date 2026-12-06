@@ -25,7 +25,38 @@ export class AiMemoryAdminService {
         take: 100,
       }),
     ]);
-    return { userId, memories, summaries };
+
+    // 覆盖率滞后：一次批量查会话最新游标，避免逐行 N+1。
+    const conversationIds = summaries
+      .map((summary) => summary.conversationId)
+      .filter((id): id is string => !!id);
+    const conversations = conversationIds.length
+      ? await this.prisma.conversation.findMany({
+          where: { id: { in: conversationIds } },
+          select: { id: true, lastMsgSeqId: true },
+        })
+      : [];
+    const latestSeqById = new Map(
+      conversations.map((conversation) => [
+        conversation.id,
+        conversation.lastMsgSeqId,
+      ]),
+    );
+    const summariesWithLag = summaries.map((summary) => {
+      const latestSeq = summary.conversationId
+        ? latestSeqById.get(summary.conversationId)
+        : undefined;
+      return {
+        ...summary,
+        /** 最新消息游标 − 摘要镜像游标；无会话时为 null。 */
+        coverageLag:
+          latestSeq === undefined
+            ? null
+            : Math.max(0, latestSeq - summary.coveredToSeqId),
+      };
+    });
+
+    return { userId, memories, summaries: summariesWithLag };
   }
 
   async deleteMemory(id: string, adminId: string) {

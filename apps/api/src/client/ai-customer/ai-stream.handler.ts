@@ -109,6 +109,11 @@ export async function handleEventStream(
    * 本轮从 DB 读取的最近一次写操作状态。只作为数据传入，不写进 messages。
    */
   actionContext: ActionContext | null = null,
+  /**
+   * 本轮滚动摘要（已格式化为 data-only 文本）。
+   * 只作为独立 system 上下文注入，不写入 messages。
+   */
+  rollingSummary = '',
 ): Promise<StreamUsageSummary> {
   return runWithContext({ userId }, async () => {
     const config: Record<string, any> = {
@@ -128,6 +133,7 @@ export async function handleEventStream(
         entryMetadata: metadata ?? {},
         userMemory,
         actionContext,
+        rollingSummary,
       },
       config,
     );

@@ -396,6 +396,111 @@ describe('OperationLogService', () => {
     });
   });
 
+  describe('getTargetHistory', () => {
+    it('按模块 + 精确 target 子串查历史，时间倒序，字段归一化完整', async () => {
+      const rows = [
+        {
+          id: 'log-2',
+          adminId: 'admin-1',
+          adminName: 'porter',
+          module: 'ai-eval',
+          action: 'annotation-save',
+          details: JSON.stringify({
+            target: 'prod#1',
+            from: 'correctness=unsolved',
+            to: 'correctness=solved',
+            reason: '改判',
+            actorId: 'admin-1',
+          }),
+          requestIp: '127.0.0.1',
+          createdAt: new Date('2026-12-06T10:00:00.000Z'),
+          admin: { id: 'admin-1', username: 'porter', realName: 'Porter' },
+        },
+        {
+          id: 'log-1',
+          adminId: 'admin-2',
+          adminName: 'ops',
+          module: 'ai-eval',
+          action: 'annotation-save',
+          details: JSON.stringify({
+            target: 'prod#1',
+            from: 'unannotated',
+            to: 'correctness=unsolved',
+          }),
+          requestIp: null,
+          createdAt: new Date('2026-12-05T10:00:00.000Z'),
+          admin: { id: 'admin-2', username: 'ops', realName: null },
+        },
+      ];
+      mockPrismaService.adminOperationLog.findMany.mockResolvedValue(rows);
+
+      const result = await service.getTargetHistory({
+        module: 'ai-eval',
+        target: 'prod#1',
+      });
+
+      expect(mockPrismaService.adminOperationLog.findMany).toHaveBeenCalledWith({
+        where: {
+          module: 'ai-eval',
+          details: { contains: '"target":"prod#1"' },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 50,
+        include: {
+          admin: { select: { id: true, username: true, realName: true } },
+        },
+      });
+      expect(result).toMatchObject({
+        module: 'ai-eval',
+        target: 'prod#1',
+        total: 2,
+      });
+      // 顺序沿用仓储返回（时间倒序），不做二次排序
+      expect(result.list.map((row) => row.id)).toEqual(['log-2', 'log-1']);
+      expect(result.list[0]).toEqual(
+        expect.objectContaining({
+          source: 'operation-log',
+          actor: { id: 'admin-1', name: 'porter' },
+          target: 'prod#1',
+          from: 'correctness=unsolved',
+          to: 'correctness=solved',
+          reason: '改判',
+        }),
+      );
+      expect(result.list[1]).toEqual(
+        expect.objectContaining({
+          target: 'prod#1',
+          from: 'unannotated',
+          to: 'correctness=unsolved',
+          reason: null,
+        }),
+      );
+    });
+
+    it('limit 收敛到 1..200，缺省 50', async () => {
+      mockPrismaService.adminOperationLog.findMany.mockResolvedValue([]);
+
+      await service.getTargetHistory({ module: 'ai-eval', target: 'a', limit: 0 });
+      expect(mockPrismaService.adminOperationLog.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ take: 1 }),
+      );
+
+      await service.getTargetHistory({
+        module: 'ai-eval',
+        target: 'a',
+        limit: 999,
+      });
+      expect(mockPrismaService.adminOperationLog.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ take: 200 }),
+      );
+
+      await service.getTargetHistory({ module: 'ai-eval', target: 'a' });
+      expect(mockPrismaService.adminOperationLog.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({ take: 50 }),
+      );
+    });
+  });
+
   describe('getFacets', () => {
     function arrangeFacets() {
       mockPrismaService.adminOperationLog.groupBy

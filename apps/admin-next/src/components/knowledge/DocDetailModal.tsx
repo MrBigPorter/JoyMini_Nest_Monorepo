@@ -12,6 +12,7 @@ import {
 } from '@/lib/ai-ops-permissions';
 import { useToastStore } from '@/store/useToastStore';
 import { ProcessPipeline } from './ProcessPipeline';
+import { KnowledgeVersionDrawer } from './KnowledgeVersionDrawer';
 import type { TFunc } from '@/hooks/useTranslation';
 import type { KnowledgeDocument } from '@/type/types';
 
@@ -45,6 +46,7 @@ export function DocDetailModal({
 }) {
   const [doc, setDoc] = useState(initialDoc);
   const [retrying, setRetrying] = useState(false);
+  const [showVersions, setShowVersions] = useState(false);
   const role = useAiOpsRole();
   const canRegenerate = canReviewKbCandidates(role);
   const canRetry = canManageKnowledge(role);
@@ -239,6 +241,13 @@ export function DocDetailModal({
                 <span>updated {new Date(doc.updatedAt).toLocaleString()}</span>
               </>
             )}
+            <button
+              type="button"
+              onClick={() => setShowVersions(true)}
+              className="ml-auto rounded-lg border border-gray-200 px-2 py-0.5 text-[11px] text-gray-600 transition-colors hover:bg-gray-50 dark:border-white/10 dark:text-gray-300 dark:hover:bg-white/5"
+            >
+              版本历史
+            </button>
           </div>
         </div>
 
@@ -380,6 +389,16 @@ export function DocDetailModal({
           </button>
         </div>
       </div>
+
+      {showVersions && (
+        <KnowledgeVersionDrawer
+          documentId={doc.id}
+          currentVersion={doc.version}
+          canWrite={canRetry}
+          onClose={() => setShowVersions(false)}
+          onRolledBack={() => void refreshDoc()}
+        />
+      )}
     </div>
   );
 }

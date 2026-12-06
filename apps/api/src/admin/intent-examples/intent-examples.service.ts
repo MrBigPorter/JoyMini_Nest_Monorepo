@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { AuditLogService } from '@api/common/audit/audit-log.service';
 import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
@@ -31,6 +32,7 @@ import {
   UpdateIntentExamplesResponseDto,
   TestClassificationResponseDto,
 } from './dto/intent-examples-response.dto';
+import { writeIntentExampleSnapshot } from './intent-example-version.util';
 
 @Injectable()
 export class IntentExamplesService {
@@ -190,13 +192,27 @@ export class IntentExamplesService {
     const newHash = md5(JSON.stringify(flatSentences));
 
     // Save config with structured sections
-    await this.prisma.intentExampleConfig.create({
-      data: {
+    const sentencesJson = JSON.stringify({
+      flat: flatSentences,
+      sections,
+    });
+    await this.prisma.$transaction(async (tx) => {
+      const config = await tx.intentExampleConfig.create({
+        data: {
+          domain,
+          sentences: sentencesJson,
+          configHash: newHash,
+          updatedBy: userId,
+        },
+      });
+      await writeIntentExampleSnapshot(tx, {
         domain,
-        sentences: JSON.stringify({ flat: flatSentences, sections }),
+        version: config.version,
+        sentences: sentencesJson,
         configHash: newHash,
-        updatedBy: userId,
-      },
+        mode: 'create',
+        actorId: userId ?? null,
+      });
     });
 
     // 3. Submit embedding jobs to BullMQ queue (async, non-blocking)
@@ -233,6 +249,7 @@ export class IntentExamplesService {
     sentences: string[],
     mode: 'append' | 'replace' = 'replace',
     userId?: string,
+    expectedVersion?: number,
   ): Promise<UpdateIntentExamplesResponseDto> {
     // 注册表是唯一校验口径：未注册/停用的域不能更新示例。
     const domains = await getIntentDomains(this.prisma);
@@ -245,7 +262,10 @@ export class IntentExamplesService {
     }
 
     // 'replace' mode: full replacement
-    return this.replaceDomain(domain, sentences, userId);
+    return this.replaceDomain(domain, sentences, userId, undefined, {
+      expectedVersion,
+      mode: 'replace',
+    });
   }
 
   /**
@@ -320,39 +340,62 @@ export class IntentExamplesService {
 
     // Update config: merge sections. 没有 admin override 时也要建一条，
     // 否则候选批准只写了运行表，管理端 / reindexDomain 看不到这条例句。
-    if (config) {
-      const parsed = this.parseConfigSentences(config.sentences);
-      const mergedSections = this.mergeSections(
-        parsed?.sections ?? [],
-        newSections,
-      );
-      const allFlat = mergedSections.flatMap((s) => s.sentences);
+    // 配置行与版本快照同事务，version 由数据库原子递增。
+    await this.prisma.$transaction(async (tx) => {
+      let configVersion: number;
+      let sentencesJson: string;
 
-      await this.prisma.intentExampleConfig.update({
-        where: { domain },
-        data: {
-          sentences: JSON.stringify({
-            flat: allFlat,
-            sections: mergedSections,
-          }),
-          configHash: newHash,
-          updatedBy: userId,
-        },
+      if (config) {
+        const parsed = this.parseConfigSentences(config.sentences);
+        const mergedSections = this.mergeSections(
+          parsed?.sections ?? [],
+          newSections,
+        );
+        const allFlat = mergedSections.flatMap((s) => s.sentences);
+        sentencesJson = JSON.stringify({
+          flat: allFlat,
+          sections: mergedSections,
+        });
+
+        const updated = await tx.intentExampleConfig.update({
+          where: { domain },
+          data: {
+            sentences: sentencesJson,
+            configHash: newHash,
+            updatedBy: userId,
+            version: { increment: 1 },
+          },
+        });
+        configVersion = updated.version;
+      } else {
+        const allFlat = [...existing.map((r) => r.sentence), ...trulyNew];
+        sentencesJson = JSON.stringify({
+          flat: allFlat,
+          sections: this.parseIntoSections(allFlat),
+        });
+
+        const created = await tx.intentExampleConfig.create({
+          data: {
+            domain,
+            sentences: sentencesJson,
+            configHash: newHash,
+            updatedBy: userId,
+          },
+        });
+        configVersion = created.version;
+      }
+
+      await writeIntentExampleSnapshot(tx, {
+        domain,
+        version: configVersion,
+        sentences: sentencesJson,
+        configHash: newHash,
+        mode: 'append',
+        source: meta?.source ?? null,
+        candidateId: meta?.candidateId ?? null,
+        actorId: userId ?? null,
       });
-    } else {
-      const allFlat = [...existing.map((r) => r.sentence), ...trulyNew];
-      await this.prisma.intentExampleConfig.create({
-        data: {
-          domain,
-          sentences: JSON.stringify({
-            flat: allFlat,
-            sections: this.parseIntoSections(allFlat),
-          }),
-          configHash: newHash,
-          updatedBy: userId,
-        },
-      });
-    }
+    });
 
     // Submit only new sentences to embedding queue
     const jobCount = await this.submitEmbeddingJobs(
@@ -384,38 +427,94 @@ export class IntentExamplesService {
     sentences: string[],
     userId?: string,
     auditAction: string = AUDIT_ACTION.INTENT_REPLACE,
+    opts: { expectedVersion?: number; mode?: 'replace' | 'reindex' } = {},
   ): Promise<UpdateIntentExamplesResponseDto> {
     // Parse into sections
     const sections = this.parseIntoSections(sentences);
     const flatSentences = sections.flatMap((s) => s.sentences);
     const newHash = md5(JSON.stringify(flatSentences));
+    const sentencesJson = JSON.stringify({ flat: flatSentences, sections });
 
     // 替换前句子数：审计要能回答「这次替换改变了多少」。
     const beforeCount = await this.prisma.intentExample.count({
       where: { domain },
     });
 
-    // Save config with structured sections
-    await this.prisma.intentExampleConfig.upsert({
-      where: { domain },
-      create: {
-        domain,
-        sentences: JSON.stringify({ flat: flatSentences, sections }),
-        configHash: newHash,
-        updatedBy: userId,
-      },
-      update: {
-        sentences: JSON.stringify({ flat: flatSentences, sections }),
-        configHash: newHash,
-        updatedBy: userId,
-      },
-    });
+    // 配置、快照、运行表删除同事务：要么整域切到新例句，要么都不变。
+    await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.intentExampleConfig.findUnique({
+        where: { domain },
+      });
 
-    // Delete old vectors
-    await this.prisma.$executeRawUnsafe(
-      `DELETE FROM intent_examples WHERE domain = $1`,
-      domain,
-    );
+      if (opts.expectedVersion !== undefined) {
+        if (!existing) {
+          throw new ConflictException(
+            `Domain "${domain}" has no config version to compare`,
+          );
+        }
+        if (existing.version !== opts.expectedVersion) {
+          throw new ConflictException(
+            `Domain "${domain}" 已被其他操作更新（期望 v${opts.expectedVersion}，当前 v${existing.version}），请刷新后重试`,
+          );
+        }
+      }
+
+      let configVersion: number;
+      if (existing) {
+        const { count } = await tx.intentExampleConfig.updateMany({
+          where: {
+            domain,
+            ...(opts.expectedVersion !== undefined
+              ? { version: opts.expectedVersion }
+              : {}),
+          },
+          data: {
+            sentences: sentencesJson,
+            configHash: newHash,
+            updatedBy: userId,
+            version: { increment: 1 },
+          },
+        });
+        if (count !== 1) {
+          throw new ConflictException(
+            `Domain "${domain}" 已被其他操作更新，请刷新后重试`,
+          );
+        }
+        const next = await tx.intentExampleConfig.findUniqueOrThrow({
+          where: { domain },
+        });
+        configVersion = next.version;
+      } else {
+        const created = await tx.intentExampleConfig.create({
+          data: {
+            domain,
+            sentences: sentencesJson,
+            configHash: newHash,
+            updatedBy: userId,
+          },
+        });
+        configVersion = created.version;
+      }
+
+      // Delete old vectors inside the same transaction; rollback restores them.
+      await tx.$executeRawUnsafe(
+        `DELETE FROM intent_examples WHERE domain = $1`,
+        domain,
+      );
+
+      // 配置外的已生效候选失去载体，必须同步标成 SUPERSEDED，否则候选台
+      // 会一直显示「已生效」，点撤销只会删到 0 行。
+      await this.reconcileExampleCandidates(tx, domain, flatSentences);
+
+      await writeIntentExampleSnapshot(tx, {
+        domain,
+        version: configVersion,
+        sentences: sentencesJson,
+        configHash: newHash,
+        mode: opts.mode ?? 'replace',
+        actorId: userId ?? null,
+      });
+    });
 
     // Submit all sentences to embedding queue
     const jobCount = await this.submitEmbeddingJobs(
@@ -461,6 +560,7 @@ export class IntentExamplesService {
           group.examples,
           undefined,
           AUDIT_ACTION.INTENT_REINDEX,
+          { mode: 'reindex' },
         );
       }
       // Domain has no code examples and no admin config — nothing to reindex
@@ -479,7 +579,288 @@ export class IntentExamplesService {
       parsed?.flat ?? [],
       undefined,
       AUDIT_ACTION.INTENT_REINDEX,
+      { mode: 'reindex' },
     );
+  }
+
+  // ============================================================
+  // 版本快照
+  // ============================================================
+
+  async listVersions(
+    domain: string,
+    opts: { cursor?: number; pageSize?: number } = {},
+  ) {
+    const pageSize = Math.min(Math.max(opts.pageSize ?? 20, 1), 100);
+    const rows = await this.prisma.intentExampleVersion.findMany({
+      where: {
+        domain,
+        ...(opts.cursor ? { version: { lt: opts.cursor } } : {}),
+      },
+      orderBy: { version: 'desc' },
+      take: pageSize + 1,
+    });
+
+    const hasMore = rows.length > pageSize;
+    const page = hasMore ? rows.slice(0, pageSize) : rows;
+    const list = page.map(({ sentences, ...rest }) => {
+      const parsed = this.parseConfigSentences(sentences);
+      return {
+        ...rest,
+        sentenceCount: parsed?.flat.length ?? 0,
+        sectionCount: parsed?.sections?.length ?? 0,
+      };
+    });
+
+    return {
+      list,
+      nextCursor: hasMore ? list[list.length - 1].version : null,
+    };
+  }
+
+  async getVersion(domain: string, version: number) {
+    const snapshot = await this.prisma.intentExampleVersion.findUnique({
+      where: { domain_version: { domain, version } },
+    });
+    if (!snapshot) {
+      throw new NotFoundException(
+        `Domain "${domain}" has no version v${version}`,
+      );
+    }
+    return snapshot;
+  }
+
+  /**
+   * 按快照恢复域例句：写新版本（version+1）→ 重删运行表 → 重建向量。
+   * 不直接复用旧向量，避免与当前分类器的 configHash 脱节。
+   */
+  async rollback(
+    domain: string,
+    toVersion: number,
+    input: { expectedVersion: number; reason?: string },
+    actorId?: string,
+  ) {
+    const snapshot = await this.getVersion(domain, toVersion);
+    const parsed = this.parseConfigSentences(snapshot.sentences);
+    if (!parsed) {
+      throw new BadRequestException(
+        `Domain "${domain}" v${toVersion} snapshot is malformed`,
+      );
+    }
+
+    const newVersion = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.intentExampleConfig.findUnique({
+        where: { domain },
+      });
+      if (!existing) {
+        throw new ConflictException(
+          `Domain "${domain}" has no config to roll back`,
+        );
+      }
+
+      const { count } = await tx.intentExampleConfig.updateMany({
+        where: { domain, version: input.expectedVersion },
+        data: {
+          sentences: snapshot.sentences,
+          configHash: snapshot.configHash,
+          updatedBy: actorId,
+          version: { increment: 1 },
+        },
+      });
+      if (count !== 1) {
+        throw new ConflictException(
+          `Domain "${domain}" 已被其他操作更新（期望 v${input.expectedVersion}），请刷新后重试`,
+        );
+      }
+
+      const next = await tx.intentExampleConfig.findUniqueOrThrow({
+        where: { domain },
+      });
+
+      await tx.$executeRawUnsafe(
+        `DELETE FROM intent_examples WHERE domain = $1`,
+        domain,
+      );
+
+      // 回滚后配置里已不存在的候选句子标成 SUPERSEDED；因回滚重新回到
+      // 配置中的句子恢复 APPLIED —— 状态始终与配置内容对齐。
+      await this.reconcileExampleCandidates(tx, domain, parsed.flat);
+
+      await writeIntentExampleSnapshot(tx, {
+        domain,
+        version: next.version,
+        sentences: snapshot.sentences,
+        configHash: snapshot.configHash,
+        mode: 'rollback',
+        source: `v${toVersion}`,
+        actorId: actorId ?? null,
+      });
+
+      await this.auditLog.recordTx(tx, {
+        module: AUDIT_MODULE.INTENT_EXAMPLES,
+        action: AUDIT_ACTION.INTENT_ROLLBACK,
+        target: domain,
+        from: `v${input.expectedVersion}`,
+        to: `v${next.version}`,
+        reason: input.reason,
+      });
+
+      return next.version;
+    });
+
+    const jobCount = await this.submitEmbeddingJobs(
+      domain,
+      parsed.flat,
+      snapshot.configHash,
+    );
+    this.meilisearchService.indexIntentExamples(domain, parsed.flat);
+
+    this.logger.log(
+      `Rolled back "${domain}" to v${toVersion} as v${newVersion}: ${jobCount}/${parsed.flat.length} embedding jobs submitted`,
+    );
+
+    return {
+      domain,
+      count: jobCount,
+      newVersion,
+      restoredFromVersion: toVersion,
+    };
+  }
+
+  /**
+   * 域例句集合整体变更后（替换 / 回滚），让已生效候选与配置内容对齐：
+   * - 句子已不在配置中 → APPLIED 标为 SUPERSEDED；
+   * - 句子因回滚重新回到配置 → SUPERSEDED 恢复 APPLIED（仅限真正被应用过
+   *   的候选：appliedAt 非空，排除 reconcile 把 PENDING 直接标记的情形）。
+   * 以 domain + text 对齐，因为运行表在重建后不再保留候选溯源。
+   */
+  private async reconcileExampleCandidates(
+    tx: Prisma.TransactionClient,
+    domain: string,
+    sentences: string[],
+  ): Promise<void> {
+    const superseded = await tx.kbGenerationCandidate.updateMany({
+      where: {
+        kind: 'INTENT_EXAMPLE',
+        status: 'APPLIED',
+        targetDomain: domain,
+        text: { notIn: sentences },
+      },
+      data: { status: 'SUPERSEDED' },
+    });
+
+    const restored =
+      sentences.length === 0
+        ? { count: 0 }
+        : await tx.kbGenerationCandidate.updateMany({
+            where: {
+              kind: 'INTENT_EXAMPLE',
+              status: 'SUPERSEDED',
+              targetDomain: domain,
+              appliedAt: { not: null },
+              text: { in: sentences },
+            },
+            data: { status: 'APPLIED' },
+          });
+
+    if (superseded.count || restored.count) {
+      this.logger.log(
+        `[intent-examples] "${domain}" candidate status aligned: ` +
+          `superseded=${superseded.count}, restored=${restored.count}`,
+      );
+    }
+  }
+
+  /**
+   * 撤销候选批准：移除该候选正文的运行层例句，写新 config 快照并重建索引。
+   * 与 `appendCandidateExample` 对称。运行层按 `domain + sentence` 删除，
+   * 不再依赖 `candidate_id`：回滚/替换会清表重建，重建后的行没有
+   * KB_CANDIDATE 溯源（source 全为 SEED），按 candidate_id 会删不到。
+   */
+  async removeCandidateExample(
+    domain: string,
+    candidate: { id: string; text: string },
+    actorId?: string,
+  ): Promise<{ removed: number; count: number; newVersion: number }> {
+    const config = await this.prisma.intentExampleConfig.findUnique({
+      where: { domain },
+    });
+    if (!config) {
+      throw new NotFoundException(`Domain "${domain}" has no config to undo`);
+    }
+    const parsed = this.parseConfigSentences(config.sentences);
+    if (!parsed) {
+      throw new BadRequestException(`Domain "${domain}" config is malformed`);
+    }
+
+    const sections = (
+      parsed.sections ?? [{ section: 'General', sentences: parsed.flat }]
+    )
+      .map((section) => ({
+        section: section.section,
+        sentences: section.sentences.filter((s) => s !== candidate.text),
+      }))
+      .filter((section) => section.sentences.length > 0);
+    const flat = sections.flatMap((section) => section.sentences);
+    const removed = parsed.flat.length - flat.length;
+    const newHash = md5(JSON.stringify(flat));
+    const sentencesJson = JSON.stringify({ flat, sections });
+
+    const newVersion = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.intentExampleConfig.updateMany({
+        where: { domain, version: config.version },
+        data: {
+          sentences: sentencesJson,
+          configHash: newHash,
+          updatedBy: actorId,
+          version: { increment: 1 },
+        },
+      });
+      if (count !== 1) {
+        throw new ConflictException(
+          `Domain "${domain}" 已被其他操作更新，请刷新后重试`,
+        );
+      }
+      const next = await tx.intentExampleConfig.findUniqueOrThrow({
+        where: { domain },
+      });
+
+      await tx.$executeRawUnsafe(
+        `DELETE FROM intent_examples WHERE domain = $1 AND sentence = $2`,
+        domain,
+        candidate.text,
+      );
+
+      await writeIntentExampleSnapshot(tx, {
+        domain,
+        version: next.version,
+        sentences: sentencesJson,
+        configHash: newHash,
+        mode: 'undo-candidate',
+        // source 列只有 varchar(32)，不能拼 `candidate:<id>`（cuid 25 位，必然超长）。
+        // 候选 ID 单独存 candidateId，这里只记来源类型。
+        source: 'kb-candidate',
+        candidateId: candidate.id,
+        actorId: actorId ?? null,
+      });
+
+      return next.version;
+    });
+
+    // 其余句子的向量行原封不动：它们的文本没变，向量也就没变；而 configHash
+    // 只是批次追踪字段，没有任何查询按它过滤。若在这里全量重嵌，只会把整个
+    // 域再插一份重复副本（库里旧 hash 的行不会删）。所以这里只删了上面那条
+    // 句子的向量行（同句子历史重复行一并清掉）、重建 BM25 索引，不再提交
+    // embedding 任务。
+    this.meilisearchService.indexIntentExamples(domain, flat);
+
+    this.logger.log(
+      `Undid candidate=${candidate.id} in "${domain}" as v${newVersion}: ` +
+        `removed=${removed}, remaining=${flat.length}`,
+    );
+
+    // count 语义：撤销后该域剩余的例句数（不再表示提交的 embedding 任务数）。
+    return { removed, count: flat.length, newVersion };
   }
 
   /**

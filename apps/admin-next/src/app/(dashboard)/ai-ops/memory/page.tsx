@@ -117,6 +117,39 @@ function statusClass(status: string): string {
   }
 }
 
+// ─── 会话摘要状态文案 ────────────────────────────────────────────
+// 三态必须区分：未生成 / 生成失败 / 已清理，不能统一显示「暂无」暗示一切正常。
+
+const SUMMARY_STATUS_LABELS: Record<string, string> = {
+  ACTIVE: '生效中',
+  FAILED: '生成失败',
+  CLEARED: '已清理',
+};
+
+const SUMMARY_FAILURE_LABELS: Record<string, string> = {
+  timeout: '摘要模型超时',
+  parse_failed: '摘要内容无法解析',
+  llm_error: '摘要模型调用失败',
+  empty: '暂无可摘要内容',
+};
+
+function summaryStatusLabel(status: string): string {
+  return SUMMARY_STATUS_LABELS[status] ?? (status || '未知');
+}
+
+function summaryStatusClass(status: string): string {
+  switch (status) {
+    case 'ACTIVE':
+      return 'text-emerald-600 dark:text-emerald-400';
+    case 'FAILED':
+      return 'text-red-600 dark:text-red-400';
+    case 'CLEARED':
+      return 'text-gray-500';
+    default:
+      return 'text-gray-500';
+  }
+}
+
 const cardClass =
   'rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900';
 
@@ -555,29 +588,70 @@ export default function AiMemoryPage() {
                   会话摘要（{summaries.length}）
                 </h3>
                 <p className="mb-3 text-xs text-gray-500">
-                  摘要按会话记录；为空属预期。清理全部记忆会同时清空摘要。
+                  摘要按会话记录，覆盖游标只前进；滞后 = 会话最新消息游标 −
+                  摘要已覆盖消息游标。
                 </p>
-                <div className="space-y-2">
-                  {summaries.length === 0 ? (
-                    <div className="py-4 text-center text-sm text-gray-400">
-                      暂无摘要落库
-                    </div>
-                  ) : (
-                    summaries.map((summary) => (
+                {summaries.length === 0 ? (
+                  <div className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-gray-400 dark:border-white/10">
+                    <div className="font-medium">尚未生成</div>
+                    <p className="mt-1 text-xs">
+                      该用户还没有任何会话摘要。摘要只在长会话历史达到输入预算阈值时才生成；
+                      短会话或摘要开关关闭时不会落库。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {summaries.map((summary) => (
                       <div
                         key={summary.id}
                         className="rounded-lg border p-3 text-sm dark:border-white/10"
                       >
-                        <div className="text-xs text-gray-500">
-                          thread={summary.threadId ?? '-'} · conversation=
-                          {summary.conversationId ?? '-'} · seq≤
-                          {summary.coveredToSeqId}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span
+                            className={`text-xs font-medium ${summaryStatusClass(summary.status)}`}
+                          >
+                            {summaryStatusLabel(summary.status)}
+                          </span>
+                          <span className="text-xs text-gray-500">
+                            已覆盖 {summary.coveredMessageCount} 条 · 滞后{' '}
+                            {summary.coverageLag ?? '—'} 条 · 最近生成{' '}
+                            {formatTime(summary.updatedAt)}
+                          </span>
                         </div>
-                        <div className="mt-1">{summary.summary}</div>
+
+                        {summary.status === 'FAILED' ? (
+                          <p className="mt-2 text-xs text-red-600 dark:text-red-400">
+                            原因：
+                            {summary.lastErrorCode
+                              ? (SUMMARY_FAILURE_LABELS[summary.lastErrorCode] ??
+                                summary.lastErrorCode)
+                              : '未知错误'}
+                            ；失败轮次已回退为结构化对话状态摘要，本轮回答不受影响。
+                          </p>
+                        ) : summary.status === 'CLEARED' ? (
+                          <p className="mt-2 text-xs text-gray-500">
+                            历史对话已清理，该摘要不再注入上下文；用户偏好与事实记忆保留。
+                          </p>
+                        ) : (
+                          <div className="mt-2 whitespace-pre-wrap break-words">
+                            {summary.summary || '（空摘要）'}
+                          </div>
+                        )}
+
+                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500">
+                          <span className="font-mono">
+                            thread={summary.threadId ?? '-'}
+                          </span>
+                          <span className="font-mono">
+                            conversation={summary.conversationId ?? '-'}
+                          </span>
+                          <span>seq≤{summary.coveredToSeqId}</span>
+                          <span>约 {summary.tokenCount} tokens</span>
+                        </div>
                       </div>
-                    ))
-                  )}
-                </div>
+                    ))}
+                  </div>
+                )}
               </section>
 
               {canDelete ? (

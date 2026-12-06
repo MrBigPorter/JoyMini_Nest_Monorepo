@@ -8,6 +8,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import {
   trafficFilterFor,
   trafficKindOfLabel,
@@ -205,7 +207,10 @@ export class AnnotationQueueService {
 
   private readonly worksheetNamePattern = /^worksheet-[A-Za-z0-9._-]+\.jsonl$/;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditLog: AuditLogService,
+  ) {}
 
   async listWorksheets(): Promise<string[]> {
     try {
@@ -532,19 +537,22 @@ export class AnnotationQueueService {
   }
 
   /** 并发写同一行时 upsert 可能报唯一键冲突，退回 update，不把 500 抛给标注者。 */
-  private async writeAnnotation(params: {
-    runId: string;
-    caseId: string;
-    turn: number;
-    labelerId: string;
-    data: {
-      correctness: AnnotationCorrectness;
-      comment: string;
-      guidelineVersion: string;
-      source: 'human' | 'prelabel';
-      confidence: number | null;
-    };
-  }) {
+  private async writeAnnotation(
+    params: {
+      runId: string;
+      caseId: string;
+      turn: number;
+      labelerId: string;
+      data: {
+        correctness: AnnotationCorrectness;
+        comment: string;
+        guidelineVersion: string;
+        source: 'human' | 'prelabel';
+        confidence: number | null;
+      };
+    },
+    audit?: { actorId: string },
+  ) {
     const where = {
       runId_caseId_turn_labelerId: {
         runId: params.runId,
@@ -553,6 +561,52 @@ export class AnnotationQueueService {
         labelerId: params.labelerId,
       },
     };
+    // 审计要能回答「这次改了哪条、从什么改成什么」，先取旧值。
+    const previous = audit
+      ? await this.prisma.aiEvalAnnotation.findUnique({ where })
+      : null;
+
+    const saved = await this.writeAnnotationRow(where, params);
+
+    if (audit) {
+      await this.auditLog.record({
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.ANNOTATION_SAVE,
+        target: `${params.caseId}#${params.turn}`,
+        from: previous
+          ? `correctness=${previous.correctness ?? '-'}`
+          : 'unannotated',
+        to: `correctness=${saved.correctness ?? '-'}`,
+        actorId: audit.actorId,
+      });
+    }
+
+    return saved;
+  }
+
+  private async writeAnnotationRow(
+    where: {
+      runId_caseId_turn_labelerId: {
+        runId: string;
+        caseId: string;
+        turn: number;
+        labelerId: string;
+      };
+    },
+    params: {
+      runId: string;
+      caseId: string;
+      turn: number;
+      labelerId: string;
+      data: {
+        correctness: AnnotationCorrectness;
+        comment: string;
+        guidelineVersion: string;
+        source: 'human' | 'prelabel';
+        confidence: number | null;
+      };
+    },
+  ) {
     try {
       return await this.prisma.aiEvalAnnotation.upsert({
         where,
@@ -627,19 +681,22 @@ export class AnnotationQueueService {
     );
     if (!sample) throw new NotFoundException('Annotation row not found');
 
-    const saved = await this.writeAnnotation({
-      runId: this.scopeOf(worksheet.name),
-      caseId,
-      turn,
-      labelerId: adminId,
-      data: {
-        correctness: labels.correctness ?? null,
-        comment: labels.comment ?? '',
-        guidelineVersion: guidelineVersion ?? ANNOTATION_GUIDELINE_VERSION,
-        source: 'human',
-        confidence: null,
+    const saved = await this.writeAnnotation(
+      {
+        runId: this.scopeOf(worksheet.name),
+        caseId,
+        turn,
+        labelerId: adminId,
+        data: {
+          correctness: labels.correctness ?? null,
+          comment: labels.comment ?? '',
+          guidelineVersion: guidelineVersion ?? ANNOTATION_GUIDELINE_VERSION,
+          source: 'human',
+          confidence: null,
+        },
       },
-    });
+      { actorId: adminId },
+    );
 
     return this.rowFromSave(adminId, sample, saved);
   }
@@ -659,19 +716,22 @@ export class AnnotationQueueService {
     const sample = await this.findProductionTurn(conversationId, turn);
     if (!sample) throw new NotFoundException('Annotation row not found');
 
-    const saved = await this.writeAnnotation({
-      runId: conversationScope(conversationId),
-      caseId: conversationId,
-      turn,
-      labelerId: adminId,
-      data: {
-        correctness: labels.correctness ?? null,
-        comment: labels.comment ?? '',
-        guidelineVersion: guidelineVersion ?? ANNOTATION_GUIDELINE_VERSION,
-        source: 'human',
-        confidence: null,
+    const saved = await this.writeAnnotation(
+      {
+        runId: conversationScope(conversationId),
+        caseId: conversationId,
+        turn,
+        labelerId: adminId,
+        data: {
+          correctness: labels.correctness ?? null,
+          comment: labels.comment ?? '',
+          guidelineVersion: guidelineVersion ?? ANNOTATION_GUIDELINE_VERSION,
+          source: 'human',
+          confidence: null,
+        },
       },
-    });
+      { actorId: adminId },
+    );
 
     return this.rowFromSave(adminId, sample, saved);
   }

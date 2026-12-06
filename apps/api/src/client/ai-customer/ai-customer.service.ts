@@ -50,6 +50,7 @@ import { QueryRewriteService } from '@api/client/ai-customer/knowledge/query-rew
 import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-resolver.service';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
 import { AiMemoryService } from '@api/common/ai/ai-memory.service';
+import { AiSummaryService } from '@api/common/ai/ai-summary.service';
 import { LlmUsageCollector } from '@api/common/ai/usage-collector';
 import { AiActionConfirmService } from './ai-action-confirm.service';
 import {
@@ -67,6 +68,7 @@ import { CLAIM_NOT_EXECUTED_REPLY, detectCompletionClaim } from './claim-guard';
 import { AiActionLifecycleService } from './ai-action-lifecycle.service';
 import {
   AiActionContextService,
+  formatActionContext,
   maskActionSummary,
   type ActionContext,
 } from './action-context';
@@ -111,6 +113,14 @@ import {
   setGauge,
 } from '@api/common/metrics/metrics';
 import type { RagCitation } from '@api/client/ai-customer/graph/state';
+import {
+  CONTEXT_BUDGET_PROFILES,
+  SUMMARY_SYNC_RATIO,
+  SUMMARY_TRIGGER_RATIO,
+} from '@api/client/ai-customer/graph/constants';
+import { safeEstimateMessages } from '@api/client/ai-customer/graph/utils/context-manager';
+import { formatContextSummary } from '@api/client/ai-customer/graph/utils/context-manager';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 import { RedisService } from '@api/common/redis/redis.service';
 import {
   RecordTraceSpanInput,
@@ -210,6 +220,11 @@ export class AiCustomerService implements OnModuleDestroy {
      */
     @Optional()
     private readonly actionContextService?: AiActionContextService,
+    /**
+     * 滚动摘要（可选）：开关关闭或单测未注入时不读取、不生成。
+     */
+    @Optional()
+    private readonly aiSummaryService?: AiSummaryService,
   ) {}
 
   /**
@@ -706,8 +721,14 @@ export class AiCustomerService implements OnModuleDestroy {
       // 顺序：成员校验必须在配额之前 —— 否则配额分支也会用攻击者传入的
       // conversationId 向受害者会话写一条配额提示。
       let threadId: string;
+      let lastMsgSeqId = 0;
       try {
-        threadId = await this.prepareThread(userId, conversationId);
+        const preparedThread = await this.prepareThread(
+          userId,
+          conversationId,
+        );
+        threadId = preparedThread.threadId;
+        lastMsgSeqId = preparedThread.lastMsgSeqId;
       } catch (err) {
         if (err instanceof NotFoundException) {
           this.logger.warn(
@@ -779,12 +800,23 @@ export class AiCustomerService implements OnModuleDestroy {
       memberIds = await this.resolveMemberIds(conversationId);
 
       // Step 3 — 记录快照 + 通知 Thinking
-      const prevCount = await this.snapshotBeforeStream(threadId);
+      const snapshot = await this.snapshotBeforeStream(threadId);
+      const prevCount = snapshot.prevCount;
       this.broadcastThinking(conversationId, callbacks, memberIds);
 
       // Step 4 — 执行 LangGraph 流式推理（逐 token 推给前端）
       // 每轮读取一次长期记忆，覆盖注入；读取失败返回空串，不阻断对话。
       const userMemory = await this.aiMemoryService.getMemoryPrompt(userId);
+
+      // 滚动摘要：开关开启时按历史 token 占比决定读取/后台预生成/同步兜底。
+      const rollingSummary = await this.resolveRollingSummary({
+        userId,
+        threadId,
+        conversationId,
+        lastMsgSeqId,
+        snapshot,
+        actionContext,
+      });
 
       const streamUsage = await providerFallbackCollector.run(() =>
         runWithCheckpointWrites(checkpointTracker, () =>
@@ -800,6 +832,7 @@ export class AiCustomerService implements OnModuleDestroy {
             callbacks.signal,
             userMemory,
             actionContext,
+            rollingSummary,
           ),
         ),
       );
@@ -1107,24 +1140,122 @@ export class AiCustomerService implements OnModuleDestroy {
     return true;
   }
 
-  /** Step 2 — 获取/创建 AI 对话线程 ID */
+  /** Step 2 — 获取/创建 AI 对话线程 ID（连同最新消息游标，供覆盖率观测） */
   private async prepareThread(
     userId: string,
     conversationId?: string,
-  ): Promise<string> {
+  ): Promise<{ threadId: string; lastMsgSeqId: number }> {
     const conversation = await this.aiMemoryService.createOrGetAiConversation(
       userId,
       conversationId,
     );
-    return conversation.threadId!;
+    return {
+      threadId: conversation.threadId!,
+      lastMsgSeqId: conversation.lastMsgSeqId ?? 0,
+    };
   }
 
-  /** Step 3 — 记录流开始前的消息数，用于后续增量 */
-  private async snapshotBeforeStream(threadId: string): Promise<number> {
+  /** Step 3 — 记录流开始前的消息快照，用于增量与摘要触发 */
+  private async snapshotBeforeStream(threadId: string): Promise<{
+    prevCount: number;
+    messages: any[];
+    contextState?: any;
+    pendingConfirm?: any;
+  }> {
     const prevState = await this.compiledGraph!.getState({
       configurable: { thread_id: threadId },
     });
-    return prevState?.values?.messages?.length ?? 0;
+    const messages = prevState?.values?.messages ?? [];
+    return {
+      prevCount: messages.length,
+      messages,
+      contextState: prevState?.values?.contextState,
+      pendingConfirm: prevState?.values?.pendingConfirm,
+    };
+  }
+
+  /**
+   * 读取/生成滚动摘要，返回本轮要注入的文本。
+   *
+   * - 开关关闭：不读、不生成，返回空串（等价 P1 行为）。
+   * - ≥75%：后台预生成，本轮继续用已有摘要。
+   * - ≥90%：同步兜底生成，超时由摘要服务内部处理；失败不重试。
+   * 失败时结构化对话状态摘要仍会通过 task 分段注入，确认信息不丢。
+   */
+  private async resolveRollingSummary(input: {
+    userId: string;
+    threadId: string;
+    conversationId?: string;
+    lastMsgSeqId: number;
+    snapshot: {
+      messages: any[];
+      contextState?: any;
+      pendingConfirm?: any;
+    };
+    actionContext: ActionContext | null;
+  }): Promise<string> {
+    if (!this.aiSummaryService) return '';
+    if (getAiConfig('switches.summaryEnabled') !== true) return '';
+
+    const existing = await this.aiSummaryService.loadForThread(
+      input.userId,
+      input.threadId,
+    );
+    this.aiSummaryService.recordCoverageLag(input.lastMsgSeqId, existing);
+
+    const historyTokens = safeEstimateMessages(input.snapshot.messages).tokens;
+    const baseBudget = CONTEXT_BUDGET_PROFILES.react.inputTokenBudget;
+    const ratio = baseBudget > 0 ? historyTokens / baseBudget : 0;
+
+    const structuredContext = [
+      formatContextSummary(
+        input.snapshot.contextState,
+        input.snapshot.pendingConfirm,
+      ),
+      formatActionContext(input.actionContext ?? null),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const generate = () =>
+      this.aiSummaryService!.generateAndSave({
+        userId: input.userId,
+        threadId: input.threadId,
+        conversationId: input.conversationId,
+        messages: input.snapshot.messages,
+        previous: existing,
+        structuredContext,
+        path: 'chat',
+      });
+
+    if (ratio >= SUMMARY_SYNC_RATIO) {
+      try {
+        const result = await generate();
+        if (result.ok && result.written) {
+          this.aiSummaryService.recordInjected('chat');
+          return result.summary;
+        }
+      } catch (err: any) {
+        // 摘要服务内部已记失败与错误码；这里只保证本轮继续回答。
+        this.logger.warn(
+          `[chatStream] rolling summary sync failed: ${err?.message ?? err}`,
+        );
+      }
+      if (existing?.summary) this.aiSummaryService.recordInjected('chat');
+      return existing?.summary ?? '';
+    }
+
+    if (ratio >= SUMMARY_TRIGGER_RATIO) {
+      // 后台预生成：不 await，失败只记指标/日志，不影响本轮。
+      void generate().catch((err: any) => {
+        this.logger.warn(
+          `[chatStream] rolling summary background failed: ${err?.message ?? err}`,
+        );
+      });
+    }
+
+    if (existing?.summary) this.aiSummaryService.recordInjected('chat');
+    return existing?.summary ?? '';
   }
 
   /** Step 3 — 通知前端"Thinking" */
@@ -1163,6 +1294,7 @@ export class AiCustomerService implements OnModuleDestroy {
     signal?: AbortSignal,
     userMemory = '',
     actionContext: ActionContext | null = null,
+    rollingSummary = '',
   ): Promise<StreamUsageSummary> {
     return handleEventStream(
       this.compiledGraph!,
@@ -1179,6 +1311,7 @@ export class AiCustomerService implements OnModuleDestroy {
       signal,
       userMemory,
       actionContext,
+      rollingSummary,
     );
   }
 

@@ -19,6 +19,7 @@ vi.mock('ahooks', () => ({
 vi.mock('@/api', () => ({
   aiOpsApi: {
     getFlowDefinitions: vi.fn(),
+    getFlowDefinition: vi.fn(),
     getFlowBindings: vi.fn(),
     getFlowAudit: vi.fn(),
     switchFlow: (...args: unknown[]) => mockSwitchFlow(...args),
@@ -98,16 +99,19 @@ const audits = [
 
 let requestCallIndex = 0;
 let requestResponses: unknown[] = [];
+let drawerResponse: ReturnType<typeof makeUseRequest> = makeUseRequest(null);
 
 /**
  * Pages re-run useRequest on every render, so return responses by call order
  * (definitions, bindings, audit) instead of queuing one-shot values.
+ * 详情抽屉的 useRequest 靠 refreshDeps 长度（2）识别，不占用调用序号。
  */
 function requestsWith(
   definitionsResponse: unknown,
   bindingsResponse: unknown,
   auditResponse: unknown,
   contextResponse: unknown = makeUseRequest(null),
+  nextDrawerResponse: ReturnType<typeof makeUseRequest> = makeUseRequest(null),
 ) {
   requestResponses = [
     definitionsResponse,
@@ -115,12 +119,16 @@ function requestsWith(
     auditResponse,
     contextResponse,
   ];
+  drawerResponse = nextDrawerResponse;
   requestCallIndex = 0;
-  mockUseRequest.mockImplementation(() => {
-    const response = requestResponses[requestCallIndex % 4];
-    requestCallIndex += 1;
-    return response;
-  });
+  mockUseRequest.mockImplementation(
+    (_service: unknown, options?: { refreshDeps?: unknown[] }) => {
+      if (options?.refreshDeps?.length === 2) return drawerResponse;
+      const response = requestResponses[requestCallIndex % 4];
+      requestCallIndex += 1;
+      return response;
+    },
+  );
 }
 
 function requests(
@@ -196,7 +204,9 @@ describe('AiFlowsPage', () => {
       screen.getByPlaceholderText('例如：修复取款流程确认话术'),
       { target: { value: '修复取款确认话术' } },
     );
-    fireEvent.click(screen.getByRole('button', { name: /v1/ }));
+    fireEvent.click(
+      screen.getByRole('button', { name: '充值 (DEPOSIT) v1，生效中' }),
+    );
     fireEvent.click(screen.getByRole('button', { name: '切换流程版本' }));
 
     await waitFor(() =>
@@ -235,7 +245,9 @@ describe('AiFlowsPage', () => {
     fireEvent.change(screen.getByPlaceholderText('conversationId'), {
       target: { value: 'conv-1' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /领券/ }));
+    fireEvent.click(
+      screen.getByRole('button', { name: '领券 (COUPON_CLAIM) v1，生效中' }),
+    );
 
     expect(screen.getByText(/不能跨流程类型切换/)).toBeTruthy();
     expect(screen.getByRole('button', { name: '切换流程版本' })).toHaveProperty(
@@ -263,5 +275,103 @@ describe('AiFlowsPage', () => {
 
     expect(screen.getByText(/定义版本加载失败：definitions down/)).toBeTruthy();
     expect(screen.queryByText(/暂无定义版本/)).toBeNull();
+  });
+
+  it('opens a read-only detail drawer with the version payload summary', async () => {
+    const detail = {
+      ...definitions[1],
+      payload: {
+        schemaVersion: 1,
+        flowType: 'DEPOSIT',
+        label: '充值',
+        taskType: 'form',
+        allowedStatuses: ['IDLE', 'FILLING', 'CONFIRMING', 'COMPLETED', 'FAILED'],
+        stepGraph: {},
+        confirmMappings: {},
+        promptVersion: 'ts-default',
+        writeTools: ['createDeposit', 'confirmDeposit'],
+      },
+    };
+    requestsWith(
+      makeUseRequest(definitions),
+      makeUseRequest([]),
+      makeUseRequest([]),
+      makeUseRequest(null),
+      makeUseRequest({ target: detail, compare: null }),
+    );
+
+    render(<AiFlowsPage />);
+    fireEvent.click(
+      screen.getByRole('button', { name: /查看 充值 \(DEPOSIT\) v2 详情/ }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole('dialog').textContent).toContain('流程版本详情'),
+    );
+    const drawer = screen.getByRole('dialog');
+    expect(drawer.textContent).toContain('v2');
+    expect(drawer.textContent).toContain('createDeposit');
+    expect(drawer.textContent).toContain('confirmDeposit');
+    expect(drawer.textContent).toContain('ts-default');
+    expect(drawer.textContent).toContain('表单流程');
+    // 详情里只展示指纹前缀，不渲染完整 hash。
+    expect(drawer.textContent).not.toContain('hash-deposit-2-secret');
+  });
+
+  it('diffs write tools against the conversation binding in the drawer', async () => {
+    const targetDetail = {
+      ...definitions[1],
+      payload: {
+        schemaVersion: 1,
+        flowType: 'DEPOSIT',
+        label: '充值',
+        taskType: 'form',
+        allowedStatuses: [],
+        stepGraph: {},
+        confirmMappings: {},
+        promptVersion: 'ts-default',
+        writeTools: ['createDeposit', 'confirmDeposit'],
+      },
+    };
+    const compareDetail = {
+      ...definitions[0],
+      payload: {
+        schemaVersion: 1,
+        flowType: 'DEPOSIT',
+        label: '充值',
+        taskType: 'form',
+        allowedStatuses: [],
+        stepGraph: {},
+        confirmMappings: {},
+        promptVersion: 'ts-default',
+        writeTools: ['createDeposit', 'cancelDeposit'],
+      },
+    };
+    requestsWith(
+      makeUseRequest(definitions),
+      makeUseRequest(bindings),
+      makeUseRequest([]),
+      makeUseRequest(null),
+      makeUseRequest({ target: targetDetail, compare: compareDetail }),
+    );
+
+    render(<AiFlowsPage />);
+    fireEvent.change(screen.getByPlaceholderText('conversationId'), {
+      target: { value: 'conv-1' },
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: /查看 充值 \(DEPOSIT\) v2 详情/ }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByRole('dialog').textContent).toContain(
+        '与当前绑定版本对比',
+      ),
+    );
+    const drawer = screen.getByRole('dialog');
+    expect(drawer.textContent).toContain('目标新增写工具');
+    expect(drawer.textContent).toContain('confirmDeposit');
+    expect(drawer.textContent).toContain('目标移除写工具');
+    expect(drawer.textContent).toContain('cancelDeposit');
   });
 });

@@ -1339,6 +1339,12 @@ export interface ChatMessage {
   role?: string;
   /** 消息来源：user | ai（AI 回复为 ai） */
   source?: string;
+  /** 撤回前原文：仅管理端返回，用户侧不可见（null/缺失） */
+  recalledContent?: string | null;
+  /** 撤回人（管理员 ID） */
+  recalledBy?: string | null;
+  /** 撤回时间（毫秒时间戳） */
+  recalledAt?: number | null;
 }
 
 export interface QueryConversationsParams {
@@ -1496,6 +1502,81 @@ export interface AiOpsFeatures {
   evalEnabled: boolean;
   /** 管理端一键触发子集回归；旧后端没有该字段时按关闭处理。 */
   evalTriggerEnabled?: boolean;
+}
+
+/** 配置项取值类型；由后端注册表声明，前端只按声明渲染控件。 */
+export type AiConfigValue = boolean | number | string;
+export type AiConfigValueType = 'boolean' | 'number' | 'string' | 'enum';
+export type AiConfigGroup =
+  | 'switches'
+  | 'security'
+  | 'intent'
+  | 'retrieval'
+  | 'support'
+  | 'usage'
+  | 'retention'
+  | 'model'
+  | 'eval';
+/** db=运营覆盖；env=环境变量兜底；default=注册表默认。 */
+export type AiConfigSource = 'db' | 'env' | 'default';
+/** runtime=热生效；restart=需重启进程。 */
+export type AiConfigAppliesAt = 'runtime' | 'restart';
+
+export interface AiConfigEntry {
+  key: string;
+  value: AiConfigValue;
+  /** DB 版本号；无覆盖时为 0。 */
+  version: number;
+  source: AiConfigSource;
+  /** 刷新失败时展示的是最后已知值。 */
+  stale: boolean;
+  highRisk: boolean;
+  appliesAt: AiConfigAppliesAt;
+  fetchedAt: number;
+}
+
+export interface AiConfigSchemaItem {
+  key: string;
+  group: AiConfigGroup;
+  label: string;
+  description: string;
+  type: AiConfigValueType;
+  defaultValue: AiConfigValue;
+  env: string | null;
+  fallback: 'env' | 'consumer';
+  min: number | null;
+  max: number | null;
+  options: string[] | null;
+  unit: string | null;
+  /** 可写入的最低角色；读取不受限。 */
+  minRole: 'ADMIN' | 'SUPER_ADMIN';
+  requiresConfirm: boolean;
+  highRisk: boolean;
+  appliesAt: AiConfigAppliesAt;
+}
+
+export interface AiConfigWriteResult {
+  key: string;
+  value: AiConfigValue;
+  version: number;
+  previousValue: unknown;
+  previousVersion: number;
+  source: AiConfigSource;
+  appliesAt: AiConfigAppliesAt;
+}
+
+export interface AiConfigVersionRow {
+  id: string;
+  key: string;
+  version: number;
+  value: AiConfigValue;
+  /** update / rollback / reset */
+  changeType: string;
+  restoredFromVersion: number | null;
+  reason: string | null;
+  actorId: string | null;
+  actorName: string | null;
+  createdAt: string;
 }
 
 export interface AiFeedbackSummary {
@@ -1918,6 +1999,75 @@ export interface DiffResponse {
   documentVersion?: number;
   /** 审核结果生成时间（ISO） */
   auditedAt?: string;
+}
+
+// ==================== 版本快照（知识正文 / 意图例句） ====================
+
+/** 列表项：不含正文，只给长度，避免一次拉几十版全文。 */
+export interface KnowledgeDocumentVersionSummary {
+  id: string;
+  documentId: string;
+  version: number;
+  contentHash: string;
+  title: string;
+  domain: string;
+  locale: string;
+  keywords: string[];
+  contentType: string;
+  priority: string;
+  /** upload / create / update / rollback */
+  source: string;
+  /** 回滚产生的版本记录来源版本 */
+  restoredFromVersion: number | null;
+  createdBy: string | null;
+  createdAt: string;
+  contentLength: number;
+}
+
+/** 单版本：含正文，用于查看与回滚前确认。 */
+export interface KnowledgeDocumentVersion extends Omit<
+  KnowledgeDocumentVersionSummary,
+  'contentLength'
+> {
+  content: string;
+}
+
+/** 快照正文 vs 当前正文的差异。 */
+export interface KnowledgeDocumentVersionDiff {
+  documentId: string;
+  fromVersion: number;
+  toVersion: number;
+  contentMatch: boolean;
+  diffRanges: DiffRange[];
+  numberErrors: NumberError[];
+  wer: number;
+}
+
+/** 意图例句域配置快照（列表项）。 */
+export interface IntentExampleVersionSummary {
+  id: string;
+  domain: string;
+  version: number;
+  configHash: string;
+  /** replace / append / reindex / rollback / undo-candidate */
+  mode: string;
+  source: string | null;
+  candidateId: string | null;
+  actorId: string | null;
+  createdAt: string;
+  sentenceCount: number;
+  sectionCount: number;
+}
+
+/** 意图例句域配置快照（单版本，sentences 为 JSON 字符串）。 */
+export interface IntentExampleVersion
+  extends Omit<IntentExampleVersionSummary, 'sentenceCount' | 'sectionCount'> {
+  sentences: string;
+}
+
+export interface VersionListResponse<T> {
+  list: T[];
+  nextCursor: number | null;
 }
 
 export interface AuditResult {
@@ -2444,8 +2594,16 @@ export interface AiMemorySummaryRow {
   threadId: string | null;
   conversationId: string | null;
   summary: string;
+  /** 权威覆盖游标：已覆盖到第几条会话消息。 */
+  coveredMessageCount: number;
   coveredToSeqId: number;
   tokenCount: number;
+  /** ACTIVE / FAILED / CLEARED。 */
+  status: string;
+  /** 最近一次失败原因分类。 */
+  lastErrorCode: string | null;
+  /** 最新消息游标 − 已覆盖游标；无会话时为 null。 */
+  coverageLag: number | null;
   expiresAt: string;
   updatedAt: string;
 }
@@ -2850,9 +3008,13 @@ export interface AiSecuritySummary {
   latestAt: string | null;
   /** detector 的生效档位（off/log/enforce） */
   mode: string;
-  /** 环境变量原值；与 mode 不同时说明配置拼错/不可识别 */
+  /** 配置原值；与 mode 不同时说明拼错/不可识别 */
   configuredMode?: string | null;
   modeMismatch?: boolean;
+  /** 生效值来自哪里：配置中心覆盖 / 环境变量 / 默认 */
+  modeSource?: 'db' | 'env' | 'default';
+  /** 配置缓存刷新失败，当前展示的是最后已知值 */
+  modeStale?: boolean;
 }
 
 export interface SupportSlaSnapshotRow {

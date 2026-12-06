@@ -158,7 +158,7 @@
 
 ### Requirement: 处理失败必须持久化且完成状态不得提前写入
 
-系统 MUST 为入队、向量化、激活失败记录失败阶段、原因、时间与次数；MUST NOT 在向量化完成前写 `embedded`，MUST NOT 在激活成功前写 `indexed`；已删除文档的异步任务 MUST no-op。
+系统 MUST 为入队、向量化、激活失败记录失败阶段、原因、时间与次数；MUST NOT 在向量化完成前写 `embedded`，MUST NOT 在激活成功前写 `indexed`；已删除文档的异步任务 MUST no-op。入队依赖不可用时 MUST 在有限时间内返回可解释错误并记录失败，MUST NOT 挂起到请求超时，MUST NOT 返回 200 表示已入队。
 
 #### Scenario: 激活失败
 
@@ -180,6 +180,11 @@
 - **WHEN** 向量化与激活均成功
 - **THEN** 文档状态为 `indexed`，失败字段与失败次数被清空
 
+#### Scenario: 入队依赖不可用
+
+- **WHEN** Redis 或队列服务不可用，上传或重建尝试入队
+- **THEN** 请求 MUST 在有限时间内返回非 200 错误，文档 MUST 记录失败阶段与原因，MUST NOT 挂起
+
 ### Requirement: 删除与恢复必须受角色保护并写操作日志
 
 删除与恢复 MUST 仅对 ADMIN 与 SUPER_ADMIN 开放，VIEWER MUST 返回 403；两者 MUST 写操作日志，记录操作人、动作与目标文档。
@@ -193,3 +198,84 @@
 
 - **WHEN** 管理员执行删除或恢复
 - **THEN** 操作日志新增一条记录，包含操作人、动作与目标文档
+
+### Requirement: 文档创建必须自动进入处理流水线
+
+新建文档 SHALL 在创建成功后自动进入切片、向量化与索引流程，MUST NOT 要求运营再手动触发一次重建才可用。创建响应 MUST 反映文档处于处理中而非已完成。
+
+#### Scenario: 新建文档
+
+- **WHEN** 运营创建一份新文档
+- **THEN** 系统自动排队处理，文档状态从「处理中」走到 `indexed`，无需手动重建
+
+#### Scenario: 创建后查询
+
+- **WHEN** 创建成功后立即查看文档
+- **THEN** 页面 MUST 显示处理中状态，MUST NOT 显示「已完成」或 0 分块作为终态
+
+### Requirement: 重建必须返回排队结果且状态如实回落
+
+重建 SHALL 返回本次重建是否成功入队及分块数量；未入队时 MUST 返回失败原因，MUST NOT 返回成功提示。重建开始后文档状态 MUST 回落为处理中，完成前 MUST NOT 显示 `indexed`。
+
+#### Scenario: 重建成功
+
+- **WHEN** 运营点击重建且入队成功
+- **THEN** 响应包含分块数与排队状态，页面提示可读的成功结果，MUST NOT 出现 `undefined`
+
+#### Scenario: 重建失败
+
+- **WHEN** 重建入队失败
+- **THEN** 响应返回失败原因，页面显示失败并可重试
+
+### Requirement: 文档列表必须报告真实总量
+
+知识文档列表 SHALL 返回服务端总量并按页取数；页面 MUST 显示真实总量与分页控件，MUST NOT 把当前页条数当作总量。
+
+#### Scenario: 文档超过一页
+
+- **WHEN** 文档总数超过单页上限
+- **THEN** 页面 MUST 显示真实总量并允许翻页，MUST NOT 静默截断
+
+### Requirement: 知识写入口必须与角色一致
+
+知识库的上传、新建、编辑、重建、删除与恢复入口 SHALL 按当前角色渲染；无权限角色 MUST NOT 看到可点击的写入口，MUST NOT 出现点击后必然 403 的按钮。
+
+#### Scenario: VIEWER 查看知识库
+
+- **WHEN** VIEWER 打开知识库列表
+- **THEN** 上传、新建、编辑、重建、删除入口 MUST NOT 渲染，或渲染为禁用并说明无权限
+
+#### Scenario: 管理员查看知识库
+
+- **WHEN** ADMIN 打开知识库列表
+- **THEN** 写入口可见，操作结果有成功或失败反馈
+
+### Requirement: 知识正文版本必须可快照恢复
+
+系统 SHALL 在每次正文写入（上传、创建、正文更新、回滚）时于同一事务保存一条不可变正文快照，包含正文、哈希、标题、域、语言、关键词、内容类型、优先级、来源、恢复来源、操作者与时间；快照 MUST NOT 因分块保留期清理而删除。回滚 SHALL 创建新版本并恢复目标快照正文，重新切分与向量化后再切换对外版本；MUST NOT 直接指回旧分块。
+
+#### Scenario: 回滚恢复旧正文
+
+- **WHEN** 文档 v1 正文为 A，v2 被改为 B，运营回滚到 v1
+- **THEN** 系统创建 v3，正文为 A，分块按 A 重建并完成向量化后 activeVersion 为 3
+- **AND** v1、v2 快照仍可查询
+
+#### Scenario: 版本不匹配时拒绝回滚
+
+- **WHEN** 请求携带的 expectedVersion 与当前 version 不一致
+- **THEN** 返回 409，正文、分块与 activeVersion 均不变化
+
+### Requirement: 候选决策必须可撤销
+
+系统 SHALL 允许在撤销窗口内撤销已批准的候选：KEYWORD 在 30 天内；INTENT_EXAMPLE 删除来源为该候选的例句并生成新的 few-shot 快照；GOLDEN_QUERY 置为禁用并保留溯源。已拒绝的候选 SHALL 可直接回到待审状态。每次撤销 MUST 写审计。
+
+#### Scenario: 撤销误批准的意图例句
+
+- **WHEN** 运营撤销一条已批准且来源为 KB 候选的意图例句
+- **THEN** 该候选来源的例句被移除，few-shot 生成新版本，候选回到待审
+- **AND** 审计记录撤销前的候选状态与操作者
+
+#### Scenario: 超出窗口拒绝撤销
+
+- **WHEN** 运营尝试撤销超过 30 天的关键词候选
+- **THEN** 返回 409 或 400，候选与关键词保持不变

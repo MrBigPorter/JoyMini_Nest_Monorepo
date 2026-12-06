@@ -9,6 +9,7 @@ import {
   DEFAULT_RELEASE_GATE_MODE,
   type ReleaseGateMode,
 } from './release-gate-mode';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 
 export interface EvidenceRun {
   id: string;
@@ -113,6 +114,8 @@ function check(
 }
 
 export function maxHarnessFailureRate(): number {
+  const configured = getAiConfig('eval.maxHarnessFailureRate');
+  if (typeof configured === 'number') return configured;
   const raw = Number(process.env.EVAL_MAX_HARNESS_FAILURE_RATE);
   return Number.isFinite(raw) && raw >= 0
     ? raw

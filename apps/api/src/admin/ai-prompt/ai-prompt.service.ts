@@ -8,6 +8,7 @@ import {
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
+import { getAiConfigEntry } from '@api/admin/ai-config/ai-config.runtime';
 import { AuditLogService } from '@api/common/audit/audit-log.service';
 import {
   AUDIT_ACTION,
@@ -475,12 +476,16 @@ export class AiPromptService implements OnApplicationBootstrap {
     let actualOutput: string | null = null;
     let latencyMs: number | null = null;
     try {
+      const modelEntry = getAiConfigEntry('llm.model');
       const llmConfig = {
         type: this.configService.get<'online' | 'local'>(
           'AI_LLM_TYPE',
           'local',
         ),
-        model: this.configService.get<string>('OLLAMA_MODEL', 'qwen3.5:0.8b'),
+        model:
+          modelEntry?.source === 'db'
+            ? String(modelEntry.value)
+            : this.configService.get<string>('OLLAMA_MODEL', 'qwen3.5:0.8b'),
         baseURL: this.configService.get<string>(
           'AI_OLLAMA_BASE_URL',
           'http://localhost:11434',

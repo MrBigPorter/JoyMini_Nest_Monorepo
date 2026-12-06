@@ -1,8 +1,6 @@
 import { ConfigService } from '@nestjs/config';
-import {
-  describeProvider,
-  LlmProviderConfig,
-} from './llm-factory';
+import { getAiConfigEntry } from '@api/admin/ai-config/ai-config.runtime';
+import { describeProvider, LlmProviderConfig } from './llm-factory';
 
 /**
  * 解析聊天与判定共用的 LLM 配置。
@@ -24,12 +22,18 @@ export function resolveLlmConfig(
     configService.get<'online' | 'local'>('AI_LLM_TYPE') ??
     (apiKey ? 'online' : 'local');
 
+  // 配置中心只在存在运营覆盖（source=db）时改变模型名；
+  // 未覆盖时保持原 env/type 推理，避免部署默认值漂移。
+  const modelEntry = getAiConfigEntry('llm.model');
   const primary: LlmProviderConfig = {
     type,
-    model: configService.get<string>(
-      'OLLAMA_MODEL',
-      type === 'online' ? 'deepseek-chat' : 'qwen3.5:0.8b',
-    ),
+    model:
+      modelEntry?.source === 'db'
+        ? String(modelEntry.value)
+        : configService.get<string>(
+            'OLLAMA_MODEL',
+            type === 'online' ? 'deepseek-chat' : 'qwen3.5:0.8b',
+          ),
     baseURL: configService.get<string>(
       'AI_OLLAMA_BASE_URL',
       type === 'online' ? 'https://api.deepseek.com' : 'http://localhost:11434',
@@ -66,7 +70,8 @@ export function resolveFallbackLlmConfig(
   const explicitKey = configService.get<string>('AI_LLM_FALLBACK_API_KEY');
   const apiKey =
     type === 'online'
-      ? explicitKey ?? (baseURL === primary.baseURL ? primary.apiKey : undefined)
+      ? (explicitKey ??
+        (baseURL === primary.baseURL ? primary.apiKey : undefined))
       : undefined;
   if (type === 'online' && !apiKey) return undefined;
 

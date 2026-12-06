@@ -1,5 +1,6 @@
 jest.mock('meilisearch', () => ({ Meilisearch: class {} }));
 
+import { BadRequestException } from '@nestjs/common';
 import { KbCandidatesService } from './kb-candidates.service';
 
 const PENDING_EXAMPLE = {
@@ -37,6 +38,7 @@ function build(options: { candidate?: any; candidates?: any[] } = {}) {
     },
     kbSyntheticGolden: {
       create: jest.fn(async () => ({ id: 'golden-1' })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
     },
     intentExample: {
       count: jest.fn(async () => 10),
@@ -48,6 +50,11 @@ function build(options: { candidate?: any; candidates?: any[] } = {}) {
 
   const intentExamplesService = {
     appendCandidateExample: jest.fn(async () => ({ domain: 'rag', count: 1 })),
+    removeCandidateExample: jest.fn(async () => ({
+      removed: 1,
+      count: 2,
+      newVersion: 5,
+    })),
   } as any;
 
   const intentDomainService = {
@@ -64,6 +71,7 @@ function build(options: { candidate?: any; candidates?: any[] } = {}) {
   } as any;
 
   const auditLog = {
+    record: jest.fn(async () => undefined),
     recordTx: jest.fn(async () => ({ id: 'audit-1' })),
     finalizeDetails: jest.fn(async () => undefined),
   } as any;
@@ -389,5 +397,165 @@ describe('KbCandidatesService.batch', () => {
     ).rejects.toThrow('audit down');
 
     expect(intentExamplesService.appendCandidateExample).not.toHaveBeenCalled();
+  });
+});
+
+describe('KbCandidatesService.undoApprove', () => {
+  it('撤销意图例句：删除来源例句、写新快照并把候选放回待审', async () => {
+    const { service, prisma, intentExamplesService, auditLog } = build({
+      candidate: {
+        ...PENDING_EXAMPLE,
+        status: 'APPLIED',
+        appliedAt: new Date(Date.now() - 60 * 60 * 1000),
+        appliedRef: 'cand-1',
+      },
+    });
+
+    const result = await service.undoApprove(
+      'cand-1',
+      { reason: '误批准' },
+      'admin-1',
+    );
+
+    expect(intentExamplesService.removeCandidateExample).toHaveBeenCalledWith(
+      'rag',
+      { id: 'cand-1', text: PENDING_EXAMPLE.text },
+      'admin-1',
+    );
+    expect(prisma.kbGenerationCandidate.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'cand-1', status: 'APPLIED' },
+        data: expect.objectContaining({ status: 'PENDING', needsReview: true }),
+      }),
+    );
+    // 一条审计，且带撤销前状态。
+    expect(auditLog.recordTx).toHaveBeenCalledTimes(1);
+    expect(auditLog.recordTx).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({
+        action: 'undo-approve',
+        from: expect.stringContaining('APPLIED'),
+        to: 'PENDING',
+        reason: '误批准',
+      }),
+    );
+    expect(auditLog.record).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      undo: { removed: 1, count: 2, newVersion: 5 },
+    });
+  });
+
+  it('撤销关键词：走 30 天回滚并回到待审', async () => {
+    const { service, prisma, keywordAutoApply, auditLog } = build({
+      candidate: {
+        ...PENDING_EXAMPLE,
+        kind: 'KEYWORD',
+        status: 'AUTO_APPLIED',
+        autoApplied: true,
+        text: 'refund',
+      },
+    });
+    keywordAutoApply.rollbackKeyword.mockResolvedValue({
+      documentId: 'doc-1',
+      keywords: ['refund'],
+    });
+
+    const result = await service.undoApprove('cand-1', {}, 'admin-1');
+
+    expect(keywordAutoApply.rollbackKeyword).toHaveBeenCalledWith(
+      'cand-1',
+      'admin-1',
+    );
+    expect(prisma.kbGenerationCandidate.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'cand-1' },
+        data: expect.objectContaining({ status: 'PENDING' }),
+      }),
+    );
+    expect(auditLog.record).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: 'PENDING', documentId: 'doc-1' });
+  });
+
+  it('撤销 golden query：停用记录并保留溯源', async () => {
+    const { service, prisma, auditLog } = build({
+      candidate: {
+        ...PENDING_EXAMPLE,
+        kind: 'GOLDEN_QUERY',
+        status: 'APPLIED',
+        appliedAt: new Date(Date.now() - 60 * 60 * 1000),
+        appliedRef: 'golden-1',
+      },
+    });
+
+    await service.undoApprove('cand-1', {}, 'admin-1');
+
+    expect(prisma.kbSyntheticGolden.updateMany).toHaveBeenCalledWith({
+      where: { candidateId: 'cand-1', enabled: true },
+      data: { enabled: false },
+    });
+    expect(prisma.kbGenerationCandidate.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'PENDING' }),
+      }),
+    );
+    expect(auditLog.recordTx).toHaveBeenCalledTimes(1);
+  });
+
+  it('超过 7 天窗口拒绝撤销例句，且不删数据', async () => {
+    const { service, intentExamplesService, prisma } = build({
+      candidate: {
+        ...PENDING_EXAMPLE,
+        status: 'APPLIED',
+        appliedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000),
+      },
+    });
+
+    await expect(
+      service.undoApprove('cand-1', {}, 'admin-1'),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(intentExamplesService.removeCandidateExample).not.toHaveBeenCalled();
+    expect(prisma.kbGenerationCandidate.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('未批准的候选不能被撤销', async () => {
+    const { service } = build();
+
+    await expect(
+      service.undoApprove('cand-1', {}, 'admin-1'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('KbCandidatesService.reopen', () => {
+  it('把已拒绝候选放回待审并写一条审计', async () => {
+    const { service, prisma, auditLog } = build({
+      candidate: { ...PENDING_EXAMPLE, status: 'REJECTED' },
+    });
+
+    await service.reopen('cand-1', 'admin-1');
+
+    expect(prisma.kbGenerationCandidate.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'cand-1', status: 'REJECTED' },
+        data: expect.objectContaining({ status: 'PENDING' }),
+      }),
+    );
+    expect(auditLog.record).toHaveBeenCalledTimes(1);
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'reopen',
+        from: 'REJECTED',
+        to: 'PENDING',
+      }),
+    );
+  });
+
+  it('非 REJECTED 状态返回 400', async () => {
+    const { service, prisma } = build();
+    prisma.kbGenerationCandidate.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.reopen('cand-1', 'admin-1')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
   });
 });

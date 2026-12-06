@@ -68,6 +68,10 @@ import {
   maxHarnessFailureRate,
 } from './run-evidence.util';
 import {
+  getAiConfig,
+  getAiConfigEntry,
+} from '@api/admin/ai-config/ai-config.runtime';
+import {
   AuditLogService,
   type AuditRecordParams,
 } from '@api/common/audit/audit-log.service';
@@ -914,6 +918,8 @@ export class AiEvalDatasetService {
   }
 
   private maxJudgeErrorRate(): number {
+    const configured = getAiConfig('eval.maxJudgeErrorRate');
+    if (typeof configured === 'number') return configured;
     const raw = process.env.EVAL_MAX_JUDGE_ERROR_RATE;
     if (raw == null || raw.trim() === '') {
       return DEFAULT_MAX_JUDGE_ERROR_RATE;
@@ -929,6 +935,8 @@ export class AiEvalDatasetService {
   }
 
   private minJudgeAgreement(): number {
+    const configured = getAiConfig('eval.minJudgeAgreement');
+    if (typeof configured === 'number') return configured;
     const raw = process.env.EVAL_MIN_JUDGE_AGREEMENT;
     if (raw == null || raw.trim() === '') {
       return DEFAULT_MIN_JUDGE_AGREEMENT;
@@ -1229,6 +1237,23 @@ export class AiEvalDatasetService {
     source: 'db' | 'default';
     raw: string | null;
   }> {
+    // 配置中心有运营覆盖时以它为准（highRisk TTL 5s，写入后多实例收敛）；
+    // 未覆盖时继续读历史 SystemConfig，保持已有部署行为不变。
+    const entry = getAiConfigEntry('eval.releaseGateMode');
+    if (entry?.source === 'db') {
+      const mode = parseReleaseGateMode(entry.value);
+      if (mode) {
+        return { mode, source: 'db', raw: null };
+      }
+      this.logger.warn(
+        `[release-gate] config center value="${String(entry.value)}" invalid, using advisory`,
+      );
+      return {
+        mode: DEFAULT_RELEASE_GATE_MODE,
+        source: 'default',
+        raw: null,
+      };
+    }
     try {
       const row = await this.prisma.systemConfig.findUnique({
         where: { key: RELEASE_GATE_MODE_CONFIG_KEY },
@@ -1277,6 +1302,13 @@ export class AiEvalDatasetService {
     actorId?: string | null,
     ip?: string,
   ) {
+    const entry = getAiConfigEntry('eval.releaseGateMode');
+    if (entry?.source === 'db') {
+      // 配置中心已有覆盖时，SystemConfig 被其遮蔽；继续写这里会变成静默无效。
+      throw new BadRequestException(
+        '发布门禁模式已在配置中心覆盖，请到「AI 配置中心」修改 eval.releaseGateMode',
+      );
+    }
     const current = await this.getReleaseGateMode();
     await this.prisma.systemConfig.upsert({
       where: { key: RELEASE_GATE_MODE_CONFIG_KEY },
@@ -1810,7 +1842,9 @@ export class AiEvalDatasetService {
       };
     }
 
-    const resultByCase = new Map(run.results.map((item) => [item.caseId, item]));
+    const resultByCase = new Map(
+      run.results.map((item) => [item.caseId, item]),
+    );
     const disagreements: RunCalibrationDisagreement[] = [];
     let agreements = 0;
     let comparable = 0;
@@ -1918,11 +1952,8 @@ export class AiEvalDatasetService {
           ? summary.metricSpecVersion
           : null,
       judgeSpecVersion:
-        typeof run.judgeSpecVersion === 'string'
-          ? run.judgeSpecVersion
-          : null,
-      datasetHash:
-        typeof hash === 'string' && hash.trim() !== '' ? hash : null,
+        typeof run.judgeSpecVersion === 'string' ? run.judgeSpecVersion : null,
+      datasetHash: typeof hash === 'string' && hash.trim() !== '' ? hash : null,
       startedAt: run.startedAt ?? null,
     };
   }
@@ -2645,9 +2676,7 @@ export class AiEvalDatasetService {
     const judgeUnavailable = judgeAttempted > 0 && judged === 0;
     // 覆盖率：分母是本次入库条数（含跳过与不适用），零条时无定义 → null。
     const coverage =
-      results.length > 0
-        ? Number((judged / results.length).toFixed(4))
-        : null;
+      results.length > 0 ? Number((judged / results.length).toFixed(4)) : null;
     // 与 METRICS.md 一致：分母是实际调用过判官的判定；0 次调用时无定义。
     const judgeErrorRate =
       judgeAttempted > 0
@@ -2844,7 +2873,8 @@ export class AiEvalDatasetService {
 
         // 采集器按用例创建：本条实测值要作为下一条预算预测的样本。
         // 建在 try 外面：调用抛错时也要把「调过但不可得」记进账本。
-        const chatUsage = mode === 'LIVE' ? new LlmUsageCollector('chat') : null;
+        const chatUsage =
+          mode === 'LIVE' ? new LlmUsageCollector('chat') : null;
 
         if (mode === 'LIVE') {
           try {
@@ -2902,7 +2932,7 @@ export class AiEvalDatasetService {
             // 原始输出只挂在异常字段上（不进 message/日志），这里原样取出，
             // 由落库入口统一截断与脱敏。
             const failure =
-              err instanceof JudgeFailureError ? err.rawOutput ?? null : null;
+              err instanceof JudgeFailureError ? (err.rawOutput ?? null) : null;
             judgeError = {
               kind: this.judgeErrorKindOf(err),
               message: String((err as any)?.message ?? err).slice(0, 200),
@@ -3253,8 +3283,8 @@ export class AiEvalDatasetService {
   ): Promise<T> {
     const hasAttempts = attempts.length > 0;
     const run = (includeAttempts: boolean) =>
-      this.prisma.$transaction(
-        (tx) => write(tx, includeAttempts),
+      this.prisma.$transaction((tx) =>
+        write(tx, includeAttempts),
       ) as Promise<T>;
     try {
       return await run(true);
@@ -3386,6 +3416,8 @@ export class AiEvalDatasetService {
 
   /** 默认 200k；AI_EVAL_RUN_TOKEN_BUDGET <= 0 表示关闭预算护栏。 */
   private resolveTokenBudget(): number {
+    const configured = getAiConfig('eval.tokenBudget');
+    if (typeof configured === 'number') return configured;
     const raw = Number(process.env.AI_EVAL_RUN_TOKEN_BUDGET);
     if (!Number.isFinite(raw)) return DEFAULT_EVAL_RUN_TOKEN_BUDGET;
     return raw <= 0 ? 0 : Math.floor(raw);
@@ -3395,10 +3427,7 @@ export class AiEvalDatasetService {
    * 下一条用例的预算用量：有真实样本时取「移动平均 × 安全系数」与估算的
    * 较大值，没有样本时退回估算（首条必然走这一支）。
    */
-  private predictNextCaseTokens(
-    usage: EvalRunUsage,
-    estimate: number,
-  ): number {
+  private predictNextCaseTokens(usage: EvalRunUsage, estimate: number): number {
     if (usage.realEwma === null) return estimate;
     return Math.max(
       estimate,
@@ -3502,6 +3531,8 @@ export class AiEvalDatasetService {
    * 有 DEEPSEEK_API_KEY 默认 online）。只用于选择价目条目，不参与调用。
    */
   private resolveChatModel(): string {
+    const modelEntry = getAiConfigEntry('llm.model');
+    if (modelEntry?.source === 'db') return String(modelEntry.value);
     const explicitType = process.env.AI_LLM_TYPE;
     const type =
       explicitType === 'local' || explicitType === 'online'

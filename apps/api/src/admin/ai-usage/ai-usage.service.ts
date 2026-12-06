@@ -45,8 +45,16 @@ export class AiUsageService {
       }),
     ]);
 
-    const dailyLimit = this.numberEnv('AI_DAILY_TOKEN_LIMIT', 200_000);
-    const sessionLimit = this.numberEnv('AI_SESSION_TOKEN_LIMIT', 50_000);
+    const dailyLimit = this.configNumber(
+      'usage.dailyTokenLimit',
+      'AI_DAILY_TOKEN_LIMIT',
+      200_000,
+    );
+    const sessionLimit = this.configNumber(
+      'usage.sessionTokenLimit',
+      'AI_SESSION_TOKEN_LIMIT',
+      50_000,
+    );
     const dailyCostLimit = this.numberEnv('AI_DAILY_COST_LIMIT', 0);
     const pricing = this.getPricing();
     const cost = this.calculateCost(
@@ -161,7 +169,11 @@ export class AiUsageService {
       const current = maxDailyByUser.get(row.userId) ?? 0;
       if (dayTokens > current) maxDailyByUser.set(row.userId, dayTokens);
     }
-    const dailyLimit = this.numberEnv('AI_DAILY_TOKEN_LIMIT', 200_000);
+    const dailyLimit = this.configNumber(
+      'usage.dailyTokenLimit',
+      'AI_DAILY_TOKEN_LIMIT',
+      200_000,
+    );
 
     return {
       list: groups.map((g) => {
@@ -226,7 +238,11 @@ export class AiUsageService {
       }),
     ]);
 
-    const dailyLimit = this.numberEnv('AI_DAILY_TOKEN_LIMIT', 200_000);
+    const dailyLimit = this.configNumber(
+      'usage.dailyTokenLimit',
+      'AI_DAILY_TOKEN_LIMIT',
+      200_000,
+    );
     return {
       user: user
         ? { ...user, phone: this.maskPhone(user.phone) }
@@ -334,6 +350,13 @@ export class AiUsageService {
   private numberEnv(key: string, fallback: number): number {
     const value = Number(process.env[key]);
     return Number.isFinite(value) ? value : fallback;
+  }
+
+  /** 配置中心优先，未覆盖时回落到环境变量 / 默认值。 */
+  private configNumber(key: string, envKey: string, fallback: number): number {
+    const configured = getAiConfig(key);
+    if (typeof configured === 'number') return configured;
+    return this.numberEnv(envKey, fallback);
   }
 
   private maskPhone(phone?: string | null): string | null {

@@ -1,4 +1,9 @@
-import { Injectable, Logger, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  BadRequestException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import axios from 'axios';
@@ -12,6 +17,7 @@ import { RAG_EMBEDDING_QUEUE } from './rag-embedding-queue.constants';
 import { enqueueDocumentProcessing } from './rag-enqueue.util';
 import { mergeKnowledgeMetadata } from './knowledge-metadata.util';
 import { KnowledgeDomainService } from './knowledge-domain.service';
+import { writeDocumentSnapshot } from './knowledge-version.util';
 import { sha256 } from '@api/common/crypto.util';
 import { Prisma } from '@prisma/client';
 
@@ -371,6 +377,7 @@ export class RagSyncService {
       contentType?: string;
       priority?: string;
     },
+    actorId?: string,
   ): Promise<{
     document: any;
     action: 'created' | 'updated';
@@ -497,17 +504,32 @@ export class RagSyncService {
     let action: 'created' | 'updated';
 
     if (existing) {
-      document = await this.prisma.knowledgeDocument.update({
-        where: { docId_locale: { docId, locale } },
-        data: { ...data, version: existing.version + 1 },
+      // 上传/复活与正文快照同事务：正文换了，历史里必有这一版。
+      document = await this.prisma.$transaction(async (tx) => {
+        const doc = await tx.knowledgeDocument.update({
+          where: { docId_locale: { docId, locale } },
+          data: { ...data, version: existing.version + 1 },
+        });
+        await writeDocumentSnapshot(tx, doc, {
+          source: 'upload',
+          createdBy: actorId ?? null,
+        });
+        return doc;
       });
       action = 'updated';
     } else {
-      document = await this.prisma.knowledgeDocument.create({
+      document = await this.prisma.$transaction(async (tx) => {
         // activeVersion 从 0 开始：新文档在向量化完成前没有任何可读版本。
         // 如果让它和 version 同为 1，首轮 activate 会走「already-active」短路，
         // 而这时 chunk 的 isActiveVersion 还是 false —— 文档会永远搜不到。
-        data: { docId, locale, ...data, activeVersion: 0 },
+        const doc = await tx.knowledgeDocument.create({
+          data: { docId, locale, ...data, activeVersion: 0 },
+        });
+        await writeDocumentSnapshot(tx, doc, {
+          source: 'upload',
+          createdBy: actorId ?? null,
+        });
+        return doc;
       });
       action = 'created';
     }

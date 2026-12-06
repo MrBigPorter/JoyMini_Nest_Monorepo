@@ -24,6 +24,7 @@ export const AUDIT_MODULE = {
   SUPPORT_CHANNEL: "ai-support-channel",
   FEEDBACK: "ai-feedback",
   SECURITY: "ai-security",
+  AI_CONFIG: "ai-config",
 } as const;
 
 /** 治理审计动作。同一动作值可被多个 module 复用，由 module+action 共同定位。 */
@@ -56,6 +57,8 @@ export const AUDIT_ACTION = {
   KB_CANDIDATE_BATCH_APPROVE: "batch-approve",
   KB_CANDIDATE_BATCH_REVIEW: "batch-review",
   KB_CANDIDATE_ROLLBACK: "rollback-keyword",
+  KB_CANDIDATE_UNDO_APPROVE: "undo-approve",
+  KB_CANDIDATE_REOPEN: "reopen",
   KB_CANDIDATE_GENERATE: "generate",
   // 意图示例
   INTENT_CREATE: "create",
@@ -81,6 +84,10 @@ export const AUDIT_ACTION = {
   // 安全
   SECURITY_TRIAGE: "triage",
   SECURITY_RULE_TOGGLE: "rule-toggle",
+  // 配置中心
+  CONFIG_UPDATE: "config-update",
+  CONFIG_ROLLBACK: "config-rollback",
+  CONFIG_RESET: "config-reset",
   // 评测/标注
   EVAL_DATASET_CREATE: "dataset-create",
   EVAL_DATASET_UPDATE: "dataset-update",
@@ -107,6 +114,7 @@ export const AUDIT_ACTION = {
   MEMORY_DELETE: "delete",
   MEMORY_RESTORE: "restore",
   MEMORY_PURGE: "purge",
+  MEMORY_CLEAR: "clear",
 } as const;
 
 export type AuditModuleValue = (typeof AUDIT_MODULE)[keyof typeof AUDIT_MODULE];
@@ -128,6 +136,7 @@ export const AUDIT_MODULE_LABEL: Record<string, string> = {
   [AUDIT_MODULE.SUPPORT_CHANNEL]: "客服渠道",
   [AUDIT_MODULE.FEEDBACK]: "反馈",
   [AUDIT_MODULE.SECURITY]: "安全",
+  [AUDIT_MODULE.AI_CONFIG]: "配置中心",
 };
 
 /** 动作展示用中文名；同名动作按 module 覆盖时由页面优先精确匹配。 */
@@ -155,6 +164,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   "batch-approve": "批量批准",
   "batch-review": "批量处理",
   "rollback-keyword": "撤销关键词",
+  "undo-approve": "撤销批准",
   generate: "生成",
   replace: "替换",
   append: "追加",
@@ -184,4 +194,8 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   resume: "恢复",
   retry: "重试",
   purge: "永久删除",
+  clear: "清空",
+  "config-update": "修改配置",
+  "config-rollback": "回滚配置",
+  "config-reset": "恢复默认配置",
 };

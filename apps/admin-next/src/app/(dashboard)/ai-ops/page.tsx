@@ -186,6 +186,7 @@ export default function AiOpsOverviewPage() {
     { href: '/ai-ops/security', label: '安全事件', engineering: true },
     { href: '/ai-ops/insights', label: '运营洞察', engineering: false },
     { href: '/ai-ops/runtime', label: 'AI Runtime', engineering: true },
+    { href: '/ai-ops/config', label: '配置中心', engineering: false },
     { href: '/ai-ops/flows', label: '流程版本', engineering: true },
     { href: '/ai-ops/usage', label: '用量与成本', engineering: true },
     { href: '/ai-ops/memory', label: '客户记忆', engineering: true },

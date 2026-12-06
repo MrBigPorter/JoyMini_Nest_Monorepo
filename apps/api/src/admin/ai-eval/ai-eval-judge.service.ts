@@ -4,6 +4,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { getAiConfigEntry } from '@api/admin/ai-config/ai-config.runtime';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
 import { SystemMessage } from '@langchain/core/messages';
 import { StringOutputParser } from '@langchain/core/output_parsers';
@@ -112,7 +113,8 @@ export function normalizeTaskVerdict(value: unknown): ParsedTaskVerdict | null {
   return {
     verdict: parsed.verdict,
     score: Number.isFinite(score) ? Math.min(1, Math.max(0, score)) : 0,
-    reason: typeof parsed.reason === 'string' ? parsed.reason.slice(0, 200) : '',
+    reason:
+      typeof parsed.reason === 'string' ? parsed.reason.slice(0, 200) : '',
   };
 }
 
@@ -188,12 +190,14 @@ export function resolveJudgeConfig(
       apiKey: configService.get<string>('DEEPSEEK_API_KEY'),
     };
   }
+  // 配置中心仅在运营覆盖（source=db）时替换判官模型；未覆盖时保持 env 行为。
+  const judgeModelEntry = getAiConfigEntry('eval.judgeModel');
   return {
     type: 'online',
-    model: configService.get<string>(
-      'AI_EVAL_JUDGE_MODEL',
-      JUDGE_DEFAULT_MODEL,
-    ),
+    model:
+      judgeModelEntry?.source === 'db'
+        ? String(judgeModelEntry.value)
+        : configService.get<string>('AI_EVAL_JUDGE_MODEL', JUDGE_DEFAULT_MODEL),
     baseURL: configService.get<string>(
       'AI_EVAL_JUDGE_BASE_URL',
       JUDGE_DEFAULT_BASE_URL,
@@ -276,10 +280,13 @@ export class AiEvalJudgeService {
    */
   private buildStructuredChain(apiKey: string): StructuredJudgeChain {
     return this.prompt.pipe(
-      createLLM({ ...this.config, apiKey }, { temperature: 0 }).withStructuredOutput(
-        TASK_JUDGE_SCHEMA,
-        { method: 'jsonMode', includeRaw: true },
-      ),
+      createLLM(
+        { ...this.config, apiKey },
+        { temperature: 0 },
+      ).withStructuredOutput(TASK_JUDGE_SCHEMA, {
+        method: 'jsonMode',
+        includeRaw: true,
+      }),
     ) as unknown as StructuredJudgeChain;
   }
 

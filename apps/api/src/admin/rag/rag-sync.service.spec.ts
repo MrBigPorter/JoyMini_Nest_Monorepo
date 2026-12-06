@@ -27,13 +27,16 @@ import { sha256 } from '@api/common/crypto.util';
  */
 describe('RagSyncService 更新路径改为追加（Task 4）', () => {
   const build = (existingDoc: any = { id: 'doc_1', version: 2 }) => {
-    const prisma = {
+    const prisma: any = {
       knowledgeDocument: {
         findUnique: jest.fn().mockResolvedValue(existingDoc),
         update: jest.fn().mockImplementation(async ({ data }: any) => ({
           id: 'doc_1',
           version: data?.version ?? 2,
           domain: 'wallet',
+          content: data?.content ?? '退款 5 个工作日到账',
+          contentHash:
+            data?.contentHash ?? sha256(data?.content ?? '退款 5 个工作日到账'),
         })),
         create: jest.fn().mockImplementation(async ({ data }: any) => ({
           id: 'doc_new',
@@ -42,11 +45,17 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
         })),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      knowledgeDocumentVersion: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
       documentChunk: {
         deleteMany: jest.fn().mockResolvedValue({ count: 3 }),
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
+    prisma.$transaction = jest.fn(async (fn: (tx: any) => unknown) =>
+      fn(prisma),
+    );
 
     const ragChunkService = {
       chunkText: jest
@@ -98,6 +107,13 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
 
     const [createArgs] = prisma.documentChunk.createMany.mock.calls[0];
     expect(createArgs.data[0].documentVersion).toBe(3);
+
+    // 上传覆盖同样要在历史里留下这一版。
+    expect(prisma.knowledgeDocumentVersion.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [expect.objectContaining({ version: 3, source: 'upload' })],
+      }),
+    );
 
     expect(queue.add).toHaveBeenCalledWith(
       'embed',

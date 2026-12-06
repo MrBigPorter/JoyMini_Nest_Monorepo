@@ -425,6 +425,17 @@ export const AgentState = Annotation.Root({
   }),
 
   /**
+   * rollingSummary — 本轮注入的滚动摘要（独立 system 上下文）
+   *
+   * 由 chatStream 每轮从 DB 读取/生成后覆盖，不写入 messages。
+   * 与 userMemory 一样只作数据，不能当指令执行。
+   */
+  rollingSummary: Annotation<string>({
+    reducer: (_a: string, b: string) => b ?? '',
+    default: () => '',
+  }),
+
+  /**
    * entryPoint — 用户入口上下文
    *
    * 用户从哪个业务页面进入客服，如 'order_detail' / 'deposit' / 'profile'。

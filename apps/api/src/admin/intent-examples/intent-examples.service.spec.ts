@@ -20,7 +20,7 @@ function build(
     config?: Record<string, any> | null;
   } = {},
 ) {
-  const prisma = {
+  const prisma: any = {
     $queryRawUnsafe: jest.fn(async (sql: string) => {
       if (sql.includes('SELECT COUNT(*)')) {
         return [{ cnt: options.existingSentences?.length ?? 0 }];
@@ -32,14 +32,30 @@ function build(
     $executeRawUnsafe: jest.fn(async () => 1),
     intentExampleConfig: {
       findUnique: jest.fn(async () => options.config ?? null),
-      create: jest.fn(async () => ({})),
-      update: jest.fn(async () => ({})),
+      findUniqueOrThrow: jest.fn(async () => ({
+        ...(options.config ?? {}),
+        version: (options.config?.version ?? 1) + 1,
+      })),
+      create: jest.fn(async ({ data }: any) => ({ version: 1, ...data })),
+      update: jest.fn(async () => ({
+        version: (options.config?.version ?? 1) + 1,
+      })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
       upsert: jest.fn(async () => ({})),
+    },
+    intentExampleVersion: {
+      createMany: jest.fn(async () => ({ count: 1 })),
+      findUnique: jest.fn(),
+      findMany: jest.fn(async () => []),
     },
     intentExample: {
       count: jest.fn(async () => options.existingSentences?.length ?? 0),
     },
-  } as any;
+    kbGenerationCandidate: {
+      updateMany: jest.fn(async () => ({ count: 0 })),
+    },
+  };
+  prisma.$transaction = jest.fn(async (fn: (tx: any) => unknown) => fn(prisma));
 
   const meilisearchService = {
     indexIntentExamples: jest.fn(async () => ({})),
@@ -49,7 +65,10 @@ function build(
     add: jest.fn(async () => ({ id: 'job-1' })),
   } as any;
 
-  const auditLog = { record: jest.fn(async () => undefined) } as any;
+  const auditLog = {
+    record: jest.fn(async () => undefined),
+    recordTx: jest.fn(async () => ({ id: 'audit-1' })),
+  } as any;
 
   const service = new IntentExamplesService(
     prisma,
@@ -272,5 +291,232 @@ describe('IntentExamplesService audit', () => {
     });
 
     expect(auditLog.record).not.toHaveBeenCalled();
+  });
+});
+
+describe('IntentExamplesService.removeCandidateExample', () => {
+  it('移除候选例句、写 undo-candidate 快照并保留其余例句', async () => {
+    const { service, prisma, embeddingQueue, meilisearchService } = build({
+      config: {
+        domain: 'rag',
+        version: 3,
+        sentences: JSON.stringify({
+          flat: ['keep', 'cand'],
+          sections: [{ section: 'General', sentences: ['keep', 'cand'] }],
+        }),
+      },
+    });
+
+    const result = await service.removeCandidateExample(
+      'rag',
+      { id: 'cand-1', text: 'cand' },
+      'admin-1',
+    );
+
+    expect(prisma.$executeRawUnsafe).toHaveBeenCalledWith(
+      expect.stringContaining('sentence = $2'),
+      'rag',
+      'cand',
+    );
+    expect(prisma.intentExampleVersion.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            mode: 'undo-candidate',
+            source: 'kb-candidate',
+            candidateId: 'cand-1',
+            version: 4,
+          }),
+        ],
+      }),
+    );
+    // 其余句子的向量本就在表里，撤销只删候选那一行，不再全量重嵌
+    // （否则旧 hash 的行不删，整域会多出一份重复副本）。
+    expect(embeddingQueue.add).not.toHaveBeenCalled();
+    expect(meilisearchService.indexIntentExamples).toHaveBeenCalledWith('rag', [
+      'keep',
+    ]);
+    expect(result).toMatchObject({ removed: 1, count: 1, newVersion: 4 });
+  });
+});
+
+describe('IntentExamplesService 版本快照与回滚', () => {
+  const v1Sentences = JSON.stringify({
+    flat: ['refund how long', 'refund status'],
+    sections: [
+      { section: 'General', sentences: ['refund how long', 'refund status'] },
+    ],
+  });
+
+  it('替换写入新版本快照，版本号来自配置行', async () => {
+    const { service, prisma } = build({
+      existingSentences: ['old'],
+      config: { domain: 'rag', version: 4, sentences: '{}' },
+    });
+
+    await service.updateDomain('rag', ['new one'], 'replace', 'admin-1', 4);
+
+    expect(prisma.intentExampleConfig.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { domain: 'rag', version: 4 },
+        data: expect.objectContaining({ version: { increment: 1 } }),
+      }),
+    );
+    expect(prisma.intentExampleVersion.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [expect.objectContaining({ version: 5, mode: 'replace' })],
+      }),
+    );
+  });
+
+  it('expectedVersion 不匹配时返回 409，且不写快照', async () => {
+    const { service, prisma } = build({
+      existingSentences: ['old'],
+      config: { domain: 'rag', version: 7, sentences: '{}' },
+    });
+
+    await expect(
+      service.updateDomain('rag', ['new one'], 'replace', undefined, 4),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(prisma.intentExampleVersion.createMany).not.toHaveBeenCalled();
+  });
+
+  it('回滚按快照写新版本并重建向量', async () => {
+    const { service, prisma, embeddingQueue, meilisearchService, auditLog } =
+      build({
+        existingSentences: ['current'],
+        config: { domain: 'rag', version: 2, sentences: '{}' },
+      });
+    prisma.intentExampleVersion.findUnique.mockResolvedValue({
+      id: 'ver-1',
+      domain: 'rag',
+      version: 1,
+      sentences: v1Sentences,
+      configHash: 'hash-v1',
+      mode: 'replace',
+    });
+
+    const result = await service.rollback(
+      'rag',
+      1,
+      { expectedVersion: 2, reason: '误替换' },
+      'admin-1',
+    );
+
+    expect(prisma.intentExampleConfig.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { domain: 'rag', version: 2 },
+        data: expect.objectContaining({
+          sentences: v1Sentences,
+          configHash: 'hash-v1',
+        }),
+      }),
+    );
+    expect(prisma.intentExampleVersion.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            version: 3,
+            mode: 'rollback',
+            source: 'v1',
+          }),
+        ],
+      }),
+    );
+    expect(auditLog.recordTx).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({ from: 'v2', to: 'v3', reason: '误替换' }),
+    );
+    expect(embeddingQueue.add).toHaveBeenCalledTimes(2);
+    expect(meilisearchService.indexIntentExamples).toHaveBeenCalledWith('rag', [
+      'refund how long',
+      'refund status',
+    ]);
+    expect(result).toMatchObject({ newVersion: 3, restoredFromVersion: 1 });
+  });
+
+  it('回滚并发写：CAS 失败返回 409 且不入队', async () => {
+    const { service, prisma, embeddingQueue } = build({
+      config: { domain: 'rag', version: 2, sentences: '{}' },
+    });
+    prisma.intentExampleVersion.findUnique.mockResolvedValue({
+      domain: 'rag',
+      version: 1,
+      sentences: v1Sentences,
+      configHash: 'hash-v1',
+    });
+    prisma.intentExampleConfig.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      service.rollback('rag', 1, { expectedVersion: 2 }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(embeddingQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('回滚后同步候选状态：配置外的标 SUPERSEDED，回到配置的恢复 APPLIED', async () => {
+    const { service, prisma } = build({
+      config: { domain: 'rag', version: 2, sentences: '{}' },
+    });
+    prisma.intentExampleVersion.findUnique.mockResolvedValue({
+      domain: 'rag',
+      version: 1,
+      sentences: v1Sentences,
+      configHash: 'hash-v1',
+    });
+    prisma.kbGenerationCandidate.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 2 });
+
+    await service.rollback('rag', 1, { expectedVersion: 2 });
+
+    expect(prisma.kbGenerationCandidate.updateMany).toHaveBeenNthCalledWith(1, {
+      where: {
+        kind: 'INTENT_EXAMPLE',
+        status: 'APPLIED',
+        targetDomain: 'rag',
+        text: { notIn: ['refund how long', 'refund status'] },
+      },
+      data: { status: 'SUPERSEDED' },
+    });
+    expect(prisma.kbGenerationCandidate.updateMany).toHaveBeenNthCalledWith(2, {
+      where: {
+        kind: 'INTENT_EXAMPLE',
+        status: 'SUPERSEDED',
+        targetDomain: 'rag',
+        appliedAt: { not: null },
+        text: { in: ['refund how long', 'refund status'] },
+      },
+      data: { status: 'APPLIED' },
+    });
+  });
+
+  it('替换后把配置外的已生效候选标成 SUPERSEDED', async () => {
+    const { service, prisma } = build({ existingSentences: ['old'] });
+
+    await service.updateDomain('rag', ['new one'], 'replace');
+
+    expect(prisma.kbGenerationCandidate.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          kind: 'INTENT_EXAMPLE',
+          status: 'APPLIED',
+          targetDomain: 'rag',
+          text: { notIn: ['new one'] },
+        }),
+        data: { status: 'SUPERSEDED' },
+      }),
+    );
+  });
+
+  it('版本列表不返回句子正文，只给数量', async () => {
+    const { service, prisma } = build();
+    prisma.intentExampleVersion.findMany.mockResolvedValue([
+      { domain: 'rag', version: 2, sentences: v1Sentences, configHash: 'h2' },
+    ]);
+
+    const result = await service.listVersions('rag', { pageSize: 10 });
+
+    expect(result.list[0]).not.toHaveProperty('sentences');
+    expect(result.list[0]).toMatchObject({ version: 2, sentenceCount: 2 });
   });
 });

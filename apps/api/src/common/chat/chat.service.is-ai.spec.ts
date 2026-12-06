@@ -71,4 +71,34 @@ describe('ChatService.getMessages · isAi', () => {
     ]);
     expect(result.partnerLastReadSeqId).toBe(1);
   });
+
+  it('用户侧消息历史不返回撤回原文/撤回人/时间', async () => {
+    const { service, prisma } = makeService();
+    prisma.chatMessage.findMany.mockResolvedValueOnce([
+      {
+        id: 'm3',
+        seqId: 3,
+        content: '[Message Recalled]',
+        type: 6,
+        createdAt: new Date('2026-11-20T00:00:00Z'),
+        senderId: 'u1',
+        source: 'user',
+        meta: null,
+        isRecalled: true,
+        recalledContent: 'secret original',
+        recalledBy: 'admin-1',
+        recalledAt: new Date('2026-12-01T00:00:00Z'),
+        sender: null,
+      },
+    ]);
+
+    const result = await service.getMessages('u1', {
+      conversationId: 'c1',
+      pageSize: 20,
+    } as any);
+
+    expect(result.list[0]).not.toHaveProperty('recalledContent');
+    expect(result.list[0]).not.toHaveProperty('recalledBy');
+    expect(result.list[0]).not.toHaveProperty('recalledAt');
+  });
 });

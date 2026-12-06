@@ -2,6 +2,7 @@
   "translations": {
     "aiOpsOverview": "Today",
     "aiOpsRuntime": "AI Runtime",
+    "aiOpsConfig": "Config Center",
     "aiOpsFlows": "Flow Versions",
     "aiOpsUsage": "Usage & Cost",
     "aiOpsMemory": "Customer Memory",

@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Fragment, Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useRequest } from 'ahooks';
@@ -1311,6 +1311,11 @@ function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
         ))}
       </div>
 
+      <p className="rounded-lg bg-gray-50 px-3 py-2 text-xs leading-relaxed text-gray-500 dark:bg-white/5 dark:text-gray-400">
+        读法：先看「待分诊」决定今天要处理多少；服务故障可批量排除，模型答错需逐条判断并沉淀回归。
+        「系统信号」是待认领的线索池，不计入待办，也不与「待分诊」重叠；其余卡片的数字是全队列口径，包含已处理的历史。
+      </p>
+
       {queueFilter === 'SIGNAL' ? (
         <div className="text-xs text-gray-500">
           系统信号 = 隐式线索（转人工 / 重复追问 / 中途放弃）且尚未认领、未被排除的记录；
@@ -2238,7 +2243,12 @@ function KbRegressionCard() {
                     className="rounded-lg border p-2 dark:border-white/10"
                   >
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono">{item.docId}</span>
+                      <Link
+                        href={`/knowledge?search=${encodeURIComponent(item.docId)}`}
+                        className="font-mono underline decoration-dotted underline-offset-2 hover:text-blue-600"
+                      >
+                        {item.docId}
+                      </Link>
                       <span className="text-gray-500">{item.locale}</span>
                       <span className="rounded border px-1 py-0.5 dark:border-white/10">
                         {KB_CHANGE_LABELS[item.change] ?? item.change}
@@ -2287,7 +2297,17 @@ function KbRegressionCard() {
             <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
               以下变更文档没有任何用例覆盖，子集无法证明它们的改动：
               <span className="ml-1 font-mono">
-                {uncoveredDocIds.join(', ')}
+                {uncoveredDocIds.map((docId, index) => (
+                  <Fragment key={docId}>
+                    {index > 0 ? ', ' : ''}
+                    <Link
+                      href={`/knowledge?search=${encodeURIComponent(docId)}`}
+                      className="underline decoration-dotted underline-offset-2 hover:text-red-900"
+                    >
+                      {docId}
+                    </Link>
+                  </Fragment>
+                ))}
               </span>
               。请先补充用例。
             </div>
@@ -2298,7 +2318,17 @@ function KbRegressionCard() {
               有 {pendingActivation.length}{' '}
               篇文档待激活或索引未完成，激活后指纹才会变化，子集应在激活后执行：
               <span className="ml-1 font-mono">
-                {pendingActivation.map((item) => item.docId).join(', ')}
+                {pendingActivation.map((item, index) => (
+                  <Fragment key={item.docId}>
+                    {index > 0 ? ', ' : ''}
+                    <Link
+                      href={`/knowledge?search=${encodeURIComponent(item.docId)}`}
+                      className="underline decoration-dotted underline-offset-2 hover:text-amber-900"
+                    >
+                      {item.docId}
+                    </Link>
+                  </Fragment>
+                ))}
               </span>
             </div>
           ) : null}

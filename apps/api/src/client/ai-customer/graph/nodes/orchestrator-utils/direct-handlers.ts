@@ -53,8 +53,12 @@ export function buildGeneralChatContext(state: typeof AgentState.State): {
   const fitted = fitTextSegments({
     path: 'general_chat',
     segments: [
+      {
+        kind: 'task',
+        content: formatContextSummary(state.contextState, state.pendingConfirm),
+      },
       { kind: 'memory', content: state.userMemory ?? '' },
-      { kind: 'summary', content: formatContextSummary(state.contextState) },
+      { kind: 'summary', content: state.rollingSummary ?? '' },
       { kind: 'history', content: historyText },
     ],
   });
@@ -157,19 +161,43 @@ export function prepareRagContext(
   state: typeof AgentState.State,
   results: RetrievedChunk[],
   versionNotice?: string | null,
-): { documents: string; memory: string; report: ContextBudgetReport } {
+): {
+  documents: string;
+  memory: string;
+  summary: string;
+  report: ContextBudgetReport;
+} {
   const fitted = fitTextSegments({
     path: 'rag',
     segments: [
+      {
+        kind: 'task',
+        content: formatContextSummary(state.contextState, state.pendingConfirm),
+      },
       { kind: 'memory', content: state.userMemory ?? '' },
+      { kind: 'summary', content: state.rollingSummary ?? '' },
       { kind: 'turn', content: buildRagDocuments(results, versionNotice) },
     ],
   });
   return {
     documents: fitted.segments.find((segment) => segment.kind === 'turn')?.content ?? '',
     memory: fitted.segments.find((segment) => segment.kind === 'memory')?.content ?? '',
+    summary: joinContextSegments(fitted.segments),
     report: fitted.report,
   };
+}
+
+/** 把受预算约束的上下文分段按固定顺序拼成一段文本（保持空段不占位）。 */
+function joinContextSegments(
+  segments: Array<{ kind: string; content: string }>,
+): string {
+  return ['task', 'memory', 'summary']
+    .map(
+      (kind) =>
+        segments.find((segment) => segment.kind === kind)?.content ?? '',
+    )
+    .filter((content) => content.length > 0)
+    .join('\n\n');
 }
 
 /**
@@ -218,7 +246,17 @@ export async function handleRagQuery(
     );
     const fallbackContext = fitTextSegments({
       path: 'rag',
-      segments: [{ kind: 'memory', content: state.userMemory ?? '' }],
+      segments: [
+        {
+          kind: 'task',
+          content: formatContextSummary(
+            state.contextState,
+            state.pendingConfirm,
+          ),
+        },
+        { kind: 'memory', content: state.userMemory ?? '' },
+        { kind: 'summary', content: state.rollingSummary ?? '' },
+      ],
     });
     reportContextBudget(fallbackContext.report, logger);
     const model = createLlmFromConfig(llmConfig, { temperature: 0.3 });
@@ -227,9 +265,7 @@ export async function handleRagQuery(
     );
     const result = await chain.invoke({
       input: userInput,
-      memory:
-        fallbackContext.segments.find((segment) => segment.kind === 'memory')
-          ?.content ?? '',
+      memory: joinContextSegments(fallbackContext.segments),
     });
     return {
       messages: [...state.messages, new AIMessage(result)],
@@ -254,7 +290,7 @@ export async function handleRagQuery(
   const result = await chain.invoke({
     input: userInput,
     documents: prepared.documents,
-    memory: prepared.memory,
+    memory: prepared.summary,
   });
   return {
     messages: [...state.messages, new AIMessage(result)],

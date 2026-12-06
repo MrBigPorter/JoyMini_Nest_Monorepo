@@ -650,16 +650,23 @@ describe('AdminChatService.getConversations handoff 字段（Task 4）', () => {
 });
 
 describe('AdminChatService 审计', () => {
-  function createWriteService(options: { message?: any; conversation?: any }) {
+  function createWriteService(options: {
+    message?: any;
+    conversation?: any;
+    messages?: any[];
+  }) {
     const prisma: any = {
       chatMessage: {
         findUnique: jest.fn(async () => options.message ?? null),
+        findMany: jest.fn(async () => options.messages ?? []),
         update: jest.fn(async () => ({})),
         create: jest.fn(async () => ({})),
       },
       conversation: {
         findUnique: jest.fn(async () => options.conversation ?? null),
+        findUniqueOrThrow: jest.fn(async () => ({ lastMsgSeqId: 6 })),
         update: jest.fn(async () => ({ lastMsgSeqId: 5 })),
+        updateMany: jest.fn(async () => ({ count: 1 })),
       },
     };
     prisma.$transaction = jest.fn(async (cb: (tx: unknown) => Promise<void>) =>
@@ -720,6 +727,119 @@ describe('AdminChatService 审计', () => {
       from: 'status=1',
       to: 'status=2',
       reason: 'duplicate',
+    });
+  });
+
+  it('重开 CLOSED 会话：回到待接入、写系统消息并审计', async () => {
+    const { service, prisma, auditLog } = createWriteService({
+      conversation: { id: 'conv-1', status: 2 },
+    });
+
+    const result = await service.reopenConversation(
+      'conv-1',
+      { reason: '用户仍有问题' },
+      'alice',
+      'admin-1',
+    );
+
+    expect(prisma.conversation.updateMany).toHaveBeenCalledWith({
+      where: { id: 'conv-1', status: 2 },
+      data: expect.objectContaining({
+        status: 1,
+        handlerId: AWAITING_HUMAN,
+        transferReason: 'reopen',
+      }),
+    });
+    expect(prisma.chatMessage.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        conversationId: 'conv-1',
+        senderId: null,
+        content: '用户仍有问题',
+        type: 99,
+        meta: expect.objectContaining({ isReopen: true }),
+      }),
+    });
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: 'ai-support-chat',
+      action: 'reopen',
+      target: 'conv-1',
+      from: 'status=2',
+      to: 'status=1',
+      reason: '用户仍有问题',
+      actorId: 'admin-1',
+    });
+    expect(result).toMatchObject({ success: true, status: 1 });
+  });
+
+  it('非 CLOSED 会话重开返回 409', async () => {
+    const { service, prisma } = createWriteService({
+      conversation: { id: 'conv-1', status: 1 },
+    });
+    prisma.conversation.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(
+      service.reopenConversation('conv-1', {}, 'alice', 'admin-1'),
+    ).rejects.toThrow(ConflictException);
+    expect(prisma.chatMessage.create).not.toHaveBeenCalled();
+  });
+
+  it('强制撤回保存原文与撤回人', async () => {
+    const { service, prisma } = createWriteService({
+      message: {
+        id: 'msg-1',
+        conversationId: 'conv-1',
+        seqId: 9,
+        isRecalled: false,
+        content: 'secret original',
+        recalledContent: null,
+        recalledBy: null,
+        recalledAt: null,
+      },
+    });
+
+    await service.forceRecallMessage('msg-1', 'admin-1');
+
+    expect(prisma.chatMessage.update).toHaveBeenCalledWith({
+      where: { id: 'msg-1' },
+      data: expect.objectContaining({
+        isRecalled: true,
+        recalledContent: 'secret original',
+        recalledBy: 'admin-1',
+        recalledAt: expect.any(Date),
+      }),
+    });
+  });
+
+  it('管理端消息历史返回撤回原文', async () => {
+    const { service } = createWriteService({
+      conversation: { id: 'conv-1', lastMsgSeqId: 1 },
+      messages: [
+        {
+          id: 'msg-1',
+          seqId: 1,
+          content: '[Message Recalled by Support]',
+          type: 6,
+          isRecalled: true,
+          recalledContent: 'secret original',
+          recalledBy: 'admin-1',
+          recalledAt: new Date('2026-12-01T00:00:00Z'),
+          createdAt: new Date('2026-12-01T00:00:00Z'),
+          meta: null,
+          role: 'user',
+          source: 'user',
+          senderId: 'u1',
+          sender: null,
+        },
+      ],
+    });
+
+    const result = await service.getMessages('conv-1', {} as any);
+
+    expect(result.list[0]).toMatchObject({
+      isRecalled: true,
+      recalledContent: 'secret original',
+      recalledBy: 'admin-1',
+      recalledAt: new Date('2026-12-01T00:00:00Z').getTime(),
     });
   });
 });

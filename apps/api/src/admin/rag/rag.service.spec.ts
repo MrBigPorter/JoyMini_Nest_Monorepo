@@ -416,7 +416,7 @@ describe('RagService 正文写入与版本保留', () => {
       processAttempts: 0,
     };
 
-    const prisma = {
+    const prisma: any = {
       knowledgeDocument: {
         findUnique: jest.fn().mockResolvedValue(doc),
         create: jest.fn().mockImplementation(async ({ data }: any) => ({
@@ -427,15 +427,22 @@ describe('RagService 正文写入与版本保留', () => {
         })),
         update: jest.fn().mockImplementation(async ({ data }: any) => ({
           ...doc,
+          ...data,
           ...(data.version?.increment ? { version: doc.version + 1 } : {}),
         })),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      knowledgeDocumentVersion: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       documentChunk: {
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
+    prisma.$transaction = jest.fn(async (arg: any) =>
+      typeof arg === 'function' ? arg(prisma) : Promise.all(arg),
+    );
     const chunkService = {
       chunkText: jest
         .fn()
@@ -481,6 +488,17 @@ describe('RagService 正文写入与版本保留', () => {
 
     const [args] = prisma.knowledgeDocument.create.mock.calls[0];
     expect(args.data.contentHash).toBe(sha256(content));
+    expect(prisma.knowledgeDocumentVersion.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            version: 1,
+            source: 'create',
+            content,
+          }),
+        ],
+      }),
+    );
   });
 
   it('create 自动切片并入队，运营不需要再手动重建', async () => {
@@ -598,6 +616,19 @@ describe('RagService 正文写入与版本保留', () => {
 
     const [createArgs] = prisma.documentChunk.createMany.mock.calls[0];
     expect(createArgs.data[0].documentVersion).toBe(3);
+
+    // 正文与快照同事务：新版本必须在历史里可查。
+    expect(prisma.knowledgeDocumentVersion.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [
+          expect.objectContaining({
+            version: 3,
+            source: 'update',
+            content: newContent,
+          }),
+        ],
+      }),
+    );
 
     expect(queue.add).toHaveBeenCalledWith(
       'embed',

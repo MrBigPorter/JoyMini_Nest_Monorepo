@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { useRequest } from 'ahooks';
 import { Button } from '@repo/ui';
 import { aiOpsApi } from '@/api';
@@ -131,7 +132,15 @@ export default function AiRuntimePage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="AI Runtime"
-        description="队列、AI 死信、Outbox 投递状态；写操作会二次确认"
+        description="队列、AI 死信、Outbox 投递状态；行为参数与开关在配置中心"
+        action={
+          <Link
+            href="/ai-ops/config"
+            className="rounded-lg border px-3 py-1.5 text-sm hover:bg-gray-50 dark:border-white/10 dark:hover:bg-white/5"
+          >
+            配置中心
+          </Link>
+        }
       />
 
       {hasError ? (

@@ -1,0 +1,695 @@
+import { Logger } from '@nestjs/common';
+import { Role } from '@lucky/shared';
+
+/**
+ * AI 行为参数注册表（代码即契约）。
+ *
+ * DB（`ai_config_items`）只存运营覆盖值；类型、边界、权限、默认值都定义在
+ * 这里。这样运营改坏配置最多得到 400，而不是让消费方在热路径上崩溃。
+ *
+ * 新增一项配置的步骤：
+ *   1. 在本文件声明 key/类型/边界/默认值/env 兜底；
+ *   2. 把消费方从 `process.env`/字面量改为 `getAiConfig(key)`；
+ *   3. 补一条「DB 覆盖生效 + 无覆盖走默认」的单测。
+ *
+ * 密钥类 key（apiKey/secret/token/password/连接串）永远不能进入本表：
+ * 即使有人误注册，`isSecretLikeKey` 也会在写入前拒绝。
+ */
+
+export type AiConfigGroup =
+  | 'switches'
+  | 'security'
+  | 'intent'
+  | 'retrieval'
+  | 'support'
+  | 'usage'
+  | 'retention'
+  | 'model'
+  | 'eval';
+
+export type AiConfigValueType = 'boolean' | 'number' | 'string' | 'enum';
+export type AiConfigValue = boolean | number | string;
+export type AiConfigAppliesAt = 'runtime' | 'restart';
+
+/**
+ * 未覆盖时的兜底方式：
+ * - env：按 `env` 声明解析环境变量，缺失时用 defaultValue；
+ * - consumer：由消费方沿用既有逻辑（如模型名按 AI_LLM_TYPE 推理），
+ *   配置中心只在 `source=db` 时覆盖，避免改变本地部署默认。
+ */
+export type AiConfigFallbackMode = 'env' | 'consumer';
+
+export interface AiConfigDefinition {
+  key: string;
+  group: AiConfigGroup;
+  label: string;
+  description: string;
+  type: AiConfigValueType;
+  /** 静态默认值；`resolveDefault` 存在时仅作声明用途。 */
+  defaultValue: AiConfigValue;
+  /**
+   * 依赖运行环境才能确定的默认值（例如模型名随 AI_LLM_TYPE 变化）。
+   * 每次解析时调用，结果用于展示与 env 兜底。
+   */
+  resolveDefault?: () => AiConfigValue;
+  /** 环境变量兜底名；未配置时用默认值。 */
+  env?: string;
+  /** 默认 `env`。 */
+  fallback?: AiConfigFallbackMode;
+  /** number 类型的下界（含）。 */
+  min?: number;
+  /** number 类型的上界（含）。 */
+  max?: number;
+  /** enum 类型的合法值（小写）。 */
+  options?: readonly string[];
+  /** 展示单位，例如「分钟」「天」「tokens」。 */
+  unit?: string;
+  /** 可写入的最低角色；读取不受限。 */
+  minRole: Role.ADMIN | Role.SUPER_ADMIN;
+  /** 写入时必须显式 confirm:true。 */
+  requiresConfirm: boolean;
+  /** 高风险项：进程内快照 TTL 5s（普通项 15s）。 */
+  highRisk: boolean;
+  /** 生效时机：runtime 热生效；restart 需重启进程。 */
+  appliesAt: AiConfigAppliesAt;
+}
+
+const LLM_MODEL_DEFAULT_ONLINE = 'deepseek-chat';
+const LLM_MODEL_DEFAULT_LOCAL = 'qwen3.5:0.8b';
+const JUDGE_DEFAULT_MODEL = 'llama-3.3-70b-versatile';
+
+function resolveChatModelDefault(): string {
+  const configured = process.env.OLLAMA_MODEL?.trim();
+  if (configured) return configured;
+  const type =
+    process.env.AI_LLM_TYPE ??
+    (process.env.DEEPSEEK_API_KEY ? 'online' : 'local');
+  return type === 'online' ? LLM_MODEL_DEFAULT_ONLINE : LLM_MODEL_DEFAULT_LOCAL;
+}
+
+/** 类型化的声明辅助，减少手写 union 的噪音。 */
+function define(def: AiConfigDefinition): AiConfigDefinition {
+  return def;
+}
+
+const ADMIN = Role.ADMIN;
+const SUPER = Role.SUPER_ADMIN;
+
+export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
+  // ── 功能开关 ──────────────────────────────────────────────
+  define({
+    key: 'switches.feedbackUi',
+    group: 'switches',
+    label: '用户反馈入口',
+    description: '控制客户端是否展示 AI 回答的点赞/点踩入口。',
+    type: 'boolean',
+    defaultValue: false,
+    env: 'AI_FEEDBACK_UI_ENABLED',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'switches.summaryEnabled',
+    group: 'switches',
+    label: '滚动摘要开关',
+    description:
+      '开启后，历史 token 达到输入预算 75% 时后台生成滚动摘要、90% 时同步兜底，并注入回答上下文；关闭时行为与未接入一致。',
+    type: 'boolean',
+    defaultValue: false,
+    env: 'AI_SUMMARY_ENABLED',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: true,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'switches.evalEnabled',
+    group: 'switches',
+    label: '评测功能总开关',
+    description:
+      '关闭后判分/评测入口返回 403。本地 development 环境始终视为开启。',
+    type: 'boolean',
+    defaultValue: false,
+    resolveDefault: () =>
+      process.env.AI_EVAL_ENABLED === 'true' ||
+      process.env.NODE_ENV === 'development',
+    env: 'AI_EVAL_ENABLED',
+    fallback: 'consumer',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: true,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'switches.evalTrigger',
+    group: 'switches',
+    label: '评测触发开关',
+    description: '控制知识库回归等后台任务能否自动触发评测运行。',
+    type: 'boolean',
+    defaultValue: false,
+    env: 'EVAL_TRIGGER_ENABLED',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: true,
+    appliesAt: 'runtime',
+  }),
+
+  // ── 安全 ──────────────────────────────────────────────────
+  define({
+    key: 'security.injectionMode',
+    group: 'security',
+    label: '注入检测模式',
+    description:
+      'off=不检测；log=只记录不拦截；enforce=拦截。默认 enforce，削弱到 off/log 需二次确认。',
+    type: 'enum',
+    defaultValue: 'enforce',
+    options: ['off', 'log', 'enforce'],
+    env: 'AI_INJECTION_DETECTION_MODE',
+    minRole: SUPER,
+    requiresConfirm: true,
+    highRisk: true,
+    appliesAt: 'runtime',
+  }),
+
+  // ── 意图与路由 ────────────────────────────────────────────
+  define({
+    key: 'intent.llmFallbackScore',
+    group: 'intent',
+    label: 'LLM 回落门槛',
+    description: '向量最高分低于此值时，整次分类交给 LLM 重新判断。',
+    type: 'number',
+    defaultValue: 0.5,
+    min: 0,
+    max: 1,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'intent.executionMinScore',
+    group: 'intent',
+    label: '编排执行门槛',
+    description: '融合后的标签分达到此值才会派发意图 Agent 执行。',
+    type: 'number',
+    defaultValue: 0.7,
+    min: 0,
+    max: 1,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'intent.scoreMargin',
+    group: 'intent',
+    label: '模糊分差（编排）',
+    description: '前两名分差小于此值时，编排层保留近距离竞争意图。',
+    type: 'number',
+    defaultValue: 0.05,
+    min: 0,
+    max: 1,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'intent.tieEpsilon',
+    group: 'intent',
+    label: '模糊分差（分类）',
+    description: '前两名分差小于此值时，分类器让 catch-all 意图让位。',
+    type: 'number',
+    defaultValue: 0.02,
+    min: 0,
+    max: 1,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'intent.vectorFusionWeight',
+    group: 'intent',
+    label: '向量融合权重',
+    description: '意图检索融合时向量路的权重。与 BM25 权重共用一条输入。',
+    type: 'number',
+    defaultValue: 0.7,
+    min: 0,
+    max: 1,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'intent.bm25FusionWeight',
+    group: 'intent',
+    label: 'BM25 融合权重',
+    description: '意图检索融合时关键词路的权重。',
+    type: 'number',
+    defaultValue: 0.3,
+    min: 0,
+    max: 1,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+
+  // ── 知识检索 ──────────────────────────────────────────────
+  define({
+    key: 'retrieval.relevanceFloor',
+    group: 'retrieval',
+    label: '通用相关度下限',
+    description: '知识检索结果低于此相关度时丢弃。',
+    type: 'number',
+    defaultValue: 0.03,
+    min: 0,
+    max: 1,
+    env: 'RAG_RELEVANCE_FLOOR',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'retrieval.cjkVectorAnchor',
+    group: 'retrieval',
+    label: '中文向量锚点',
+    description: '中文查询走向量路时的锚点分数，用于校正相关度。',
+    type: 'number',
+    defaultValue: 0.6,
+    min: 0,
+    max: 1,
+    env: 'RAG_CJK_VECTOR_ANCHOR',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'retrieval.cjkRelevanceFloor',
+    group: 'retrieval',
+    label: '中文相关度下限',
+    description: '中文查询的检索相关度下限。',
+    type: 'number',
+    defaultValue: 0.131,
+    min: 0,
+    max: 1,
+    env: 'RAG_CJK_RELEVANCE_FLOOR',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'retrieval.lexicalMinScore',
+    group: 'retrieval',
+    label: '关键词路最低分',
+    description: 'BM25/关键词路结果低于此分时丢弃。',
+    type: 'number',
+    defaultValue: 0.15,
+    min: 0,
+    max: 5,
+    env: 'RAG_LEXICAL_MIN_SCORE',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+
+  // ── 人工客服 ──────────────────────────────────────────────
+  define({
+    key: 'support.slaMinutes',
+    group: 'support',
+    label: '人工接入 SLA',
+    description: '用户请求人工后，超过该分钟数仍未接入即计为超时。',
+    type: 'number',
+    defaultValue: 5,
+    min: 1,
+    max: 1440,
+    unit: '分钟',
+    env: 'SUPPORT_SLA_MINUTES',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+
+  // ── 用量配额 ──────────────────────────────────────────────
+  define({
+    key: 'usage.dailyTokenLimit',
+    group: 'usage',
+    label: '每日 token 上限',
+    description: '单用户每日 AI 对话 token 额度；0 表示不限。',
+    type: 'number',
+    defaultValue: 200_000,
+    min: 0,
+    max: 100_000_000,
+    unit: 'tokens',
+    env: 'AI_DAILY_TOKEN_LIMIT',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'usage.sessionTokenLimit',
+    group: 'usage',
+    label: '单会话 token 上限',
+    description: '单个会话累计 token 额度；0 表示不限。',
+    type: 'number',
+    defaultValue: 50_000,
+    min: 0,
+    max: 10_000_000,
+    unit: 'tokens',
+    env: 'AI_SESSION_TOKEN_LIMIT',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+
+  // ── 数据保留 ──────────────────────────────────────────────
+  define({
+    key: 'traces.retentionDays',
+    group: 'retention',
+    label: '运行轨迹保留期',
+    description: 'AI 运行轨迹（trace）保留天数，过期由每日任务清理。',
+    type: 'number',
+    defaultValue: 30,
+    min: 1,
+    max: 365,
+    unit: '天',
+    env: 'AI_TRACE_RETENTION_DAYS',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'eval.judgeAttemptRetentionDays',
+    group: 'retention',
+    label: '判官原始输出保留期',
+    description: '评测判官尝试的原始输出保留天数。',
+    type: 'number',
+    defaultValue: 30,
+    min: 1,
+    max: 365,
+    unit: '天',
+    env: 'AI_EVAL_JUDGE_ATTEMPT_RETENTION_DAYS',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+
+  // ── 模型 ──────────────────────────────────────────────────
+  define({
+    key: 'llm.model',
+    group: 'model',
+    label: '聊天模型',
+    description:
+      '客服对话使用的模型名；未覆盖时跟随部署默认（online 为 deepseek-chat，local 为 qwen3.5:0.8b）。修改后需重启进程。',
+    type: 'string',
+    defaultValue: '',
+    resolveDefault: resolveChatModelDefault,
+    env: 'OLLAMA_MODEL',
+    fallback: 'consumer',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'restart',
+  }),
+  define({
+    key: 'eval.judgeModel',
+    group: 'model',
+    label: '评测判官模型',
+    description:
+      '评测判分使用的模型名；未覆盖时跟随部署默认。修改后需重启进程。',
+    type: 'string',
+    defaultValue: JUDGE_DEFAULT_MODEL,
+    env: 'AI_EVAL_JUDGE_MODEL',
+    fallback: 'consumer',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'restart',
+  }),
+
+  // ── 评测门禁 ──────────────────────────────────────────────
+  define({
+    key: 'eval.releaseGateMode',
+    group: 'eval',
+    label: '发布门禁模式',
+    description:
+      'advisory=只提示；enforce=证据不通过时阻断发布。默认 advisory，读取失败不阻断。',
+    type: 'enum',
+    defaultValue: 'advisory',
+    options: ['advisory', 'enforce'],
+    fallback: 'consumer',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: true,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'eval.maxJudgeErrorRate',
+    group: 'eval',
+    label: '判官失败率上限',
+    description: '基线准入的判官失败率上限，超过则拒绝。',
+    type: 'number',
+    defaultValue: 0.02,
+    min: 0,
+    max: 1,
+    env: 'EVAL_MAX_JUDGE_ERROR_RATE',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'eval.minJudgeAgreement',
+    group: 'eval',
+    label: '判官一致性下限',
+    description: '基线准入的判官一致性下限，低于则拒绝。',
+    type: 'number',
+    defaultValue: 0.95,
+    min: 0,
+    max: 1,
+    env: 'EVAL_MIN_JUDGE_AGREEMENT',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'eval.maxHarnessFailureRate',
+    group: 'eval',
+    label: '执行失败率上限',
+    description: '评测运行中 harness 执行失败率上限。',
+    type: 'number',
+    defaultValue: 0.05,
+    min: 0,
+    max: 1,
+    env: 'EVAL_MAX_HARNESS_FAILURE_RATE',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'eval.tokenBudget',
+    group: 'eval',
+    label: '单次运行 token 预算',
+    description: '单次评测运行的 token 预算；0 表示关闭预算护栏。',
+    type: 'number',
+    defaultValue: 1_000_000,
+    min: 0,
+    max: 100_000_000,
+    unit: 'tokens',
+    env: 'AI_EVAL_RUN_TOKEN_BUDGET',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+];
+
+const REGISTRY = new Map<string, AiConfigDefinition>(
+  AI_CONFIG_DEFINITIONS.map((def) => [def.key, def]),
+);
+
+const logger = new Logger('AiConfigRegistry');
+
+/**
+ * 密钥语义 key 的拒入规则。
+ *
+ * 只看 key 的**结尾语义**：`llm.apiKey`、`db.password`、`redis.dsn` 拒绝；
+ * `usage.dailyTokenLimit` 这种「限额」不误伤。
+ */
+const SECRET_KEY_PATTERN =
+  /(^|[._-])(api[_-]?key|private[_-]?key|key|secret|token|password|passwd|credential|credentials|dsn|database[_-]?url)$/i;
+
+export function isSecretLikeKey(key: string): boolean {
+  return SECRET_KEY_PATTERN.test(key.trim());
+}
+
+export function findAiConfigDefinition(
+  key: string,
+): AiConfigDefinition | undefined {
+  return REGISTRY.get(key);
+}
+
+export type AiConfigLookup =
+  | { ok: true; def: AiConfigDefinition }
+  | { ok: false; message: string };
+
+/** 读取/写入前的统一入口：密钥语义与未注册 key 一律拒绝。 */
+export function lookupAiConfigDefinition(key: string): AiConfigLookup {
+  if (isSecretLikeKey(key)) {
+    return {
+      ok: false,
+      message: '密钥、令牌与连接串不允许进入配置中心（请继续使用环境变量）',
+    };
+  }
+  const def = REGISTRY.get(key);
+  if (!def) {
+    return { ok: false, message: `未注册的配置项：${key}` };
+  }
+  return { ok: true, def };
+}
+
+export function listAiConfigDefinitions(): readonly AiConfigDefinition[] {
+  return AI_CONFIG_DEFINITIONS;
+}
+
+export type AiConfigValidation =
+  | { ok: true; value: AiConfigValue }
+  | { ok: false; message: string };
+
+/** 按注册表校验并归一化写入值。 */
+export function validateAiConfigValue(
+  def: AiConfigDefinition,
+  raw: unknown,
+): AiConfigValidation {
+  switch (def.type) {
+    case 'boolean': {
+      if (typeof raw === 'boolean') return { ok: true, value: raw };
+      if (typeof raw === 'string') {
+        const normalized = raw.trim().toLowerCase();
+        if (normalized === 'true') return { ok: true, value: true };
+        if (normalized === 'false') return { ok: true, value: false };
+      }
+      return { ok: false, message: `${def.label} 必须是布尔值（true/false）` };
+    }
+    case 'number': {
+      const value =
+        typeof raw === 'number'
+          ? raw
+          : typeof raw === 'string' && raw.trim() !== ''
+            ? Number(raw)
+            : Number.NaN;
+      if (!Number.isFinite(value)) {
+        return { ok: false, message: `${def.label} 必须是数字` };
+      }
+      if (def.min !== undefined && value < def.min) {
+        return { ok: false, message: `${def.label} 不能小于 ${def.min}` };
+      }
+      if (def.max !== undefined && value > def.max) {
+        return { ok: false, message: `${def.label} 不能大于 ${def.max}` };
+      }
+      return { ok: true, value };
+    }
+    case 'string': {
+      if (typeof raw !== 'string') {
+        return { ok: false, message: `${def.label} 必须是字符串` };
+      }
+      const value = raw.trim();
+      if (!value) {
+        return { ok: false, message: `${def.label} 不能为空` };
+      }
+      if (value.length > 200) {
+        return { ok: false, message: `${def.label} 长度不能超过 200` };
+      }
+      return { ok: true, value };
+    }
+    case 'enum': {
+      if (typeof raw !== 'string') {
+        return {
+          ok: false,
+          message: `${def.label} 必须是 ${def.options?.join('/') ?? '枚举'} 之一`,
+        };
+      }
+      const value = raw.trim().toLowerCase();
+      if (!def.options?.includes(value)) {
+        return {
+          ok: false,
+          message: `${def.label} 必须是 ${def.options?.join('/') ?? ''} 之一`,
+        };
+      }
+      return { ok: true, value };
+    }
+  }
+}
+
+/** 计算配置在「无 DB 覆盖」时的值：resolveDefault → env → 静态默认。 */
+export function resolveFallbackValue(def: AiConfigDefinition): {
+  value: AiConfigValue;
+  source: 'env' | 'default';
+} {
+  // resolveDefault 是「随部署环境推理」的权威口径（例如 development 恒开评测、
+  // 模型名随 AI_LLM_TYPE 变化），它自己会读 env，优先使用以避免与旧逻辑漂移。
+  if (def.resolveDefault) {
+    const value = def.resolveDefault();
+    if (def.env) {
+      const raw = process.env[def.env];
+      if (raw !== undefined && raw.trim() !== '') {
+        const parsed = validateAiConfigValue(def, raw);
+        if (parsed.ok && parsed.value === value) {
+          return { value, source: 'env' };
+        }
+      }
+    }
+    return { value, source: 'default' };
+  }
+
+  if (def.env) {
+    const raw = process.env[def.env];
+    if (raw !== undefined && raw.trim() !== '') {
+      const parsed = validateAiConfigValue(def, raw);
+      if (parsed.ok) {
+        return { value: parsed.value, source: 'env' };
+      }
+      logger.warn(
+        `[AiConfig] env ${def.env}=${raw} 不合法（${parsed.message}），回落默认值`,
+      );
+    }
+  }
+  return { value: def.defaultValue, source: 'default' };
+}
+
+/** 展示用的 schema 视图（不含任何密钥）。 */
+export function toAiConfigSchema(def: AiConfigDefinition) {
+  return {
+    key: def.key,
+    group: def.group,
+    label: def.label,
+    description: def.description,
+    type: def.type,
+    defaultValue: def.defaultValue,
+    env: def.env ?? null,
+    fallback: def.fallback ?? 'env',
+    min: def.min ?? null,
+    max: def.max ?? null,
+    options: def.options ? [...def.options] : null,
+    unit: def.unit ?? null,
+    minRole: def.minRole,
+    requiresConfirm: def.requiresConfirm,
+    highRisk: def.highRisk,
+    appliesAt: def.appliesAt,
+  };
+}

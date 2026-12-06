@@ -681,6 +681,14 @@ export const adminOperationLogApi = {
       '/v1/admin/operation-logs/facets',
       params,
     ),
+  /** 按「模块 + 目标」查一条资源的完整变更历史（时间倒序） */
+  getTargetHistory: (params: { module: string; target: string; limit?: number }) =>
+    http.get<{
+      list: import('@/type/types').AdminOperationLog[];
+      total: number;
+      module: string;
+      target: string;
+    }>('/v1/admin/operation-logs/target-history', params),
 };
 
 /**
@@ -780,6 +788,13 @@ export const chatApi = {
   ) =>
     http.patch<{ success: boolean; conversationId: string }>(
       `/v1/admin/chat/conversations/${conversationId}/close`,
+      data,
+    ),
+
+  /** PATCH /v1/admin/chat/conversations/:id/reopen — 重开已关闭会话 */
+  reopenConversation: (conversationId: string, data: { reason?: string } = {}) =>
+    http.patch<{ success: boolean; conversationId: string; status: number }>(
+      `/v1/admin/chat/conversations/${conversationId}/reopen`,
       data,
     ),
 
@@ -1361,6 +1376,43 @@ export const knowledgeApi = {
       `/v1/admin/rag/documents/${documentId}/content`,
       { content },
     ),
+
+  // ---- 正文版本快照 ----
+
+  /** GET /documents/:id/versions — 快照列表（版本倒序，游标分页） */
+  listVersions: (
+    documentId: string,
+    params?: { cursor?: number; pageSize?: number },
+  ) =>
+    http.get<
+      import('@/type/types').VersionListResponse<import('@/type/types').KnowledgeDocumentVersionSummary>
+    >(`/v1/admin/rag/documents/${documentId}/versions`, params),
+
+  /** GET /documents/:id/versions/:version — 单版本（含正文） */
+  getVersion: (documentId: string, version: number) =>
+    http.get<import('@/type/types').KnowledgeDocumentVersion>(
+      `/v1/admin/rag/documents/${documentId}/versions/${version}`,
+    ),
+
+  /** GET /documents/:id/versions/:version/diff — 快照 vs 当前正文 */
+  diffVersion: (documentId: string, version: number) =>
+    http.get<import('@/type/types').KnowledgeDocumentVersionDiff>(
+      `/v1/admin/rag/documents/${documentId}/versions/${version}/diff`,
+    ),
+
+  /**
+   * POST /documents/:id/versions/:version/rollback — 以旧正文创建新版本。
+   * expectedVersion 不匹配时返回 409（别人先改了）。
+   */
+  rollbackVersion: (
+    documentId: string,
+    version: number,
+    data: { expectedVersion: number; reason?: string },
+  ) =>
+    http.post<import('@/type/types').KnowledgeDocument>(
+      `/v1/admin/rag/documents/${documentId}/versions/${version}/rollback`,
+      data,
+    ),
 };
 
 /**
@@ -1422,6 +1474,23 @@ export const kbCandidatesApi = {
   rollbackKeyword: (id: string) =>
     http.post<{ documentId: string; keywords: string[] }>(
       `/v1/admin/kb-candidates/${id}/rollback-keyword`,
+    ),
+
+  /**
+   * 撤销已批准/已应用的候选：KEYWORD 走 30 天回滚，
+   * INTENT_EXAMPLE / GOLDEN_QUERY 走 7 天窗口，状态回到 PENDING。
+   */
+  undoApprove: (id: string, data: { reason?: string } = {}) =>
+    http.post<import('@/type/types').KbGenerationCandidateDetail>(
+      `/v1/admin/kb-candidates/${id}/undo-approve`,
+      data,
+    ),
+
+  /** 把已驳回的候选放回待审（PENDING） */
+  reopen: (id: string) =>
+    http.post<import('@/type/types').KbGenerationCandidateDetail>(
+      `/v1/admin/kb-candidates/${id}/reopen`,
+      {},
     ),
 
   /** Recent generation runs of a document */
@@ -1593,6 +1662,37 @@ export const intentExamplesApi = {
   reindexDomain: (domain: string) =>
     http.post<import('@/type/types').UpdateIntentExamplesResponse>(
       `/v1/admin/intent-examples/${domain}/reindex`,
+    ),
+
+  // ---- 域配置版本快照 ----
+
+  /** GET /:domain/versions — 配置快照列表（版本倒序，游标分页） */
+  listVersions: (
+    domain: string,
+    params?: { cursor?: number; pageSize?: number },
+  ) =>
+    http.get<
+      import('@/type/types').VersionListResponse<import('@/type/types').IntentExampleVersionSummary>
+    >(`/v1/admin/intent-examples/${domain}/versions`, params),
+
+  /** GET /:domain/versions/:version — 单版本（含 sentences JSON） */
+  getVersion: (domain: string, version: number) =>
+    http.get<import('@/type/types').IntentExampleVersion>(
+      `/v1/admin/intent-examples/${domain}/versions/${version}`,
+    ),
+
+  /**
+   * POST /:domain/versions/:version/rollback — 按快照重建域例句并重向量化。
+   * expectedVersion 不匹配时返回 409。
+   */
+  rollbackVersion: (
+    domain: string,
+    version: number,
+    data: { expectedVersion: number; reason?: string },
+  ) =>
+    http.post<import('@/type/types').UpdateIntentExamplesResponse>(
+      `/v1/admin/intent-examples/${domain}/versions/${version}/rollback`,
+      data,
     ),
 
   /** Test intent classification with a sample input */
@@ -1874,6 +1974,67 @@ export const aiOpsApi = {
   deleteMemory: (id: string) => http.delete(`/v1/admin/ai-memory/${id}`),
   deleteUserMemories: (userId: string) =>
     http.delete(`/v1/admin/ai-memory/users/${userId}`),
+};
+
+/**
+ * AI 配置中心（注册表 + DB 覆盖 + 版本历史）。
+ * 写接口的权限、边界和 confirm 校验都在后端，前端只按 schema 渲染控件与禁用态。
+ */
+export const aiConfigApi = {
+  /** GET /v1/admin/ai-config — 当前值（含来源/版本/stale） */
+  getValues: (group?: string) =>
+    http.get<{ items: import('@/type/types').AiConfigEntry[] }>(
+      '/v1/admin/ai-config',
+      group ? { group } : undefined,
+    ),
+  /** GET /v1/admin/ai-config/schema — 类型/边界/权限/生效时机 */
+  getSchema: () =>
+    http.get<{ items: import('@/type/types').AiConfigSchemaItem[] }>(
+      '/v1/admin/ai-config/schema',
+    ),
+  /** GET /v1/admin/ai-config/:key/versions — 版本历史（倒序） */
+  getVersions: (key: string, params?: { cursor?: number; pageSize?: number }) =>
+    http.get<{
+      list: import('@/type/types').AiConfigVersionRow[];
+      nextCursor: number | null;
+    }>(`/v1/admin/ai-config/${encodeURIComponent(key)}/versions`, params),
+  /** PATCH /v1/admin/ai-config/:key — CAS 写入；版本不一致 409 */
+  update: (
+    key: string,
+    data: {
+      value: import('@/type/types').AiConfigValue;
+      expectedVersion: number;
+      reason?: string;
+      confirm?: boolean;
+    },
+  ) =>
+    http.patch<import('@/type/types').AiConfigWriteResult>(
+      `/v1/admin/ai-config/${encodeURIComponent(key)}`,
+      data,
+    ),
+  /** POST /v1/admin/ai-config/:key/rollback — 以历史版本创建新版本 */
+  rollback: (
+    key: string,
+    data: {
+      version: number;
+      expectedVersion: number;
+      reason?: string;
+      confirm?: boolean;
+    },
+  ) =>
+    http.post<import('@/type/types').AiConfigWriteResult>(
+      `/v1/admin/ai-config/${encodeURIComponent(key)}/rollback`,
+      data,
+    ),
+  /** POST /v1/admin/ai-config/:key/reset — 删除覆盖，回到 env/default */
+  reset: (
+    key: string,
+    data: { expectedVersion: number; reason?: string; confirm?: boolean },
+  ) =>
+    http.post<import('@/type/types').AiConfigWriteResult>(
+      `/v1/admin/ai-config/${encodeURIComponent(key)}/reset`,
+      data,
+    ),
 };
 
 /**

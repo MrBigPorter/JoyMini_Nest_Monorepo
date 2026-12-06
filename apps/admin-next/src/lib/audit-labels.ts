@@ -23,6 +23,7 @@ export const AUDIT_MODULE_LABELS: Record<string, string> = {
   'ai-support-channel': '客服渠道',
   'ai-feedback': '反馈',
   'ai-security': '安全',
+  'ai-config': '配置中心',
 };
 
 export const AUDIT_ACTION_LABELS: Record<string, string> = {
@@ -55,6 +56,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   claim: '认领',
   close: '关闭',
   reopen: '重开',
+  'undo-approve': '撤销批准',
   reply: '回复',
   recall: '撤回',
   transfer: '转人工',
@@ -63,6 +65,10 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'create-regression-case': '沉淀回归用例',
   'batch-exclude': '批量排除',
   'rule-toggle': '规则启停',
+  'config-update': '修改配置',
+  'config-rollback': '回滚配置',
+  'config-reset': '恢复默认',
+  clear: '清空',
   'dataset-create': '创建数据集',
   'dataset-update': '更新数据集',
   'dataset-delete': '删除数据集',

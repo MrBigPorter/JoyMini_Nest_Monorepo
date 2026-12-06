@@ -874,6 +874,7 @@ export const createOrchestratorNode =
               pendingConfirm: state.pendingConfirm,
               actionContext: state.actionContext,
               userMemory: state.userMemory,
+              rollingSummary: state.rollingSummary,
             });
 
           // 触顶如实上报：截断轮次既要进 trace，也要有可聚合指标。
@@ -1087,6 +1088,11 @@ export const createOrchestratorNode =
       userInput,
       state.userMemory,
       logger,
+      {
+        contextState: state.contextState,
+        pendingConfirm: state.pendingConfirm,
+        rollingSummary: state.rollingSummary,
+      },
     );
 
     // 触顶且这一轮没有拿到任何可用文本 → 在兜底句后追加固定说明。

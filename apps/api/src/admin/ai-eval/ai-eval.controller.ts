@@ -16,6 +16,7 @@ import {
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { Audit } from '@api/common/audit/audit.decorator';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -60,16 +61,14 @@ export class AiEvalController {
   ) {}
 
   /**
-   * 仅评测环境启用：
-   * - 显式 AI_EVAL_ENABLED=true，或
+   * 仅评测环境启用（配置中心优先，env 兜底）：
+   * - 配置中心显式开启，或
+   * - AI_EVAL_ENABLED=true，或
    * - NODE_ENV=development（本地评测）
    * 生产默认关闭，避免暴露判分入口。
    */
   private assertEnabled(): void {
-    const enabled =
-      process.env.AI_EVAL_ENABLED === 'true' ||
-      process.env.NODE_ENV === 'development';
-    if (!enabled) {
+    if (getAiConfig('switches.evalEnabled') !== true) {
       throw new ForbiddenException('AI eval is disabled');
     }
   }

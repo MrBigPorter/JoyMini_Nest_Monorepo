@@ -106,6 +106,8 @@ export interface RunStandardAgentOptions {
   contextTokenBudget?: number;
   /** 用户长期记忆（已格式化，作为独立 system 消息注入）。 */
   userMemory?: string;
+  /** 本轮滚动摘要（已格式化，作为独立 system 消息注入）。 */
+  rollingSummary?: string;
 }
 
 export interface RunStandardAgentResult {
@@ -127,10 +129,10 @@ export interface RunStandardAgentResult {
  * 组装注入给 agent 的独立 system 消息。
  *
  * 这些消息不写进 state.messages：下一轮不会伪装成用户/AI 原话重复出现。
- * 顺序固定为：结构化上下文 → 权威动作状态 → 用户长期记忆。
+ * 顺序固定为：结构化任务状态 → 权威动作状态 → 用户长期记忆 → 滚动摘要。
  */
 export interface AgentInjectedSegment {
-  kind: 'summary' | 'action' | 'memory';
+  kind: 'task' | 'summary' | 'action' | 'memory';
   message: SystemMessage;
 }
 
@@ -139,16 +141,26 @@ export function buildAgentInjectedSegments(opts: {
   pendingConfirm?: { action?: string } | null;
   actionContext?: ActionContext | null;
   userMemory?: string;
+  rollingSummary?: string;
 }): AgentInjectedSegment[] {
-  const summary = formatContextSummary(opts.contextState, opts.pendingConfirm);
+  const taskState = formatContextSummary(opts.contextState, opts.pendingConfirm);
   const actionContext = formatActionContext(opts.actionContext ?? null);
   const segments: AgentInjectedSegment[] = [];
-  if (summary) segments.push({ kind: 'summary', message: new SystemMessage(summary) });
+  // 任务/实体状态属于保护项：优先级高于有损摘要，不能被摘要替代。
+  if (taskState) {
+    segments.push({ kind: 'task', message: new SystemMessage(taskState) });
+  }
   if (actionContext) {
     segments.push({ kind: 'action', message: new SystemMessage(actionContext) });
   }
   if (opts.userMemory) {
     segments.push({ kind: 'memory', message: new SystemMessage(opts.userMemory) });
+  }
+  if (opts.rollingSummary) {
+    segments.push({
+      kind: 'summary',
+      message: new SystemMessage(opts.rollingSummary),
+    });
   }
   return segments;
 }
@@ -158,6 +170,7 @@ export function buildAgentInjectedMessages(opts: {
   pendingConfirm?: { action?: string } | null;
   actionContext?: ActionContext | null;
   userMemory?: string;
+  rollingSummary?: string;
 }): SystemMessage[] {
   return buildAgentInjectedSegments(opts).map((segment) => segment.message);
 }
@@ -241,6 +254,7 @@ ${replyLanguageInstruction(lastHumanText)}`;
     pendingConfirm: opts.pendingConfirm,
     actionContext: opts.actionContext,
     userMemory: opts.userMemory,
+    rollingSummary: opts.rollingSummary,
   });
   const profile = opts.contextTokenBudget
     ? {

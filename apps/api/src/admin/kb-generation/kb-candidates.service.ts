@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
@@ -18,9 +19,12 @@ import {
   BatchKbCandidatesDto,
   ListKbCandidatesDto,
   RetargetKbCandidateDto,
+  UndoApproveKbCandidateDto,
 } from './dto/kb-candidate.dto';
 
 const GROWTH_LIMIT = 0.1;
+/** 非关键词候选的撤销窗口：批准后 7 天内可撤回（关键词走自身 30 天窗口）。 */
+const UNDO_APPROVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 /** 聚合审计里最多列出的目标 id 数，超出只写数量，避免 details 膨胀。 */
 const MAX_AUDIT_TARGET_IDS = 50;
 const MAX_AUDIT_TARGET_LENGTH = 500;
@@ -196,6 +200,65 @@ export class KbCandidatesService {
     if (!result.count) {
       throw new BadRequestException('Only PENDING candidates can be rejected');
     }
+    return this.get(id);
+  }
+
+  /**
+   * 撤销一次已批准的候选，让候选回到待审。
+   *
+   * KEYWORD 走关键词自身的 30 天回滚窗口；INTENT_EXAMPLE 删除来源例句并
+   * 生成新的 few-shot 快照；GOLDEN_QUERY 只停用并保留溯源。三条路径都写审计。
+   */
+  async undoApprove(
+    id: string,
+    dto: UndoApproveKbCandidateDto,
+    actorId: string,
+  ) {
+    const candidate = await this.prisma.kbGenerationCandidate.findUnique({
+      where: { id },
+    });
+    if (!candidate) {
+      throw new NotFoundException('Candidate not found');
+    }
+
+    switch (candidate.kind) {
+      case 'KEYWORD':
+        return this.undoKeywordCandidate(candidate, dto.reason, actorId);
+      case 'INTENT_EXAMPLE':
+        return this.undoIntentExampleCandidate(candidate, dto.reason, actorId);
+      case 'GOLDEN_QUERY':
+        return this.undoGoldenQueryCandidate(candidate, dto.reason, actorId);
+      default:
+        throw new BadRequestException(
+          `Undo for kind ${candidate.kind} is not supported`,
+        );
+    }
+  }
+
+  /** 已拒绝的候选回到待审，允许重新判断。 */
+  async reopen(id: string, actorId: string) {
+    const result = await this.prisma.kbGenerationCandidate.updateMany({
+      where: { id, status: 'REJECTED' },
+      data: {
+        status: 'PENDING',
+        rejectReason: null,
+        reviewedBy: null,
+        reviewedAt: null,
+        needsReview: true,
+      },
+    });
+    if (!result.count) {
+      throw new BadRequestException('Only REJECTED candidates can be reopened');
+    }
+
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KB_CANDIDATES,
+      action: AUDIT_ACTION.KB_CANDIDATE_REOPEN,
+      target: id,
+      from: 'REJECTED',
+      to: 'PENDING',
+      actorId,
+    });
     return this.get(id);
   }
 
@@ -461,6 +524,193 @@ export class KbCandidatesService {
     });
 
     return this.get(candidate.id);
+  }
+
+  // ── undo handlers ─────────────────────────────────────────────
+
+  private async undoKeywordCandidate(
+    candidate: {
+      id: string;
+      text: string;
+      status: string;
+      autoApplied: boolean;
+    },
+    reason: string | undefined,
+    actorId: string,
+  ) {
+    if (candidate.status !== 'AUTO_APPLIED' || !candidate.autoApplied) {
+      throw new BadRequestException(
+        'Only applied keyword candidates can be undone',
+      );
+    }
+
+    const rollback = await this.keywordAutoApply.rollbackKeyword(
+      candidate.id,
+      actorId,
+    );
+
+    // rollbackKeyword 把状态写成 ROLLED_BACK；撤销批准后回到待审，
+    // 让审核队列重新看到它，而不是停在一个无法再处理的终态。
+    await this.prisma.kbGenerationCandidate.update({
+      where: { id: candidate.id },
+      data: {
+        status: 'PENDING',
+        appliedAt: null,
+        appliedBy: null,
+        appliedRef: null,
+        rejectReason: null,
+        reviewedBy: null,
+        reviewedAt: null,
+        rollbackableUntil: null,
+        needsReview: true,
+      },
+    });
+
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KB_CANDIDATES,
+      action: AUDIT_ACTION.KB_CANDIDATE_UNDO_APPROVE,
+      target: candidate.id,
+      from: 'AUTO_APPLIED',
+      to: 'PENDING',
+      reason,
+      actorId,
+    });
+
+    return { ...rollback, status: 'PENDING' };
+  }
+
+  private async undoIntentExampleCandidate(
+    candidate: {
+      id: string;
+      text: string;
+      status: string;
+      targetDomain: string;
+      appliedAt: Date | null;
+    },
+    reason: string | undefined,
+    actorId: string,
+  ) {
+    if (candidate.status !== 'APPLIED') {
+      throw new BadRequestException(
+        'Only applied example candidates can be undone',
+      );
+    }
+    this.assertUndoWindow(candidate.appliedAt, candidate.id);
+
+    // 先移除例句与写新快照（自身事务），再把候选状态改回待审。
+    // 第二步失败时删除是幂等的，重试撤销即可收敛。
+    const removal = await this.intentExamplesService.removeCandidateExample(
+      candidate.targetDomain,
+      { id: candidate.id, text: candidate.text },
+      actorId,
+    );
+
+    await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.kbGenerationCandidate.updateMany({
+        where: { id: candidate.id, status: 'APPLIED' },
+        data: {
+          status: 'PENDING',
+          appliedAt: null,
+          appliedBy: null,
+          appliedRef: null,
+          reviewedBy: null,
+          reviewedAt: null,
+          needsReview: true,
+        },
+      });
+      if (!updated.count) {
+        throw new ConflictException(
+          'Candidate was changed by another operator',
+        );
+      }
+
+      await this.auditLog.recordTx(tx, {
+        module: AUDIT_MODULE.KB_CANDIDATES,
+        action: AUDIT_ACTION.KB_CANDIDATE_UNDO_APPROVE,
+        target: candidate.id,
+        from: `APPLIED (domain=${candidate.targetDomain}, v${removal.newVersion})`,
+        to: 'PENDING',
+        reason,
+      });
+    });
+
+    this.logger.log(
+      `[kb-candidates] undid example=${candidate.id} domain=${candidate.targetDomain} ` +
+        `removed=${removal.removed} newVersion=${removal.newVersion}`,
+    );
+
+    return { ...(await this.get(candidate.id)), undo: removal };
+  }
+
+  private async undoGoldenQueryCandidate(
+    candidate: {
+      id: string;
+      status: string;
+      appliedRef: string | null;
+      appliedAt: Date | null;
+    },
+    reason: string | undefined,
+    actorId: string,
+  ) {
+    if (candidate.status !== 'APPLIED' || !candidate.appliedRef) {
+      throw new BadRequestException(
+        'Only applied golden query candidates can be undone',
+      );
+    }
+    this.assertUndoWindow(candidate.appliedAt, candidate.id);
+
+    await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.kbGenerationCandidate.updateMany({
+        where: { id: candidate.id, status: 'APPLIED' },
+        data: {
+          status: 'PENDING',
+          appliedAt: null,
+          appliedBy: null,
+          appliedRef: null,
+          reviewedBy: null,
+          reviewedAt: null,
+          needsReview: true,
+        },
+      });
+      if (!updated.count) {
+        throw new ConflictException(
+          'Candidate was changed by another operator',
+        );
+      }
+
+      // 保留 golden 记录与 candidateId 溯源，只停用参与评测。
+      await tx.kbSyntheticGolden.updateMany({
+        where: { candidateId: candidate.id, enabled: true },
+        data: { enabled: false },
+      });
+
+      await this.auditLog.recordTx(tx, {
+        module: AUDIT_MODULE.KB_CANDIDATES,
+        action: AUDIT_ACTION.KB_CANDIDATE_UNDO_APPROVE,
+        target: candidate.id,
+        from: `APPLIED (golden=${candidate.appliedRef})`,
+        to: 'PENDING',
+        reason,
+      });
+    });
+
+    this.logger.log(
+      `[kb-candidates] undid golden=${candidate.appliedRef} candidate=${candidate.id} by=${actorId}`,
+    );
+
+    return this.get(candidate.id);
+  }
+
+  private assertUndoWindow(appliedAt: Date | null, id: string): void {
+    if (!appliedAt) {
+      throw new BadRequestException('Candidate has no applied time to undo');
+    }
+    if (Date.now() - appliedAt.getTime() > UNDO_APPROVE_WINDOW_MS) {
+      throw new ConflictException(
+        `Undo window (${UNDO_APPROVE_WINDOW_MS / 24 / 60 / 60 / 1000} days) ` +
+          `has expired for candidate ${id}`,
+      );
+    }
   }
 
   private expectedDocIds(

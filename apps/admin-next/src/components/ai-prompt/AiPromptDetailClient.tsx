@@ -414,13 +414,13 @@ function MetricsView({ promptId }: { promptId: string }) {
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      {v.metrics ? (
+                      {stats ? (
                         <span className="inline-flex items-center gap-1 text-xs text-green-600">
                           <CheckCircle2 size={12} />
-                          Has metrics
+                          有对话数据
                         </span>
                       ) : (
-                        <span className="text-xs text-gray-400">No data</span>
+                        <span className="text-xs text-gray-400">未采集</span>
                       )}
                     </td>
                     <td className="px-4 py-3 text-center">
@@ -434,7 +434,10 @@ function MetricsView({ promptId }: { promptId: string }) {
                     </td>
                     <td className="px-4 py-3 text-center">
                       {stats?._avg.toolFailCount != null ? (
-                        <span className="font-mono text-sm">
+                        <span
+                          className="font-mono text-sm"
+                          title="统计口径：agent 整体报错时记为该 agent 全部工具调用失败；单次工具失败不单独计数"
+                        >
                           {stats._avg.toolFailCount.toFixed(1)}
                         </span>
                       ) : (
@@ -447,16 +450,27 @@ function MetricsView({ promptId }: { promptId: string }) {
                           {Math.round(stats._avg.latencyMs)}
                         </span>
                       ) : (
-                        <span className="text-gray-400">—</span>
+                        <span
+                          className="text-xs text-gray-400"
+                          title="该指标尚未采集：eval 日志未记录耗时"
+                        >
+                          未采集
+                        </span>
                       )}
                     </td>
                     <td className="px-4 py-3 text-center">
-                      {stats?._avg.totalTokens != null ? (
+                      {stats?._avg.totalTokens != null &&
+                      stats._avg.totalTokens > 0 ? (
                         <span className="font-mono text-sm">
                           {Math.round(stats._avg.totalTokens)}
                         </span>
                       ) : (
-                        <span className="text-gray-400">—</span>
+                        <span
+                          className="text-xs text-gray-400"
+                          title="该指标尚未采集：eval 日志未记录 token 用量"
+                        >
+                          未采集
+                        </span>
                       )}
                     </td>
                     <td className="px-4 py-3 text-xs text-gray-500 max-w-[200px] truncate">
@@ -540,6 +554,12 @@ export function AiPromptDetailClient() {
   });
 
   const versions = useMemo(() => prompt?.versions ?? [], [prompt?.versions]);
+
+  // 「回滚到上一版」只在存在更低版本时可点：否则用户点了才吃到 400。
+  const hasEarlierVersion = useMemo(
+    () => versions.some((v) => v.version < (prompt?.activeVersion ?? 0)),
+    [versions, prompt?.activeVersion],
+  );
 
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -747,7 +767,10 @@ export function AiPromptDetailClient() {
                   e.stopPropagation();
                   doRollback();
                 }}
-                disabled={rollingBack || activating}
+                disabled={rollingBack || activating || !hasEarlierVersion}
+                title={
+                  !hasEarlierVersion ? '没有更早的版本可回滚' : undefined
+                }
               >
                 <ArrowLeft size={14} />
                 回滚到上一版

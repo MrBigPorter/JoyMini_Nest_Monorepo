@@ -28,6 +28,7 @@ import { UpdateAiFeedbackDto } from './dto/update-ai-feedback.dto';
 import { QueryAiFeedbackDto } from './dto/query-ai-feedback.dto';
 import { CurrentRole } from '@api/common/decorators/user.decorator';
 import { redactSensitiveFields } from '@api/common/utils/data-masking';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 
 interface AdminRequest extends Request {
   user?: { userId?: string; username?: string; realName?: string };
@@ -46,19 +47,16 @@ const CurrentAdminId = createParamDecorator(
 export class AiFeedbackController {
   constructor(private readonly feedbackService: AiFeedbackService) {}
 
-  /** 功能开关：默认关闭，验证通过后再置 true */
+  /** 功能开关：默认关闭，验证通过后再置 true（配置中心优先，env 兜底）。 */
   private assertEnabled(): void {
-    if (process.env.AI_FEEDBACK_UI_ENABLED !== 'true') {
+    if (getAiConfig('switches.feedbackUi') !== true) {
       throw new ForbiddenException('AI feedback is disabled');
     }
   }
 
   /** 评测写入口与评测模块同一开关：关闭时不允许新增回归用例。 */
   private assertEvalEnabled(): void {
-    const enabled =
-      process.env.AI_EVAL_ENABLED === 'true' ||
-      process.env.NODE_ENV === 'development';
-    if (!enabled) {
+    if (getAiConfig('switches.evalEnabled') !== true) {
       throw new ForbiddenException('AI eval is disabled');
     }
   }

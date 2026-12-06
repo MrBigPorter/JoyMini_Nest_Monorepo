@@ -75,3 +75,19 @@ export function canManageSupportChannels(role: string): boolean {
 export function canSwitchReleaseGate(role: string): boolean {
   return role === 'SUPER_ADMIN' || role === 'ADMIN';
 }
+
+/**
+ * 配置中心写入口：ADMIN 及以上；危险项（minRole=SUPER_ADMIN）再单独校验。
+ * 读不受限，VIEWER/EDITOR 也能看配置当前值。
+ */
+export function canManageAiConfig(role: string): boolean {
+  return role === 'SUPER_ADMIN' || role === 'ADMIN';
+}
+
+/** 单个配置项是否可写：角色 ≥ 后端声明的 minRole。 */
+export function canWriteAiConfigKey(
+  role: string,
+  minRole: 'ADMIN' | 'SUPER_ADMIN',
+): boolean {
+  return minRole === 'SUPER_ADMIN' ? role === 'SUPER_ADMIN' : canManageAiConfig(role);
+}

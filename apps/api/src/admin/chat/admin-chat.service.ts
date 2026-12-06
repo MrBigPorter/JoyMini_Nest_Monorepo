@@ -21,6 +21,7 @@ import {
   AdminUploadTokenDto,
   CloseConversationDto,
   QueryMessagesDto,
+  ReopenConversationDto,
 } from './dto/admin-chat.dto';
 import {
   SupportHandlerService,
@@ -287,6 +288,10 @@ export class AdminChatService {
         content: m.content,
         type: m.type,
         isRecalled: m.isRecalled,
+        // 撤回原文只给管理端：用户侧映射不包含这三个字段。
+        recalledContent: m.recalledContent,
+        recalledBy: m.recalledBy,
+        recalledAt: m.recalledAt?.getTime() ?? null,
         createdAt: m.createdAt.getTime(),
         meta: m.meta,
         role: m.role,
@@ -431,7 +436,7 @@ export class AdminChatService {
   // ─────────────────────────────────────────────
   // 4. 强制撤回（不受2分钟限制）
   // ─────────────────────────────────────────────
-  async forceRecallMessage(messageId: string) {
+  async forceRecallMessage(messageId: string, adminId?: string) {
     const message = await this.prisma.chatMessage.findUnique({
       where: { id: messageId },
     });
@@ -441,6 +446,10 @@ export class AdminChatService {
       where: { id: messageId },
       data: {
         isRecalled: true,
+        // 原文只保留第一次撤回时的内容；重复撤回不覆盖。
+        recalledContent: message.recalledContent ?? message.content,
+        recalledBy: message.recalledBy ?? adminId ?? null,
+        recalledAt: message.recalledAt ?? new Date(),
         content: '[Message Recalled by Support]',
         meta: {},
       },
@@ -454,7 +463,9 @@ export class AdminChatService {
       to: 'recalled=true',
     });
 
-    this.logger.warn(`Admin force-recalled message ${messageId}`);
+    this.logger.warn(
+      `Admin ${adminId ?? '(unknown)'} force-recalled message ${messageId}`,
+    );
 
     // 🔔 推送撤回事件到会话房间
     this.eventsGateway.dispatch(message.conversationId, 'message_recalled', {
@@ -549,6 +560,100 @@ export class AdminChatService {
     });
 
     return { success: true, conversationId };
+  }
+
+  // ─────────────────────────────────────────────
+  // 5.1 重开已关闭会话
+  // ─────────────────────────────────────────────
+  async reopenConversation(
+    conversationId: string,
+    dto: ReopenConversationDto,
+    adminName: string,
+    adminId: string,
+  ) {
+    const conv = await this.prisma.conversation.findUnique({
+      where: { id: conversationId },
+      select: { id: true, status: true },
+    });
+    if (!conv) throw new NotFoundException('Conversation not found');
+
+    const reason = dto.reason?.trim() || 'Reopened by support agent';
+    const messageId = uuidv4();
+    let reopenedSeqId = 0;
+
+    await this.prisma.$transaction(async (tx) => {
+      // CAS：只有仍处于 CLOSED 的会话可以重开，避免与其它客服/自动关闭抢写。
+      const updated = await tx.conversation.updateMany({
+        where: { id: conversationId, status: CONV_STATUS.CLOSED },
+        data: {
+          status: CONV_STATUS.NORMAL,
+          // 回到待接入队列，让客服重新认领；SLA 从此刻重新计时。
+          handlerId: AWAITING_HUMAN,
+          handlerAssignedAt: new Date(),
+          transferredAt: new Date(),
+          transferReason: 'reopen',
+          lastMsgSeqId: { increment: 1 },
+          lastMsgContent: `[System]: ${reason}`,
+          lastMsgType: MSG_TYPE_SYSTEM,
+          lastMsgTime: new Date(),
+        },
+      });
+      if (!updated.count) {
+        throw new ConflictException('Only CLOSED conversations can be reopened');
+      }
+
+      const after = await tx.conversation.findUniqueOrThrow({
+        where: { id: conversationId },
+        select: { lastMsgSeqId: true },
+      });
+      reopenedSeqId = after.lastMsgSeqId;
+
+      await tx.chatMessage.create({
+        data: {
+          id: messageId,
+          conversationId,
+          senderId: null,
+          content: reason,
+          type: MSG_TYPE_SYSTEM,
+          seqId: after.lastMsgSeqId,
+          meta: { reopenedBy: adminName, isReopen: true },
+        },
+      });
+    });
+
+    await this.auditLog.record({
+      module: AUDIT_MODULE.SUPPORT_CHAT,
+      action: AUDIT_ACTION.SUPPORT_REOPEN,
+      target: conversationId,
+      from: `status=${conv.status}`,
+      to: `status=${CONV_STATUS.NORMAL}`,
+      reason,
+      actorId: adminId,
+    });
+
+    this.logger.log(
+      `Admin [${adminName}] reopened conversation ${conversationId}`,
+    );
+
+    // 重开 = 重新进入待接入队列，通知所有在线客服。
+    this.notifyQueueChanged(conversationId, 'reopened', AWAITING_HUMAN);
+
+    this.eventsGateway.dispatch(conversationId, 'chat_message', {
+      id: messageId,
+      conversationId,
+      senderId: null,
+      content: reason,
+      type: MSG_TYPE_SYSTEM,
+      createdAt: Date.now(),
+      seqId: reopenedSeqId,
+      isSystem: true,
+      isSelf: false,
+      isRecalled: false,
+      meta: { reopenedBy: adminName, isReopen: true },
+      sender: null,
+    });
+
+    return { success: true, conversationId, status: CONV_STATUS.NORMAL };
   }
 
   /**

@@ -1301,8 +1301,13 @@ model ChatMessage {
   seqId        Int // 序列号
   clientTempId String? // 前端生成的 UUID (用于去重/ACK)
 
-  isRecalled Boolean  @default(false)
-  createdAt  DateTime @default(now())
+  isRecalled      Boolean   @default(false)
+  /// 撤回前原文。只有管理端可读；用户侧接口必须过滤。
+  recalledContent String?   @map("recalled_content") @db.Text
+  /// 撤回人（管理员 ID）
+  recalledBy      String?   @map("recalled_by") @db.VarChar(32)
+  recalledAt      DateTime? @map("recalled_at")
+  createdAt       DateTime  @default(now())
 
   // 好比"购买渠道：线上/线下" — 同一件商品不同渠道买的，标签不一样
   // role 告诉 LangGraph："这条是用户说的"还是"AI 回的"
@@ -1915,10 +1920,32 @@ model IntentExampleConfig {
   /// Last update timestamp
   updatedAt DateTime @updatedAt
 
+  /// 配置版本号；每次写入 +1，用于并发 CAS 与快照定位
+  version Int @default(1)
+
   /// Who made the change (admin user ID)
   updatedBy String? @db.VarChar(32)
 
   @@map("intent_example_configs")
+}
+
+/// 意图例句域级不可变快照。回滚按快照重建向量，不删除历史。
+model IntentExampleVersion {
+  id          String   @id @default(cuid()) @db.VarChar(32)
+  domain      String   @db.VarChar(32)
+  version     Int
+  sentences   String   @db.Text
+  configHash  String   @map("config_hash") @db.VarChar(64)
+  /// replace / append / reindex / rollback
+  mode        String   @db.VarChar(16)
+  source      String?  @db.VarChar(32)
+  candidateId String?  @map("candidate_id") @db.VarChar(32)
+  actorId     String?  @map("actor_id") @db.VarChar(32)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([domain, version])
+  @@index([domain, createdAt])
+  @@map("intent_example_versions")
 }
 
 // ============================================================
@@ -1993,72 +2020,73 @@ model KnowledgeDomain {
 /// 知识文档 — 用于 AI Customer Service RAG 检索
 model KnowledgeDocument {
   /// 主键 ID
-  id                    String          @id @default(cuid()) @map("id") @db.VarChar(32)
+  id                    String                     @id @default(cuid()) @map("id") @db.VarChar(32)
   /// 创建时间
-  createdAt             DateTime        @default(now()) @map("created_at")
+  createdAt             DateTime                   @default(now()) @map("created_at")
   /// 更新时间
-  updatedAt             DateTime        @updatedAt @map("updated_at")
+  updatedAt             DateTime                   @updatedAt @map("updated_at")
   /// 文档标题（来自 frontmatter title）
-  title                 String          @map("title") @db.VarChar(255)
+  title                 String                     @map("title") @db.VarChar(255)
   /// 域名（product / order / wallet / coupon / kyc / user / lucky-draw / common）
-  domain                String          @map("domain") @db.VarChar(50)
+  domain                String                     @map("domain") @db.VarChar(50)
   /// 文档 ID（来自 frontmatter docId，用于去重）
-  docId                 String          @map("doc_id") @db.VarChar(100)
+  docId                 String                     @map("doc_id") @db.VarChar(100)
   /// 关键词数组（来自 frontmatter keywords）
-  keywords              String[]        @map("keywords") @db.VarChar(100)
+  keywords              String[]                   @map("keywords") @db.VarChar(100)
   /// 语言（en / zh / ja / ko / fr / de）
-  locale                String          @default("en") @map("locale") @db.VarChar(10)
+  locale                String                     @default("en") @map("locale") @db.VarChar(10)
   /// 内容类型（policy / how-to / troubleshooting / faq / reference）
-  contentType           String          @default("policy") @map("content_type") @db.VarChar(30)
+  contentType           String                     @default("policy") @map("content_type") @db.VarChar(30)
   /// 优先级（P0 / P1 / P2）
-  priority              String          @default("P2") @map("priority") @db.VarChar(5)
+  priority              String                     @default("P2") @map("priority") @db.VarChar(5)
   /// 文档正文 Markdown
-  content               String          @map("content") @db.Text
+  content               String                     @map("content") @db.Text
   /// pdf-parse 输出（诚实基准线），用于双源对撞对比
-  rawContent            String?         @map("raw_content") @db.Text
+  rawContent            String?                    @map("raw_content") @db.Text
   /// 原始文件 R2 URL（用于 PDF 预览）
-  fileUrl               String?         @map("file_url") @db.VarChar(512)
+  fileUrl               String?                    @map("file_url") @db.VarChar(512)
   /// 双源对比结果（JSON），包含 diffRanges、wer、score 等
-  auditResult           Json?           @map("audit_result")
+  auditResult           Json?                      @map("audit_result")
   /// 是否启用
-  isActive              Boolean         @default(true) @map("is_active")
+  isActive              Boolean                    @default(true) @map("is_active")
   /// 处理状态: uploaded → parsed → chunked → embedded → indexed
-  processStatus         String          @default("uploaded") @map("process_status") @db.VarChar(20)
+  processStatus         String                     @default("uploaded") @map("process_status") @db.VarChar(20)
   /// 最近一次处理失败的原因（截断 500 字符，不含堆栈与凭据）；成功路径清空
-  processError          String?         @map("process_error") @db.Text
+  processError          String?                    @map("process_error") @db.Text
   /// 最近一次处理失败的时间；成功路径清空
-  processFailedAt       DateTime?       @map("process_failed_at")
+  processFailedAt       DateTime?                  @map("process_failed_at")
   /// 失败发生的阶段: enqueue（入队）/ embedding（向量化）/ activate（激活）
-  processFailedStage    String?         @map("process_failed_stage") @db.VarChar(20)
+  processFailedStage    String?                    @map("process_failed_stage") @db.VarChar(20)
   /// 已失败的尝试次数；成功路径归零。embedding 阶段只在最后一次重试失败时落库
-  processAttempts       Int             @default(0) @map("process_attempts") @db.SmallInt
+  processAttempts       Int                        @default(0) @map("process_attempts") @db.SmallInt
   /// 质量评分 0-100（null=未检查）
-  qualityScore          Int?            @map("quality_score") @db.SmallInt
+  qualityScore          Int?                       @map("quality_score") @db.SmallInt
   /// 质量标记（逗号分隔，如 "truncation,encoding_issue"）
-  qualityFlags          String?         @map("quality_flags") @db.VarChar(200)
+  qualityFlags          String?                    @map("quality_flags") @db.VarChar(200)
   /// 解析质量四项检查明细快照；null=未采集（旧数据），页面显示「未采集」而非 0
-  parseChecks           Json?           @map("parse_checks")
+  parseChecks           Json?                      @map("parse_checks")
   /// 版本号（每次更新 +1）
-  version               Int             @default(1) @map("version") @db.SmallInt
+  version               Int                        @default(1) @map("version") @db.SmallInt
   /// 当前对外服务的版本。新版本 chunk 写入后，只有 activeVersion 那一版被检索。
   /// 与 version 的关系：version 是「最新写入」，activeVersion 是「已通过门、正在对外」。
-  activeVersion         Int             @default(1) @map("active_version") @db.SmallInt
+  activeVersion         Int                        @default(1) @map("active_version") @db.SmallInt
   /// activeVersion 的切换时间。清理任务按它算保留期（保留期 = 回滚窗口）
-  activeVersionAt       DateTime?       @map("active_version_at")
+  activeVersionAt       DateTime?                  @map("active_version_at")
   /// 正文 sha256；生成候选前比对，内容没变就跳过，省 LLM 成本
-  contentHash           String?         @map("content_hash") @db.VarChar(64)
+  contentHash           String?                    @map("content_hash") @db.VarChar(64)
   /// 单文档覆盖「候选投放到哪个意图域」；空则用 knowledge_domains.candidateTargetIntent
-  candidateTargetDomain String?         @map("candidate_target_domain") @db.VarChar(32)
+  candidateTargetDomain String?                    @map("candidate_target_domain") @db.VarChar(32)
   /// 已生成候选的最新文档版本，补偿扫描据此判断是否漏了任务
-  lastCandidateVersion  Int?            @map("last_candidate_version") @db.SmallInt
+  lastCandidateVersion  Int?                       @map("last_candidate_version") @db.SmallInt
   /// 自动追加的关键词。必须与 keywords 分开：
   /// 每次上传都会用 frontmatter 覆盖 keywords，混在一起会把自动词静默抹掉。
-  autoKeywords          String[]        @map("auto_keywords") @db.VarChar(100)
+  autoKeywords          String[]                   @map("auto_keywords") @db.VarChar(100)
   /// 软删除时间；检索与列表默认过滤
-  deletedAt             DateTime?       @map("deleted_at")
+  deletedAt             DateTime?                  @map("deleted_at")
   /// 多租户缝：当前恒为 null
-  tenantId              String?         @map("tenant_id") @db.VarChar(32)
+  tenantId              String?                    @map("tenant_id") @db.VarChar(32)
   documentChunks        DocumentChunk[]
+  versions              KnowledgeDocumentVersion[]
 
   /// 唯一约束：同一语言的同一文档只能有一条记录
   @@unique([docId, locale])
@@ -2068,6 +2096,33 @@ model KnowledgeDocument {
   /// 索引：回收站清理按 deletedAt 截止时间扫描
   @@index([deletedAt], map: "idx_knowledge_documents_deleted_at")
   @@map("knowledge_documents")
+}
+
+/// 知识文档正文的不可变快照。每次正文写入（上传/创建/更新/回滚）一条；
+/// 回滚创建新版本并恢复旧快照，保证正文、chunks、activeVersion 一致。
+model KnowledgeDocumentVersion {
+  id                  String   @id @default(cuid()) @db.VarChar(32)
+  documentId          String   @map("document_id") @db.VarChar(32)
+  version             Int
+  content             String   @db.Text
+  contentHash         String   @map("content_hash") @db.VarChar(64)
+  title               String   @db.VarChar(255)
+  domain              String   @db.VarChar(50)
+  locale              String   @db.VarChar(10)
+  keywords            String[] @db.VarChar(100)
+  contentType         String   @map("content_type") @db.VarChar(30)
+  priority            String   @db.VarChar(5)
+  /// upload / create / update / rollback
+  source              String   @db.VarChar(20)
+  restoredFromVersion Int?     @map("restored_from_version")
+  createdBy           String?  @map("created_by") @db.VarChar(32)
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, version])
+  @@index([documentId, createdAt])
+  @@map("knowledge_document_versions")
 }
 
 model DocumentChunk {
@@ -2611,7 +2666,6 @@ model AiEvalRun {
 
 /**
  * 发布版本清单：一次发布绑定的 codeSha / kbVer / promptVer / indexVer。
- *
  * 以「环境 + codeSha」为幂等键：同一环境同一代码版本只有一份当前清单。
  * `history` 保留版本漂移前的快照，`revision` 随变化递增，不并存第二行。
  * `MISSING` 用于「回滚到没有清单的旧发布」——允许放行，但必须显式标记。
@@ -2674,38 +2728,37 @@ model AiEvalJudgeAttempt {
 
 /**
  * 管理端一键触发知识库回归的请求与状态。
- *
  * 与 ai_eval_runs 分开：触发记录在 harness 真正拉起运行之前就存在，
  * 且需要承载“同一目标同时只有一个在途”的锁（active_key 唯一约束）。
  */
 model EvalTriggerRequest {
-  id       String @id @default(cuid()) @db.VarChar(32)
+  id               String    @id @default(cuid()) @db.VarChar(32)
   /// PENDING | DISPATCHED | RUNNING | SUCCEEDED | FAILED
-  status   String @default("PENDING") @db.VarChar(16)
+  status           String    @default("PENDING") @db.VarChar(16)
   /// 当前只做子集
-  scope    String @default("subset") @db.VarChar(8)
+  scope            String    @default("subset") @db.VarChar(8)
   /// 服务端从回归状态派生的 docId 列表
-  docIds   String[] @map("doc_ids")
+  docIds           String[]  @map("doc_ids")
   /// 全量基线 run id，服务端派生
-  baseRunId String @map("base_run_id") @db.VarChar(32)
+  baseRunId        String    @map("base_run_id") @db.VarChar(32)
   /// 用例类别，服务端固定 knowledge,multi
-  kinds    String[]
+  kinds            String[]
   /// 本次派发的目标 API 基址，服务端配置派生
-  targetApiBaseUrl String @map("target_api_base_url") @db.VarChar(255)
+  targetApiBaseUrl String    @map("target_api_base_url") @db.VarChar(255)
   /// 触发时的语料指纹，便于对账
-  fingerprint String @db.VarChar(64)
+  fingerprint      String    @db.VarChar(64)
   /// 触发管理员 id
-  requestedBy String @map("requested_by") @db.VarChar(32)
-  githubRunId  String? @map("github_run_id") @db.VarChar(32)
-  githubRunUrl String? @map("github_run_url") @db.Text
+  requestedBy      String    @map("requested_by") @db.VarChar(32)
+  githubRunId      String?   @map("github_run_id") @db.VarChar(32)
+  githubRunUrl     String?   @map("github_run_url") @db.Text
   /// 失败原因（截断后）
-  error        String? @db.VarChar(500)
+  error            String?   @db.VarChar(500)
   /// 在途占位：等于目标基址时有在途触发；终态必须置 null
-  activeKey    String? @unique @map("active_key") @db.VarChar(255)
-  createdAt    DateTime  @default(now()) @map("created_at")
-  dispatchedAt DateTime? @map("dispatched_at")
-  finishedAt   DateTime? @map("finished_at")
-  updatedAt    DateTime  @updatedAt @map("updated_at")
+  activeKey        String?   @unique @map("active_key") @db.VarChar(255)
+  createdAt        DateTime  @default(now()) @map("created_at")
+  dispatchedAt     DateTime? @map("dispatched_at")
+  finishedAt       DateTime? @map("finished_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
 
   @@index([targetApiBaseUrl, createdAt])
   @@index([status, createdAt])
@@ -2926,6 +2979,36 @@ model AiSecurityEvent {
   @@map("ai_security_events")
 }
 
+/// 配置中心当前覆盖值。只有注册表里声明过的 key 才能写入；
+/// 未覆盖时读取走 env → 注册表默认值。
+model AiConfigItem {
+  key       String   @id @db.VarChar(100)
+  value     Json
+  /// 每次成功写入 +1；0 表示尚未被运营覆盖。
+  version   Int      @default(0)
+  updatedBy String?  @map("updated_by") @db.VarChar(32)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("ai_config_items")
+}
+
+/// 配置变更不可变历史：update / rollback / reset 都写一行。
+model AiConfigVersion {
+  id                  String   @id @default(cuid()) @db.VarChar(32)
+  key                 String   @db.VarChar(100)
+  version             Int
+  value               Json
+  changeType          String   @map("change_type") @db.VarChar(16)
+  restoredFromVersion Int?     @map("restored_from_version")
+  reason              String?  @db.VarChar(500)
+  actorId             String?  @map("actor_id") @db.VarChar(32)
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  @@unique([key, version])
+  @@index([key, createdAt])
+  @@map("ai_config_versions")
+}
+
 /// SLA 历史快照：每分钟记录一次等待/超时，支持按天趋势。
 model SupportSlaSnapshot {
   id          String    @id @default(cuid()) @db.VarChar(32)
@@ -2975,8 +3058,15 @@ model AiMemorySummary {
   threadId       String?  @map("thread_id") @db.VarChar(64)
   conversationId String?  @map("conversation_id") @db.VarChar(64)
   summary        String   @db.VarChar(1000)
+  /// 权威覆盖游标：已覆盖到第几条 checkpoint 消息（含 tool 消息）。
+  coveredMessageCount Int  @default(0) @map("covered_message_count")
+  /// 管理端镜像：生成时 Conversation.lastMsgSeqId，不参与裁剪/CAS。
   coveredToSeqId Int      @default(0) @map("covered_to_seq_id")
   tokenCount     Int      @default(0) @map("token_count")
+  /// 生命周期：ACTIVE / FAILED / CLEARED；只有 ACTIVE 且内容非空才注入。
+  status         String   @default("ACTIVE") @db.VarChar(16)
+  /// 最近一次失败原因分类（供管理端空态解释），成功或清理后为 null。
+  lastErrorCode  String?  @map("last_error_code") @db.VarChar(64)
   expiresAt      DateTime @map("expires_at")
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")

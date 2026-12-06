@@ -119,6 +119,8 @@ export class AiSecurityService {
       mode: injectionMode.mode,
       configuredMode: injectionMode.configured,
       modeMismatch: injectionMode.mismatch,
+      modeSource: injectionMode.source,
+      modeStale: injectionMode.stale,
     };
   }
 

@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useRequest } from 'ahooks';
 import {
   FileText,
@@ -930,7 +931,10 @@ export function KnowledgeBaseClient() {
   const canWrite = canManageKnowledge(role);
 
   // Filters
-  const [search, setSearch] = useState('');
+  // 支持 /knowledge?search=<docId> 直达：回归变更列表和审计日志都用 docId
+  // 引用文档，从这里点进来应直接过滤出那一篇。
+  const searchParams = useSearchParams();
+  const [search, setSearch] = useState(searchParams.get('search') ?? '');
   const [domainFilter, setDomainFilter] = useState('');
   const [priorityFilter, setPriorityFilter] = useState('');
   const [isActiveFilter, setIsActiveFilter] = useState('');

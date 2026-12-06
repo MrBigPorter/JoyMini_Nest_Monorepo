@@ -15,6 +15,7 @@ import {
   HttpCode,
   HttpStatus,
   BadRequestException,
+  ParseIntPipe,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -31,15 +32,23 @@ import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { Audit } from '@api/common/audit/audit.decorator';
-import { CurrentRole } from '@api/common/decorators/user.decorator';
+import {
+  CurrentRole,
+  CurrentUserId,
+} from '@api/common/decorators/user.decorator';
 
 import { RagService } from './rag.service';
 import { RagSyncService } from './rag-sync.service';
+import { RagDocumentVersionService } from './rag-document-version.service';
 import { CreateRagDocDto } from './dto/create-rag-doc.dto';
 import { UpdateRagDocDto } from './dto/update-rag-doc.dto';
 import { QueryRagDocDto } from './dto/query-rag-doc.dto';
 import { UploadRagDocDto } from './dto/upload-rag-doc.dto';
 import { RollbackVersionDto } from './dto/rollback-version.dto';
+import {
+  ListDocumentVersionsDto,
+  RollbackDocumentVersionDto,
+} from './dto/document-version.dto';
 import { SearchRagDto } from './dto/search-rag.dto';
 import { JudgeRagDto } from './dto/judge-rag.dto';
 import { RejectRagContentGuard } from './reject-rag-content.guard';
@@ -63,6 +72,7 @@ export class RagController {
     private readonly ragRetrievalService: RagRetrievalService,
     private readonly ragFaithfulnessService: RagFaithfulnessService,
     private readonly corpusFingerprintService: CorpusFingerprintService,
+    private readonly documentVersionService: RagDocumentVersionService,
   ) {}
 
   // ==================== Retrieval Eval ====================
@@ -133,8 +143,11 @@ export class RagController {
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Create a knowledge document' })
   @ApiCreatedResponse({ type: RagDocResponseDto })
-  async create(@Body() dto: CreateRagDocDto): Promise<RagDocResponseDto> {
-    return this.ragService.create(dto);
+  async create(
+    @Body() dto: CreateRagDocDto,
+    @CurrentUserId() actorId: string,
+  ): Promise<RagDocResponseDto> {
+    return this.ragService.create(dto, actorId);
   }
 
   @Get()
@@ -339,6 +352,7 @@ export class RagController {
     )
     file: Express.Multer.File,
     @Body() dto: UploadRagDocDto,
+    @CurrentUserId() actorId: string,
   ): Promise<{ document: RagDocResponseDto; action: 'created' | 'updated' }> {
     // 调用 ragSyncService.uploadFile() 完成 7 步流程：
     //   1. Strategy 模式选择文件提取器
@@ -348,7 +362,7 @@ export class RagController {
     //   5. 切片（RecursiveCharacterTextSplitter）
     //   6. 向量化（bge-m3 → 1024 维向量 → pgvector）
     //   7. 返回结果给前端
-    return this.ragSyncService.uploadFile(file, dto);
+    return this.ragSyncService.uploadFile(file, dto, actorId);
   }
 
   // ==================== Chunk operations (Phase 4a) ====================
@@ -383,6 +397,68 @@ export class RagController {
   @ApiParam({ name: 'id', description: 'Document UUID' })
   async reindex(@Param('id') id: string) {
     return this.ragService.reindex(id);
+  }
+
+  // ==================== 正文版本快照 ====================
+
+  @Get(':id/versions')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({
+    summary: 'List snapshot versions of a document (newest first)',
+  })
+  @ApiParam({ name: 'id', description: 'Document ID' })
+  async listVersions(
+    @Param('id') id: string,
+    @Query() query: ListDocumentVersionsDto,
+  ) {
+    return this.documentVersionService.listVersions(id, query);
+  }
+
+  @Get(':id/versions/:version')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: 'Get a snapshot version with full content' })
+  @ApiParam({ name: 'id', description: 'Document ID' })
+  @ApiParam({ name: 'version', description: 'Snapshot version' })
+  async getVersion(
+    @Param('id') id: string,
+    @Param('version', ParseIntPipe) version: number,
+  ) {
+    return this.documentVersionService.getVersion(id, version);
+  }
+
+  @Get(':id/versions/:version/diff')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({
+    summary: 'Diff a snapshot version against the current content',
+  })
+  async diffVersion(
+    @Param('id') id: string,
+    @Param('version', ParseIntPipe) version: number,
+  ) {
+    return this.documentVersionService.diffVersion(id, version);
+  }
+
+  /**
+   * 快照恢复式回滚：以目标版本正文创建一个新版本，再重切/重向量化。
+   * 旧的 `POST /:id/rollback` 只切索引，不恢复正文，保留给兼容调用。
+   */
+  @Post(':id/versions/:version/rollback')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_ROLLBACK,
+    targetParam: 'id',
+    risk: 'high',
+  })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Restore a snapshot version as a new version' })
+  async rollbackToVersion(
+    @Param('id') id: string,
+    @Param('version', ParseIntPipe) version: number,
+    @Body() dto: RollbackDocumentVersionDto,
+    @CurrentUserId() actorId: string,
+  ) {
+    return this.documentVersionService.rollback(id, version, dto, actorId);
   }
 
   @Post(':id/rollback')
@@ -490,10 +566,11 @@ export class RagController {
   async updateContent(
     @Param('id') id: string,
     @Body('content') content: string,
+    @CurrentUserId() actorId: string,
   ) {
     if (!content) {
       throw new BadRequestException('content is required');
     }
-    return this.ragService.updateContent(id, content);
+    return this.ragService.updateContent(id, content, actorId);
   }
 }

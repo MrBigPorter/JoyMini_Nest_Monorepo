@@ -9,10 +9,12 @@
 // 避免出现「两套记忆源」互相打架。
 // ============================================================
 
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
 import { ConversationType } from '@prisma/client';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { randomUUID } from 'node:crypto';
 
 const MEMORY_TTL_DAYS = {
@@ -43,7 +45,12 @@ interface ExtractedMemory {
 export class AiMemoryService {
   private readonly logger = new Logger(AiMemoryService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    /** 审计（可选）：单测直接 new 时不注入；清理/过期删除写系统审计。 */
+    @Optional()
+    private readonly auditLog?: AuditLogService,
+  ) {}
 
   /**
    * 创建/获取 AI 会话。
@@ -62,7 +69,7 @@ export class AiMemoryService {
           // 不是成员 → 查不到 → 和「会话不存在」走同一个出口
           members: { some: { userId } },
         },
-        select: { id: true, threadId: true, type: true },
+        select: { id: true, threadId: true, type: true, lastMsgSeqId: true },
       });
       if (!conv || conv.type !== 'SUPPORT') {
         throw new NotFoundException(
@@ -242,13 +249,27 @@ export class AiMemoryService {
     return { memories: memories.count, summaries: summaries.count };
   }
 
-  /** 清历史：只清会话摘要，不删用户偏好。 */
+  /**
+   * 清历史：清空会话摘要内容并标记 CLEARED（保留行作为管理端空态依据），
+   * 不删除用户偏好/事实。
+   */
   async clearConversationSummaries(
     userId: string,
     conversationId?: string,
   ): Promise<number> {
-    const result = await this.prisma.aiMemorySummary.deleteMany({
+    const result = await this.prisma.aiMemorySummary.updateMany({
       where: { userId, ...(conversationId ? { conversationId } : {}) },
+      data: {
+        summary: '',
+        status: 'CLEARED',
+        lastErrorCode: null,
+        coveredMessageCount: 0,
+        coveredToSeqId: 0,
+        tokenCount: 0,
+        expiresAt: new Date(
+          Date.now() + MEMORY_TTL_DAYS.summary * 24 * 60 * 60 * 1000,
+        ),
+      },
     });
     this.logger.log(
       `[AiMemory] conversation summaries cleared: userId=${userId}, count=${result.count}`,
@@ -279,6 +300,18 @@ export class AiMemoryService {
         this.logger.log(
           `[AiMemory] expired purge: memories=${memories.count}, summaries=${summaries.count}`,
         );
+        // 只有实际删除才写系统审计，避免每日空跑刷出噪音。
+        void this.auditLog
+          ?.record({
+            module: AUDIT_MODULE.MEMORY,
+            action: AUDIT_ACTION.MEMORY_PURGE,
+            target: 'expired',
+            from: 'expired-memory',
+            to: `memories=${memories.count},summaries=${summaries.count}`,
+            reason: 'system:expired-purge',
+            actorId: null,
+          })
+          .catch(() => undefined);
       }
     } catch (err: any) {
       this.logger.error(`[AiMemory] purge failed: ${err?.message ?? err}`);

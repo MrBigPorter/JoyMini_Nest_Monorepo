@@ -43,6 +43,7 @@ function createPrisma() {
   return {
     aiEvalAnnotation: {
       findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
       upsert: jest
         .fn()
         .mockImplementation(async ({ create }: any) => annotationRow(create)),
@@ -84,7 +85,9 @@ describe('AnnotationQueueService · 工作表选择', () => {
     );
     await writeFile(join(dir, 'notes.txt'), 'ignored');
     prisma = createPrisma();
-    service = new AnnotationQueueService(prisma as any);
+    service = new AnnotationQueueService(prisma as any, {
+      record: jest.fn().mockResolvedValue(undefined),
+    } as any);
     (service as any).dir = dir;
   });
 
@@ -201,7 +204,9 @@ describe('AnnotationQueueService · 落库', () => {
       `${worksheetRow('prod', 1, 'sim')}\n`,
     );
     prisma = createPrisma();
-    service = new AnnotationQueueService(prisma as any);
+    service = new AnnotationQueueService(prisma as any, {
+      record: jest.fn().mockResolvedValue(undefined),
+    } as any);
     (service as any).dir = dir;
   });
 
@@ -230,6 +235,30 @@ describe('AnnotationQueueService · 落库', () => {
       confidence: null,
       guidelineVersion: expect.any(String),
     });
+  });
+
+  it('保存写一条审计，记录目标与 from/to', async () => {
+    const record = (service as any).auditLog.record as jest.Mock;
+    prisma.aiEvalAnnotation.findUnique.mockResolvedValueOnce({
+      correctness: 'unsolved',
+    });
+
+    await service.save('admin-1', 'prod', 1, {
+      correctness: 'solved',
+      comment: '改判',
+    });
+
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        module: 'ai-eval',
+        action: 'annotation-save',
+        target: 'prod#1',
+        from: 'correctness=unsolved',
+        to: 'correctness=solved',
+        actorId: 'admin-1',
+      }),
+    );
   });
 
   it('保存前校验样本存在，工作表里没有的用例拒绝写入', async () => {
@@ -431,7 +460,9 @@ describe('AnnotationQueueService · 生产回退', () => {
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'annotation-empty-'));
     prisma = createPrisma();
-    service = new AnnotationQueueService(prisma as any);
+    service = new AnnotationQueueService(prisma as any, {
+      record: jest.fn().mockResolvedValue(undefined),
+    } as any);
     (service as any).dir = dir;
   });
 

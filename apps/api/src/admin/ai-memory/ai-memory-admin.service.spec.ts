@@ -11,6 +11,9 @@ function makeService() {
     aiMemorySummary: {
       findMany: jest.fn().mockResolvedValue([]),
     },
+    conversation: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   };
   const memory = {
     deleteUserMemories: jest
@@ -39,6 +42,72 @@ describe('AiMemoryAdminService', () => {
     expect(result.memories).toHaveLength(1);
     expect(prisma.aiMemorySummary.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { userId: 'u1' } }),
+    );
+  });
+
+  it('摘要返回覆盖游标/状态/错误码，并一次批量查询计算滞后', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiMemorySummary.findMany.mockResolvedValue([
+      {
+        id: 's1',
+        userId: 'u1',
+        conversationId: 'c1',
+        coveredMessageCount: 8,
+        coveredToSeqId: 8,
+        status: 'ACTIVE',
+        lastErrorCode: null,
+      },
+      {
+        id: 's2',
+        userId: 'u1',
+        conversationId: 'c2',
+        coveredMessageCount: 0,
+        coveredToSeqId: 0,
+        status: 'FAILED',
+        lastErrorCode: 'timeout',
+      },
+      {
+        id: 's3',
+        userId: 'u1',
+        conversationId: null,
+        coveredMessageCount: 0,
+        coveredToSeqId: 0,
+        status: 'CLEARED',
+        lastErrorCode: null,
+      },
+    ]);
+    prisma.conversation.findMany.mockResolvedValue([
+      { id: 'c1', lastMsgSeqId: 12 },
+      { id: 'c2', lastMsgSeqId: 0 },
+    ]);
+
+    const result = await service.getUserMemories('u1');
+
+    // 一次批量查询，避免逐条摘要 N+1。
+    expect(prisma.conversation.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.conversation.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['c1', 'c2'] } },
+      select: { id: true, lastMsgSeqId: true },
+    });
+
+    expect(result.summaries[0]).toEqual(
+      expect.objectContaining({
+        coveredMessageCount: 8,
+        status: 'ACTIVE',
+        lastErrorCode: null,
+        coverageLag: 4,
+      }),
+    );
+    expect(result.summaries[1]).toEqual(
+      expect.objectContaining({
+        status: 'FAILED',
+        lastErrorCode: 'timeout',
+        coverageLag: 0,
+      }),
+    );
+    // 无会话的摘要无法计算滞后。
+    expect(result.summaries[2]).toEqual(
+      expect.objectContaining({ status: 'CLEARED', coverageLag: null }),
     );
   });
 

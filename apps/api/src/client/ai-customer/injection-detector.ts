@@ -11,6 +11,7 @@
  */
 
 import { Logger } from '@nestjs/common';
+import { getAiConfigEntry } from '@api/admin/ai-config/ai-config.runtime';
 
 export type InjectionType =
   | 'prompt_override'
@@ -66,6 +67,10 @@ export interface InjectionModeResolution {
    * 页面必须展示生效值并提示配置异常，不能只回显环境变量。
    */
   mismatch: boolean;
+  /** 生效值来源：配置中心 / env / 默认。 */
+  source: 'db' | 'env' | 'default';
+  /** 最近一次配置刷新失败，当前展示的是最后已知值。 */
+  stale: boolean;
 }
 
 /**
@@ -73,24 +78,36 @@ export interface InjectionModeResolution {
  *
  * 两处各读一次 env 会漂移：detector 默认 enforce、summary 曾默认 off，
  * 页面就会把「正在拦截」显示成「检测关闭」。必须只保留这一份。
+ *
+ * 生效值优先来自配置中心（`security.injectionMode`），env 仅兜底；
+ * 配置中心未初始化或不可读时回退 env/default，并保留 stale 标记。
  */
 export function resolveInjectionMode(): InjectionModeResolution {
   const raw = (process.env.AI_INJECTION_DETECTION_MODE ?? '')
     .trim()
     .toLowerCase();
-  const configured = raw || null;
-  let mode: InjectionDetectionMode;
-  if (raw === 'off' || raw === 'log' || raw === 'enforce') {
-    mode = raw;
-  } else if (process.env.AI_INJECTION_DETECTION_ENABLED === 'true') {
-    mode = 'enforce';
-  } else {
-    mode = 'enforce';
-  }
+  const entry = getAiConfigEntry('security.injectionMode');
+  const fromConfigCenter = entry?.source === 'db';
+  const mode: InjectionDetectionMode =
+    entry &&
+    (entry.value === 'off' ||
+      entry.value === 'log' ||
+      entry.value === 'enforce')
+      ? entry.value
+      : 'enforce';
+
+  // 有 DB 覆盖时，「配置值」就是生效值；否则回显 env 原值用于发现拼写错误。
+  const configured = fromConfigCenter ? mode : raw || null;
 
   // 拼错的值不能静默按最严档处理：运维以为配了 log，实际却是 enforce。
-  // 值未知时回落默认 enforce，但必须先让启动日志看得见。
-  if (raw && raw !== 'off' && raw !== 'log' && raw !== 'enforce') {
+  // 值未知时回落默认 enforce，但必须先让启动日志看得见。配置中心覆盖时不告警。
+  if (
+    !fromConfigCenter &&
+    raw &&
+    raw !== 'off' &&
+    raw !== 'log' &&
+    raw !== 'enforce'
+  ) {
     if (warnedInvalidMode !== raw) {
       warnedInvalidMode = raw;
       logger.warn(
@@ -103,14 +120,16 @@ export function resolveInjectionMode(): InjectionModeResolution {
   if ((mode === 'off' || mode === 'log') && warnedWeakenedMode !== mode) {
     warnedWeakenedMode = mode;
     logger.warn(
-      `AI_INJECTION_DETECTION_MODE=${mode}: injection detection is weakened (default is enforce)`,
+      `injection detection mode=${mode} (${fromConfigCenter ? 'config-center' : 'env/default'}): detection is weakened (default is enforce)`,
     );
   }
 
   return {
     mode,
     configured,
-    mismatch: configured !== null && configured !== mode,
+    mismatch: !fromConfigCenter && configured !== null && configured !== mode,
+    source: entry?.source ?? 'default',
+    stale: entry?.stale ?? false,
   };
 }
 

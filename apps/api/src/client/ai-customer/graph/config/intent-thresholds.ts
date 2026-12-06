@@ -28,7 +28,10 @@
  *
  * ── 修改指引 ──
  * 调整任何阈值只改本文件；消费方都从这里 import，不要再写本地字面量。
+ * 运行时覆盖值来自配置中心；本文件的常量作为兜底默认值。
  */
+
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 
 /**
  * LLM fallback 门槛（IntentRouter）
@@ -39,6 +42,8 @@
  *
  * 这是"整次分类是否可用的信任下限"，比接纳门槛更宽松（更低），
  * 否则 fallback 永远不会被触发。
+ *
+ * 常量是本文件的默认值；运行时请用 `intentLlmFallbackScore()` 读取配置中心。
  */
 export const INTENT_LLM_FALLBACK_SCORE = 0.5;
 
@@ -55,17 +60,56 @@ export const INTENT_LLM_FALLBACK_SCORE = 0.5;
 export const INTENT_EXECUTION_MIN_SCORE = 0.7;
 
 // ============================================================
+// 运行时解析 —— 配置中心优先，未覆盖时等于上面的常量
+// ============================================================
+
+function numberConfig(key: string, fallback: number): number {
+  const value = getAiConfig(key);
+  return typeof value === 'number' ? value : fallback;
+}
+
+/** 意图 LLM 回落门槛（运行时生效值）。 */
+export function intentLlmFallbackScore(): number {
+  return numberConfig('intent.llmFallbackScore', INTENT_LLM_FALLBACK_SCORE);
+}
+
+/** 编排执行门槛（运行时生效值）。 */
+export function intentExecutionMinScore(): number {
+  return numberConfig('intent.executionMinScore', INTENT_EXECUTION_MIN_SCORE);
+}
+
+/** 编排层近距离竞争者分差（运行时生效值）。 */
+export function intentScoreMargin(): number {
+  return numberConfig('intent.scoreMargin', INTENT_SCORE_MARGIN);
+}
+
+/** 分类器 catch-all 让位分差（运行时生效值）。 */
+export function intentTieEpsilon(): number {
+  return numberConfig('intent.tieEpsilon', INTENT_TIE_EPSILON);
+}
+
+/** 向量路融合权重（运行时生效值）。 */
+export function vectorFusionWeight(): number {
+  return numberConfig('intent.vectorFusionWeight', VECTOR_FUSION_WEIGHT);
+}
+
+/** BM25 路融合权重（运行时生效值）。 */
+export function bm25FusionWeight(): number {
+  return numberConfig('intent.bm25FusionWeight', BM25_FUSION_WEIGHT);
+}
+
+// ============================================================
 // 语义化判定函数 —— 避免各消费方重复写裸比较
 // ============================================================
 
 /** embedding 最高分是否低到需要走 LLM fallback。 */
 export function shouldUseLlmFallback(topScore: number): boolean {
-  return topScore < INTENT_LLM_FALLBACK_SCORE;
+  return topScore < intentLlmFallbackScore();
 }
 
 /** 融合后的标签分是否达到编排执行门槛。 */
 export function meetsExecutionThreshold(score: number): boolean {
-  return score >= INTENT_EXECUTION_MIN_SCORE;
+  return score >= intentExecutionMinScore();
 }
 
 /** 向量路 / 关键词路的融合权重 */

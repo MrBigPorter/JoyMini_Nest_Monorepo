@@ -11,6 +11,7 @@ import {
   Image as ImageIcon,
   Paperclip,
   Zap,
+  RotateCcw,
 } from 'lucide-react';
 import { aiOpsApi, chatApi } from '@/api';
 import { useToastStore } from '@/store/useToastStore';
@@ -57,6 +58,7 @@ export function ChatWindow({
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [reopening, setReopening] = useState(false);
   const [showQuickReplies, setShowQuickReplies] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [nowTick, setNowTick] = useState(Date.now());
@@ -300,6 +302,54 @@ export function ChatWindow({
     }
   };
 
+  /**
+   * 重开已关闭会话：CLOSED → 待接入队列，写系统消息 + 审计。
+   * 409 = 会话已不是 CLOSED（可能被自动关闭/他人重开），刷新列表对齐。
+   */
+  const handleReopen = () => {
+    ModalManager.open({
+      title: '重开会话？',
+      confirmText: '重开',
+      renderChildren: (
+        <label className="block text-sm">
+          <span className="text-xs text-gray-500">
+            重开原因（写入系统消息与审计，可选）
+          </span>
+          <input
+            id="reopen-reason"
+            maxLength={200}
+            placeholder="例如：用户追加了新问题"
+            className="mt-1 w-full rounded-lg border px-2 py-2 text-sm dark:border-white/10 dark:bg-gray-800"
+          />
+        </label>
+      ),
+      onConfirm: async () => {
+        const reason = (
+          document.getElementById('reopen-reason') as HTMLInputElement | null
+        )?.value?.trim();
+        setReopening(true);
+        try {
+          await chatApi.reopenConversation(conversation.id, {
+            reason: reason || undefined,
+          });
+          addToast('info', '会话已重开，回到待接入队列');
+          onMessageSentAction();
+          fetchMessages();
+        } catch (err: any) {
+          addToast(
+            'error',
+            err?.response?.status === 409
+              ? '会话已不是已关闭状态，列表已刷新'
+              : (err?.message ?? '重开失败，请重试'),
+          );
+          onMessageSentAction();
+        } finally {
+          setReopening(false);
+        }
+      },
+    });
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -422,6 +472,16 @@ export function ChatWindow({
                   : t('customerService.closeTicket')}
               </button>
             </>
+          )}
+          {isClosed && (
+            <button
+              onClick={handleReopen}
+              disabled={reopening}
+              className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-teal-600 text-white hover:bg-teal-700 transition-colors disabled:opacity-50"
+            >
+              <RotateCcw size={12} />
+              {reopening ? '重开中…' : '重开会话'}
+            </button>
           )}
           <button
             onClick={fetchMessages}

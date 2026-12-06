@@ -1,0 +1,166 @@
+import {
+  AI_CONFIG_DEFINITIONS,
+  isSecretLikeKey,
+  listAiConfigDefinitions,
+  lookupAiConfigDefinition,
+  resolveFallbackValue,
+  validateAiConfigValue,
+} from './ai-config.registry';
+
+function defOf(key: string) {
+  const found = lookAiConfigDefinitionForTest(key);
+  if (!found) throw new Error(`missing definition ${key}`);
+  return found;
+}
+
+function lookAiConfigDefinitionForTest(key: string) {
+  const result = lookupAiConfigDefinition(key);
+  return result.ok ? result.def : undefined;
+}
+
+describe('ai-config.registry', () => {
+  const originalEnv = process.env;
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+  });
+
+  it('所有注册项 key 唯一且不会命中密钥规则', () => {
+    const keys = AI_CONFIG_DEFINITIONS.map((def) => def.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const key of keys) {
+      expect(isSecretLikeKey(key)).toBe(false);
+    }
+  });
+
+  it('未注册 key 被拒绝', () => {
+    const result = lookupAiConfigDefinition('intent.notRegistered');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain('未注册');
+  });
+
+  it('密钥语义 key 即使未注册也被拒绝', () => {
+    for (const key of [
+      'llm.apiKey',
+      'db.password',
+      'redis.dsn',
+      'jwt.secret',
+    ]) {
+      expect(isSecretLikeKey(key)).toBe(true);
+      const result = lookupAiConfigDefinition(key);
+      expect(result.ok).toBe(false);
+    }
+    // 限额类 key 不误伤
+    expect(isSecretLikeKey('usage.dailyTokenLimit')).toBe(false);
+    expect(isSecretLikeKey('usage.sessionTokenLimit')).toBe(false);
+  });
+
+  it('数字越界被拒绝', () => {
+    const def = defOf('intent.llmFallbackScore');
+    expect(validateAiConfigValue(def, 1.5).ok).toBe(false);
+    expect(validateAiConfigValue(def, -0.1).ok).toBe(false);
+    const ok = validateAiConfigValue(def, '0.42');
+    expect(ok).toEqual({ ok: true, value: 0.42 });
+  });
+
+  it('枚举外取值被拒绝，大小写归一', () => {
+    const def = defOf('security.injectionMode');
+    expect(validateAiConfigValue(def, 'strict').ok).toBe(false);
+    expect(validateAiConfigValue(def, ' LOG ')).toEqual({
+      ok: true,
+      value: 'log',
+    });
+  });
+
+  it('布尔值接受 boolean 与 true/false 字符串', () => {
+    const def = defOf('switches.feedbackUi');
+    expect(validateAiConfigValue(def, true)).toEqual({ ok: true, value: true });
+    expect(validateAiConfigValue(def, 'FALSE')).toEqual({
+      ok: true,
+      value: false,
+    });
+    expect(validateAiConfigValue(def, 'yes').ok).toBe(false);
+  });
+
+  it('无覆盖时默认值与 env 兜底和现状一致', () => {
+    process.env = { ...originalEnv };
+    delete process.env.RAG_RELEVANCE_FLOOR;
+    expect(resolveFallbackValue(defOf('retrieval.relevanceFloor'))).toEqual({
+      value: 0.03,
+      source: 'default',
+    });
+
+    process.env.RAG_RELEVANCE_FLOOR = '0.12';
+    expect(resolveFallbackValue(defOf('retrieval.relevanceFloor'))).toEqual({
+      value: 0.12,
+      source: 'env',
+    });
+
+    // 非法 env 不抛错，回落默认值
+    process.env.RAG_RELEVANCE_FLOOR = 'not-a-number';
+    expect(resolveFallbackValue(defOf('retrieval.relevanceFloor'))).toEqual({
+      value: 0.03,
+      source: 'default',
+    });
+
+    delete process.env.SUPPORT_SLA_MINUTES;
+    expect(resolveFallbackValue(defOf('support.slaMinutes'))).toEqual({
+      value: 5,
+      source: 'default',
+    });
+  });
+
+  it('resolveDefault 覆盖静态默认（模型名随部署推理）', () => {
+    process.env = { ...originalEnv };
+    delete process.env.OLLAMA_MODEL;
+    process.env.AI_LLM_TYPE = 'online';
+    expect(resolveFallbackValue(defOf('llm.model')).value).toBe(
+      'deepseek-chat',
+    );
+
+    process.env.AI_LLM_TYPE = 'local';
+    expect(resolveFallbackValue(defOf('llm.model')).value).toBe('qwen3.5:0.8b');
+
+    process.env.OLLAMA_MODEL = 'deepseek-reasoner';
+    expect(resolveFallbackValue(defOf('llm.model'))).toEqual({
+      value: 'deepseek-reasoner',
+      source: 'env',
+    });
+  });
+
+  it('滚动摘要开关默认关闭、热生效，可用 env 兜底', () => {
+    const def = defOf('switches.summaryEnabled');
+    expect(def.type).toBe('boolean');
+    expect(def.defaultValue).toBe(false);
+    expect(def.highRisk).toBe(true);
+    expect(def.appliesAt).toBe('runtime');
+    expect(def.env).toBe('AI_SUMMARY_ENABLED');
+    expect(validateAiConfigValue(def, 'true')).toEqual({
+      ok: true,
+      value: true,
+    });
+
+    process.env.AI_SUMMARY_ENABLED = 'true';
+    expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'env' });
+  });
+
+  it('schema 视图不包含任何密钥字段', () => {
+    const defs = listAiConfigDefinitions();
+    expect(defs.length).toBeGreaterThanOrEqual(25);
+    const keys = defs.map((def) => def.key);
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        'switches.feedbackUi',
+        'switches.summaryEnabled',
+        'security.injectionMode',
+        'intent.llmFallbackScore',
+        'retrieval.relevanceFloor',
+        'support.slaMinutes',
+        'usage.dailyTokenLimit',
+        'traces.retentionDays',
+        'llm.model',
+        'eval.maxJudgeErrorRate',
+      ]),
+    );
+  });
+});

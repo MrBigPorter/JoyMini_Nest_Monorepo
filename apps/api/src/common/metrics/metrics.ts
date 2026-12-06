@@ -300,6 +300,34 @@ registerMetric(
   'counter',
   true,
 );
+registerMetric(
+  'ai_summary_generated_total',
+  'Rolling summary generation outcomes (ok/discarded/failed/skipped)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_summary_failed_total',
+  'Rolling summary failures by reason (timeout/parse_failed/llm_error/empty)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_summary_injected_total',
+  'Rolling summary injections by answer path',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_summary_cursor_clamped_total',
+  'Rolling summary cursors clamped because they exceeded the current message count',
+  'counter',
+);
+registerMetric(
+  'ai_summary_coverage_lag_messages',
+  'Latest conversation seqId minus the summary mirrored covered seqId',
+  'gauge',
+);
 setGauge('ai_active_streams', {}, 0);
 setGauge('support_queue_waiting', {}, 0);
 setGauge('support_sla_breaches', {}, 0);

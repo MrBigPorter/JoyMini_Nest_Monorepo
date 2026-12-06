@@ -5,6 +5,7 @@ import { AiService } from '@api/common/ai/ai.service';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
 import { emitStage } from '@api/common/logger/structured-logger';
 import { ConfigService } from '@nestjs/config';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 
 /**
  * CJK 连续片段。JS 的 `\w` 只含 [A-Za-z0-9_]，中文会被当成标点删掉，
@@ -1027,6 +1028,8 @@ export class RagRetrievalService {
    * 真实问法校准：离题负样本 top ≤0.016，正样本最低 0.036。
    */
   private relevanceFloor(): number {
+    const configured = getAiConfig('retrieval.relevanceFloor');
+    if (typeof configured === 'number') return configured;
     const raw = Number(
       this.configService.get<string>('RAG_RELEVANCE_FLOOR', '0.03'),
     );
@@ -1047,6 +1050,8 @@ export class RagRetrievalService {
    * 且关键词层没命中时作为第三证据使用。
    */
   private cjkVectorAnchor(): number {
+    const configured = getAiConfig('retrieval.cjkVectorAnchor');
+    if (typeof configured === 'number') return configured;
     const raw = Number(
       this.configService.get<string>('RAG_CJK_VECTOR_ANCHOR', '0.6'),
     );
@@ -1058,6 +1063,8 @@ export class RagRetrievalService {
    * 中文问英文知识库属于跨语言匹配，分数量纲和拉丁文不同，不能共用 0.03。
    */
   private cjkRelevanceFloor(): number {
+    const configured = getAiConfig('retrieval.cjkRelevanceFloor');
+    if (typeof configured === 'number') return configured;
     const raw = Number(
       this.configService.get<string>('RAG_CJK_RELEVANCE_FLOOR', '0.131'),
     );
@@ -1070,6 +1077,8 @@ export class RagRetrievalService {
    * 负样本在这个区间里的基本都是“有话题词、但不是知识库问题”。
    */
   private lexicalAnchorMinScore(): number {
+    const configured = getAiConfig('retrieval.lexicalMinScore');
+    if (typeof configured === 'number') return configured;
     const raw = Number(
       this.configService.get<string>('RAG_LEXICAL_MIN_SCORE', '0.15'),
     );

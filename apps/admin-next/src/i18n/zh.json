@@ -2,6 +2,7 @@
   "translations": {
     "aiOpsOverview": "今日运营",
     "aiOpsRuntime": "AI Runtime",
+    "aiOpsConfig": "配置中心",
     "aiOpsFlows": "流程版本",
     "aiOpsUsage": "用量与成本",
     "aiOpsMemory": "客户记忆",

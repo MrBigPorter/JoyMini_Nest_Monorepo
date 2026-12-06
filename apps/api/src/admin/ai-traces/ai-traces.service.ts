@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 
 /** 单条 span 的写入入参，调用方只需给业务字段，时间由服务兜底。 */
 export interface RecordTraceSpanInput {
@@ -69,7 +70,7 @@ export class TraceService {
    */
   @Cron('0 3 * * *', { timeZone: 'UTC' })
   async purgeExpired(): Promise<void> {
-    const days = Number(process.env.AI_TRACE_RETENTION_DAYS ?? 30);
+    const days = this.retentionDays();
     if (!Number.isFinite(days) || days <= 0) return;
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     try {
@@ -90,6 +91,13 @@ export class TraceService {
         `[trace-retention] purge failed: ${err?.message ?? err}`,
       );
     }
+  }
+
+  /** 配置中心优先；未覆盖时读 env，缺失/非法回落 30 天。 */
+  private retentionDays(): number {
+    const configured = getAiConfig('traces.retentionDays');
+    if (typeof configured === 'number') return configured;
+    return Number(process.env.AI_TRACE_RETENTION_DAYS ?? 30);
   }
 
   /**

@@ -24,6 +24,7 @@ import {
   ListKbCandidatesDto,
   RejectKbCandidateDto,
   RetargetKbCandidateDto,
+  UndoApproveKbCandidateDto,
 } from './dto/kb-candidate.dto';
 
 /**
@@ -122,6 +123,44 @@ export class KbCandidatesController {
     @CurrentUserId() adminId: string,
   ) {
     return this.candidatesService.reject(id, dto.reason, adminId);
+  }
+
+  @Post(':id/undo-approve')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KB_CANDIDATES,
+    action: AUDIT_ACTION.KB_CANDIDATE_UNDO_APPROVE,
+    targetParam: 'id',
+    reasonParam: 'reason',
+    risk: 'high',
+  })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Undo an applied candidate (KEYWORD/INTENT_EXAMPLE/GOLDEN_QUERY)',
+    description:
+      'Reverts the side effect and moves the candidate back to PENDING. ' +
+      'Window: 30 days for keywords, 7 days for examples and golden queries.',
+  })
+  undoApprove(
+    @Param('id') id: string,
+    @Body() dto: UndoApproveKbCandidateDto,
+    @CurrentUserId() adminId: string,
+  ) {
+    return this.candidatesService.undoApprove(id, dto, adminId);
+  }
+
+  @Post(':id/reopen')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KB_CANDIDATES,
+    action: AUDIT_ACTION.KB_CANDIDATE_REOPEN,
+    targetParam: 'id',
+    risk: 'high',
+  })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Move a rejected candidate back to PENDING' })
+  reopen(@Param('id') id: string, @CurrentUserId() adminId: string) {
+    return this.candidatesService.reopen(id, adminId);
   }
 
   @Post(':id/retarget')

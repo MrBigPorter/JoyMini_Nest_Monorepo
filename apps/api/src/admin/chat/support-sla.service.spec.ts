@@ -100,20 +100,35 @@ describe('SupportSlaService.getHistory', () => {
 });
 
 describe('SupportSlaService.getThresholdMinutes', () => {
+  // 改造后 SUPPORT_SLA_MINUTES 由配置中心注册表解析：env 从 process.env 读取，
+  // ConfigService 只在未注册兜底时使用，所以单测必须驱动 process.env。
+  const envKey = 'SUPPORT_SLA_MINUTES';
+  const original = process.env[envKey];
+
+  afterEach(() => {
+    if (original === undefined) delete process.env[envKey];
+    else process.env[envKey] = original;
+  });
+
   function createService(value: string | undefined) {
     const config: any = { get: jest.fn().mockReturnValue(value) };
     return new SupportSlaService({} as any, config);
   }
 
   it('读取 SUPPORT_SLA_MINUTES', () => {
-    expect(createService('8').getThresholdMinutes()).toBe(8);
+    process.env[envKey] = '8';
+    expect(createService(undefined).getThresholdMinutes()).toBe(8);
   });
 
   it('缺失或非法配置回落 5 分钟', () => {
+    delete process.env[envKey];
     expect(createService(undefined).getThresholdMinutes()).toBe(5);
-    expect(createService('abc').getThresholdMinutes()).toBe(5);
-    expect(createService('0').getThresholdMinutes()).toBe(5);
-    expect(createService('-2').getThresholdMinutes()).toBe(5);
+    process.env[envKey] = 'abc';
+    expect(createService(undefined).getThresholdMinutes()).toBe(5);
+    process.env[envKey] = '0';
+    expect(createService(undefined).getThresholdMinutes()).toBe(5);
+    process.env[envKey] = '-2';
+    expect(createService(undefined).getThresholdMinutes()).toBe(5);
   });
 });
 

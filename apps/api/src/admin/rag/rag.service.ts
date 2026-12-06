@@ -21,6 +21,7 @@ import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service'
 import { RAG_EMBEDDING_QUEUE } from './rag-embedding-queue.constants';
 import { enqueueDocumentProcessing } from './rag-enqueue.util';
 import { KnowledgeDomainService } from './knowledge-domain.service';
+import { writeDocumentSnapshot } from './knowledge-version.util';
 import { sha256 } from '@api/common/crypto.util';
 import { Prisma } from '@prisma/client';
 
@@ -126,7 +127,7 @@ export class RagService {
     };
   }
 
-  async create(dto: CreateRagDocDto) {
+  async create(dto: CreateRagDocDto, actorId?: string) {
     // docId + locale 是业务唯一键。撞键时给 409 + 可执行提示，
     // 不让 Prisma 的 P2002 冒成 500；已删文档提示恢复或走上传覆盖。
     const locale = dto.locale ?? 'en';
@@ -143,24 +144,32 @@ export class RagService {
     }
 
     const domain = await this.knowledgeDomainService.resolve(dto.domain);
-    const document = await this.prisma.knowledgeDocument.create({
-      data: {
-        ...this.qualityFields(dto.content),
-        title: dto.title,
-        domain,
-        docId: dto.docId,
-        keywords: dto.keywords,
-        locale,
-        contentType: dto.contentType ?? 'policy',
-        priority: dto.priority ?? 'P2',
-        content: dto.content,
-        // 正文哈希代表"这份正文是哪一版"，供生成幂等与变更检测使用。
-        // 每次正文写入都必须刷新，否则内容变了哈希还停在旧值。
-        contentHash: sha256(dto.content),
-        // 从 0 开始：文档在切片+向量化完成、走到 activate 之前没有任何可读版本。
-        // 若与 version 同为 1，activate 会走「already-active」，标记永远是 false。
-        activeVersion: 0,
-      },
+    // 文档与正文快照同事务：正文写进去，历史里就一定有对应的一版。
+    const document = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.knowledgeDocument.create({
+        data: {
+          ...this.qualityFields(dto.content),
+          title: dto.title,
+          domain,
+          docId: dto.docId,
+          keywords: dto.keywords,
+          locale,
+          contentType: dto.contentType ?? 'policy',
+          priority: dto.priority ?? 'P2',
+          content: dto.content,
+          // 正文哈希代表"这份正文是哪一版"，供生成幂等与变更检测使用。
+          // 每次正文写入都必须刷新，否则内容变了哈希还停在旧值。
+          contentHash: sha256(dto.content),
+          // 从 0 开始：文档在切片+向量化完成、走到 activate 之前没有任何可读版本。
+          // 若与 version 同为 1，activate 会走「already-active」，标记永远是 false。
+          activeVersion: 0,
+        },
+      });
+      await writeDocumentSnapshot(tx, created, {
+        source: 'create',
+        createdBy: actorId ?? null,
+      });
+      return created;
     });
 
     // 与上传走同一条流水线：先切片，再入队向量化与激活。
@@ -237,6 +246,9 @@ export class RagService {
       where.OR = [
         { title: { contains: search, mode: 'insensitive' } },
         { content: { contains: search, mode: 'insensitive' } },
+        // 运营习惯按 docId 引用文档（回归变更列表、审计日志里都是 docId），
+        // 不带这一条时搜 docId 永远无结果。
+        { docId: { contains: search, mode: 'insensitive' } },
       ];
     }
 
@@ -753,7 +765,8 @@ export class RagService {
         where: { id: documentId },
         data: { processStatus: 'chunked' },
       });
-      if (options.audit !== false) await this.recordReindex(doc.id, removed.count, 0);
+      if (options.audit !== false)
+        await this.recordReindex(doc.id, removed.count, 0);
       return {
         queued: false,
         chunksCreated: 0,
@@ -1098,43 +1111,60 @@ export class RagService {
   /**
    * updateContent — 更新文档 content（人工审核后修改），然后重新切片 + 向量化
    */
-  async updateContent(documentId: string, newContent: string) {
+  async updateContent(
+    documentId: string,
+    newContent: string,
+    actorId?: string,
+  ) {
     await this.getById(documentId);
 
     if (!newContent || newContent.trim().length === 0) {
       throw new BadRequestException('Content cannot be empty');
     }
 
-    // 1. 更新正文、哈希与版本号。质量分跟着正文重算。
-    const updated = await this.prisma.knowledgeDocument.update({
-      where: { id: documentId },
-      data: {
-        content: newContent,
-        contentHash: sha256(newContent),
-        ...this.qualityFields(newContent),
-        version: { increment: 1 },
-        // 新版本分块已写、向量未就绪，状态必须如实回落。
-        processStatus: 'chunked',
+    // 1-2. 更新正文、写快照、追加新版本分块，三步同事务。
+    //      任一步失败整体回滚，不会出现「正文已换、历史里没有这一版」。
+    const { updated, chunkCount } = await this.prisma.$transaction(
+      async (tx) => {
+        const doc = await tx.knowledgeDocument.update({
+          where: { id: documentId },
+          data: {
+            content: newContent,
+            contentHash: sha256(newContent),
+            ...this.qualityFields(newContent),
+            version: { increment: 1 },
+            // 新版本分块已写、向量未就绪，状态必须如实回落。
+            processStatus: 'chunked',
+          },
+        });
+
+        await writeDocumentSnapshot(tx, doc, {
+          source: 'update',
+          createdBy: actorId ?? null,
+        });
+
+        // 不删旧版本：旧版本是切换前的读来源，也是保留期内回滚的依据；
+        // 统一由 KbVersionService 按保留期清理。
+        const chunks = await this.ragChunkService.chunkText(newContent);
+        if (chunks.length > 0) {
+          await tx.documentChunk.createMany({
+            data: chunks.map((chunk) => ({
+              documentId,
+              chunkIndex: chunk.index,
+              content: chunk.content,
+              tokenCount: chunk.tokenCount,
+              documentVersion: doc.version,
+            })),
+          });
+        }
+
+        return { updated: doc, chunkCount: chunks.length };
       },
-    });
+    );
 
-    // 2. 追加新版本分块。不删旧版本：
-    //    旧版本是切换前的读来源，也是保留期内回滚的依据；
-    //    统一由 KbVersionService 按保留期清理。
-    const chunks = await this.ragChunkService.chunkText(newContent);
-
-    if (chunks.length > 0) {
-      await this.prisma.documentChunk.createMany({
-        data: chunks.map((chunk) => ({
-          documentId,
-          chunkIndex: chunk.index,
-          content: chunk.content,
-          tokenCount: chunk.tokenCount,
-          documentVersion: updated.version,
-        })),
-      });
+    if (chunkCount > 0) {
       this.logger.log(
-        `[updateContent] Appended ${chunks.length} chunks for ${documentId} (v${updated.version})`,
+        `[updateContent] Appended ${chunkCount} chunks for ${documentId} (v${updated.version})`,
       );
     }
 

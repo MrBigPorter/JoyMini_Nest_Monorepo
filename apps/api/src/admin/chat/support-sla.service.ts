@@ -5,6 +5,7 @@ import { ConversationType } from '@prisma/client';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { AWAITING_HUMAN } from '@api/common/chat/support-handler.service';
 import { setGauge } from '@api/common/metrics/metrics';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 
 export interface SupportQueueItem {
   id: string;
@@ -122,6 +123,10 @@ export class SupportSlaService {
    * 非法/缺失配置回落 5 分钟。
    */
   getThresholdMinutes(): number {
+    const configuredValue = getAiConfig('support.slaMinutes');
+    if (typeof configuredValue === 'number' && configuredValue > 0) {
+      return configuredValue;
+    }
     const configured = Number(
       this.configService.get<string>('SUPPORT_SLA_MINUTES') ?? 5,
     );

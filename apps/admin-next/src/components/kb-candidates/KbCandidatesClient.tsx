@@ -81,6 +81,8 @@ export function KbCandidatesClient() {
     null,
   );
   const [confirmRollback, setConfirmRollback] = useState(false);
+  const [undoReason, setUndoReason] = useState('');
+  const [confirmReopen, setConfirmReopen] = useState(false);
   const [allowGrowth, setAllowGrowth] = useState(false);
   const [includeNeedsReview, setIncludeNeedsReview] = useState(false);
   /** 上次批量被「单域增长 >10%」挡住，显示一键重试 */
@@ -130,6 +132,8 @@ export function KbCandidatesClient() {
     setRejectReason('');
     setActionError(null);
     setConfirmRollback(false);
+    setConfirmReopen(false);
+    setUndoReason('');
   }, [detail]);
 
   const selectedFromList = useMemo(
@@ -261,8 +265,21 @@ export function KbCandidatesClient() {
     if (!selected) return;
     setConfirmRollback(false);
     await runAction(
-      () => kbCandidatesApi.rollbackKeyword(selected.id).then(() => undefined),
-      '已回滚该关键词',
+      () =>
+        kbCandidatesApi
+          .undoApprove(selected.id, { reason: undoReason.trim() || undefined })
+          .then(() => undefined),
+      '已撤销生效并回到待审',
+    );
+    setUndoReason('');
+  }
+
+  async function executeReopen() {
+    if (!selected) return;
+    setConfirmReopen(false);
+    await runAction(
+      () => kbCandidatesApi.reopen(selected.id).then(() => undefined),
+      '已回到待审',
     );
   }
 
@@ -911,24 +928,127 @@ export function KbCandidatesClient() {
                       disabled={!canReview || acting}
                     >
                       <Undo2 size={14} className="mr-1" />
-                      回滚这个关键词
+                      撤销生效（回到待审）
                     </Button>
                     {confirmRollback ? (
-                      <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-                        <AlertTriangle size={14} />
-                        确认回滚「{selected.text}」？只移除这条候选添加的词。
-                        <div className="ml-auto flex gap-2">
+                      <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                        <p className="flex items-center gap-1.5">
+                          <AlertTriangle size={14} />
+                          确认撤销「{selected.text}」？
+                          会移除这条候选添加的词，并把候选放回待审。
+                        </p>
+                        <input
+                          value={undoReason}
+                          onChange={(event) => setUndoReason(event.target.value)}
+                          maxLength={200}
+                          placeholder="撤销原因（可选，写入审计）"
+                          className="mt-2 w-full rounded-lg border border-amber-200 bg-white px-2 py-1 text-xs outline-none dark:border-amber-900/40 dark:bg-gray-900"
+                        />
+                        <div className="mt-2 flex gap-2">
                           <Button
                             size="sm"
                             onClick={() => void executeRollback()}
                             disabled={acting}
                           >
-                            确认回滚
+                            确认撤销
                           </Button>
                           <Button
                             size="sm"
                             variant="outline"
                             onClick={() => setConfirmRollback(false)}
+                            disabled={acting}
+                          >
+                            取消
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {selected.status === 'APPLIED' &&
+                selected.kind !== 'DOMAIN_DESCRIPTION' ? (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm dark:border-amber-500/30 dark:bg-amber-500/10">
+                    <p className="flex items-center gap-1.5 text-xs text-amber-800 dark:text-amber-200">
+                      <AlertTriangle size={14} />
+                      于 {fmtTime(selected.appliedAt)} 生效。撤销会反向回滚副作用
+                      （示例删除 / 评测问句停用 / 关键词移除），并把候选放回待审；
+                      仅支持生效后 7 天内（关键词 30 天）。
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="mt-2"
+                      onClick={handleRollback}
+                      disabled={!canReview || acting}
+                    >
+                      <Undo2 size={14} className="mr-1" />
+                      撤销生效（回到待审）
+                    </Button>
+                    {confirmRollback ? (
+                      <div className="mt-2 rounded-lg border border-amber-200 bg-white/60 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                        <p className="flex items-center gap-1.5">
+                          <AlertTriangle size={14} />
+                          确认撤销「{selected.text}」？
+                        </p>
+                        <input
+                          value={undoReason}
+                          onChange={(event) => setUndoReason(event.target.value)}
+                          maxLength={200}
+                          placeholder="撤销原因（可选，写入审计）"
+                          className="mt-2 w-full rounded-lg border border-amber-200 bg-white px-2 py-1 text-xs outline-none dark:border-amber-900/40 dark:bg-gray-900"
+                        />
+                        <div className="mt-2 flex gap-2">
+                          <Button
+                            size="sm"
+                            onClick={() => void executeRollback()}
+                            disabled={acting}
+                          >
+                            确认撤销
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setConfirmRollback(false)}
+                            disabled={acting}
+                          >
+                            取消
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {selected.status === 'REJECTED' ? (
+                  <div className="rounded-lg border p-3 text-sm dark:border-white/10">
+                    <p className="text-xs text-gray-500">
+                      已驳回的候选可以放回待审，重新走一遍审核。
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="mt-2"
+                      onClick={() => setConfirmReopen(true)}
+                      disabled={!canReview || acting}
+                    >
+                      回到待审
+                    </Button>
+                    {confirmReopen ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200">
+                        确认把「{selected.text}」放回待审？
+                        <div className="ml-auto flex gap-2">
+                          <Button
+                            size="sm"
+                            onClick={() => void executeReopen()}
+                            disabled={acting}
+                          >
+                            确认
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setConfirmReopen(false)}
                             disabled={acting}
                           >
                             取消

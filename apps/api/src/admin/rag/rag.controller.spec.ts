@@ -59,6 +59,7 @@ describe('RagController GET meta/corpus-fingerprint', () => {
     {} as never,
     {} as never,
     new CorpusFingerprintService(prisma as never),
+    {} as never,
   );
 
   it('返回整体指纹、逐文档明细与待激活列表，且不含正文', async () => {

@@ -21,6 +21,37 @@ export const CONTEXT_TOKEN_BUDGET = 6_000;
 /** 无论如何都保留的最近消息条数，避免预算估算偏低时把当前问题裁掉。 */
 export const MIN_CONTEXT_MESSAGES = 6;
 
+// ============================================================
+// 滚动摘要（P2）
+// ============================================================
+
+/** 历史 token 达到 react 输入预算 75% 时后台预生成摘要。 */
+export const SUMMARY_TRIGGER_RATIO = 0.75;
+
+/** 历史 token 达到 react 输入预算 90% 时同步兜底生成。 */
+export const SUMMARY_SYNC_RATIO = 0.9;
+
+/** 单次摘要生成超时；超时即回退结构化摘要，不再重试。 */
+export const SUMMARY_TIMEOUT_MS = 8_000;
+
+/** 摘要正文硬上限（DB 列为 VarChar(1000)）。 */
+export const SUMMARY_MAX_CHARS = 1_000;
+
+/** 固定的九段标题与顺序；缺失段落填「（无）」。 */
+export const SUMMARY_SECTIONS = [
+  '用户目标',
+  '已确认事实',
+  '已完成操作',
+  '未解决问题',
+  '纠正记录',
+  '用户偏好',
+  '关键实体',
+  '待确认操作',
+  '引用来源',
+] as const;
+
+export type SummarySection = (typeof SUMMARY_SECTIONS)[number];
+
 /** 上下文回答路径；四条路径共用同一套估算与裁剪规则，只是预算档位不同。 */
 export type ContextPath = 'react' | 'general_chat' | 'rag' | 'synthesizer';
 
@@ -54,7 +85,10 @@ export interface ContextBudgetProfile {
  * 数字来自 docs/AI-joymini/125-AI客服上下文与记忆架构设计.md 的初始预算表；
  * P0 用线上真实分布校准后再调整。这里用常量而不是 env，避免部署侧漂移。
  */
-export const CONTEXT_BUDGET_PROFILES: Record<ContextPath, ContextBudgetProfile> = {
+export const CONTEXT_BUDGET_PROFILES: Record<
+  ContextPath,
+  ContextBudgetProfile
+> = {
   react: {
     inputTokenBudget: 17_800,
     outputReserve: 2_000,
@@ -92,7 +126,8 @@ export const CONTEXT_BUDGET_PROFILES: Record<ContextPath, ContextBudgetProfile> 
       task: 0,
       action: 0,
       memory: 1_600,
-      summary: 0,
+      // 与 memory(1,600)+turn(2,500) 合计等于「输入预算 - 安全余量」(4,600)。
+      summary: 500,
       history: 0,
       turn: 2_500,
     },
@@ -106,7 +141,8 @@ export const CONTEXT_BUDGET_PROFILES: Record<ContextPath, ContextBudgetProfile> 
       task: 0,
       action: 0,
       memory: 1_600,
-      summary: 0,
+      // 与 memory(1,600)+turn(3,000) 合计等于「输入预算 - 安全余量」(5,100)。
+      summary: 500,
       history: 0,
       turn: 3_000,
     },

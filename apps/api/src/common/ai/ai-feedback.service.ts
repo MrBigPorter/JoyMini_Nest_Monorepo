@@ -372,12 +372,22 @@ export class AiFeedbackService {
     );
 
     return {
-      list: withContext.map((row) => ({
-        ...row,
-        transferReason:
-          conversationMap.get(row.conversationId)?.transferReason ?? null,
-        handlerId: conversationMap.get(row.conversationId)?.handlerId ?? null,
-      })),
+      list: withContext.map((row) => {
+        // 离线转人工只写反馈（metadata.reason），不写会话的 transferReason；
+        // 用反馈自带的 reason 兜底，避免质检页把「转人工原因」显示成「-」。
+        const meta = row.metadata as { reason?: unknown } | null;
+        const metadataReason =
+          row.signal === 'transferred' && typeof meta?.reason === 'string'
+            ? meta.reason
+            : null;
+        return {
+          ...row,
+          transferReason:
+            conversationMap.get(row.conversationId)?.transferReason ??
+            metadataReason,
+          handlerId: conversationMap.get(row.conversationId)?.handlerId ?? null,
+        };
+      }),
       total,
       page,
       pageSize,

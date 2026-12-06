@@ -282,6 +282,38 @@ export class OperationLogService {
   }
 
   /**
+   * 按「模块 + 目标」查一条资源的历史，时间倒序。
+   *
+   * `target` 存在 `details` JSON 里，没有独立列；用带引号的精确子串
+   * 匹配 `"target":"<id>"`，避免 `doc-1` 误命中 `doc-10`。
+   */
+  async getTargetHistory(input: {
+    module: string;
+    target: string;
+    limit?: number;
+  }) {
+    const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+    const rows = await this.prisma.adminOperationLog.findMany({
+      where: {
+        module: input.module,
+        details: { contains: `"target":"${input.target}"` },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit,
+      include: {
+        admin: { select: { id: true, username: true, realName: true } },
+      },
+    });
+
+    return {
+      list: rows.map((row) => this.normalizeRow(row)),
+      total: rows.length,
+      module: input.module,
+      target: input.target,
+    };
+  }
+
+  /**
    * 把 `details` 里的审计字段提到顶层，便于治理审计视图统一渲染。
    * 解析失败时 target/from/to/reason 为 null，原始 `details` 原样保留。
    */

@@ -272,6 +272,53 @@ describe('AiFeedbackService（ai-quality-loop 4.x）', () => {
     );
   });
 
+  it('列表：会话没有 transferReason 时用反馈 metadata.reason 兜底', async () => {
+    const { service, prisma } = createService();
+    prisma.aiAnswerFeedback.findMany.mockResolvedValue([
+      {
+        id: 'fb-3',
+        conversationId: 'c1',
+        messageId: null,
+        input: null,
+        source: 'implicit',
+        signal: 'transferred',
+        metadata: { reason: 'ai_error', mode: 'offline' },
+        createdAt: new Date('2026-11-20T12:00:00Z'),
+      },
+    ]);
+    prisma.conversation.findMany.mockResolvedValue([
+      { id: 'c1', transferReason: null, handlerId: null },
+    ]);
+
+    const result = await service.list({ page: 1, pageSize: 20 });
+
+    // 离线转人工只写反馈，不写会话字段；质检页仍需看到原因。
+    expect(result.list[0].transferReason).toBe('ai_error');
+  });
+
+  it('列表：会话 transferReason 优先于反馈 metadata.reason', async () => {
+    const { service, prisma } = createService();
+    prisma.aiAnswerFeedback.findMany.mockResolvedValue([
+      {
+        id: 'fb-4',
+        conversationId: 'c1',
+        messageId: null,
+        input: null,
+        source: 'implicit',
+        signal: 'transferred',
+        metadata: { reason: 'ai_error', mode: 'online' },
+        createdAt: new Date('2026-11-20T12:00:00Z'),
+      },
+    ]);
+    prisma.conversation.findMany.mockResolvedValue([
+      { id: 'c1', transferReason: 'explicit_request', handlerId: null },
+    ]);
+
+    const result = await service.list({ page: 1, pageSize: 20 });
+
+    expect(result.list[0].transferReason).toBe('explicit_request');
+  });
+
   it('列表上下文：Prisma 调用次数与页大小无关且 ≤5', async () => {
     const { service, prisma } = createService();
     const rowsFor = (count: number) =>
