@@ -365,8 +365,16 @@ export default function AiFlowsPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="流程版本"
-        description="查看 AI 会话当前绑定的流程版本，并在安全前提下切换；切换只改绑定指针，不撤销已完成的业务结果"
+        description="按会话切换流程版本；只改绑定，不影响已完成的业务结果"
       />
+
+      <div className="rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm leading-6 text-blue-800 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200">
+        <span className="font-medium">
+          给已经开始（聊到一半）的会话换流程版本。
+        </span>
+        新会话会自动绑定最新「生效中」版本；选目标版本 + 填原因 →
+        「切换」换新版 /「换回」退旧版。只改绑定指针，不动已完成的业务结果。
+      </div>
 
       {!canWrite ? (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
