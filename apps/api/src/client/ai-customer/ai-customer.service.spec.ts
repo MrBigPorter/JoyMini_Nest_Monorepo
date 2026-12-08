@@ -244,6 +244,60 @@ describe('testChat · 用量采集器接线', () => {
   });
 });
 
+describe('inspectConversationState · 槽位只读分类', () => {
+  it('按白名单把槽位分为 user / tool / other，且不回传槽位值', async () => {
+    const { service, prisma } = makeService();
+    (prisma as any).conversation = {
+      findUnique: jest.fn(async () => ({ threadId: 't1' })),
+    };
+    (prisma as any).chatMessage = { findMany: jest.fn(async () => []) };
+    (prisma as any).aiTrace = { count: jest.fn(async () => 0) };
+    (prisma as any).aiActionRequest.findMany = jest.fn(async () => []);
+    (service as any).compiledGraph = {
+      getState: jest.fn(async () => ({
+        values: {
+          messages: [],
+          contextState: {
+            slots: {
+              codeword: '紫色小猫',
+              walletBalance: { available: 1 },
+              amount: 500,
+            },
+          },
+        },
+      })),
+      getStateHistory: async function* () {},
+    };
+
+    const snapshot = await (service as any).inspectConversationState('c1');
+
+    expect(snapshot.slotSources).toEqual({
+      codeword: 'user',
+      walletBalance: 'tool',
+      amount: 'other',
+    });
+    expect(JSON.stringify(snapshot.slotSources)).not.toContain('紫色小猫');
+  });
+
+  it('没有槽位时返回空分类，不抛错', async () => {
+    const { service, prisma } = makeService();
+    (prisma as any).conversation = {
+      findUnique: jest.fn(async () => ({ threadId: 't2' })),
+    };
+    (prisma as any).chatMessage = { findMany: jest.fn(async () => []) };
+    (prisma as any).aiTrace = { count: jest.fn(async () => 0) };
+    (prisma as any).aiActionRequest.findMany = jest.fn(async () => []);
+    (service as any).compiledGraph = {
+      getState: jest.fn(async () => ({ values: { messages: [] } })),
+      getStateHistory: async function* () {},
+    };
+
+    const snapshot = await (service as any).inspectConversationState('c2');
+
+    expect(snapshot.slotSources).toEqual({});
+  });
+});
+
 describe('onModuleInit · 注入检测启动告警', () => {
   const originalMode = process.env.AI_INJECTION_DETECTION_MODE;
 

@@ -106,6 +106,48 @@ describe('AiContextPage', () => {
     expect(screen.getByText(/从「苹果手机」改为「包包」/)).toBeTruthy();
   });
 
+  it('groups slots by backend-provided sources, read-only', () => {
+    mockUseRequest.mockReturnValue(
+      makeUseRequest({
+        ...snapshot,
+        contextState: {
+          ...snapshot.contextState,
+          slots: {
+            codeword: '紫色小猫',
+            walletBalance: '128.5',
+            amount: '500',
+          },
+        },
+        slotSources: {
+          codeword: 'user',
+          walletBalance: 'tool',
+          amount: 'other',
+        },
+      }),
+    );
+    render(<AiContextPage />);
+    submitConversation();
+
+    expect(screen.getByText('只读 · 按来源分组')).toBeTruthy();
+    expect(screen.getByText('会话事实（1）')).toBeTruthy();
+    expect(screen.getByText('工具事实（1）')).toBeTruthy();
+    expect(screen.getByText('其他（1）')).toBeTruthy();
+    expect(screen.getByText('紫色小猫')).toBeTruthy();
+    expect(screen.getByText('128.5')).toBeTruthy();
+    // 只读：没有写入/编辑/保存控件
+    expect(screen.queryByRole('button', { name: /保存|编辑|写入/ })).toBeNull();
+  });
+
+  it('falls back to 其他 for snapshots without slotSources', () => {
+    mockUseRequest.mockReturnValue(makeUseRequest(snapshot));
+    render(<AiContextPage />);
+    submitConversation();
+
+    expect(screen.getByText('其他（1）')).toBeTruthy();
+    expect(screen.queryByText(/会话事实/)).toBeNull();
+    expect(screen.queryByText(/工具事实/)).toBeNull();
+  });
+
   it('keeps raw JSON inside a collapsed details section', () => {
     mockUseRequest.mockReturnValue(makeUseRequest(snapshot));
     render(<AiContextPage />);

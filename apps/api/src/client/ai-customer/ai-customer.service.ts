@@ -120,6 +120,7 @@ import {
 } from '@api/client/ai-customer/graph/constants';
 import { safeEstimateMessages } from '@api/client/ai-customer/graph/utils/context-manager';
 import { formatContextSummary } from '@api/client/ai-customer/graph/utils/context-manager';
+import { slotSourceMap } from '@api/client/ai-customer/graph/utils/slot-schema';
 import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 import { RedisService } from '@api/common/redis/redis.service';
 import {
@@ -552,6 +553,8 @@ export class AiCustomerService implements OnModuleDestroy {
       userId: lastUser?.senderId ?? null,
       flowState,
       contextState: values.contextState ?? {},
+      // 只读分类：管理端不解析键清单，避免前后端两份白名单漂移。
+      slotSources: slotSourceMap(values.contextState?.slots),
       pendingConfirm: values.pendingConfirm
         ? {
             action: values.pendingConfirm.action,

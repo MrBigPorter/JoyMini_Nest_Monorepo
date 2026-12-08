@@ -159,6 +159,28 @@ const ACTION_STATUS_CLASS: Record<string, string> = {
   TRANSFERRED: 'bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300',
 };
 
+/**
+ * 槽位只读分类。来源由后端计算（slotSources），前端不维护键清单，
+ * 避免管理端与后端两份白名单漂移；未知来源与旧快照一律归「其他」。
+ */
+type SlotGroup = 'user' | 'tool' | 'other';
+
+const SLOT_GROUP_ORDER: SlotGroup[] = ['user', 'tool', 'other'];
+
+const SLOT_GROUP_LABELS: Record<SlotGroup, string> = {
+  user: '会话事实',
+  tool: '工具事实',
+  other: '其他',
+};
+
+function slotGroupOf(
+  key: string,
+  sources: JsonObject | null,
+): SlotGroup {
+  const value = sources?.[key];
+  return value === 'user' || value === 'tool' ? value : 'other';
+}
+
 const cardClass =
   'rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900';
 
@@ -267,6 +289,19 @@ export default function AiContextPage() {
         hasContent(value),
       )
     : [];
+  // 旧快照没有 slotSources 字段：全部按「其他」展示，不猜测来源。
+  const slotSources = isObject(
+    (snapshot as unknown as JsonObject | null)?.slotSources,
+  )
+    ? ((snapshot as unknown as JsonObject).slotSources as JsonObject)
+    : null;
+  const slotGroups = SLOT_GROUP_ORDER.map((group) => ({
+    key: group,
+    label: SLOT_GROUP_LABELS[group],
+    entries: slotEntries.filter(
+      ([key]) => slotGroupOf(key, slotSources) === group,
+    ),
+  })).filter((group) => group.entries.length > 0);
   const corrections = Array.isArray(contextState.corrections)
     ? contextState.corrections
     : [];
@@ -527,23 +562,37 @@ export default function AiContextPage() {
                     </div>
 
                     <div>
-                      <div className="text-xs text-gray-500">槽位 slots</div>
+                      <div className="text-xs text-gray-500">
+                        槽位 slots
+                        <span className="ml-2 font-normal text-gray-400">
+                          只读 · 按来源分组
+                        </span>
+                      </div>
                       {slotEntries.length === 0 ? (
                         <div className="mt-1 text-gray-400">未提供</div>
                       ) : (
-                        <ul className="mt-1 space-y-1">
-                          {slotEntries.map(([key, value]) => (
-                            <li
-                              key={key}
-                              className="flex flex-wrap gap-x-2 break-words"
-                            >
-                              <span className="font-mono text-xs text-gray-500">
-                                {key}
-                              </span>
-                              <span>{readable(value)}</span>
-                            </li>
+                        <div className="mt-1 space-y-2">
+                          {slotGroups.map((group) => (
+                            <div key={group.key}>
+                              <div className="text-[11px] font-medium text-gray-400">
+                                {group.label}（{group.entries.length}）
+                              </div>
+                              <ul className="mt-1 space-y-1">
+                                {group.entries.map(([key, value]) => (
+                                  <li
+                                    key={key}
+                                    className="flex flex-wrap gap-x-2 break-words"
+                                  >
+                                    <span className="font-mono text-xs text-gray-500">
+                                      {key}
+                                    </span>
+                                    <span>{readable(value)}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
                           ))}
-                        </ul>
+                        </div>
                       )}
                     </div>
 
