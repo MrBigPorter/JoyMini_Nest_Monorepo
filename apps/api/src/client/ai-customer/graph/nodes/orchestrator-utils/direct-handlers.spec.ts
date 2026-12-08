@@ -1,6 +1,9 @@
 import { HumanMessage } from '@langchain/core/messages';
 import {
+  buildGeneralChatContext,
+  handleGeneralChat,
   handleRagQuery,
+  prepareRagContext,
   retrieveKnowledge,
   toRagCitations,
 } from './direct-handlers';
@@ -160,5 +163,86 @@ describe('handleRagQuery · 预取结果复用', () => {
 
     const lastContent = (r: any) => r.messages[r.messages.length - 1].content;
     expect(lastContent(withRewrite)).toBe(lastContent(withoutRewrite));
+  });
+});
+
+describe('direct-handlers · 同轮上下文覆盖', () => {
+  const oldState = {
+    activeEntity: '',
+    slots: { codeword: '旧暗号' },
+    corrections: [],
+    unresolved: [],
+  };
+  const nextState = {
+    ...oldState,
+    slots: { codeword: '紫色小猫' },
+  };
+
+  const stateWith = (contextState: any) =>
+    ({
+      messages: [new HumanMessage('你好')],
+      userMemory: '',
+      rollingSummary: '',
+      pendingConfirm: null,
+      contextState,
+    }) as any;
+
+  const logger = () =>
+    ({ log: jest.fn(), debug: jest.fn(), warn: jest.fn() }) as any;
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('buildGeneralChatContext 优先使用传入状态', () => {
+    const { conversationContext } = buildGeneralChatContext(
+      stateWith(oldState),
+      nextState,
+    );
+
+    expect(conversationContext).toContain('紫色小猫');
+    expect(conversationContext).not.toContain('旧暗号');
+  });
+
+  it('prepareRagContext 优先使用传入状态', () => {
+    const { summary } = prepareRagContext(
+      stateWith(oldState),
+      [chunk],
+      null,
+      nextState,
+    );
+
+    expect(summary).toContain('紫色小猫');
+    expect(summary).not.toContain('旧暗号');
+  });
+
+  it('handleGeneralChat 把传入状态注入 prompt', async () => {
+    await handleGeneralChat(
+      stateWith(oldState),
+      {} as any,
+      logger(),
+      nextState,
+    );
+
+    const calls = invokeMock.mock.calls as any[];
+    const rendered = JSON.stringify(calls[calls.length - 1]?.[0]);
+    expect(rendered).toContain('紫色小猫');
+    expect(rendered).not.toContain('旧暗号');
+  });
+
+  it('handleRagQuery 的 fallback 也使用传入状态', async () => {
+    const ragService = { retrieve: jest.fn(async () => []) };
+
+    await handleRagQuery(
+      stateWith(oldState),
+      {} as any,
+      ragService as any,
+      null,
+      undefined,
+      nextState,
+    );
+
+    const calls = invokeMock.mock.calls as any[];
+    const rendered = JSON.stringify(calls[calls.length - 1]?.[0]);
+    expect(rendered).toContain('紫色小猫');
+    expect(rendered).not.toContain('旧暗号');
   });
 });

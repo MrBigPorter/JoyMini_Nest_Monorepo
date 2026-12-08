@@ -455,4 +455,18 @@ describe('AiConfigService', () => {
     expect(result.list.map((row) => row.version)).toEqual([2, 1]);
     expect(result.list[0].actorName).toBe('user-admin-1');
   });
+
+  it('会话属性预览返回生效 schema 与抽取指令', () => {
+    const { service } = makeService(makePrisma().prisma);
+
+    const preview = service.getSessionAttributePreview();
+
+    expect(Array.isArray(preview.schema)).toBe(true);
+    expect(preview.schema.length).toBeGreaterThan(0);
+    expect(preview.schema[0]).toHaveProperty('key');
+    expect(preview.prompt).toContain('budget');
+    expect(preview.prompt).toContain('只从「用户本轮发言」中抽取');
+    expect(['db', 'env', 'default']).toContain(preview.source);
+    expect(typeof preview.version).toBe('number');
+  });
 });

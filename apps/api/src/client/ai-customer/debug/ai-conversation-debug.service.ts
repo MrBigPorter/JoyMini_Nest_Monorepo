@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import type { SlotSource } from '@api/client/ai-customer/graph/utils/slot-schema';
 import type { ConversationDiagnosis } from './conversation-diagnosis';
 
 export interface ConversationDebugSnapshot {
@@ -8,6 +9,8 @@ export interface ConversationDebugSnapshot {
   userId: string | null;
   flowState: Record<string, any>;
   contextState: Record<string, any>;
+  /** 每个槽位键的只读来源分类；旧快照缺该字段时由管理端归入「其他」。 */
+  slotSources: Record<string, SlotSource>;
   pendingConfirm: Record<string, any> | null;
   previousIntent: string;
   messages: Array<{

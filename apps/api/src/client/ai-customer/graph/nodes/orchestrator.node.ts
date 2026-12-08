@@ -104,6 +104,7 @@ import {
 } from './orchestrator-utils/turn-failure';
 import { detectTransferRequest } from './orchestrator-utils/transfer-detector';
 import { updateContextState } from '@api/client/ai-customer/graph/utils/context-state-utils';
+import { resolveSessionAttributes } from '@api/client/ai-customer/graph/utils/session-attribute-extractor';
 import { collectToolFacts } from '@api/client/ai-customer/graph/utils/tool-facts';
 import {
   createFlowAccumulator,
@@ -326,6 +327,7 @@ export const createOrchestratorNode =
             ragRetrievalService,
             null,
             { queryRewriteService },
+            nextContextState,
           );
           retrievalMeta = { attempted: true, skipReason: null };
           const sources = result.ragSources ?? [];
@@ -341,6 +343,16 @@ export const createOrchestratorNode =
       };
 
     // 结构化对话状态每轮更新：改口覆盖旧实体，旧实体只进 corrections。
+    //
+    // ── 为什么先启动 Promise，再算同步基线？ ──
+    // 属性抽取要调用模型（硬超时 2.5s）。先发出去，转人工检测、澄清判断
+    // 这些不依赖属性值的分支可以同时进行；每条出口在 return 前 await，
+    // 保证「同轮可见」。同步基线只用于实体/改口判断，不用于最终槽位。
+    const sessionAttributesPromise = resolveSessionAttributes(
+      state.contextState,
+      userInput,
+      { llmConfig },
+    );
     const contextUpdate = updateContextState(state.contextState, userInput);
     let nextContextState = contextUpdate.state;
     const transfer = detectTransferRequest(userInput, state);
@@ -379,6 +391,7 @@ export const createOrchestratorNode =
           typeof response.content === 'string'
             ? response.content
             : 'I understand you want to speak with a human agent. Let me transfer you now.';
+        nextContextState = (await sessionAttributesPromise).update.state;
         return {
           messages: [...state.messages, new AIMessage(content)],
           transferToHuman: true,
@@ -404,6 +417,7 @@ export const createOrchestratorNode =
         logger.warn(
           `[orchestrator] LLM transfer message failed, using fallback: ${err}`,
         );
+        nextContextState = (await sessionAttributesPromise).update.state;
         return {
           transferToHuman: true,
           transferReason: transfer.reason,
@@ -431,6 +445,7 @@ export const createOrchestratorNode =
       logger.log(
         `[orchestrator] clarification required: activeEntity=${nextContextState.activeEntity}`,
       );
+      nextContextState = (await sessionAttributesPromise).update.state;
       return {
         messages: [
           ...state.messages,
@@ -449,6 +464,28 @@ export const createOrchestratorNode =
         maxIterationsReached: false,
       };
     }
+
+    // 主路径：属性抽取与转人工/澄清判断并行；进入意图路由前收口，
+    // 让后续每个出口都带本轮最新的槽位。日志只含键名、来源、原因与耗时。
+    const resolvedAttributes = await sessionAttributesPromise;
+    nextContextState = resolvedAttributes.update.state;
+    logger.log(
+      `[orchestrator] session facts: ${JSON.stringify({
+        stage: 'extract',
+        extractSource: resolvedAttributes.source,
+        reason: resolvedAttributes.reason ?? null,
+        latencyMs: resolvedAttributes.latencyMs,
+        extractedKeys:
+          resolvedAttributes.update.slotDiagnostics?.extractedKeys ?? [],
+        droppedKeys:
+          resolvedAttributes.update.slotDiagnostics?.droppedKeys ?? [],
+        conflictKeys:
+          resolvedAttributes.update.slotDiagnostics?.conflictKeys ?? [],
+        cancelledKeys:
+          resolvedAttributes.update.slotDiagnostics?.cancelledKeys ?? [],
+        slotCount: Object.keys(nextContextState.slots).length,
+      })}`,
+    );
 
     // ================================================================
     // 1. 空 labels → fallback 到 generalChat
@@ -476,7 +513,12 @@ export const createOrchestratorNode =
         };
       }
       return {
-        ...(await handleGeneralChat(state, llmConfig)),
+        ...(await handleGeneralChat(
+          state,
+          llmConfig,
+          undefined,
+          nextContextState,
+        )),
         previousIntent: state.intent,
         repeatCount: 0,
         ragSources: [],
@@ -562,7 +604,12 @@ export const createOrchestratorNode =
         };
       }
       return {
-        ...(await handleGeneralChat(state, llmConfig)),
+        ...(await handleGeneralChat(
+          state,
+          llmConfig,
+          undefined,
+          nextContextState,
+        )),
         previousIntent: state.intent,
         repeatCount: 0,
         flowState: finalizeFlowState(flowAccumulator, targetFlowType),
@@ -793,7 +840,12 @@ export const createOrchestratorNode =
           // - rag: 知识库检索（retrieve → LLM generate）
           const directHandlers: Record<string, () => Promise<boolean>> = {
             general: async () => {
-              const result = await handleGeneralChat(state, llmConfig);
+              const result = await handleGeneralChat(
+                state,
+                llmConfig,
+                undefined,
+                nextContextState,
+              );
               if (!mainPromptBinding && result.promptBinding) {
                 mainPromptBinding = result.promptBinding;
               }
@@ -819,6 +871,7 @@ export const createOrchestratorNode =
                 ragRetrievalService,
                 versionNotice,
                 { queryRewriteService },
+                nextContextState,
               );
               ragSources = result.ragSources ?? [];
               if (!mainPromptBinding && result.promptBinding) {
@@ -907,6 +960,14 @@ export const createOrchestratorNode =
               ...nextContextState,
               slots: { ...nextContextState.slots, ...toolFacts },
             };
+            logger.log(
+              `[orchestrator] session facts: ${JSON.stringify({
+                stage: 'tool_merge',
+                source: 'tool',
+                toolKeys: Object.keys(toolFacts),
+                slotCount: Object.keys(nextContextState.slots).length,
+              })}`,
+            );
           }
 
           // 日志：记录该 Agent 的执行上下文和工具绑定情况
@@ -1059,6 +1120,7 @@ export const createOrchestratorNode =
             queryRewriteService,
             prefetchedResults: prefetchedRag ?? undefined,
           },
+          nextContextState,
         );
         const lastMessage = ragResult.messages?.[ragResult.messages.length - 1];
         const ragContent =
@@ -1089,7 +1151,8 @@ export const createOrchestratorNode =
       state.userMemory,
       logger,
       {
-        contextState: state.contextState,
+        // 合成读到的是工具事实合并后的最新状态，否则本轮 couponId 会丢。
+        contextState: nextContextState,
         pendingConfirm: state.pendingConfirm,
         rollingSummary: state.rollingSummary,
       },

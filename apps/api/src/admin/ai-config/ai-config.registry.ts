@@ -1,5 +1,9 @@
 import { Logger } from '@nestjs/common';
 import { Role } from '@lucky/shared';
+import {
+  cloneDefaultSessionAttributeSchema,
+  normalizeSessionAttributeSchema,
+} from '@api/common/ai/session-attribute-schema';
 
 /**
  * AI 行为参数注册表（代码即契约）。
@@ -25,11 +29,30 @@ export type AiConfigGroup =
   | 'usage'
   | 'retention'
   | 'model'
-  | 'eval';
+  | 'eval'
+  | 'session';
 
-export type AiConfigValueType = 'boolean' | 'number' | 'string' | 'enum';
-export type AiConfigValue = boolean | number | string;
+/** JSON 配置值：数组/对象只允许出现在 `json` 类型。 */
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
+export type AiConfigValueType =
+  | 'boolean'
+  | 'number'
+  | 'string'
+  | 'enum'
+  | 'json';
+export type AiConfigValue = boolean | number | string | JsonValue;
 export type AiConfigAppliesAt = 'runtime' | 'restart';
+
+export type AiConfigValidation =
+  | { ok: true; value: AiConfigValue }
+  | { ok: false; message: string };
 
 /**
  * 未覆盖时的兜底方式：
@@ -64,6 +87,11 @@ export interface AiConfigDefinition {
   options?: readonly string[];
   /** 展示单位，例如「分钟」「天」「tokens」。 */
   unit?: string;
+  /**
+   * `json` 类型的结构校验与归一化。注册表自检要求 json 必须提供；
+   * 写入前与读取时共用，保证 DB 里只可能是合法结构。
+   */
+  validate?: (raw: unknown) => AiConfigValidation;
   /** 可写入的最低角色；读取不受限。 */
   minRole: Role.ADMIN | Role.SUPER_ADMIN;
   /** 写入时必须显式 confirm:true。 */
@@ -136,6 +164,19 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     minRole: ADMIN,
     requiresConfirm: false,
     highRisk: true,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'switches.sessionAttributeLlm',
+    group: 'switches',
+    label: '会话属性 LLM 抽取',
+    description:
+      '开启后按会话属性 schema 用模型抽取本轮属性；关闭时只走确定性与代码内规则，不调用模型。',
+    type: 'boolean',
+    defaultValue: true,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
     appliesAt: 'runtime',
   }),
   define({
@@ -531,6 +572,22 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     highRisk: false,
     appliesAt: 'runtime',
   }),
+
+  // ── 会话属性 ──────────────────────────────────────────────
+  define({
+    key: 'session.attributeSchema',
+    group: 'session',
+    label: '会话属性 schema',
+    description:
+      '定义可被抽取的会话属性（键、类别、类型、说明、示例）。空数组表示停止抽取；修改即时生效，有版本与审计。',
+    type: 'json',
+    defaultValue: cloneDefaultSessionAttributeSchema() as AiConfigValue,
+    validate: normalizeSessionAttributeSchema,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
 ];
 
 const REGISTRY = new Map<string, AiConfigDefinition>(
@@ -580,10 +637,6 @@ export function lookupAiConfigDefinition(key: string): AiConfigLookup {
 export function listAiConfigDefinitions(): readonly AiConfigDefinition[] {
   return AI_CONFIG_DEFINITIONS;
 }
-
-export type AiConfigValidation =
-  | { ok: true; value: AiConfigValue }
-  | { ok: false; message: string };
 
 /** 按注册表校验并归一化写入值。 */
 export function validateAiConfigValue(
@@ -646,6 +699,15 @@ export function validateAiConfigValue(
         };
       }
       return { ok: true, value };
+    }
+    case 'json': {
+      if (!def.validate) {
+        return {
+          ok: false,
+          message: `${def.label} 缺少结构校验器，不能写入 JSON 配置`,
+        };
+      }
+      return def.validate(raw);
     }
   }
 }

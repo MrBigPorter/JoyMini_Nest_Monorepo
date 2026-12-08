@@ -20,7 +20,9 @@ import {
   toAiConfigSchema,
   validateAiConfigValue,
 } from './ai-config.registry';
-import { AiConfigEntry } from './ai-config.runtime';
+import { AiConfigEntry, getAiConfigEntry } from './ai-config.runtime';
+import { getEffectiveSessionAttributeSchema } from '@api/common/ai/session-attribute-runtime';
+import { buildSessionAttributePrompt } from '@api/common/ai/session-attribute-prompt';
 
 export interface AiConfigWriteInput {
   value?: unknown;
@@ -73,6 +75,18 @@ export class AiConfigService {
   getSchema() {
     return {
       items: listAiConfigDefinitions().map((def) => toAiConfigSchema(def)),
+    };
+  }
+
+  /** 管理端预览：当前生效的会话属性 schema 与生成的抽取指令。 */
+  getSessionAttributePreview() {
+    const schema = getEffectiveSessionAttributeSchema();
+    const entry = getAiConfigEntry('session.attributeSchema');
+    return {
+      schema,
+      prompt: buildSessionAttributePrompt(schema),
+      source: entry?.source ?? 'default',
+      version: entry?.version ?? 0,
     };
   }
 

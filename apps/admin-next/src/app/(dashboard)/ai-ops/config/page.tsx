@@ -8,6 +8,7 @@ import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { AiConfigEditDrawer } from '@/components/ai-ops/AiConfigEditDrawer';
 import { AiConfigVersionDrawer } from '@/components/ai-ops/AiConfigVersionDrawer';
+import { AiSessionAttributeEditor } from '@/components/ai-ops/AiSessionAttributeEditor';
 import {
   canManageAiConfig,
   canWriteAiConfigKey,
@@ -282,13 +283,23 @@ export default function AiConfigPage() {
       ))}
 
       {editing ? (
-        <AiConfigEditDrawer
-          item={editing.schema}
-          entry={editing.entry}
-          canWrite={canWriteAiConfigKey(role, editing.schema.minRole)}
-          onClose={() => setEditing(null)}
-          onSaved={refreshAll}
-        />
+        editing.schema.type === 'json' ? (
+          <AiSessionAttributeEditor
+            entry={editing.entry}
+            item={editing.schema}
+            canWrite={canWriteAiConfigKey(role, editing.schema.minRole)}
+            onClose={() => setEditing(null)}
+            onSaved={refreshAll}
+          />
+        ) : (
+          <AiConfigEditDrawer
+            item={editing.schema}
+            entry={editing.entry}
+            canWrite={canWriteAiConfigKey(role, editing.schema.minRole)}
+            onClose={() => setEditing(null)}
+            onSaved={refreshAll}
+          />
+        )
       ) : null}
 
       {historyItem ? (

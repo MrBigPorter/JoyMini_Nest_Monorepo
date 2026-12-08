@@ -15,6 +15,7 @@ export const AI_CONFIG_GROUP_LABELS: Record<AiConfigGroup, string> = {
   retention: '保留期',
   model: '模型',
   eval: '评测门禁',
+  session: '会话属性',
 };
 
 export const AI_CONFIG_GROUP_ORDER: AiConfigGroup[] = [
@@ -27,6 +28,7 @@ export const AI_CONFIG_GROUP_ORDER: AiConfigGroup[] = [
   'retention',
   'model',
   'eval',
+  'session',
 ];
 
 export const AI_CONFIG_SOURCE_LABELS: Record<AiConfigSource, string> = {
@@ -45,5 +47,10 @@ export function formatAiConfigValue(
 ): string {
   if (value === null || value === undefined) return '—';
   if (typeof value === 'boolean') return value ? '开启' : '关闭';
+  if (Array.isArray(value)) return `${value.length} 项`;
+  if (typeof value === 'object') {
+    const text = JSON.stringify(value);
+    return text.length > 60 ? `${text.slice(0, 60)}…` : text;
+  }
   return String(value);
 }

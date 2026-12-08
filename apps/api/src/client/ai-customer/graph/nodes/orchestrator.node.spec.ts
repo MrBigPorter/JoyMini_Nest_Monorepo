@@ -31,6 +31,23 @@ jest.mock('@api/client/ai-customer/graph/llm-factory', () => {
   return { createLLM: createModel, createLlmFromConfig: createModel };
 });
 
+jest.mock('@api/client/ai-customer/graph/utils/session-attribute-extractor', () => {
+  // 抽取器会调用同一个 LLM 实例；单测里 mock 掉它，避免消费
+  // `mockResolvedValueOnce` 队列，让意图决策拿到预期的回复。
+  // 这里仍走真实的确定性抽取，保留「同轮可见」断言。
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { updateContextState } = require('@api/client/ai-customer/graph/utils/context-state-utils');
+  return {
+    ATTRIBUTE_EXTRACT_TAG: 'attribute-extraction',
+    resolveSessionAttributes: jest.fn(async (previous: any, text: string) => ({
+      update: updateContextState(previous, text),
+      source: 'deterministic',
+      reason: 'disabled',
+      latencyMs: 0,
+    })),
+  };
+});
+
 jest.mock('./orchestrator-utils/direct-handlers', () => ({
   handleGeneralChat: jest.fn(async () => ({
     messages: [],
@@ -385,6 +402,7 @@ describe('orchestrator · 信息类问题强制检索', () => {
       ragService,
       null,
       expect.objectContaining({ prefetchedResults: [ragChunk] }),
+      expect.anything(),
     );
     expect(result.retrievalMeta).toEqual({ attempted: true, skipReason: null });
     expect(result.ragSources).toEqual([{ docId: 'shipping-policy' }]);
@@ -577,6 +595,7 @@ describe('orchestrator · 闲聊兜底前的知识库检索', () => {
       ragService,
       null,
       expect.objectContaining({ queryRewriteService: rewriteService }),
+      expect.anything(),
     );
     expect(handleGeneralChat).not.toHaveBeenCalled();
     expect(result.ragSources).toEqual([{ docId: 'coupon-faq' }]);
@@ -844,5 +863,202 @@ describe('orchestrator · 工具循环触顶标注', () => {
     const last = result.messages[result.messages.length - 1];
     expect(String(last.content)).not.toContain('没能给出完整答复');
     expect(renderMetrics()).not.toContain('ai_agent_max_iterations_total 1');
+  });
+});
+
+/**
+ * 会话事实同轮可见：本轮抽取结果必须进入所有回答路径，
+ * 合成必须使用工具事实合并后的最新状态。
+ */
+describe('orchestrator · 会话事实同轮可见', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { handleRagQuery } = require('./orchestrator-utils/direct-handlers');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { synthesizeAnswers } = require('./orchestrator-utils/result-utils');
+
+  const buildNode = () => {
+    const ragService = { retrieve: jest.fn() };
+    return {
+      ragService,
+      node: createOrchestratorNode({} as any, {} as any, ragService as any),
+    };
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: { content: '好的', error: undefined },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+  });
+
+  it('通用闲聊路径收到本轮抽取的槽位', async () => {
+    const { node } = buildNode();
+
+    await node(
+      makeState('你好，我预算 800', [
+        { label: 'general', score: 0.9 },
+      ]),
+    );
+
+    expect(handleGeneralChat).toHaveBeenCalledTimes(1);
+    const passed = (handleGeneralChat as jest.Mock).mock.calls[0][3];
+    expect(passed.slots.budget).toBe('800');
+  });
+
+  it('RAG 路径收到本轮抽取的槽位', async () => {
+    const { node } = buildNode();
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '规则如下。' }],
+      ragSources: [{ docId: 'rules' }],
+    });
+
+    await node(
+      makeState('我预算 800', [{ label: 'rag', score: 0.9 }]),
+    );
+
+    expect(handleRagQuery).toHaveBeenCalledTimes(1);
+    const passed = (handleRagQuery as jest.Mock).mock.calls[0][5];
+    expect(passed.slots.budget).toBe('800');
+  });
+
+  it('合成使用包含本轮工具事实的最新状态', async () => {
+    const { node } = buildNode();
+    (runStandardAgent as jest.Mock).mockResolvedValueOnce({
+      result: {
+        content: '你的余额是 100 元。',
+        error: undefined,
+        toolCallInfos: [
+          {
+            name: 'getWalletBalance',
+            args: {},
+            result: JSON.stringify({ ok: true, data: { available: 100 } }),
+          },
+        ],
+      },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+
+    await node(
+      makeState('帮我查余额', [{ label: 'wallet', score: 0.95 }], {
+        intent: 'wallet',
+      }),
+    );
+
+    const options = synthesizeAnswers.mock.calls.at(-1)?.[5];
+    expect(options.contextState.slots.walletBalance).toEqual({
+      available: 100,
+    });
+  });
+
+  it('抽取日志只含键名与计数，不含槽位值', async () => {
+    const writes: string[] = [];
+    const spy = jest
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: any) => {
+        writes.push(String(chunk));
+        return true;
+      });
+
+    try {
+      await buildNode().node(
+        makeState('你好，我预算 800', [
+          { label: 'general', score: 0.9 },
+        ]),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    const line = writes
+      .join('')
+      .split('\n')
+      .find((item) => item.includes('session facts'));
+    expect(line).toBeDefined();
+    expect(line).toContain('budget');
+    // Nest 日志前缀带 PID，值断言只看 session facts 之后的 JSON 载荷。
+    const payload = line!.split('session facts:')[1] ?? '';
+    expect(payload).not.toContain('800');
+  });
+
+  it('工具事实合并日志只含键名与计数，不含事实值', async () => {
+    const writes: string[] = [];
+    const spy = jest
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: any) => {
+        writes.push(String(chunk));
+        return true;
+      });
+
+    try {
+      (runStandardAgent as jest.Mock).mockResolvedValueOnce({
+        result: {
+          content: '你的余额是 100 元。',
+          error: undefined,
+          toolCallInfos: [
+            {
+              name: 'getWalletBalance',
+              args: {},
+              result: JSON.stringify({ ok: true, data: { available: 100 } }),
+            },
+          ],
+        },
+        tools: [],
+        contextMessagesCount: 0,
+      });
+      await buildNode().node(
+        makeState('帮我查余额', [{ label: 'wallet', score: 0.95 }], {
+          intent: 'wallet',
+        }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    const line = writes
+      .join('')
+      .split('\n')
+      .find((item) => item.includes('"stage":"tool_merge"'));
+    expect(line).toBeDefined();
+    expect(line).toContain('walletBalance');
+    expect(line).not.toContain('100');
+  });
+
+  it('空 labels 早退仍返回本轮更新后的状态', async () => {
+    const { node } = buildNode();
+
+    const result = await node(makeState('你好，我预算 800', []));
+
+    expect(result.contextState.slots.budget).toBe('800');
+  });
+
+  it('转人工早退仍返回本轮更新后的状态', async () => {
+    const { node } = buildNode();
+
+    const result = await node(makeState('我要转人工，我预算 800', []));
+
+    expect(result.transferToHuman).toBe(true);
+    expect(result.contextState.slots.budget).toBe('800');
+  });
+
+  it('澄清早退仍返回本轮更新后的状态', async () => {
+    const { node } = buildNode();
+
+    const result = await node(
+      makeState('说说手机', [{ label: 'order', score: 0.95 }], {
+        intent: 'order',
+        contextState: {
+          activeEntity: '包包',
+          slots: {},
+          corrections: [{ from: '苹果手机', to: '包包', at: Date.now() }],
+          unresolved: [],
+        },
+      }),
+    );
+
+    expect(result.contextState.activeEntity).toBe('包包');
+    expect(result.contextState.corrections).toHaveLength(1);
   });
 });

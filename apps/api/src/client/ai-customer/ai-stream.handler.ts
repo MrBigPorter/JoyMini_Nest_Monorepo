@@ -8,6 +8,7 @@ import { runWithContext } from '@api/common/logger/trace-context';
 import { incCounter } from '@api/common/metrics/metrics';
 import { redactPiiText } from '@api/common/utils/pii-redaction';
 import type { ActionContext } from '@api/client/ai-customer/action-context';
+import { ATTRIBUTE_EXTRACT_TAG } from '@api/client/ai-customer/graph/utils/session-attribute-extractor';
 
 const logger = new Logger('AiStreamHandler');
 
@@ -156,12 +157,18 @@ export async function handleEventStream(
         );
         break;
       }
-      const { event: eventName, data, name, metadata: meta, run_id } = event;
+      const { event: eventName, data, name, metadata: meta, run_id, tags } =
+        event;
       const node = meta?.langgraph_node as string | undefined;
 
       if (eventName === 'on_chat_model_stream') {
         // LLM 逐 token 输出 → 打字机效果
         if (node === 'intentGateway' || node === 'intentRouter') continue;
+        // 属性抽取是旁路调用：token 只在内部解析，不能进用户可见流。
+        // 只过滤 stream 事件；end 事件仍要放行，否则 usage 记账会漏。
+        if (Array.isArray(tags) && tags.includes(ATTRIBUTE_EXTRACT_TAG)) {
+          continue;
+        }
         const chunk = data?.chunk;
         if (chunk?.content) {
           callbacks.onToken(chunk.content);

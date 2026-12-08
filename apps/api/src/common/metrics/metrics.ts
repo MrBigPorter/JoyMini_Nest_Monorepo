@@ -345,6 +345,42 @@ registerMetric(
   'Memory items injected into the current answer context',
   'gauge',
 );
+registerMetric(
+  'ai_session_fact_extracted_total',
+  'Session fact slots written by user-statement extraction (key/source)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_session_fact_dropped_total',
+  'Session fact candidates dropped before writing (reason)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_session_fact_conflict_total',
+  'User fact candidates that collided with a tool fact key and were not written (key)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_session_fact_truncated_total',
+  'Session fact slots dropped from injection because of key or char caps (stage)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_session_attribute_llm_total',
+  'Session attribute LLM extraction outcomes (ok / fallback:<reason>)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_session_attribute_llm_latency_ms_total',
+  'Cumulative session attribute LLM latency in ms; average = total / count',
+  'counter',
+  true,
+);
 setGauge('ai_active_streams', {}, 0);
 setGauge('support_queue_waiting', {}, 0);
 setGauge('support_sla_breaches', {}, 0);

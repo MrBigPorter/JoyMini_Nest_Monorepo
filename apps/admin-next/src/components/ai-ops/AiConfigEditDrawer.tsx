@@ -77,6 +77,11 @@ export function AiConfigEditDrawer({
 
   const handleSubmit = async () => {
     setError(null);
+    // json 类型走专用结构化编辑器（配置页按 type 路由），这里只做兜底。
+    if (item.type === 'json') {
+      setError('该项是结构化配置，请使用专用编辑器修改。');
+      return;
+    }
     const next = parsedValue();
     if (next === null) {
       setError('填写值不符合该项的类型或边界，请检查后重试。');
@@ -179,7 +184,11 @@ export function AiConfigEditDrawer({
 
           <label className="flex flex-col gap-1">
             <span className="text-xs text-gray-500">新值</span>
-            {item.type === 'boolean' ? (
+            {item.type === 'json' ? (
+              <p className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-500 dark:border-white/10 dark:bg-white/5 dark:text-gray-400">
+                该项是结构化配置（JSON），不支持在此直接编辑。请关闭抽屉后点击「修改」使用专用编辑器。
+              </p>
+            ) : item.type === 'boolean' ? (
               <select
                 className="rounded-lg border px-3 py-2 dark:border-white/10 dark:bg-gray-800"
                 value={value === true ? 'true' : 'false'}
@@ -265,7 +274,7 @@ export function AiConfigEditDrawer({
             </Button>
             <Button
               onClick={() => void handleSubmit()}
-              disabled={!canWrite || busy}
+              disabled={!canWrite || busy || item.type === 'json'}
               className="gap-1.5"
             >
               {busy ? (

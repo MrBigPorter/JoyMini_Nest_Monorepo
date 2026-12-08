@@ -1505,8 +1505,14 @@ export interface AiOpsFeatures {
 }
 
 /** 配置项取值类型；由后端注册表声明，前端只按声明渲染控件。 */
-export type AiConfigValue = boolean | number | string;
-export type AiConfigValueType = 'boolean' | 'number' | 'string' | 'enum';
+export type AiConfigJsonValue = unknown[] | Record<string, unknown>;
+export type AiConfigValue = boolean | number | string | AiConfigJsonValue;
+export type AiConfigValueType =
+  | 'boolean'
+  | 'number'
+  | 'string'
+  | 'enum'
+  | 'json';
 export type AiConfigGroup =
   | 'switches'
   | 'security'
@@ -1516,7 +1522,8 @@ export type AiConfigGroup =
   | 'usage'
   | 'retention'
   | 'model'
-  | 'eval';
+  | 'eval'
+  | 'session';
 /** db=运营覆盖；env=环境变量兜底；default=注册表默认。 */
 export type AiConfigSource = 'db' | 'env' | 'default';
 /** runtime=热生效；restart=需重启进程。 */
@@ -1577,6 +1584,33 @@ export interface AiConfigVersionRow {
   actorId: string | null;
   actorName: string | null;
   createdAt: string;
+}
+
+/** 会话属性定义；字段规则由后端注册表校验，前端只做预检提示。 */
+export type SessionAttributeCategory =
+  | 'recommendation'
+  | 'order'
+  | 'wallet'
+  | 'coupon'
+  | 'other';
+export type SessionAttributeValueType = 'text' | 'number';
+
+export interface SessionAttributeDef {
+  key: string;
+  label: string;
+  category: SessionAttributeCategory;
+  valueType: SessionAttributeValueType;
+  description: string;
+  examples: string[];
+  maxChars: number;
+}
+
+export interface SessionAttributePreview {
+  schema: SessionAttributeDef[];
+  prompt: string;
+  /** db=配置中心覆盖；default=代码默认值。 */
+  source: 'db' | 'default';
+  version: number;
 }
 
 export interface AiFeedbackSummary {
@@ -3118,6 +3152,8 @@ export interface ConversationDebugSnapshot {
   userId?: string | null;
   flowState: Record<string, any>;
   contextState: Record<string, any>;
+  /** 每个槽位键的只读来源分类；旧快照缺该字段时全部归「其他」。 */
+  slotSources?: Record<string, 'user' | 'tool' | 'other'>;
   pendingConfirm: Record<string, any> | null;
   previousIntent: string;
   messages: Array<{

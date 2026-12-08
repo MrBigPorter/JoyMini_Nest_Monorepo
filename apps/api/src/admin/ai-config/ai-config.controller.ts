@@ -52,6 +52,13 @@ export class AiConfigController {
     return this.config.getSchema();
   }
 
+  @Get('session-attributes/preview')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.EDITOR, Role.VIEWER)
+  @ApiOperation({ summary: '当前生效的会话属性 schema 与抽取指令预览' })
+  getSessionAttributePreview() {
+    return this.config.getSessionAttributePreview();
+  }
+
   @Get(':key/versions')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.EDITOR, Role.VIEWER)
   @ApiOperation({ summary: '配置版本历史' })

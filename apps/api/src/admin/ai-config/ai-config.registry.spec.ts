@@ -176,7 +176,56 @@ describe('ai-config.registry', () => {
         'traces.retentionDays',
         'llm.model',
         'eval.maxJudgeErrorRate',
+        'session.attributeSchema',
+        'switches.sessionAttributeLlm',
       ]),
     );
+  });
+
+  it('json 类型必须提供 validate 钩子', () => {
+    for (const def of listAiConfigDefinitions()) {
+      if (def.type === 'json') {
+        expect(typeof def.validate).toBe('function');
+      }
+    }
+  });
+
+  it('会话属性 schema 写入经结构校验并归一化', () => {
+    const def = defOf('session.attributeSchema');
+    expect(def.type).toBe('json');
+
+    const valid = validateAiConfigValue(def, [
+      {
+        key: 'deadline',
+        label: '时间约束',
+        category: 'recommendation',
+        valueType: 'text',
+        description: '收货或使用时间',
+        examples: ['下周三要用'],
+        maxChars: 30,
+      },
+    ]);
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(Array.isArray(valid.value)).toBe(true);
+      expect((valid.value as any[])[0].key).toBe('deadline');
+    }
+
+    const duplicate = validateAiConfigValue(def, [
+      { key: 'budget', label: '预算', category: 'recommendation', valueType: 'number', description: 'x' },
+      { key: 'budget', label: '预算2', category: 'recommendation', valueType: 'number', description: 'y' },
+    ]);
+    expect(duplicate.ok).toBe(false);
+
+    const toolKey = validateAiConfigValue(def, [
+      { key: 'walletBalance', label: '余额', category: 'wallet', valueType: 'text', description: 'x' },
+    ]);
+    expect(toolKey.ok).toBe(false);
+  });
+
+  it('会话属性模型抽取开关默认开启', () => {
+    const def = defOf('switches.sessionAttributeLlm');
+    expect(def.type).toBe('boolean');
+    expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'default' });
   });
 });

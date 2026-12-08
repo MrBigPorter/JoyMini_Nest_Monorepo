@@ -4,6 +4,7 @@ import { createLlmFromConfig } from '@api/client/ai-customer/graph/llm-factory';
 import type { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
 import {
   AgentState,
+  ConversationContextState,
   OrchestratorStateUpdate,
   RagCitation,
 } from '@api/client/ai-customer/graph/state';
@@ -35,8 +36,14 @@ const GENERAL_CHAT_HISTORY_TOKEN_BUDGET = 3_000;
 /**
  * 闲聊路径的文本段组装：记忆、结构化摘要、最近历史分别估算，超段预算才截断。
  * 单独抽出来是为了不经过 LLM 也能验证预算行为。
+ *
+ * `contextState` 用于同轮可见：编排器已把本轮抽取结果算进 nextContextState，
+ * 但 state.contextState 还是上一轮的值；缺省时回退 state 上的旧值。
  */
-export function buildGeneralChatContext(state: typeof AgentState.State): {
+export function buildGeneralChatContext(
+  state: typeof AgentState.State,
+  contextState: ConversationContextState | undefined = state.contextState,
+): {
   conversationContext: string;
   report: ContextBudgetReport;
 } {
@@ -55,7 +62,7 @@ export function buildGeneralChatContext(state: typeof AgentState.State): {
     segments: [
       {
         kind: 'task',
-        content: formatContextSummary(state.contextState, state.pendingConfirm),
+        content: formatContextSummary(contextState, state.pendingConfirm),
       },
       { kind: 'memory', content: state.userMemory ?? '' },
       { kind: 'summary', content: state.rollingSummary ?? '' },
@@ -79,9 +86,13 @@ export async function handleGeneralChat(
   state: typeof AgentState.State,
   llmConfig: LlmProviderConfig,
   logger: Logger = new Logger('Orchestrator'),
+  contextState: ConversationContextState | undefined = state.contextState,
 ): Promise<OrchestratorStateUpdate> {
   const userInput = extractUserInput(state);
-  const { conversationContext, report } = buildGeneralChatContext(state);
+  const { conversationContext, report } = buildGeneralChatContext(
+    state,
+    contextState,
+  );
   reportContextBudget(report, logger);
   const model = createLlmFromConfig(llmConfig, { temperature: 0.7 });
   const chain = GENERAL_CHAT_PROMPT.pipe(model).pipe(new StringOutputParser());
@@ -161,6 +172,7 @@ export function prepareRagContext(
   state: typeof AgentState.State,
   results: RetrievedChunk[],
   versionNotice?: string | null,
+  contextState: ConversationContextState | undefined = state.contextState,
 ): {
   documents: string;
   memory: string;
@@ -172,7 +184,7 @@ export function prepareRagContext(
     segments: [
       {
         kind: 'task',
-        content: formatContextSummary(state.contextState, state.pendingConfirm),
+        content: formatContextSummary(contextState, state.pendingConfirm),
       },
       { kind: 'memory', content: state.userMemory ?? '' },
       { kind: 'summary', content: state.rollingSummary ?? '' },
@@ -230,6 +242,7 @@ export async function handleRagQuery(
    */
   versionNotice?: string | null,
   options?: RagQueryOptions,
+  contextState: ConversationContextState | undefined = state.contextState,
 ): Promise<OrchestratorStateUpdate> {
   const logger = new Logger('Orchestrator');
   const userInput = extractUserInput(state);
@@ -250,7 +263,7 @@ export async function handleRagQuery(
         {
           kind: 'task',
           content: formatContextSummary(
-            state.contextState,
+            contextState,
             state.pendingConfirm,
           ),
         },
@@ -283,7 +296,12 @@ export async function handleRagQuery(
       maxIterationsReached: false,
     };
   }
-  const prepared = prepareRagContext(state, results, versionNotice);
+  const prepared = prepareRagContext(
+    state,
+    results,
+    versionNotice,
+    contextState,
+  );
   reportContextBudget(prepared.report, logger);
   const model = createLlmFromConfig(llmConfig, { temperature: 0.3 });
   const chain = RAG_PROMPT.pipe(model).pipe(new StringOutputParser());

@@ -2017,6 +2017,11 @@ export const aiConfigApi = {
     http.get<{ items: import('@/type/types').AiConfigSchemaItem[] }>(
       '/v1/admin/ai-config/schema',
     ),
+  /** GET /v1/admin/ai-config/session-attributes/preview — 生效 schema + 抽取指令 */
+  getSessionAttributePreview: () =>
+    http.get<import('@/type/types').SessionAttributePreview>(
+      '/v1/admin/ai-config/session-attributes/preview',
+    ),
   /** GET /v1/admin/ai-config/:key/versions — 版本历史（倒序） */
   getVersions: (key: string, params?: { cursor?: number; pageSize?: number }) =>
     http.get<{
