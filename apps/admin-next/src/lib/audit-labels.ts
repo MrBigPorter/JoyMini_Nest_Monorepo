@@ -24,6 +24,15 @@ export const AUDIT_MODULE_LABELS: Record<string, string> = {
   'ai-feedback': '反馈',
   'ai-security': '安全',
   'ai-config': '配置中心',
+  // 历史模块：老后台的写操作同样落在同一张审计表里。
+  auth: '登录',
+  user_management: '用户管理',
+  treasure_management: '宝藏管理',
+  order_management: '订单管理',
+  finance_management: '财务管理',
+  marketing_management: '营销管理',
+  system_management: '系统管理',
+  customer_service: '客服会话（旧）',
 };
 
 export const AUDIT_ACTION_LABELS: Record<string, string> = {
@@ -84,12 +93,42 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   resume: '恢复',
   retry: '重试',
   purge: '永久删除',
+  // 历史/辅助动作：登录、客服、知识库回归触发等。
+  login: '登录',
+  test_login: '测试登录',
+  logout: '退出登录',
+  login_fail: '登录失败',
+  approve: '批准',
+  reject: '驳回',
+  withdraw: '撤回',
+  audit_kyc: '审核实名',
+  manual_adjust: '人工调整',
+  send_notification: '发送通知',
+  claim_coupon: '领取优惠券',
+  redeem_code: '兑换码兑换',
+  draw: '抽奖',
+  'kb_regression_trigger': '触发知识库回归',
+  'kb_regression_trigger_failed': '知识库回归失败',
+  'kb_regression_trigger_finished': '知识库回归完成',
   // flow-binding 审计使用大写动作值。
   BIND: '绑定',
   SWITCH: '切换',
   ROLLBACK_DEFINITION: '回滚定义',
   ROLLBACK_STATE: '回滚状态',
 };
+
+/** 流程绑定专属动作：只出现在 flow-binding 审计里，不进操作日志筛选。 */
+export const FLOW_ONLY_ACTION_VALUES = new Set([
+  'BIND',
+  'SWITCH',
+  'ROLLBACK_DEFINITION',
+  'ROLLBACK_STATE',
+]);
+
+/** 操作日志动作下拉的候选值。 */
+export const OPERATION_LOG_ACTION_VALUES = Object.keys(AUDIT_ACTION_LABELS).filter(
+  (value) => !FLOW_ONLY_ACTION_VALUES.has(value),
+);
 
 /** 已登记 module 的下拉选项（含值即展示名）。 */
 export const AUDIT_MODULE_OPTIONS = Object.entries(AUDIT_MODULE_LABELS).map(

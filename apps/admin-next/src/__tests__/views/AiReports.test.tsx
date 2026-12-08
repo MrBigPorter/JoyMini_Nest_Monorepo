@@ -35,6 +35,10 @@ vi.mock('@/components/ai-ops/trends/OpsTrendSection', () => ({
   OpsTrendSection: () => <div data-testid="ops-trend">运营趋势占位</div>,
 }));
 
+vi.mock('@/components/ai-ops/ReleaseGatePanel', () => ({
+  ReleaseGatePanel: () => <div data-testid="release-gate">门禁占位</div>,
+}));
+
 vi.mock('@repo/ui', () => repoUiMock);
 
 import AiReportsPage from '@/app/(dashboard)/ai-ops/reports/page';
@@ -98,6 +102,16 @@ describe('AiReportsPage', () => {
     expect(screen.getByText(/门禁数据缺失/)).toBeInTheDocument();
     expect(screen.queryByText(/门禁 FAIL/)).not.toBeInTheDocument();
     expect(screen.getAllByText('缺失').length).toBeGreaterThan(0);
+  });
+
+  it('发布门禁只在评测 tab 展示', () => {
+    mockUseRequest.mockReturnValue(makeUseRequest([report]));
+    render(<AiReportsPage />);
+
+    expect(screen.getByTestId('release-gate')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: '运营' }));
+    expect(screen.queryByTestId('release-gate')).not.toBeInTheDocument();
   });
 
   it('默认展示评测 tab，切到运营 tab 展示运营趋势', () => {

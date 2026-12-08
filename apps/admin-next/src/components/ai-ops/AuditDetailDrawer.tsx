@@ -1,13 +1,15 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Button } from '@repo/ui';
 import { auditActionLabel, auditModuleLabel } from '@/lib/audit-labels';
 import {
+  auditSourceLabel,
   formatAuditChange,
   formatAuditTime,
-  type AuditTimelineEntry,
-} from './AuditTimeline';
+  isTestAuditReason,
+} from '@/lib/audit-format';
+import type { AuditTimelineEntry } from './AuditTimeline';
 
 interface AuditDetailDrawerProps {
   entry: AuditTimelineEntry | null;
@@ -26,12 +28,43 @@ function Field({
   );
 }
 
+function rawValue(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return '—';
+  return String(value);
+}
+
 /**
  * 审计详情抽屉：展示 actor/action/target/from-to/reason/requestId/时间。
- * 未传 entry 时不渲染。
+ * 未传 entry 时不渲染。Esc 关闭，打开时聚焦关闭按钮、关闭后恢复焦点。
  */
 export function AuditDetailDrawer({ entry, onClose }: AuditDetailDrawerProps) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!entry) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    closeRef.current?.focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      previousFocusRef.current?.focus();
+    };
+  }, [entry, onClose]);
+
   if (!entry) return null;
+
+  const ctx = { module: entry.module, source: entry.source };
+  const change = formatAuditChange(entry.from, entry.to, ctx);
+  const rawChange = `${rawValue(entry.from)} → ${rawValue(entry.to)}`;
+  const testReason = isTestAuditReason(entry.reason);
 
   return (
     <div
@@ -48,13 +81,25 @@ export function AuditDetailDrawer({ entry, onClose }: AuditDetailDrawerProps) {
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold">审计详情</h2>
+            <h2 className="flex items-center gap-2 text-base font-semibold">
+              审计详情
+              {testReason ? (
+                <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-normal text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
+                  测试
+                </span>
+              ) : null}
+            </h2>
             <p className="mt-1 text-xs text-gray-500">
               {auditModuleLabel(entry.module)} ·{' '}
               {auditActionLabel(entry.action)}
             </p>
           </div>
-          <Button size="sm" variant="outline" onClick={onClose}>
+          <Button
+            ref={closeRef}
+            size="sm"
+            variant="outline"
+            onClick={onClose}
+          >
             关闭
           </Button>
         </div>
@@ -88,18 +133,21 @@ export function AuditDetailDrawer({ entry, onClose }: AuditDetailDrawerProps) {
           <Field label="目标">
             <span className="font-mono text-xs">{entry.target ?? '—'}</span>
           </Field>
-          <Field label="变更">
-            <span className="font-mono text-xs">
-              {formatAuditChange(entry.from, entry.to)}
+          <Field label="变更">{change}</Field>
+          <Field label="原始变更">
+            {/* 摘要之外保留 from → to 原文；限高滚动，避免撑开抽屉。 */}
+            <span className="block max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-gray-500">
+              {rawChange}
             </span>
           </Field>
           <Field label="原因">{entry.reason ?? '—'}</Field>
           <Field label="请求 ID">
             <span className="font-mono text-xs">{entry.requestId ?? '—'}</span>
           </Field>
-          <Field label="来源">{entry.source ?? '—'}</Field>
+          <Field label="来源">{auditSourceLabel(entry.source)}</Field>
           <Field label="原始详情">
-            <span className="break-all font-mono text-xs text-gray-500">
+            {/* 完整原文保留在这里查看；限高滚动，避免整份配置 JSON 把抽屉撑开。 */}
+            <span className="block max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-gray-500">
               {entry.details ?? '—'}
             </span>
           </Field>

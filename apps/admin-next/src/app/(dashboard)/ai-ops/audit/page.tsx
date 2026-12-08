@@ -1,84 +1,44 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { useRequest } from 'ahooks';
+import { useEffect, useMemo, useState } from 'react';
+import { useDebounce, useRequest } from 'ahooks';
 import { Button } from '@repo/ui';
-import { adminOperationLogApi, aiOpsApi, aiQualityApi } from '@/api';
+import { adminOperationLogApi, aiOpsApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
+import { Pagination } from '@/components/scaffold/Pagination';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import {
   AuditTimeline,
   type AuditTimelineEntry,
 } from '@/components/ai-ops/AuditTimeline';
 import { AuditDetailDrawer } from '@/components/ai-ops/AuditDetailDrawer';
-import { errorMessage } from '@/lib/ai-ops-render-state';
-import { canSwitchReleaseGate, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import {
-  AUDIT_ACTION_LABELS,
-  AUDIT_MODULE_OPTIONS,
-  auditActionLabel,
-} from '@/lib/audit-labels';
-import type {
-  AdminOperationLog,
-  AiFlowAudit,
-  AuditFacets,
-  ReleaseGateMode,
-} from '@/type/types';
+  actionsForModules,
+  buildActionOptions,
+  buildModuleOptions,
+} from '@/lib/audit-options';
+import type { AdminOperationLog, AiFlowAudit, AuditFacets } from '@/type/types';
 
 const PAGE_SIZE = 20;
 
-/** 发布门禁模式：页面只展示中文语义，原始枚举留在 title/接口里。 */
-const GATE_MODE_LABELS: Record<ReleaseGateMode, string> = {
-  advisory: '仅提示',
-  enforce: '强制拦截',
-};
-
-function gateModeLabel(mode?: string | null): string {
-  if (!mode) return '未知';
-  return GATE_MODE_LABELS[mode as ReleaseGateMode] ?? mode;
-}
-
 type TabKey = 'operation-log' | 'flow-binding';
 
-const ALL_ACTION_VALUES = Object.keys(AUDIT_ACTION_LABELS);
+/** 流程类型没有独立枚举接口，这里给出常见值提示，仍允许自由输入。 */
+const FLOW_TYPE_SUGGESTIONS = [
+  'DEPOSIT',
+  'WITHDRAWAL',
+  'COUPON_CLAIM',
+  'BALANCE_QUERY',
+  'ORDER_QUERY',
+  'COUPON_QUERY',
+  'POLICY',
+  'GENERAL',
+];
 
-/** 已知 module 与分面里出现的未知 module 的并集；未知 module 不隐藏。 */
-function buildModuleOptions(facets?: AuditFacets) {
-  const counts = new Map<string, number>();
-  for (const entry of facets?.modules ?? []) {
-    counts.set(entry.value, entry.count);
-  }
-
-  const known = AUDIT_MODULE_OPTIONS.map((option) => ({
-    value: option.value,
-    label: option.label,
-    count: counts.get(option.value),
-  }));
-  const knownValues = new Set(known.map((option) => option.value));
-  const unknown = (facets?.modules ?? [])
-    .filter((entry) => !knownValues.has(entry.value))
-    .map((entry) => ({
-      value: entry.value,
-      label: entry.value,
-      count: entry.count,
-    }));
-
-  return [...known, ...unknown];
-}
-
-/** 选定 module 后可用的 action：来自 facets 的 module+action 组合。 */
-function actionsForModules(
-  facets: AuditFacets | undefined,
-  modules: string[],
-): string[] {
-  if (modules.length === 0) return ALL_ACTION_VALUES;
-  const actions = new Set<string>();
-  for (const pair of facets?.pairs ?? []) {
-    if (modules.includes(pair.module)) actions.add(pair.action);
-  }
-  // 刚上线的 module 可能还没有分面数据，回退到全部动作，避免筛不出东西。
-  return actions.size > 0 ? [...actions].sort() : ALL_ACTION_VALUES;
-}
+const TABS: Array<{ key: TabKey; label: string }> = [
+  { key: 'operation-log', label: '操作日志' },
+  { key: 'flow-binding', label: '流程绑定' },
+];
 
 function toLogEntry(row: AdminOperationLog): AuditTimelineEntry {
   return {
@@ -117,12 +77,11 @@ function toFlowEntry(row: AiFlowAudit): AuditTimelineEntry {
 }
 
 export default function AiGovernanceAuditPage() {
-  const role = useAiOpsRole();
-  const canSwitchGate = canSwitchReleaseGate(role);
   const [tab, setTab] = useState<TabKey>('operation-log');
 
   // 治理操作（operation-log 来源）
   const [selectedModules, setSelectedModules] = useState<string[]>([]);
+  const [showAllModules, setShowAllModules] = useState(false);
   const [action, setAction] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -132,26 +91,31 @@ export default function AiGovernanceAuditPage() {
   );
 
   // 流程绑定（flow-binding 来源）
-  const [conversationId, setConversationId] = useState('');
-  const [flowType, setFlowType] = useState('');
+  const [conversationIdInput, setConversationIdInput] = useState('');
+  const [flowTypeInput, setFlowTypeInput] = useState('');
+  const conversationId = useDebounce(conversationIdInput, { wait: 300 });
+  const flowType = useDebounce(flowTypeInput, { wait: 300 });
 
-  const { data: facets } = useRequest(() => adminOperationLogApi.getFacets(), {
-    refreshDeps: [tab],
-  });
+  // 分面是近 7 天滚动窗口，进入页面拉一次即可；刷新按钮会一并刷新。
+  const { data: facets, refresh: refreshFacets } = useRequest(() =>
+    adminOperationLogApi.getFacets(),
+  );
 
-  const moduleOptions = useMemo(() => buildModuleOptions(facets), [facets]);
-  const actionValues = useMemo(
+  const moduleGroups = useMemo(
+    () => buildModuleOptions(facets, selectedModules),
+    [facets, selectedModules],
+  );
+  const moduleOptions = showAllModules
+    ? [...moduleGroups.visible, ...moduleGroups.hidden]
+    : moduleGroups.visible;
+  const actionScope = useMemo(
     () => actionsForModules(facets, selectedModules),
     [facets, selectedModules],
   );
-  const actionOptions = useMemo(() => {
-    const values = [...actionValues];
-    if (action && !values.includes(action)) values.unshift(action);
-    return values.map((value) => ({
-      value,
-      label: auditActionLabel(value),
-    }));
-  }, [actionValues, action]);
+  const actionOptions = useMemo(
+    () => buildActionOptions(actionScope.values, action),
+    [actionScope.values, action],
+  );
 
   const {
     data: logData,
@@ -183,43 +147,36 @@ export default function AiGovernanceAuditPage() {
         ...(flowType ? { flowType } : {}),
         limit: 100,
       }),
-    { refreshDeps: [conversationId, flowType], ready: tab === 'flow-binding' },
-  );
-
-  const {
-    data: gateData,
-    loading: gateLoading,
-    error: gateError,
-    refresh: refreshGate,
-  } = useRequest(() => aiQualityApi.getReleaseGateMode(), {
-    // 后端 GET 只允许 ADMIN/SUPER_ADMIN；VIEWER 不发请求，避免把 403 显示成「加载失败」。
-    ready: canSwitchGate,
-  });
-
-  const [gateActionError, setGateActionError] = useState<string | null>(null);
-
-  const { run: applyGateMode, loading: gateSaving } = useRequest(
-    async (mode: ReleaseGateMode) => {
-      setGateActionError(null);
-      try {
-        await aiQualityApi.setReleaseGateMode(mode);
-        // 切换会写一条审计；同时刷新开关与治理审计列表。
-        await Promise.all([refreshGate(), refreshLogs()]);
-      } catch (error) {
-        setGateActionError(errorMessage(error));
-      }
+    {
+      refreshDeps: [conversationId, flowType],
+      ready: tab === 'flow-binding',
     },
-    { manual: true },
   );
+
+  // 切换来源、翻页或改筛选后，旧的详情抽屉不再对应当前列表。
+  useEffect(() => {
+    setSelectedEntry(null);
+  }, [
+    tab,
+    page,
+    selectedModules,
+    action,
+    from,
+    to,
+    conversationId,
+    flowType,
+  ]);
 
   const logs = (logData?.list ?? []) as AdminOperationLog[];
   const total = logData?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const flows = (flowData ?? []) as AiFlowAudit[];
   const logEntries = logs.map(toLogEntry);
   const flowEntries = flows.map(toFlowEntry);
 
   const resetPage = () => setPage(1);
+  const hasFilters =
+    selectedModules.length > 0 || action !== '' || from !== '' || to !== '';
+  const hasFlowFilters = conversationIdInput !== '' || flowTypeInput !== '';
 
   const toggleModule = (value: string) => {
     const next = selectedModules.includes(value)
@@ -227,7 +184,8 @@ export default function AiGovernanceAuditPage() {
       : [...selectedModules, value];
     setSelectedModules(next);
     // action 与 module 联动：切走后不可用的动作立即清空。
-    if (action && !actionsForModules(facets, next).includes(action)) {
+    const scope = actionsForModules(facets, next);
+    if (scope.narrowed && action && !scope.values.includes(action)) {
       setAction('');
     }
     resetPage();
@@ -238,114 +196,70 @@ export default function AiGovernanceAuditPage() {
     resetPage();
   };
 
+  const clearFilters = () => {
+    setSelectedModules([]);
+    setAction('');
+    setFrom('');
+    setTo('');
+    resetPage();
+  };
+
+  const clearFlowFilters = () => {
+    setConversationIdInput('');
+    setFlowTypeInput('');
+  };
+
+  const refreshLogsAndFacets = () => {
+    void refreshLogs();
+    void refreshFacets();
+  };
+
   return (
     <div className="space-y-5 p-4">
       <PageHeader
         title="治理审计"
-        description="全部 AI 治理写操作留痕；模块与动作来自后端分面，未知模块不隐藏；按来源分开展示，不跨表合并分页"
+        description="查看 AI 治理与流程绑定的写操作留痕；按来源分开浏览，点击任意记录查看完整变更。此页面只读，不会修改配置。"
       />
 
-      <section className="rounded-xl border p-4 dark:border-white/10">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold">发布门禁开关</h3>
-            <p className="mt-1 text-xs text-gray-500">
-              应用侧是单一真源；部署侧读取顺序：证据 releaseGateMode →
-              本次部署输入 → 仓库变量 EVAL_GATE_MODE → advisory
-            </p>
-          </div>
-        </div>
-
-        {gateError ? (
-          <div className="mt-3">
-            <AiErrorBanner
-              message="发布开关加载失败，请重试"
-              onRetry={refreshGate}
-            />
-          </div>
-        ) : null}
-        {gateActionError ? (
-          <div className="mt-3">
-            <AiErrorBanner message={gateActionError} />
-          </div>
-        ) : null}
-
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <div className="rounded-lg bg-gray-50 p-3 dark:bg-white/5">
-            <div className="text-xs text-gray-500">应用开关（DB）</div>
-            <div className="mt-1 text-sm" title={gateData?.mode ?? undefined}>
-              {!canSwitchGate
-                ? '仅管理员可见'
-                : gateLoading
-                  ? '加载中…'
-                  : gateModeLabel(gateData?.mode)}
-            </div>
-            <div className="text-[11px] text-gray-400">
-              {!canSwitchGate
-                ? '仅管理员可查看与切换发布门禁'
-                : gateData?.source === 'db'
-                  ? '来自显式配置'
-                  : '缺失/非法/读取失败，按「仅提示」回落'}
-            </div>
-          </div>
-          <div className="rounded-lg bg-gray-50 p-3 dark:bg-white/5">
-            <div className="text-xs text-gray-500">
-              部署开关（发布时生效值）
-            </div>
-            <div className="mt-1 text-sm" title={gateData?.mode ?? undefined}>
-              {!canSwitchGate
-                ? '仅管理员可见'
-                : gateLoading
-                  ? '加载中…'
-                  : gateModeLabel(gateData?.mode)}
-            </div>
-            <div className="text-[11px] text-gray-400">
-              证据不可达时才回落到发布输入 / 仓库变量，应用无法直接读取 CI 变量
-            </div>
-          </div>
-        </div>
-
-        {canSwitchGate && (
-          <div className="mt-3 flex flex-wrap gap-2">
-            {(['advisory', 'enforce'] as const).map((mode) => (
-              <Button
-                key={mode}
-                size="sm"
-                variant={gateData?.mode === mode ? 'primary' : 'outline'}
-                disabled={gateSaving || gateLoading || gateData?.mode === mode}
-                onClick={() => applyGateMode(mode)}
-              >
-                切到{GATE_MODE_LABELS[mode]}
-              </Button>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          variant={tab === 'operation-log' ? 'primary' : 'outline'}
-          aria-pressed={tab === 'operation-log'}
-          onClick={() => setTab('operation-log')}
-        >
-          治理操作（{total}）
-        </Button>
-        <Button
-          size="sm"
-          variant={tab === 'flow-binding' ? 'primary' : 'outline'}
-          aria-pressed={tab === 'flow-binding'}
-          onClick={() => setTab('flow-binding')}
-        >
-          流程绑定（{flows.length}）
-        </Button>
+      <div
+        className="inline-flex rounded-xl border border-gray-100 bg-white p-1 dark:border-white/10 dark:bg-gray-900"
+        role="tablist"
+        aria-label="审计来源"
+      >
+        {TABS.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === item.key}
+            onClick={() => setTab(item.key)}
+            className={`rounded-lg px-4 py-1.5 text-sm font-medium transition-colors ${
+              tab === item.key
+                ? 'bg-primary-500 text-white'
+                : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-white/10'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
       </div>
 
       {tab === 'operation-log' ? (
         <section className="space-y-3">
-          <div className="space-y-2">
-            <div className="text-xs text-gray-500">模块（可多选）</div>
-            <div className="flex flex-wrap gap-2">
+          <div className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-gray-500">
+                模块（可多选）
+                {facets?.days ? `；计数为近 ${facets.days} 天（缓存 60 秒）` : ''}
+              </div>
+              {hasFilters ? (
+                <Button size="sm" variant="outline" onClick={clearFilters}>
+                  清除筛选
+                </Button>
+              ) : null}
+            </div>
+
+            <div className="mt-2 flex flex-wrap gap-2">
               <Button
                 size="sm"
                 variant={selectedModules.length === 0 ? 'primary' : 'outline'}
@@ -370,124 +284,148 @@ export default function AiGovernanceAuditPage() {
                   {option.count !== undefined ? `（${option.count}）` : ''}
                 </Button>
               ))}
+              {moduleGroups.hidden.length > 0 ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setShowAllModules((value) => !value)}
+                >
+                  {showAllModules
+                    ? '收起更多模块'
+                    : `更多模块（${moduleGroups.hidden.length}）`}
+                </Button>
+              ) : null}
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-end gap-3">
-            <label className="text-xs text-gray-500">
-              操作类型
-              <select
-                className="mt-1 block rounded-lg border border-gray-200 bg-transparent px-3 py-2 text-sm dark:border-white/10"
-                value={action}
-                onChange={(e) => {
-                  setAction(e.target.value);
-                  resetPage();
-                }}
-              >
-                <option value="">全部</option>
-                {actionOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="text-xs text-gray-500">
-              开始日期
-              <input
-                type="date"
-                className="mt-1 block rounded-lg border border-gray-200 bg-transparent px-3 py-2 text-sm dark:border-white/10"
-                value={from}
-                onChange={(e) => {
-                  setFrom(e.target.value);
-                  resetPage();
-                }}
-              />
-            </label>
-            <label className="text-xs text-gray-500">
-              结束日期
-              <input
-                type="date"
-                className="mt-1 block rounded-lg border border-gray-200 bg-transparent px-3 py-2 text-sm dark:border-white/10"
-                value={to}
-                onChange={(e) => {
-                  setTo(e.target.value);
-                  resetPage();
-                }}
-              />
-            </label>
-            <Button size="sm" variant="outline" onClick={refreshLogs}>
-              刷新
-            </Button>
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              <label className="text-xs text-gray-500">
+                操作类型
+                <select
+                  className="mt-1 block rounded-lg border border-gray-200 bg-transparent px-3 py-2 text-sm dark:border-white/10"
+                  value={action}
+                  onChange={(e) => {
+                    setAction(e.target.value);
+                    resetPage();
+                  }}
+                >
+                  <option value="">全部</option>
+                  {actionOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-xs text-gray-500">
+                开始日期
+                <input
+                  type="date"
+                  className="mt-1 block rounded-lg border border-gray-200 bg-transparent px-3 py-2 text-sm dark:border-white/10"
+                  value={from}
+                  onChange={(e) => {
+                    setFrom(e.target.value);
+                    resetPage();
+                  }}
+                />
+              </label>
+              <label className="text-xs text-gray-500">
+                结束日期
+                <input
+                  type="date"
+                  className="mt-1 block rounded-lg border border-gray-200 bg-transparent px-3 py-2 text-sm dark:border-white/10"
+                  value={to}
+                  onChange={(e) => {
+                    setTo(e.target.value);
+                    resetPage();
+                  }}
+                />
+              </label>
+              <Button size="sm" variant="outline" onClick={refreshLogsAndFacets}>
+                刷新
+              </Button>
+            </div>
+
+            {!actionScope.narrowed ? (
+              <p className="mt-2 text-xs text-amber-600 dark:text-amber-300">
+                该模块近 7 天没有动作分面，动作未收窄。
+              </p>
+            ) : null}
           </div>
 
           {logError ? (
             <AiErrorBanner
               message="治理审计加载失败，请重试"
-              onRetry={refreshLogs}
+              onRetry={refreshLogsAndFacets}
             />
           ) : null}
 
-          {logLoading && logs.length === 0 ? (
-            <p className="text-sm text-gray-500">加载中…</p>
+          {!(logLoading && logs.length === 0) ? (
+            <div className="flex items-center justify-between text-xs text-gray-500">
+              <span>共 {total} 条（当前筛选）</span>
+            </div>
           ) : null}
 
-          {!logLoading && !logError ? (
+          {!logError ? (
             <AuditTimeline
               entries={logEntries}
               selectedId={selectedEntry?.id}
               onSelect={setSelectedEntry}
+              loading={logLoading && logs.length === 0}
+              refreshing={logLoading && logs.length > 0}
+              emptyText={
+                hasFilters ? '没有符合筛选条件的记录' : '还没有审计记录'
+              }
+              onClearFilters={hasFilters ? clearFilters : undefined}
             />
           ) : null}
 
           {total > 0 ? (
-            <div className="flex items-center justify-between text-xs text-gray-500">
-              <span>
-                第 {page} / {totalPages} 页，共 {total} 条
-              </span>
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  上一页
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={page >= totalPages}
-                  onClick={() => setPage((p) => p + 1)}
-                >
-                  下一页
-                </Button>
-              </div>
-            </div>
+            <Pagination
+              current={page}
+              pageSize={PAGE_SIZE}
+              total={total}
+              onChange={(nextPage) => setPage(nextPage)}
+            />
           ) : null}
         </section>
       ) : (
         <section className="space-y-3">
-          <div className="flex flex-wrap items-end gap-3">
-            <label className="text-xs text-gray-500">
-              会话 ID
-              <input
-                className="mt-1 block rounded-lg border border-gray-200 bg-transparent px-3 py-2 text-sm dark:border-white/10"
-                value={conversationId}
-                onChange={(e) => setConversationId(e.target.value)}
-              />
-            </label>
-            <label className="text-xs text-gray-500">
-              流程类型
-              <input
-                className="mt-1 block rounded-lg border border-gray-200 bg-transparent px-3 py-2 text-sm dark:border-white/10"
-                value={flowType}
-                onChange={(e) => setFlowType(e.target.value)}
-              />
-            </label>
-            <Button size="sm" variant="outline" onClick={refreshFlows}>
-              刷新
-            </Button>
+          <div className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="text-xs text-gray-500">
+                会话 ID
+                <input
+                  className="mt-1 block rounded-lg border border-gray-200 bg-transparent px-3 py-2 text-sm dark:border-white/10"
+                  value={conversationIdInput}
+                  onChange={(e) => setConversationIdInput(e.target.value)}
+                />
+              </label>
+              <label className="text-xs text-gray-500">
+                流程类型
+                <input
+                  list="flow-type-suggestions"
+                  className="mt-1 block rounded-lg border border-gray-200 bg-transparent px-3 py-2 text-sm dark:border-white/10"
+                  value={flowTypeInput}
+                  onChange={(e) => setFlowTypeInput(e.target.value)}
+                />
+                <datalist id="flow-type-suggestions">
+                  {FLOW_TYPE_SUGGESTIONS.map((value) => (
+                    <option key={value} value={value} />
+                  ))}
+                </datalist>
+              </label>
+              <Button size="sm" variant="outline" onClick={refreshFlows}>
+                刷新
+              </Button>
+              {hasFlowFilters ? (
+                <Button size="sm" variant="outline" onClick={clearFlowFilters}>
+                  清除筛选
+                </Button>
+              ) : null}
+            </div>
+            <p className="mt-2 text-xs text-gray-500">
+              最近 {flows.length} 条 · 接口不返回总数（最多 100 条）
+            </p>
           </div>
 
           {flowError ? (
@@ -497,15 +435,19 @@ export default function AiGovernanceAuditPage() {
             />
           ) : null}
 
-          {flowLoading && flows.length === 0 ? (
-            <p className="text-sm text-gray-500">加载中…</p>
-          ) : null}
-
-          {!flowLoading && !flowError ? (
+          {!flowError ? (
             <AuditTimeline
               entries={flowEntries}
               selectedId={selectedEntry?.id}
               onSelect={setSelectedEntry}
+              loading={flowLoading && flows.length === 0}
+              refreshing={flowLoading && flows.length > 0}
+              emptyText={
+                hasFlowFilters
+                  ? '没有符合筛选条件的流程绑定记录'
+                  : '还没有流程绑定记录'
+              }
+              onClearFilters={hasFlowFilters ? clearFlowFilters : undefined}
             />
           ) : null}
         </section>

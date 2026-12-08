@@ -61,7 +61,6 @@ import {
 } from '@/lib/ai-ops-permissions';
 import { IntentExamplesClient } from '@/components/intent-examples/IntentExamplesClient';
 import { SupportChannels } from '@/components/support-channels/SupportChannelsClient';
-import AiGovernanceAuditPage from '@/app/(dashboard)/ai-ops/audit/page';
 
 const WRITE_HELPERS = {
   canManageKnowledge,
@@ -138,19 +137,5 @@ describe('VIEWER 写入口收敛', () => {
     render(<SupportChannels />);
     expect(screen.getByText('+ New Channel')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
-  });
-
-  it('发布门禁：VIEWER 看不到切换按钮，ADMIN 可见', () => {
-    const { unmount } = render(<AiGovernanceAuditPage />);
-    expect(screen.getByText('仅管理员可查看与切换发布门禁')).toBeTruthy();
-    // 两张开关卡都不把「无权读取」显示成「未知」。
-    expect(screen.getAllByText('仅管理员可见')).toHaveLength(2);
-    expect(screen.queryByText('切到强制拦截')).toBeNull();
-    expect(screen.queryByText('切到仅提示')).toBeNull();
-    unmount();
-
-    mockRole.current = 'ADMIN';
-    render(<AiGovernanceAuditPage />);
-    expect(screen.getByText('切到强制拦截')).toBeTruthy();
   });
 });

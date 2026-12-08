@@ -48,20 +48,29 @@ describe('Sidebar 角色可见性', () => {
     useAuthStore.setState({ userInfo: null });
   });
 
-  it('VIEWER 看不到 AI Operations · 工程', () => {
+  it('VIEWER 的工程组只剩配置中心', () => {
     setRole('VIEWER');
     renderSidebar();
 
-    expect(screen.queryByText('AI Operations · 工程')).toBeNull();
+    // 配置中心读权限对所有角色开放，因此组头仍在，但组内只有它。
+    expect(screen.getByText('AI Operations · 工程')).toBeInTheDocument();
+    expect(
+      document.querySelector('a[href="/ai-ops/config"]'),
+    ).toBeInTheDocument();
+    expect(document.querySelector('a[href="/ai-ops/memory"]')).toBeNull();
+    expect(document.querySelector('a[href="/ai-ops/runtime"]')).toBeNull();
     expect(screen.getByText('AI Operations · 业务')).toBeInTheDocument();
     expect(screen.getByText('AI Operations · 今日')).toBeInTheDocument();
   });
 
-  it('EDITOR 看不到 AI Operations · 工程', () => {
+  it('EDITOR 看不到 AI Operations 业务页，但保留配置中心', () => {
     setRole('EDITOR');
     renderSidebar();
 
-    expect(screen.queryByText('AI Operations · 工程')).toBeNull();
+    expect(screen.getByText('AI Operations · 工程')).toBeInTheDocument();
+    expect(
+      document.querySelector('a[href="/ai-ops/config"]'),
+    ).toBeInTheDocument();
     expect(screen.queryByText('AI Operations · 业务')).toBeNull();
     expect(screen.queryByText('AI Operations · 今日')).toBeNull();
   });
@@ -73,10 +82,14 @@ describe('Sidebar 角色可见性', () => {
     expect(screen.getByText('AI Operations · 工程')).toBeInTheDocument();
   });
 
-  it('角色未加载时不显示工程组', () => {
+  it('角色未加载时只显示配置中心，不闪现工程页', () => {
     useAuthStore.setState({ userInfo: null });
     renderSidebar();
 
-    expect(screen.queryByText('AI Operations · 工程')).toBeNull();
+    expect(screen.getByText('AI Operations · 工程')).toBeInTheDocument();
+    expect(
+      document.querySelector('a[href="/ai-ops/config"]'),
+    ).toBeInTheDocument();
+    expect(document.querySelector('a[href="/ai-ops/memory"]')).toBeNull();
   });
 });

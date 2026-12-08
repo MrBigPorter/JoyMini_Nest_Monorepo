@@ -45,4 +45,29 @@ describe('ai-ops-permissions', () => {
     expect(canManageIntentDomains('SUPER_ADMIN')).toBe(true);
     expect(canManageIntentDomains('ADMIN')).toBe(false);
   });
+
+  it('空角色与未知角色一律拒绝记忆权限', () => {
+    for (const role of ['', 'GUEST', 'ANONYMOUS', 'SUPERADMIN']) {
+      expect(canReadMemory(role)).toBe(false);
+      expect(canDeleteMemory(role)).toBe(false);
+    }
+  });
+
+  it('角色大小写敏感：小写或混合大小写不通过', () => {
+    expect(canReadMemory('admin')).toBe(false);
+    expect(canReadMemory('Admin')).toBe(false);
+    expect(canDeleteMemory('super_admin')).toBe(false);
+    expect(canDeleteMemory('Super_Admin')).toBe(false);
+    expect(canManageQueues('Admin')).toBe(false);
+  });
+
+  it('SUPER_ADMIN 同时具备读与删权限', () => {
+    expect(canReadMemory('SUPER_ADMIN')).toBe(true);
+    expect(canDeleteMemory('SUPER_ADMIN')).toBe(true);
+    // 只读角色拿到读权限，但不可删除。
+    expect(canReadMemory('ADMIN')).toBe(true);
+    expect(canDeleteMemory('ADMIN')).toBe(false);
+    expect(canDeleteMemory('EDITOR')).toBe(false);
+    expect(canDeleteMemory('VIEWER')).toBe(false);
+  });
 });

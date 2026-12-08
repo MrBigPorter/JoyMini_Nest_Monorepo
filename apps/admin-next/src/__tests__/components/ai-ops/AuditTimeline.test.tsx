@@ -3,12 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('@repo/ui', () => ({
-  Button: ({
-    children,
-    onClick,
-  }: React.PropsWithChildren<{ onClick?: () => void }>) => (
-    <button onClick={onClick}>{children}</button>
-  ),
+  Button: React.forwardRef<
+    HTMLButtonElement,
+    React.PropsWithChildren<{ onClick?: () => void }>
+  >(({ children, onClick }, ref) => (
+    <button ref={ref} onClick={onClick}>
+      {children}
+    </button>
+  )),
 }));
 
 import { AuditTimeline } from '@/components/ai-ops/AuditTimeline';
@@ -42,6 +44,27 @@ describe('AuditTimeline', () => {
     expect(screen.queryAllByRole('listitem')).toHaveLength(0);
   });
 
+  it('有筛选的空态区分文案并给出清除入口', () => {
+    const onClearFilters = vi.fn();
+    render(
+      <AuditTimeline
+        entries={[]}
+        onSelect={() => {}}
+        emptyText="没有符合筛选条件的记录"
+        onClearFilters={onClearFilters}
+      />,
+    );
+
+    expect(screen.getByText('没有符合筛选条件的记录')).toBeTruthy();
+    fireEvent.click(screen.getByText('清除筛选'));
+    expect(onClearFilters).toHaveBeenCalledTimes(1);
+  });
+
+  it('首次加载展示加载文案', () => {
+    render(<AuditTimeline entries={[]} loading onSelect={() => {}} />);
+    expect(screen.getByText('正在加载审计记录…')).toBeTruthy();
+  });
+
   it('未知 module 回退原始值，不隐藏记录', () => {
     render(
       <AuditTimeline
@@ -52,6 +75,75 @@ describe('AuditTimeline', () => {
 
     expect(screen.getByText('ai-unknown-x')).toBeTruthy();
     expect(screen.getByText('回滚')).toBeTruthy();
+  });
+
+  it('版本类模块的裸数字显示为 vN', () => {
+    render(<AuditTimeline entries={[entry]} onSelect={() => {}} />);
+    expect(screen.getByText('v3 → v2')).toBeTruthy();
+  });
+
+  it('原值相同显示无变更', () => {
+    render(
+      <AuditTimeline
+        entries={[
+          {
+            ...entry,
+            module: 'ai-support-chat',
+            action: 'close',
+            from: 'status=2',
+            to: 'status=2',
+          },
+        ]}
+        onSelect={() => {}}
+      />,
+    );
+    expect(screen.getByText('无变更')).toBeTruthy();
+  });
+
+  it('整份配置 JSON 显示为摘要而不是原文', () => {
+    const from = JSON.stringify([{ key: 'budget' }, { key: 'recipient' }]);
+    const to = JSON.stringify([
+      { key: 'budget' },
+      { key: 'recipient' },
+      { key: 'deadline' },
+    ]);
+    render(
+      <AuditTimeline
+        entries={[{ ...entry, module: 'ai-config', from, to }]}
+        onSelect={() => {}}
+      />,
+    );
+
+    expect(screen.getByText('数组(2 项) → 数组(3 项)')).toBeTruthy();
+    expect(screen.queryByText(from)).toBeNull();
+  });
+
+  it('对象 JSON 与超长文本同样收敛为摘要', () => {
+    const obj = JSON.stringify({ a: 1, b: 2 });
+    const longText = 'x'.repeat(120);
+    render(
+      <AuditTimeline
+        entries={[
+          { ...entry, id: 'log-obj', module: 'ai-config', from: obj, to: longText },
+        ]}
+        onSelect={() => {}}
+      />,
+    );
+
+    expect(screen.getByText(`对象(2 键) → ${'x'.repeat(80)}…`)).toBeTruthy();
+    expect(screen.queryByText(obj)).toBeNull();
+  });
+
+  it('原因命中测试规则时加测试 badge，但不过滤记录', () => {
+    render(
+      <AuditTimeline
+        entries={[{ ...entry, reason: 'e2e: rotate conversation' }]}
+        onSelect={() => {}}
+      />,
+    );
+
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.getByText('测试')).toBeTruthy();
   });
 
   it('点击条目回传所选记录并标记展开', () => {
@@ -66,7 +158,7 @@ describe('AuditTimeline', () => {
 
     const button = screen.getByRole('button', { expanded: true });
     expect(button.textContent).toContain('porter');
-    expect(button.textContent).toContain('3 → 2');
+    expect(button.textContent).toContain('v3 → v2');
 
     fireEvent.click(button);
     expect(onSelect).toHaveBeenCalledWith(entry);
@@ -83,7 +175,7 @@ describe('AuditDetailDrawer', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('展示 actor/action/target/from-to/reason/requestId 与时间', () => {
+  it('展示 actor/action/target/from-to/reason/requestId 与来源', () => {
     render(<AuditDetailDrawer entry={entry} onClose={() => {}} />);
 
     const dialog = screen.getByRole('dialog', { name: '审计详情' });
@@ -91,12 +183,24 @@ describe('AuditDetailDrawer', () => {
     expect(dialog.textContent).toContain('admin-1');
     expect(dialog.textContent).toContain('回滚');
     expect(dialog.textContent).toContain('prompt-1');
+    expect(dialog.textContent).toContain('v3 → v2');
     expect(dialog.textContent).toContain('3 → 2');
     expect(dialog.textContent).toContain('manual-rollback');
     expect(dialog.textContent).toContain('req-1');
+    expect(dialog.textContent).toContain('操作日志');
   });
 
-  it('点击关闭按钮或遮罩关闭抽屉', () => {
+  it('测试原因在标题旁加测试 badge', () => {
+    render(
+      <AuditDetailDrawer
+        entry={{ ...entry, reason: 'local smoke cleanup' }}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getByText('测试')).toBeTruthy();
+  });
+
+  it('点击关闭按钮、遮罩或按 Esc 关闭抽屉', () => {
     const onClose = vi.fn();
     const { container } = render(
       <AuditDetailDrawer entry={entry} onClose={onClose} />,
@@ -107,5 +211,8 @@ describe('AuditDetailDrawer', () => {
 
     fireEvent.click(container.firstChild as Element);
     expect(onClose).toHaveBeenCalledTimes(2);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(3);
   });
 });

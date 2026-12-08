@@ -37,42 +37,52 @@ describe('routes 配置', () => {
     expect(analytics?.hidden).toBeFalsy();
   });
 
-  it('VIEWER 和 EDITOR 看不到工程组，ADMIN 可以看到', () => {
-    const viewerRoutes = getVisibleRoutes('viewer');
-    const editorRoutes = getVisibleRoutes('EDITOR');
-    const adminRoutes = getVisibleRoutes('ADMIN');
+  it('VIEWER / EDITOR 只能看到工程组里的配置中心，ADMIN 看到全部工程页', () => {
+    const engineeringPaths = (role?: string) =>
+      getVisibleRoutes(role)
+        .filter((r) => r.group === 'AI Operations · 工程')
+        .map((r) => r.path);
 
-    expect(viewerRoutes.some((r) => r.group === 'AI Operations · 工程')).toBe(
-      false,
-    );
-    expect(editorRoutes.some((r) => r.group === 'AI Operations · 工程')).toBe(
-      false,
-    );
-    expect(adminRoutes.some((r) => r.group === 'AI Operations · 工程')).toBe(
-      true,
-    );
-    // EDITOR 不是运营角色：整个 AI Operations 隐藏，避免业务页 403。
-    expect(editorRoutes.some((r) => r.path.startsWith('/ai-ops'))).toBe(false);
+    // 配置中心读权限对所有角色开放，所以它不在 hiddenForRoles 里。
+    expect(engineeringPaths('viewer')).toEqual(['/ai-ops/config']);
+    expect(engineeringPaths('EDITOR')).toEqual(['/ai-ops/config']);
+    expect(engineeringPaths('ADMIN')).toHaveLength(12);
+    // EDITOR 不是运营角色：除配置中心外，整个 AI Operations 隐藏，避免业务页 403。
+    expect(
+      getVisibleRoutes('EDITOR').some(
+        (r) => r.path.startsWith('/ai-ops') && r.path !== '/ai-ops/config',
+      ),
+    ).toBe(false);
   });
 
-  it('角色未加载时隐藏工程组，避免先闪后消失', () => {
+  it('角色未加载时只暴露配置中心，避免工程页先闪后消失', () => {
     const visible = getVisibleRoutes(undefined);
 
-    expect(visible.some((r) => r.group === 'AI Operations · 工程')).toBe(false);
+    expect(
+      visible
+        .filter((r) => r.group === 'AI Operations · 工程')
+        .map((r) => r.path),
+    ).toEqual(['/ai-ops/config']);
     expect(visible.some((r) => r.path === '/ai-ops')).toBe(false);
     expect(visible.some((r) => r.path === '/')).toBe(true);
   });
 
-  it('工程路由都标记了 VIEWER / EDITOR 隐藏', () => {
+  it('工程路由除配置中心外都标记了 VIEWER / EDITOR 隐藏', () => {
     const engineering = routes.filter(
       (r) => r.group === 'AI Operations · 工程',
     );
 
-    expect(engineering).toHaveLength(11);
-    engineering.forEach((route) => {
+    expect(engineering).toHaveLength(12);
+    const gated = engineering.filter((r) => r.path !== '/ai-ops/config');
+    expect(gated).toHaveLength(11);
+    gated.forEach((route) => {
       expect(route.hiddenForRoles).toContain('VIEWER');
       expect(route.hiddenForRoles).toContain('EDITOR');
     });
+    // 配置中心是显式例外：读对所有角色开放。
+    expect(
+      engineering.find((r) => r.path === '/ai-ops/config')?.hiddenForRoles,
+    ).toBeUndefined();
   });
 
   it('所有 group 值合法', () => {

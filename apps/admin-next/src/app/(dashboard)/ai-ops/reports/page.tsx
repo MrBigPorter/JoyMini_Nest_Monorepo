@@ -7,6 +7,7 @@ import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { EvalTrendChart } from '@/components/ai-ops/trends/EvalTrendChart';
 import { OpsTrendSection } from '@/components/ai-ops/trends/OpsTrendSection';
+import { ReleaseGatePanel } from '@/components/ai-ops/ReleaseGatePanel';
 import { canReadEvalReports, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import type { AiEvalReportSummary } from '@/type/types';
 
@@ -119,6 +120,7 @@ export default function AiOpsReportsPage() {
         <OpsTrendSection />
       ) : (
         <>
+          <ReleaseGatePanel />
           <EvalTrendChart />
 
           {error ? (
