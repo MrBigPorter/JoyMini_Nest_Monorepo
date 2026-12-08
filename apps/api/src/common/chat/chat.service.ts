@@ -47,6 +47,7 @@ import { AiTaskOutboxService } from '@api/common/queue/ai-task-outbox.service';
 import { AiMemoryService } from '@api/common/ai/ai-memory.service';
 import { HandoffLifecycleService } from '@api/common/chat/handoff/handoff-lifecycle.service';
 import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { AiCheckpointMaintenanceService } from '@api/client/ai-customer/checkpoint-retention/ai-checkpoint-maintenance.service';
 
 const SUPPORT_CONVERSATION_STARTED = 'chat.support.conversation.started';
 
@@ -73,6 +74,12 @@ export class ChatService {
      */
     @Optional()
     private readonly auditLog?: AuditLogService,
+    /**
+     * 检查点清理（可选）：最后一人退群解散会话后解除 thread 绑定。
+     * 未注入或开关关闭时 no-op，不影响退群主流程。
+     */
+    @Optional()
+    private readonly checkpointMaintenance?: AiCheckpointMaintenanceService,
   ) {}
 
   // =================================================================
@@ -944,7 +951,29 @@ export class ChatService {
       where: { conversationId: groupId },
     });
     if (remaining === 0) {
-      await this.prisma.conversation.delete({ where: { id: groupId } });
+      // 删除前先取出 threadId：会话删除后孤儿扫描也能兜底，
+      // 这里在提交后立即清理，避免短期残留含对话内容的检查点。
+      const deleted = await this.prisma.conversation.delete({
+        where: { id: groupId },
+        select: { threadId: true },
+      });
+      try {
+        const cleanup = await this.checkpointMaintenance?.cleanupThreads(
+          [deleted.threadId],
+          'leave',
+        );
+        if (cleanup && (cleanup.deleted > 0 || cleanup.failed > 0)) {
+          this.logger.log(
+            `Group ${groupId} checkpoint cleanup: deleted=${cleanup.deleted}, failed=${cleanup.failed}`,
+          );
+        }
+      } catch (error) {
+        this.logger.warn(
+          `Group ${groupId} checkpoint cleanup failed (ignored): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
     } else {
       this._triggerAvatarUpdate(groupId);
     }

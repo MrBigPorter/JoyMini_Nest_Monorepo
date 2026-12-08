@@ -215,6 +215,20 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     highRisk: true,
     appliesAt: 'runtime',
   }),
+  define({
+    key: 'switches.checkpointRetentionEnabled',
+    group: 'switches',
+    label: '检查点保留清理',
+    description:
+      '开启后每日清理超过保留期的空闲会话检查点，并在注销/退群时同步清理；默认关闭，关闭时所有清理入口完全 no-op。',
+    type: 'boolean',
+    defaultValue: false,
+    env: 'AI_CHECKPOINT_RETENTION_ENABLED',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: true,
+    appliesAt: 'runtime',
+  }),
 
   // ── 安全 ──────────────────────────────────────────────────
   define({
@@ -464,6 +478,23 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     minRole: ADMIN,
     requiresConfirm: false,
     highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'checkpoints.retentionDays',
+    group: 'retention',
+    label: '会话检查点保留期',
+    description:
+      '超过该天数无消息且无人处理的 AI/客服会话，其 LangGraph 检查点会被每日清理。注销与最后一人退群不受此值影响，立即清理。',
+    type: 'number',
+    defaultValue: 90,
+    min: 7,
+    max: 365,
+    unit: '天',
+    env: 'AI_CHECKPOINT_RETENTION_DAYS',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: true,
     appliesAt: 'runtime',
   }),
 

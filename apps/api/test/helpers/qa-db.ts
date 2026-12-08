@@ -4,7 +4,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import { Prisma, PrismaClient } from '@prisma/client';
 
 const QA_ENV_FILE = path.resolve(__dirname, '../../../../qa/.env.qa');
 
@@ -73,4 +74,122 @@ export async function cleanupMemory(
   await prisma.aiMemoryEvent.deleteMany({ where: { userId } });
   await prisma.aiUserMemory.deleteMany({ where: { userId } });
   await prisma.aiMemorySummary.deleteMany({ where: { userId } });
+}
+
+// ── 检查点保留清理（ai-checkpoint-retention）──────────────────────
+
+/** LangGraph 检查点表；`checkpoint_migrations` 不参与清理。 */
+export const CHECKPOINT_TABLE_NAMES = [
+  'checkpoints',
+  'checkpoint_blobs',
+  'checkpoint_writes',
+] as const;
+
+type CheckpointTable = (typeof CHECKPOINT_TABLE_NAMES)[number];
+
+/** 三表中该 thread 的行数之和。 */
+export async function countCheckpointRows(
+  prisma: PrismaClient,
+  threadId: string,
+): Promise<number> {
+  const rows = await prisma.$queryRaw<Array<{ count: number }>>(Prisma.sql`
+    SELECT (
+      (SELECT COUNT(*) FROM "checkpoints" WHERE thread_id = ${threadId}) +
+      (SELECT COUNT(*) FROM "checkpoint_blobs" WHERE thread_id = ${threadId}) +
+      (SELECT COUNT(*) FROM "checkpoint_writes" WHERE thread_id = ${threadId})
+    )::int AS count
+  `);
+  return rows[0]?.count ?? 0;
+}
+
+/** 直接删三表；用于测试前置/清理，不经过 saver。 */
+export async function deleteCheckpointRows(
+  prisma: PrismaClient,
+  threadId: string,
+): Promise<void> {
+  for (const table of CHECKPOINT_TABLE_NAMES) {
+    await prisma.$executeRaw(
+      Prisma.sql`DELETE FROM ${Prisma.raw(`"${table}"`)} WHERE thread_id = ${threadId}`,
+    );
+  }
+}
+
+export interface TestThreadConversation {
+  id: string;
+  threadId: string;
+}
+
+/**
+ * 创建带 `threadId` 的会话，用于保留清理 e2e。
+ * `threadId` 全局唯一，默认用随机值。
+ */
+export async function createThreadConversation(
+  prisma: PrismaClient,
+  opts: {
+    type?: 'AI' | 'SUPPORT' | 'GROUP';
+    threadId?: string;
+    lastMsgTime?: Date | null;
+    createdAt?: Date;
+    handlerId?: string | null;
+    status?: number;
+  } = {},
+): Promise<TestThreadConversation> {
+  const threadId =
+    opts.threadId ??
+    `qa-retention-${Date.now()}-${randomUUID().slice(0, 8)}`;
+  const conversation = await prisma.conversation.create({
+    data: {
+      type: opts.type ?? 'AI',
+      threadId,
+      lastMsgTime: opts.lastMsgTime ?? null,
+      createdAt: opts.createdAt,
+      handlerId: opts.handlerId ?? null,
+      status: opts.status ?? 1,
+    },
+    select: { id: true, threadId: true },
+  });
+  return { id: conversation.id, threadId };
+}
+
+/** 删除测试会话（threadId 可能已被清理任务置空）。 */
+export async function deleteTestConversation(
+  prisma: PrismaClient,
+  conversationId: string,
+): Promise<void> {
+  await prisma.conversation.deleteMany({ where: { id: conversationId } });
+}
+
+/** 删除测试用到的检查点表及其数据（表可能不存在时忽略）。 */
+export async function tableExists(
+  prisma: PrismaClient,
+  table: CheckpointTable,
+): Promise<boolean> {
+  const rows = await prisma.$queryRaw<Array<{ exists: boolean }>>(Prisma.sql`
+    SELECT to_regclass(${`"${table}"`}) IS NOT NULL AS exists
+  `);
+  return rows[0]?.exists === true;
+}
+
+type CheckpointWriter = {
+  put: (...args: any[]) => Promise<unknown>;
+};
+
+/** 用 saver 写入一条检查点，制造三表数据。 */
+export async function writeCheckpointForThread(
+  saver: CheckpointWriter,
+  threadId: string,
+): Promise<void> {
+  await saver.put(
+    { configurable: { thread_id: threadId, checkpoint_ns: '' } },
+    {
+      v: 4,
+      id: randomUUID(),
+      ts: new Date().toISOString(),
+      channel_values: { qa: 'checkpoint-retention' },
+      channel_versions: { qa: 1 },
+      versions_seen: {},
+    },
+    { source: 'input', step: 0, parents: {} },
+    { qa: 1 },
+  );
 }

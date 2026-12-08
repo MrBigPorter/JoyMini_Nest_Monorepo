@@ -228,4 +228,34 @@ describe('ai-config.registry', () => {
     expect(def.type).toBe('boolean');
     expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'default' });
   });
+
+  it('检查点清理开关默认关闭、热生效，可用 env 兜底', () => {
+    const def = defOf('switches.checkpointRetentionEnabled');
+    expect(def.type).toBe('boolean');
+    expect(def.defaultValue).toBe(false);
+    expect(def.highRisk).toBe(true);
+    expect(def.appliesAt).toBe('runtime');
+    expect(def.env).toBe('AI_CHECKPOINT_RETENTION_ENABLED');
+    expect(validateAiConfigValue(def, 'true')).toEqual({
+      ok: true,
+      value: true,
+    });
+
+    process.env.AI_CHECKPOINT_RETENTION_ENABLED = 'true';
+    expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'env' });
+  });
+
+  it('检查点保留期默认 90 天、范围 7–365，可用 env 兜底', () => {
+    const def = defOf('checkpoints.retentionDays');
+    expect(def.type).toBe('number');
+    expect(def.group).toBe('retention');
+    expect(def.defaultValue).toBe(90);
+    expect(def.env).toBe('AI_CHECKPOINT_RETENTION_DAYS');
+    expect(validateAiConfigValue(def, '30')).toEqual({ ok: true, value: 30 });
+    expect(validateAiConfigValue(def, 6).ok).toBe(false);
+    expect(validateAiConfigValue(def, 366).ok).toBe(false);
+
+    process.env.AI_CHECKPOINT_RETENTION_DAYS = '120';
+    expect(resolveFallbackValue(def)).toEqual({ value: 120, source: 'env' });
+  });
 });

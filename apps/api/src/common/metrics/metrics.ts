@@ -169,6 +169,23 @@ registerMetric(
   'counter',
 );
 registerMetric(
+  'ai_checkpoint_retention_deleted_total',
+  'Checkpoint threads deleted by cleanup scope (idle/orphan/account/leave)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_checkpoint_retention_failed_total',
+  'Checkpoint thread deletions that failed by cleanup scope',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_checkpoint_retention_orphan_backlog',
+  'Checkpoint threads with no owning conversation after the last cleanup run',
+  'gauge',
+);
+registerMetric(
   'ai_grounding_gate_decisions_total',
   'Grounding gate decisions by decision (allow/degrade) and mode (shadow/enforce)',
   'counter',

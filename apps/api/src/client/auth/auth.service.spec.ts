@@ -109,6 +109,10 @@ describe('AuthService', () => {
     sendClientLoginCode: jest.fn(),
   };
 
+  const mockCheckpointMaintenance = {
+    cleanupThreads: jest.fn(),
+  };
+
   let service: AuthService;
 
   beforeEach(() => {
@@ -118,6 +122,7 @@ describe('AuthService', () => {
       mockJwt,
       mockConfig,
       mockEmailService as EmailService,
+      mockCheckpointMaintenance as any,
     );
     (mockJwt.signAsync as jest.Mock)
       .mockResolvedValueOnce('access-token')
@@ -381,7 +386,13 @@ describe('AuthService', () => {
     mockCtx.aiTrace.deleteMany.mockResolvedValue({ count: 2 });
     mockCtx.chatMessage.deleteMany.mockResolvedValue({ count: 2 });
     mockCtx.chatMember.deleteMany.mockResolvedValue({ count: 2 });
-    mockCtx.conversation.findMany.mockResolvedValue([{ id: 'conv_user_only' }]);
+    mockCtx.conversation.findMany.mockResolvedValue([
+      { id: 'conv_user_only', threadId: 'thread_user_only' },
+    ]);
+    mockCheckpointMaintenance.cleanupThreads.mockResolvedValue({
+      deleted: 1,
+      failed: 0,
+    });
     mockCtx.conversationFlowBinding.deleteMany.mockResolvedValue({ count: 1 });
     mockCtx.groupJoinRequest.deleteMany.mockResolvedValue({ count: 0 });
     mockCtx.conversation.deleteMany.mockResolvedValue({ count: 1 });
@@ -434,7 +445,7 @@ describe('AuthService', () => {
         messages: { none: {} },
         members: { none: {} },
       },
-      select: { id: true },
+      select: { id: true, threadId: true },
     });
     expect(mockCtx.conversationFlowBinding.deleteMany).toHaveBeenCalledWith({
       where: { conversationId: { in: ['conv_user_only'] } },
@@ -463,6 +474,45 @@ describe('AuthService', () => {
     expect(mockCtx.user.update).toHaveBeenCalledWith({
       where: { id: 'user_1' },
       data: { status: 0 },
+    });
+
+    // 事务提交后才清理被删会话的检查点。
+    expect(mockCheckpointMaintenance.cleanupThreads).toHaveBeenCalledWith(
+      ['thread_user_only'],
+      'account',
+    );
+  });
+
+  it('returns success even when checkpoint cleanup throws', async () => {
+    (mockPrisma.oauthAccount.findMany as jest.Mock).mockResolvedValue([]);
+    mockCtx.chatMessage.findMany.mockResolvedValue([]);
+    mockCtx.chatMember.findMany.mockResolvedValue([
+      { conversationId: 'conv_user_only' },
+    ]);
+    mockCtx.aiTrace.findMany.mockResolvedValue([]);
+    mockCtx.aiAnswerFeedback.deleteMany.mockResolvedValue({ count: 0 });
+    mockCtx.aiTrace.deleteMany.mockResolvedValue({ count: 0 });
+    mockCtx.chatMessage.deleteMany.mockResolvedValue({ count: 0 });
+    mockCtx.chatMember.deleteMany.mockResolvedValue({ count: 1 });
+    mockCtx.conversation.findMany.mockResolvedValue([
+      { id: 'conv_user_only', threadId: 'thread_user_only' },
+    ]);
+    mockCtx.conversationFlowBinding.deleteMany.mockResolvedValue({ count: 0 });
+    mockCtx.groupJoinRequest.deleteMany.mockResolvedValue({ count: 0 });
+    mockCtx.conversation.deleteMany.mockResolvedValue({ count: 1 });
+    mockCtx.aiUserMemory.deleteMany.mockResolvedValue({ count: 0 });
+    mockCtx.aiMemorySummary.deleteMany.mockResolvedValue({ count: 0 });
+    mockCtx.aiMemoryEvent.deleteMany.mockResolvedValue({ count: 0 });
+    mockCtx.userBookmark.deleteMany.mockResolvedValue({ count: 0 });
+    mockCtx.user.update.mockResolvedValue({});
+    mockCheckpointMaintenance.cleanupThreads.mockRejectedValue(
+      new Error('checkpointer down'),
+    );
+
+    await expect(service.clearUserData('user_1')).resolves.toEqual({
+      accountDeleted: true,
+      anonymizedComments: 0,
+      deletedBookmarks: 0,
     });
   });
 });

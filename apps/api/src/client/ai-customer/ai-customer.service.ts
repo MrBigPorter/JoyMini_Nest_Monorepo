@@ -51,6 +51,7 @@ import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
 import { AiMemoryService } from '@api/common/ai/ai-memory.service';
 import { AiSummaryService } from '@api/common/ai/ai-summary.service';
+import { AiCheckpointMaintenanceService } from '@api/client/ai-customer/checkpoint-retention/ai-checkpoint-maintenance.service';
 import { LlmUsageCollector } from '@api/common/ai/usage-collector';
 import { AiActionConfirmService } from './ai-action-confirm.service';
 import {
@@ -226,6 +227,12 @@ export class AiCustomerService implements OnModuleDestroy {
      */
     @Optional()
     private readonly aiSummaryService?: AiSummaryService,
+    /**
+     * 检查点清理（可选）：初始化 checkpointer 后把删除能力注册进去。
+     * 未注入时注销/退群与每日任务不会清理检查点，但主流程不受影响。
+     */
+    @Optional()
+    private readonly checkpointMaintenance?: AiCheckpointMaintenanceService,
   ) {}
 
   /**
@@ -304,6 +311,7 @@ export class AiCustomerService implements OnModuleDestroy {
         'AI checkpointer: memory (AI_CHECKPOINTER=memory) — state will be lost on restart',
       );
       this.recordCheckpointerMode('memory', true, 'explicit_memory');
+      this.checkpointMaintenance?.registerCheckpointer(null);
       return { saver: new MemorySaver(), mode: 'memory' };
     }
 
@@ -319,6 +327,7 @@ export class AiCustomerService implements OnModuleDestroy {
         true,
         'missing_database_url',
       );
+      this.checkpointMaintenance?.registerCheckpointer(null);
       return { saver: new MemorySaver(), mode: 'memory-degraded' };
     }
 
@@ -328,6 +337,10 @@ export class AiCustomerService implements OnModuleDestroy {
       const saver = PostgresSaver.fromConnString(url);
       await saver.setup();
       this.checkpointer = saver;
+      // 清理服务持有原始 saver 的 deleteThread；图谱侧仍用带写入追踪的包装。
+      this.checkpointMaintenance?.registerCheckpointer((threadId) =>
+        saver.deleteThread(threadId),
+      );
       this.recordCheckpointerMode('postgres', false);
       this.logger.log(
         '✅ AI checkpointer: Postgres (state persists across restarts)',
@@ -343,6 +356,7 @@ export class AiCustomerService implements OnModuleDestroy {
         }`,
       );
       this.recordCheckpointerMode('memory-degraded', true, 'init_failed');
+      this.checkpointMaintenance?.registerCheckpointer(null);
       return { saver: new MemorySaver(), mode: 'memory-degraded' };
     }
   }
