@@ -1,10 +1,10 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRequest } from 'ahooks';
 import { Button } from '@repo/ui';
-import { aiOpsApi, clientUserApi } from '@/api';
+import { aiConfigApi, aiOpsApi, clientUserApi } from '@/api';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import {
   formatImportance,
@@ -17,12 +17,17 @@ import {
   useAiOpsRole,
 } from '@/lib/ai-ops-permissions';
 import { formatDateTime } from '@/lib/datetime';
-import { formatMemoryValue } from '@/lib/memory-display';
+import {
+  formatMemoryValue,
+  memoryKeyLabel,
+  memoryKeyStatus,
+} from '@/lib/memory-display';
 import { maskPhone } from '@/lib/security-utils';
 import type {
   AiMemoryRow,
   AiMemorySummaryRow,
   ClientUserListItem,
+  MemoryKeySchema,
 } from '@/type/types';
 
 // ─── 记忆分类与可读文案 ──────────────────────────────────────────
@@ -41,15 +46,6 @@ const BASIC_KEYS = new Set([
   'birthday',
 ]);
 
-const KEY_LABELS: Record<string, string> = {
-  language: '语言偏好',
-  addressAs: '称呼',
-  name: '姓名',
-  nickname: '昵称',
-  city: '所在城市',
-  kyc_verified: '实名状态',
-};
-
 function categoryOf(memory: AiMemoryRow): MemoryCategory {
   if (
     BASIC_KEYS.has(memory.key) ||
@@ -63,9 +59,19 @@ function categoryOf(memory: AiMemoryRow): MemoryCategory {
   return '其他';
 }
 
-function memoryLabel(memory: AiMemoryRow): string {
-  return KEY_LABELS[memory.key] ?? memory.key;
-}
+const MEMORY_KEY_BADGES: Record<string, { label: string; className: string }> =
+  {
+    unregistered: {
+      label: '未登记',
+      className:
+        'rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
+    },
+    disabled: {
+      label: '已停用',
+      className:
+        'rounded bg-gray-200 px-1.5 py-0.5 text-[10px] text-gray-600 dark:bg-white/10 dark:text-gray-300',
+    },
+  };
 
 // ─── 展示工具 ────────────────────────────────────────────────────
 
@@ -178,6 +184,23 @@ export default function AiMemoryPage() {
 
   // 变更历史抽屉：只看当前点击的那条记忆。
   const [historyTarget, setHistoryTarget] = useState<AiMemoryRow | null>(null);
+
+  // 生效的记忆键 schema：只用于标签与「未登记/已停用」徽标。
+  // 读取失败不影响主流程，标签回退到内置文案与原始 key。
+  const [keySchema, setKeySchema] = useState<MemoryKeySchema>([]);
+  useEffect(() => {
+    if (!allowed) return;
+    let alive = true;
+    aiConfigApi
+      .getMemoryKeyPreview()
+      .then((data) => {
+        if (alive) setKeySchema(data.schema);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [allowed]);
 
   const { data, loading, error, refresh } = useRequest(
     () =>
@@ -387,7 +410,7 @@ export default function AiMemoryPage() {
                     key={item.key}
                     className="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-white/10"
                   >
-                    {KEY_LABELS[item.key] ?? item.key}
+                    {memoryKeyLabel(item.key, keySchema)}
                     <span className="ml-1 font-mono">{item.count}</span>
                   </span>
                 ))}
@@ -544,7 +567,21 @@ export default function AiMemoryPage() {
                         </span>
                       </h3>
                       <div className="space-y-2">
-                        {group.items.map((memory) => (
+                        {group.items.map((memory) => {
+                          const label = memoryKeyLabel(
+                            memory.key,
+                            keySchema,
+                            memory.kind,
+                          );
+                          const badge = memoryKeyStatus(
+                            memory.key,
+                            memory.kind,
+                            keySchema,
+                          );
+                          const badgeMeta = badge
+                            ? MEMORY_KEY_BADGES[badge]
+                            : null;
+                          return (
                           <article
                             key={memory.id}
                             className="rounded-lg border p-3 dark:border-white/10"
@@ -553,12 +590,17 @@ export default function AiMemoryPage() {
                               <div className="min-w-0">
                                 <h4
                                   className="text-sm font-medium"
-                                  title={`${memoryLabel(memory)}（${memory.key}）`}
+                                  title={`${label}（${memory.key}）`}
                                 >
-                                  {memoryLabel(memory)}
+                                  {label}
                                   <span className="ml-2 font-mono text-[11px] font-normal text-gray-400">
                                     {memory.key}
                                   </span>
+                                  {badgeMeta ? (
+                                    <span className={`ml-2 ${badgeMeta.className}`}>
+                                      {badgeMeta.label}
+                                    </span>
+                                  ) : null}
                                 </h4>
                                 <p className="mt-1 break-words text-sm">
                                   {formatMemoryValue(memory.key, memory.value) ||
@@ -643,7 +685,8 @@ export default function AiMemoryPage() {
                               </div>
                             </details>
                           </article>
-                        ))}
+                          );
+                        })}
                       </div>
                     </section>
                   ))}

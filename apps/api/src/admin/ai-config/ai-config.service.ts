@@ -23,6 +23,11 @@ import {
 import { AiConfigEntry, getAiConfigEntry } from './ai-config.runtime';
 import { getEffectiveSessionAttributeSchema } from '@api/common/ai/session-attribute-runtime';
 import { buildSessionAttributePrompt } from '@api/common/ai/session-attribute-prompt';
+import {
+  getEffectiveMemoryKeySchema,
+  getUnknownKeyPolicy,
+} from '@api/common/ai/memory-key-schema-runtime';
+import { buildMemoryKeyPrompt } from '@api/common/ai/memory-key-prompt';
 
 export interface AiConfigWriteInput {
   value?: unknown;
@@ -85,6 +90,19 @@ export class AiConfigService {
     return {
       schema,
       prompt: buildSessionAttributePrompt(schema),
+      source: entry?.source ?? 'default',
+      version: entry?.version ?? 0,
+    };
+  }
+
+  /** 管理端预览：当前生效的长期记忆键 schema、策略与抽取指令。 */
+  getMemoryKeyPreview() {
+    const schema = getEffectiveMemoryKeySchema();
+    const entry = getAiConfigEntry('memory.keySchema');
+    return {
+      schema,
+      policy: getUnknownKeyPolicy(),
+      prompt: buildMemoryKeyPrompt(schema),
       source: entry?.source ?? 'default',
       version: entry?.version ?? 0,
     };

@@ -469,4 +469,130 @@ describe('AiConfigService', () => {
     expect(['db', 'env', 'default']).toContain(preview.source);
     expect(typeof preview.version).toBe('number');
   });
+
+  it('memory.keySchema 空数组合法保存', async () => {
+    const { prisma } = makePrisma();
+    const { service } = makeService(prisma);
+
+    const saved = await service.update(
+      'memory.keySchema',
+      { value: [], expectedVersion: 0 },
+      ADMIN_ACTOR,
+    );
+
+    expect(saved).toMatchObject({ value: [], source: 'db' });
+  });
+
+  it('memory.keySchema 非法值返回 400', async () => {
+    const { prisma } = makePrisma();
+    const { service } = makeService(prisma);
+
+    await expect(
+      service.update(
+        'memory.keySchema',
+        {
+          value: [
+            {
+              kind: 'preference',
+              key: 'order_status',
+              label: '订单',
+              description: '业务事实不允许进入长期记忆。',
+              examples: [],
+              core: false,
+              enabled: true,
+            },
+          ],
+          expectedVersion: 0,
+        },
+        ADMIN_ACTOR,
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.update(
+        'memory.keySchema',
+        { value: 'not-an-array', expectedVersion: 0 },
+        ADMIN_ACTOR,
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('memory.keySchema 并发保存同一 expectedVersion 只有一个成功', async () => {
+    const key = 'memory.keySchema';
+    const current = [
+      {
+        kind: 'preference',
+        key: 'nickname',
+        label: '昵称',
+        description: '用户希望被称呼的昵称。',
+        examples: [],
+        core: true,
+        enabled: true,
+      },
+    ];
+    const { prisma } = makePrisma({
+      item: { key, value: current, version: 1 },
+      versions: [
+        {
+          id: 'v-1',
+          key,
+          version: 1,
+          value: current,
+          changeType: 'update',
+          restoredFromVersion: null,
+          reason: null,
+          actorId: null,
+          createdAt: new Date(),
+        },
+      ],
+    });
+    const { service } = makeService(prisma);
+
+    const results = await Promise.allSettled([
+      service.update(key, { value: [], expectedVersion: 1 }, ADMIN_ACTOR),
+      service.update(
+        key,
+        { value: [{ ...current[0], key: 'alias' }], expectedVersion: 1 },
+        ADMIN_ACTOR,
+      ),
+    ]);
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.find((r) => r.status === 'rejected') as
+      | PromiseRejectedResult
+      | undefined;
+    expect(rejected?.reason).toBeInstanceOf(ConflictException);
+  });
+
+  it('memory.keySchema 拒绝 VIEWER 保存', async () => {
+    const { prisma } = makePrisma();
+    const { service } = makeService(prisma);
+
+    await expect(
+      service.update(
+        'memory.keySchema',
+        { value: [], expectedVersion: 0 },
+        { id: 'viewer-1', role: Role.VIEWER },
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('长期记忆键预览返回生效 schema、策略与抽取指令', () => {
+    const { service } = makeService(makePrisma().prisma);
+
+    const preview = service.getMemoryKeyPreview();
+
+    expect(preview.schema.map((def) => def.key)).toEqual([
+      'language',
+      'addressAs',
+      'city',
+      'kyc_verified',
+      'name',
+    ]);
+    expect(preview.policy).toBe('allow');
+    expect(preview.prompt).toContain('可抽取的长期记忆键');
+    expect(preview.prompt).toContain('preference.addressAs（称呼）');
+    expect(preview.source).toBe('default');
+    expect(preview.version).toBe(0);
+  });
 });

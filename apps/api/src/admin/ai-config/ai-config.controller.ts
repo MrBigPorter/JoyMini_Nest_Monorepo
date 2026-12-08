@@ -59,6 +59,13 @@ export class AiConfigController {
     return this.config.getSessionAttributePreview();
   }
 
+  @Get('memory-keys/preview')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.EDITOR, Role.VIEWER)
+  @ApiOperation({ summary: '当前生效的长期记忆键 schema、策略与抽取指令预览' })
+  getMemoryKeyPreview() {
+    return this.config.getMemoryKeyPreview();
+  }
+
   @Get(':key/versions')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.EDITOR, Role.VIEWER)
   @ApiOperation({ summary: '配置版本历史' })

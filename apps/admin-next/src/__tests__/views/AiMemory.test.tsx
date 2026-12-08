@@ -20,6 +20,7 @@ const mockGetMemoryStats = vi.hoisted(() => vi.fn());
 const mockDeleteMemory = vi.hoisted(() => vi.fn());
 const mockRestoreMemory = vi.hoisted(() => vi.fn());
 const mockDeleteUserMemories = vi.hoisted(() => vi.fn());
+const mockGetMemoryKeyPreview = vi.hoisted(() => vi.fn());
 const mockCanRead = vi.hoisted(() => vi.fn(() => true));
 const mockCanDelete = vi.hoisted(() => vi.fn(() => true));
 const mockRole = vi.hoisted(() => vi.fn(() => 'SUPER_ADMIN'));
@@ -38,6 +39,10 @@ vi.mock('@/api', () => ({
     deleteMemory: (...args: unknown[]) => mockDeleteMemory(...args),
     restoreMemory: (...args: unknown[]) => mockRestoreMemory(...args),
     deleteUserMemories: (...args: unknown[]) => mockDeleteUserMemories(...args),
+  },
+  aiConfigApi: {
+    getMemoryKeyPreview: (...args: unknown[]) =>
+      mockGetMemoryKeyPreview(...args),
   },
 }));
 
@@ -209,6 +214,14 @@ describe('AiMemoryPage', () => {
     mockDeleteMemory.mockReset();
     mockRestoreMemory.mockReset();
     mockDeleteUserMemories.mockReset();
+    mockGetMemoryKeyPreview.mockReset();
+    mockGetMemoryKeyPreview.mockResolvedValue({
+      schema: [],
+      policy: 'allow',
+      prompt: '',
+      source: 'default',
+      version: 0,
+    });
   });
 
   afterEach(() => {
@@ -311,6 +324,89 @@ describe('AiMemoryPage', () => {
     expect(screen.getByText('未实名')).toBeTruthy();
     expect(screen.getByText('英文')).toBeTruthy();
     expect(screen.getByText('宿务')).toBeTruthy();
+  });
+
+  it('标签优先使用生效 schema，并标出未登记与已停用', async () => {
+    mockGetMemoryKeyPreview.mockResolvedValue({
+      schema: [
+        {
+          kind: 'fact',
+          key: 'city',
+          label: '常驻地',
+          description: '用户常驻地。',
+          examples: [],
+          core: true,
+          enabled: true,
+        },
+        {
+          kind: 'preference',
+          key: 'addressAs',
+          label: '称呼',
+          description: '用户希望被如何称呼。',
+          examples: [],
+          core: true,
+          enabled: false,
+        },
+      ],
+      policy: 'drop',
+      prompt: '',
+      source: 'db',
+      version: 2,
+    });
+    mockRequests(
+      makeUseRequest(
+        memoryPayload([
+          memory({ id: 'm1', kind: 'fact', key: 'city', value: '上海' }),
+          memory({
+            id: 'm2',
+            kind: 'preference',
+            key: 'addressAs',
+            value: '王先生',
+          }),
+          memory({ id: 'm3', kind: 'legacy', key: 'unknown_key', value: 'x' }),
+        ]),
+      ),
+    );
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    await waitFor(() =>
+      expect(screen.getByTitle('常驻地（city）')).toBeTruthy(),
+    );
+    expect(screen.getByText('已停用')).toBeTruthy();
+    expect(screen.getByText('未登记')).toBeTruthy();
+  });
+
+  it('空 schema（自由抽取）不显示未登记徽标', async () => {
+    mockRequests(
+      makeUseRequest(
+        memoryPayload([
+          memory({ id: 'm1', kind: 'legacy', key: 'unknown_key', value: 'x' }),
+        ]),
+      ),
+    );
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    expect(screen.getByTitle('unknown_key（unknown_key）')).toBeTruthy();
+    expect(screen.queryByText('未登记')).toBeNull();
+    expect(screen.queryByText('已停用')).toBeNull();
+  });
+
+  it('schema 预览失败时回退内置标签，不影响页面', async () => {
+    mockGetMemoryKeyPreview.mockRejectedValue(new Error('preview down'));
+    mockRequests(
+      makeUseRequest(
+        memoryPayload([memory({ kind: 'fact', key: 'city', value: '宿务' })]),
+      ),
+    );
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    expect(screen.getByTitle('所在城市（city）')).toBeTruthy();
   });
 
   it('shows an API error instead of an empty-state message', async () => {

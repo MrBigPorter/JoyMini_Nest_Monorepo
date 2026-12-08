@@ -9,6 +9,7 @@ import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { AiConfigEditDrawer } from '@/components/ai-ops/AiConfigEditDrawer';
 import { AiConfigVersionDrawer } from '@/components/ai-ops/AiConfigVersionDrawer';
 import { AiSessionAttributeEditor } from '@/components/ai-ops/AiSessionAttributeEditor';
+import { AiMemoryKeyEditor } from '@/components/ai-ops/AiMemoryKeyEditor';
 import {
   canManageAiConfig,
   canWriteAiConfigKey,
@@ -283,7 +284,15 @@ export default function AiConfigPage() {
       ))}
 
       {editing ? (
-        editing.schema.type === 'json' ? (
+        editing.schema.key === 'memory.keySchema' ? (
+          <AiMemoryKeyEditor
+            entry={editing.entry}
+            item={editing.schema}
+            canWrite={canWriteAiConfigKey(role, editing.schema.minRole)}
+            onClose={() => setEditing(null)}
+            onSaved={refreshAll}
+          />
+        ) : editing.schema.type === 'json' ? (
           <AiSessionAttributeEditor
             entry={editing.entry}
             item={editing.schema}

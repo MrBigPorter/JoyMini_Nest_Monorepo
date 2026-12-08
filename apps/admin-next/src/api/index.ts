@@ -2022,6 +2022,11 @@ export const aiConfigApi = {
     http.get<import('@/type/types').SessionAttributePreview>(
       '/v1/admin/ai-config/session-attributes/preview',
     ),
+  /** GET /v1/admin/ai-config/memory-keys/preview — 长期记忆键 schema + 策略 + 抽取指令 */
+  getMemoryKeyPreview: () =>
+    http.get<import('@/type/types').MemoryKeyPreview>(
+      '/v1/admin/ai-config/memory-keys/preview',
+    ),
   /** GET /v1/admin/ai-config/:key/versions — 版本历史（倒序） */
   getVersions: (key: string, params?: { cursor?: number; pageSize?: number }) =>
     http.get<{

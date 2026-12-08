@@ -341,6 +341,12 @@ registerMetric(
   true,
 );
 registerMetric(
+  'ai_memory_key_gate_total',
+  'Extracted memory keys changed by schema gate (allow_unknown/dropped_unknown/disabled/kind_corrected/business)',
+  'counter',
+  true,
+);
+registerMetric(
   'ai_memory_injected_items',
   'Memory items injected into the current answer context',
   'gauge',

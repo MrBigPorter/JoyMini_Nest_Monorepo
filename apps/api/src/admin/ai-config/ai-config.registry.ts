@@ -4,6 +4,10 @@ import {
   cloneDefaultSessionAttributeSchema,
   normalizeSessionAttributeSchema,
 } from '@api/common/ai/session-attribute-schema';
+import {
+  cloneDefaultMemoryKeySchema,
+  normalizeMemoryKeySchema,
+} from '@api/common/ai/memory-key-schema';
 
 /**
  * AI 行为参数注册表（代码即契约）。
@@ -30,7 +34,8 @@ export type AiConfigGroup =
   | 'retention'
   | 'model'
   | 'eval'
-  | 'session';
+  | 'session'
+  | 'memory';
 
 /** JSON 配置值：数组/对象只允许出现在 `json` 类型。 */
 export type JsonValue =
@@ -583,6 +588,37 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     type: 'json',
     defaultValue: cloneDefaultSessionAttributeSchema() as AiConfigValue,
     validate: normalizeSessionAttributeSchema,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+
+  // ── 长期记忆 ──────────────────────────────────────────────
+  define({
+    key: 'memory.keySchema',
+    group: 'memory',
+    label: '长期记忆键 schema',
+    description:
+      '定义允许抽取的长期记忆键（kind、key、标签、说明、示例、核心、启用）。空数组表示自由抽取；修改即时生效，有版本与审计。',
+    type: 'json',
+    defaultValue: cloneDefaultMemoryKeySchema() as AiConfigValue,
+    validate: normalizeMemoryKeySchema,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'memory.unknownKeyPolicy',
+    group: 'memory',
+    label: '未登记记忆键策略',
+    description:
+      '字典外记忆键的落库策略：allow=照常写入并标注未登记，drop=丢弃并计数。默认 allow。',
+    type: 'enum',
+    options: ['allow', 'drop'],
+    defaultValue: 'allow',
+    env: 'AI_MEMORY_UNKNOWN_KEY_POLICY',
     minRole: ADMIN,
     requiresConfirm: false,
     highRisk: false,

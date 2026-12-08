@@ -16,6 +16,7 @@ export const AI_CONFIG_GROUP_LABELS: Record<AiConfigGroup, string> = {
   model: '模型',
   eval: '评测门禁',
   session: '会话属性',
+  memory: '长期记忆',
 };
 
 export const AI_CONFIG_GROUP_ORDER: AiConfigGroup[] = [
@@ -29,6 +30,7 @@ export const AI_CONFIG_GROUP_ORDER: AiConfigGroup[] = [
   'model',
   'eval',
   'session',
+  'memory',
 ];
 
 export const AI_CONFIG_SOURCE_LABELS: Record<AiConfigSource, string> = {

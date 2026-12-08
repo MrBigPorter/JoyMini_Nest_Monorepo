@@ -123,10 +123,85 @@ describe('purgeExpiredMemories · 每日清理（3.2）', () => {
   it('未注入审计服务时清理照常完成', async () => {
     const prisma: any = {
       aiUserMemory: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
-      aiMemorySummary: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      aiMemorySummary: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
     };
     const service = new AiMemoryService(prisma);
 
     await expect(service.purgeExpiredMemories()).resolves.toBeUndefined();
+  });
+
+  it('软删边界：严格小于 30 天前才物理删除', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiUserMemory.deleteMany.mockResolvedValue({ count: 1 });
+    prisma.aiMemorySummary.deleteMany.mockResolvedValue({ count: 0 });
+
+    const before = Date.now();
+    await service.purgeExpiredMemories();
+    const after = Date.now();
+
+    const purgeArgs = prisma.aiUserMemory.deleteMany.mock.calls[0][0];
+    const deletedBefore: Date = purgeArgs.where.OR[1].updatedAt.lt;
+    // 边界固定在「现在 − 30 天」，且为严格 lt：正好 30 天的行保留。
+    expect(deletedBefore.getTime()).toBeGreaterThanOrEqual(
+      before - 30 * 86_400_000,
+    );
+    expect(deletedBefore.getTime()).toBeLessThanOrEqual(
+      after - 30 * 86_400_000,
+    );
+  });
+
+  it('清理写库失败只记 error，不向调度器抛错', async () => {
+    const { service, prisma } = makeService();
+    const error = jest
+      .spyOn((service as any).logger, 'error')
+      .mockImplementation(() => undefined);
+    prisma.aiUserMemory.deleteMany.mockRejectedValue(new Error('db down'));
+
+    await expect(service.purgeExpiredMemories()).resolves.toBeUndefined();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('purge failed'));
+  });
+
+  it('系统审计写入失败被吞掉，不影响清理结果', async () => {
+    const { service, prisma, auditLog } = makeService();
+    prisma.aiUserMemory.deleteMany.mockResolvedValue({ count: 2 });
+    prisma.aiMemorySummary.deleteMany.mockResolvedValue({ count: 0 });
+    auditLog.record.mockRejectedValue(new Error('audit down'));
+
+    await expect(service.purgeExpiredMemories()).resolves.toBeUndefined();
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+});
+
+describe('注销清理的容错', () => {
+  it('变更历史删除失败被吞掉，注销仍返回成功计数', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiUserMemory.deleteMany.mockResolvedValue({ count: 1 });
+    prisma.aiMemorySummary.deleteMany.mockResolvedValue({ count: 1 });
+    prisma.aiMemoryEvent.deleteMany.mockRejectedValue(
+      new Error('event table down'),
+    );
+
+    await expect(service.deleteUserMemories('u1')).resolves.toEqual({
+      memories: 1,
+      summaries: 1,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+
+  it('旧版 Prisma client 没有 aiMemoryEvent 时不抛错', async () => {
+    const prisma: any = {
+      aiUserMemory: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      aiMemorySummary: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+    };
+    const service = new AiMemoryService(prisma);
+
+    await expect(service.deleteUserMemories('u1')).resolves.toEqual({
+      memories: 1,
+      summaries: 0,
+    });
   });
 });

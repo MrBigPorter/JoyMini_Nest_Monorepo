@@ -27,6 +27,7 @@ import {
   renderMetrics,
   resetMetricsForTest,
 } from '@api/common/metrics/metrics';
+import type { MemoryKeyDef } from './memory-key-schema';
 
 const createLlmMock = createLlmFromConfig as jest.Mock;
 
@@ -125,6 +126,95 @@ describe('记忆抽取归一化', () => {
       { kind: 'preference', key: 'note', value: 'x'.repeat(800) },
     ]);
     expect(facts![0].value).toHaveLength(500);
+  });
+});
+
+describe('记忆抽取键门禁', () => {
+  const schema: MemoryKeyDef[] = [
+    {
+      kind: 'preference',
+      key: 'nickname',
+      label: '昵称',
+      description: '用户希望被称呼的昵称。',
+      examples: [],
+      core: true,
+      enabled: true,
+    },
+    {
+      kind: 'fact',
+      key: 'city',
+      label: '城市',
+      description: '用户所在或来自的城市。',
+      examples: [],
+      core: true,
+      enabled: true,
+    },
+    {
+      kind: 'preference',
+      key: 'old',
+      label: '旧称呼',
+      description: '已停用的键。',
+      examples: [],
+      core: false,
+      enabled: false,
+    },
+  ];
+
+  const raw = [
+    { kind: 'preference', key: 'nickname', value: '小王' },
+    { kind: 'fact', key: 'unregistered', value: '自由键' },
+    { kind: 'preference', key: 'old', value: '旧值' },
+    { kind: 'preference', key: 'city', value: '杭州' },
+  ];
+
+  it('allow 策略：未知键保留并标注，停用键拒绝，kind 纠正', () => {
+    const events: string[] = [];
+    const facts = normalizeExtractedFacts(raw, {
+      keyGate: {
+        schema,
+        policy: 'allow',
+        onResult: (result, kind, key) => events.push(`${result}:${kind}:${key}`),
+      },
+    });
+
+    expect(facts!.map((f) => `${f.kind}:${f.key}`)).toEqual([
+      'preference:nickname',
+      'fact:unregistered',
+      'fact:city',
+    ]);
+    expect(events).toEqual([
+      'allow_unknown:fact:unregistered',
+      'disabled:preference:old',
+      'kind_corrected:preference:city',
+    ]);
+  });
+
+  it('drop 策略：未知键不落库并计数', () => {
+    const events: string[] = [];
+    const facts = normalizeExtractedFacts(raw, {
+      keyGate: {
+        schema,
+        policy: 'drop',
+        onResult: (result, kind, key) => events.push(`${result}:${kind}:${key}`),
+      },
+    });
+
+    expect(facts!.map((f) => `${f.kind}:${f.key}`)).toEqual([
+      'preference:nickname',
+      'fact:city',
+    ]);
+    expect(events).toContain('dropped_unknown:fact:unregistered');
+  });
+
+  it('旧签名不传门禁时行为不变（未知键保留）', () => {
+    const facts = normalizeExtractedFacts(raw);
+
+    expect(facts!.map((f) => `${f.kind}:${f.key}`)).toEqual([
+      'preference:nickname',
+      'fact:unregistered',
+      'preference:old',
+      'preference:city',
+    ]);
   });
 });
 

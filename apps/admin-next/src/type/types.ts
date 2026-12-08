@@ -1523,7 +1523,8 @@ export type AiConfigGroup =
   | 'retention'
   | 'model'
   | 'eval'
-  | 'session';
+  | 'session'
+  | 'memory';
 /** db=运营覆盖；env=环境变量兜底；default=注册表默认。 */
 export type AiConfigSource = 'db' | 'env' | 'default';
 /** runtime=热生效；restart=需重启进程。 */
@@ -1610,6 +1611,33 @@ export interface SessionAttributePreview {
   prompt: string;
   /** db=配置中心覆盖；default=代码默认值。 */
   source: 'db' | 'default';
+  version: number;
+}
+
+/** 长期记忆键定义；空 schema = 自由抽取（与会话属性的「空=停止抽取」相反）。 */
+export type MemoryKeyKind = 'preference' | 'fact';
+
+export interface MemoryKeyDef {
+  kind: MemoryKeyKind;
+  key: string;
+  label: string;
+  description: string;
+  examples: string[];
+  /** 核心槽位：读取时无论相关度如何都常驻注入。 */
+  core: boolean;
+  /** 停用后不再抽取、不再注入，历史数据保留。 */
+  enabled: boolean;
+}
+
+export type MemoryKeySchema = MemoryKeyDef[];
+export type MemoryKeyPolicy = 'allow' | 'drop';
+
+export interface MemoryKeyPreview {
+  schema: MemoryKeySchema;
+  policy: MemoryKeyPolicy;
+  prompt: string;
+  /** db=配置中心覆盖；env=环境变量兜底；default=代码默认值。 */
+  source: 'db' | 'env' | 'default';
   version: number;
 }
 
