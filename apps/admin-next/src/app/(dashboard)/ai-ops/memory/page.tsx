@@ -187,6 +187,18 @@ export default function AiMemoryPage() {
     { refreshDeps: [selectedUserId] },
   );
 
+  // 顶部质量卡片独立请求：失败/加载不阻塞按用户查询。
+  const {
+    data: stats,
+    loading: statsLoading,
+    error: statsError,
+    refresh: refreshStats,
+  } = useRequest(
+    () =>
+      aiOpsApi.getMemoryStats({ days: 7, topKeys: 5 }, { showError: false }),
+    { ready: allowed, refreshDeps: [allowed] },
+  );
+
   // useRequest 在切换用户时可能短暂保留上一个用户的数据，必须按 userId 校验。
   const activeData = useMemo(() => {
     if (!data || !selectedUserId) return null;
@@ -325,6 +337,65 @@ export default function AiMemoryPage() {
         title="客户记忆"
         description="查看某个用户被记住的长期记忆和会话摘要；记忆值可软删除或恢复，需要原文时从「查看来源会话」跳转。"
       />
+
+      {/* 近 7 天记忆质量：只读聚合，不包含任何记忆值；独立请求，不阻塞按用户查询。 */}
+      <section className={cardClass}>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold">近 7 天记忆质量</h2>
+            <p className="mt-1 text-xs text-gray-500">
+              全量记忆事件的只读聚合，不包含记忆值；纠正数只统计用户改口触发的更新/删除。
+            </p>
+          </div>
+        </div>
+
+        {statsLoading ? (
+          <p className="mt-3 text-sm text-gray-400">正在加载质量统计...</p>
+        ) : statsError ? (
+          <div className="mt-3">
+            <AiErrorBanner
+              message="读取记忆质量统计失败，请稍后重试。"
+              onRetry={() => void refreshStats()}
+            />
+          </div>
+        ) : !stats || stats.total === 0 ? (
+          <div className="mt-3 rounded-lg border border-dashed px-4 py-4 text-center text-sm text-gray-400 dark:border-white/10">
+            近 7 天暂无记忆事件
+          </div>
+        ) : (
+          <>
+            <div className="mt-3 flex flex-wrap gap-5 text-sm">
+              {[
+                { label: '总数', value: stats.total },
+                { label: '新增', value: stats.byAction.ADD },
+                { label: '更新', value: stats.byAction.UPDATE },
+                { label: '删除', value: stats.byAction.DELETE },
+                { label: '未变更', value: stats.byAction['NO-OP'] },
+                { label: '纠正生效', value: stats.corrections },
+              ].map((item) => (
+                <div key={item.label}>
+                  <div className="text-xs text-gray-500">{item.label}</div>
+                  <div className="text-lg font-semibold">{item.value}</div>
+                </div>
+              ))}
+            </div>
+            {stats.topKeys.length > 0 ? (
+              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
+                <span>Top keys：</span>
+                {stats.topKeys.map((item) => (
+                  <span
+                    key={item.key}
+                    className="rounded bg-gray-100 px-1.5 py-0.5 dark:bg-white/10"
+                  >
+                    {KEY_LABELS[item.key] ?? item.key}
+                    <span className="ml-1 font-mono">{item.count}</span>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </>
+        )}
+      </section>
 
       {/* 主入口：按手机号 / userId 找用户 */}
       <section className={cardClass}>

@@ -8,6 +8,7 @@ import {
 } from '../mocks/view-helpers';
 import type {
   AiMemoryRow,
+  AiMemoryStats,
   AiMemorySummaryRow,
   ClientUserListItem,
 } from '@/type/types';
@@ -15,6 +16,7 @@ import type {
 const mockUseRequest = vi.hoisted(() => vi.fn());
 const mockGetUsers = vi.hoisted(() => vi.fn());
 const mockGetMemoryUser = vi.hoisted(() => vi.fn());
+const mockGetMemoryStats = vi.hoisted(() => vi.fn());
 const mockDeleteMemory = vi.hoisted(() => vi.fn());
 const mockRestoreMemory = vi.hoisted(() => vi.fn());
 const mockDeleteUserMemories = vi.hoisted(() => vi.fn());
@@ -32,6 +34,7 @@ vi.mock('@/api', () => ({
   },
   aiOpsApi: {
     getMemoryUser: (...args: unknown[]) => mockGetMemoryUser(...args),
+    getMemoryStats: (...args: unknown[]) => mockGetMemoryStats(...args),
     deleteMemory: (...args: unknown[]) => mockDeleteMemory(...args),
     restoreMemory: (...args: unknown[]) => mockRestoreMemory(...args),
     deleteUserMemories: (...args: unknown[]) => mockDeleteUserMemories(...args),
@@ -145,6 +148,38 @@ function summary(
   };
 }
 
+function statsPayload(overrides: Partial<AiMemoryStats> = {}): AiMemoryStats {
+  return {
+    range: {
+      from: '2026-12-02T00:00:00.000Z',
+      to: '2026-12-09T00:00:00.000Z',
+      days: 7,
+    },
+    total: 6,
+    byAction: { ADD: 2, UPDATE: 3, DELETE: 1, 'NO-OP': 0 },
+    corrections: 1,
+    topKeys: [
+      { key: 'city', count: 3 },
+      { key: 'addressAs', count: 2 },
+    ],
+    ...overrides,
+  };
+}
+
+/**
+ * 页面有两个独立 useRequest：记忆详情与质量统计。
+ * 按 options 是否带 ready 区分（只有统计请求带 ready）。
+ */
+function mockRequests(
+  memoryReq: Record<string, unknown> = makeUseRequest(memoryPayload()),
+  statsReq: Record<string, unknown> = makeUseRequest(statsPayload()),
+) {
+  mockUseRequest.mockImplementation(
+    (_fn: unknown, opts?: Record<string, unknown>) =>
+      opts && 'ready' in opts ? statsReq : memoryReq,
+  );
+}
+
 /** 通过搜索流程选中用户（用户 ID 模式），替代已删除的高级直达入口。 */
 async function openUser(id = 'u1') {
   fireEvent.change(screen.getByLabelText('搜索方式'), {
@@ -163,7 +198,7 @@ describe('AiMemoryPage', () => {
     mockCanRead.mockReturnValue(true);
     mockCanDelete.mockReturnValue(true);
     mockRole.mockReturnValue('SUPER_ADMIN');
-    mockUseRequest.mockReturnValue(makeUseRequest(memoryPayload()));
+    mockRequests(makeUseRequest(memoryPayload()));
     mockGetUsers.mockResolvedValue({
       list: [user],
       total: 1,
@@ -204,7 +239,7 @@ describe('AiMemoryPage', () => {
   });
 
   it('groups memories by business category and keeps the raw key visible', async () => {
-    mockUseRequest.mockReturnValue(
+    mockRequests(
       makeUseRequest(
         memoryPayload([
           memory({
@@ -258,7 +293,7 @@ describe('AiMemoryPage', () => {
   });
 
   it('translates known memory values and keeps unknown ones raw', async () => {
-    mockUseRequest.mockReturnValue(
+    mockRequests(
       makeUseRequest(
         memoryPayload([
           memory({ id: 'm1', kind: 'fact', key: 'kyc_verified', value: 'true' }),
@@ -279,7 +314,7 @@ describe('AiMemoryPage', () => {
   });
 
   it('shows an API error instead of an empty-state message', async () => {
-    mockUseRequest.mockReturnValue({
+    mockRequests({
       ...makeUseRequest(null),
       error: { message: '读取记忆接口失败' },
     });
@@ -292,7 +327,7 @@ describe('AiMemoryPage', () => {
   });
 
   it('shows an explicit empty state when the user has no memories', async () => {
-    mockUseRequest.mockReturnValue(makeUseRequest(memoryPayload([], [])));
+    mockRequests(makeUseRequest(memoryPayload([], [])));
 
     render(<AiMemoryPage />);
     await openUser();
@@ -332,6 +367,91 @@ describe('AiMemoryPage', () => {
     expect(mockGetUsers).not.toHaveBeenCalled();
   });
 
+  describe('近 7 天记忆质量卡片', () => {
+    it('按近 7 天、Top 5 请求统计接口', async () => {
+      mockRequests();
+      mockGetMemoryStats.mockResolvedValue(statsPayload());
+
+      render(<AiMemoryPage />);
+
+      const statsCall = mockUseRequest.mock.calls.find(
+        ([, opts]) => opts && 'ready' in (opts as object),
+      );
+      expect(statsCall).toBeTruthy();
+      await (statsCall![0] as () => Promise<unknown>)();
+
+      expect(mockGetMemoryStats).toHaveBeenCalledWith(
+        { days: 7, topKeys: 5 },
+        { showError: false },
+      );
+    });
+
+    it('展示总数、动作计数、纠正数与 Top keys 标签', () => {
+      mockRequests();
+
+      render(<AiMemoryPage />);
+
+      expect(screen.getByText('近 7 天记忆质量')).toBeTruthy();
+      expect(screen.getByText('总数')).toBeTruthy();
+      expect(screen.getByText('纠正生效')).toBeTruthy();
+      // Top keys 用业务标签展示，数字来自聚合。
+      expect(screen.getByText('所在城市')).toBeTruthy();
+      expect(screen.getByText('称呼')).toBeTruthy();
+    });
+
+    it('空范围显示明确空态', () => {
+      mockRequests(
+        makeUseRequest(memoryPayload()),
+        makeUseRequest(
+          statsPayload({
+            total: 0,
+            byAction: { ADD: 0, UPDATE: 0, DELETE: 0, 'NO-OP': 0 },
+            corrections: 0,
+            topKeys: [],
+          }),
+        ),
+      );
+
+      render(<AiMemoryPage />);
+
+      expect(screen.getByText('近 7 天暂无记忆事件')).toBeTruthy();
+    });
+
+    it('加载中不阻塞按用户查询', async () => {
+      mockRequests(makeUseRequest(memoryPayload()), {
+        ...makeUseRequest(null),
+        loading: true,
+      });
+
+      render(<AiMemoryPage />);
+      expect(screen.getByText('正在加载质量统计...')).toBeTruthy();
+
+      await openUser();
+      expect(await screen.findByText('张三')).toBeTruthy();
+      expect(screen.getByTitle('语言偏好（language）')).toBeTruthy();
+    });
+
+    it('失败展示独立错误态，重试只刷新统计', async () => {
+      const statsReq = {
+        ...makeUseRequest(null),
+        error: { message: 'stats 500' },
+      };
+      mockRequests(makeUseRequest(memoryPayload()), statsReq);
+
+      render(<AiMemoryPage />);
+
+      expect(
+        screen.getByText('读取记忆质量统计失败，请稍后重试。'),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '重试' }));
+      expect(statsReq.refresh).toHaveBeenCalledTimes(1);
+
+      // 按用户查询不受影响。
+      await openUser();
+      expect(screen.getByTitle('语言偏好（language）')).toBeTruthy();
+    });
+  });
+
   it('用户 ID 搜索模式按 userId 参数查询', async () => {
     render(<AiMemoryPage />);
 
@@ -354,7 +474,7 @@ describe('AiMemoryPage', () => {
 
   it('单条删除：确认后调用接口并刷新', async () => {
     const req = makeUseRequest(memoryPayload());
-    mockUseRequest.mockReturnValue(req);
+    mockRequests(req);
     mockDeleteMemory.mockResolvedValue(undefined);
     vi.spyOn(window, 'confirm').mockReturnValue(true);
 
@@ -369,7 +489,7 @@ describe('AiMemoryPage', () => {
 
   it('单条删除：取消确认既不调用接口也不刷新', async () => {
     const req = makeUseRequest(memoryPayload());
-    mockUseRequest.mockReturnValue(req);
+    mockRequests(req);
     vi.spyOn(window, 'confirm').mockReturnValue(false);
 
     render(<AiMemoryPage />);
@@ -383,7 +503,7 @@ describe('AiMemoryPage', () => {
 
   it('单条删除失败：提示错误且不刷新', async () => {
     const req = makeUseRequest(memoryPayload());
-    mockUseRequest.mockReturnValue(req);
+    mockRequests(req);
     mockDeleteMemory.mockRejectedValue({
       response: { data: { message: '记忆已不存在' } },
     });
@@ -403,7 +523,7 @@ describe('AiMemoryPage', () => {
 
   it('软删除记忆展示恢复按钮，确认后恢复并刷新', async () => {
     const req = makeUseRequest(memoryPayload([memory({ status: 'DELETED' })]));
-    mockUseRequest.mockReturnValue(req);
+    mockRequests(req);
     mockRestoreMemory.mockResolvedValue(undefined);
     vi.spyOn(window, 'confirm').mockReturnValue(true);
 
@@ -419,7 +539,7 @@ describe('AiMemoryPage', () => {
 
   it('删除全部记忆：原因 + DELETE 两次确认后调用接口并刷新', async () => {
     const req = makeUseRequest(memoryPayload());
-    mockUseRequest.mockReturnValue(req);
+    mockRequests(req);
     mockDeleteUserMemories.mockResolvedValue({ memories: 3, summaries: 2 });
     vi.spyOn(window, 'prompt')
       .mockReturnValueOnce('用户要求清理')
@@ -444,7 +564,7 @@ describe('AiMemoryPage', () => {
 
   it('删除全部记忆：原因为空则取消，不调用接口', async () => {
     const req = makeUseRequest(memoryPayload());
-    mockUseRequest.mockReturnValue(req);
+    mockRequests(req);
     vi.spyOn(window, 'prompt').mockReturnValueOnce('   ');
     const alertSpy = vi
       .spyOn(window, 'alert')
@@ -464,7 +584,7 @@ describe('AiMemoryPage', () => {
 
   it('删除全部记忆：确认文本错误则取消，不调用接口', async () => {
     const req = makeUseRequest(memoryPayload());
-    mockUseRequest.mockReturnValue(req);
+    mockRequests(req);
     vi.spyOn(window, 'prompt')
       .mockReturnValueOnce('用户要求清理')
       .mockReturnValueOnce('delete');
@@ -485,7 +605,7 @@ describe('AiMemoryPage', () => {
   });
 
   it('摘要 FAILED / CLEARED 分别展示失败原因与清理说明', async () => {
-    mockUseRequest.mockReturnValue(
+    mockRequests(
       makeUseRequest(
         memoryPayload(
           [memory()],
@@ -513,7 +633,7 @@ describe('AiMemoryPage', () => {
       ...makeUseRequest(null),
       error: { message: '读取记忆接口失败' },
     };
-    mockUseRequest.mockReturnValue(req);
+    mockRequests(req);
 
     render(<AiMemoryPage />);
     await openUser();
@@ -532,7 +652,7 @@ describe('AiMemoryPage', () => {
       totalPages: 1,
     });
     // useRequest 仍返回 u1 的数据，但当前查看的是 u2。
-    mockUseRequest.mockReturnValue(makeUseRequest(memoryPayload()));
+    mockRequests(makeUseRequest(memoryPayload()));
 
     render(<AiMemoryPage />);
     await openUser('u2');

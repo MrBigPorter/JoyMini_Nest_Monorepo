@@ -105,6 +105,8 @@ interface MemoryEventPayload {
   sourceConversationId?: string | null;
   sourceMessageId?: string | null;
   actor?: string;
+  /** correction=用户改口触发的 UPDATE/DELETE；其余为空。 */
+  reason?: string | null;
 }
 
 type ApplyOutcome = 'written' | 'noop' | 'skipped';
@@ -435,6 +437,8 @@ export class AiMemoryService {
     }
 
     const correctionCue = hasCorrectionCue(input.text ?? '');
+    // 仅 UPDATE/DELETE 事件携带纠正标注；ADD/NO-OP 不参与质量统计。
+    const correctionReason = correctionCue ? 'correction' : null;
     const txOutcome = await this.prisma.$transaction(async (tx: any) => {
       const lock = await tx.$queryRaw<
         { locked: boolean }[]
@@ -519,6 +523,7 @@ export class AiMemoryService {
             confidence: fact.confidence,
             sourceConversationId: input.conversationId,
             sourceMessageId: input.messageId,
+            reason: correctionReason,
           },
         };
       }
@@ -587,6 +592,7 @@ export class AiMemoryService {
               confidence: fact.confidence,
               sourceConversationId: input.conversationId,
               sourceMessageId: input.messageId,
+              reason: correctionReason,
             },
           };
         }
@@ -625,6 +631,7 @@ export class AiMemoryService {
             confidence: fact.confidence,
             sourceConversationId: input.conversationId,
             sourceMessageId: input.messageId,
+            reason: correctionReason,
           },
         };
       }
@@ -752,6 +759,7 @@ export class AiMemoryService {
           sourceConversationId: event.sourceConversationId ?? null,
           sourceMessageId: event.sourceMessageId ?? null,
           actor: event.actor ?? 'system',
+          reason: event.reason ?? null,
         },
       });
     } catch (err: any) {

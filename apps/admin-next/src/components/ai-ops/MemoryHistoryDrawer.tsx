@@ -107,10 +107,20 @@ export function MemoryHistoryDrawer({ memory, onClose }: Props) {
                   className="rounded-lg border p-3 text-sm dark:border-white/10"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span
-                      className={`text-xs font-medium ${ACTION_CLASSES[event.action] ?? 'text-gray-500'}`}
-                    >
-                      {memoryActionLabel(event.action)}
+                    <span className="flex items-center gap-1.5">
+                      <span
+                        className={`text-xs font-medium ${ACTION_CLASSES[event.action] ?? 'text-gray-500'}`}
+                      >
+                        {memoryActionLabel(event.action)}
+                      </span>
+                      {event.reason === 'correction' ? (
+                        <span
+                          className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                          title="用户改口触发的记忆更新或删除"
+                        >
+                          用户纠正
+                        </span>
+                      ) : null}
                     </span>
                     <span className="text-xs text-gray-500">
                       {formatDateTime(event.createdAt)} · {event.actor}

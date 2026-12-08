@@ -1979,6 +1979,21 @@ export const aiOpsApi = {
       };
       events: import('@/type/types').AiMemoryEventRow[];
     }>(`/v1/admin/ai-memory/${id}/events`),
+  getMemoryStats: (
+    params?: {
+      days?: number;
+      from?: string;
+      to?: string;
+      groupBy?: 'day';
+      topKeys?: number;
+    },
+    config?: { showError?: boolean },
+  ) =>
+    http.get<import('@/type/types').AiMemoryStats>(
+      '/v1/admin/ai-memory/stats',
+      params,
+      config,
+    ),
   restoreMemory: (id: string) =>
     http.patch(`/v1/admin/ai-memory/${id}/restore`),
   deleteMemory: (id: string) => http.delete(`/v1/admin/ai-memory/${id}`),

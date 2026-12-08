@@ -3068,6 +3068,8 @@ model AiMemoryEvent {
   sourceMessageId      String?  @map("source_message_id") @db.VarChar(64)
   /// system | admin
   actor                String   @default("system") @db.VarChar(16)
+  /// correction=用户改口触发的 UPDATE/DELETE；空=未标注或历史事件
+  reason               String?  @db.VarChar(32)
   createdAt            DateTime @default(now()) @map("created_at")
 
   @@index([userId, kind, key, createdAt], map: "idx_ai_memory_events_lookup")

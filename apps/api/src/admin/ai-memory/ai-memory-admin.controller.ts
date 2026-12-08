@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   Patch,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -14,6 +15,7 @@ import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUserId } from '@api/common/decorators/user.decorator';
 import { AiMemoryAdminService } from './ai-memory-admin.service';
+import { MemoryStatsQueryDto } from './dto/memory-stats-query.dto';
 
 @ApiTags('Admin - AI Memory')
 @Controller('admin/ai-memory')
@@ -26,6 +28,15 @@ export class AiMemoryAdminController {
   @ApiOperation({ summary: '查看用户长期记忆与会话摘要' })
   async getUserMemories(@Param('userId') userId: string) {
     return this.memory.getUserMemories(userId);
+  }
+
+  @Get('stats')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @ApiOperation({
+    summary: '记忆质量统计（总数/动作/纠正/Top keys，不返回记忆值）',
+  })
+  async getMemoryStats(@Query() query: MemoryStatsQueryDto) {
+    return this.memory.getMemoryStats(query);
   }
 
   @Get(':id/events')

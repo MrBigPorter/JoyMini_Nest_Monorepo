@@ -1,8 +1,18 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { AiMemoryService } from '@api/common/ai/ai-memory.service';
 import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { MemoryStatsQueryDto } from './dto/memory-stats-query.dto';
+
+const STATS_MAX_SPAN_DAYS = 90;
+const DEFAULT_STATS_DAYS = 7;
+const DEFAULT_TOP_KEYS = 10;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class AiMemoryAdminService {
@@ -95,6 +105,113 @@ export class AiMemoryAdminService {
       take: 100,
     });
     return { memory, events };
+  }
+
+  /**
+   * 记忆质量聚合（只读）：总数、各动作计数、纠正生效数、Top keys，
+   * 可选按天分桶。不返回任何记忆值或用户原文。
+   */
+  async getMemoryStats(query: MemoryStatsQueryDto) {
+    const range = this.resolveStatsRange(query);
+    const where = { createdAt: { gte: range.from, lte: range.to } };
+    const topKeys = query.topKeys ?? DEFAULT_TOP_KEYS;
+
+    const [total, actionGroups, corrections, keyGroups, dailyRows] =
+      await Promise.all([
+        this.prisma.aiMemoryEvent.count({ where }),
+        this.prisma.aiMemoryEvent.groupBy({
+          by: ['action'],
+          where,
+          _count: { _all: true },
+        }),
+        this.prisma.aiMemoryEvent.count({
+          where: {
+            ...where,
+            reason: 'correction',
+            action: { in: ['UPDATE', 'DELETE'] },
+          },
+        }),
+        this.prisma.aiMemoryEvent.groupBy({
+          by: ['key'],
+          where,
+          _count: { _all: true },
+          orderBy: { _count: { key: 'desc' } },
+          take: topKeys,
+        }),
+        query.groupBy === 'day'
+          ? this.prisma.$queryRaw<Array<{ date: string; count: number }>>`
+              SELECT to_char(date_trunc('day', "created_at"), 'YYYY-MM-DD') AS date,
+                     COUNT(*)::int AS count
+              FROM "ai_memory_events"
+              WHERE "created_at" >= ${range.from} AND "created_at" <= ${range.to}
+              GROUP BY 1
+              ORDER BY 1 ASC
+            `
+          : Promise.resolve(null),
+      ]);
+
+    const byAction: Record<string, number> = {
+      ADD: 0,
+      UPDATE: 0,
+      DELETE: 0,
+      'NO-OP': 0,
+    };
+    for (const group of actionGroups) {
+      byAction[group.action] = group._count._all;
+    }
+
+    return {
+      range: {
+        from: range.from.toISOString(),
+        to: range.to.toISOString(),
+        days: range.days,
+      },
+      total,
+      byAction,
+      corrections,
+      topKeys: keyGroups.map((group) => ({
+        key: group.key,
+        count: group._count._all,
+      })),
+      ...(dailyRows
+        ? {
+            daily: dailyRows.map((row) => ({
+              date: row.date,
+              count: Number(row.count),
+            })),
+          }
+        : {}),
+    };
+  }
+
+  /** `days` 与 `from/to` 二选一；成对出现且跨度不超过 90 天。 */
+  private resolveStatsRange(query: MemoryStatsQueryDto) {
+    const hasFrom = query.from !== undefined;
+    const hasTo = query.to !== undefined;
+    if (hasFrom !== hasTo) {
+      throw new BadRequestException('from 与 to 必须同时提供');
+    }
+    if (hasFrom) {
+      if (query.days !== undefined) {
+        throw new BadRequestException('days 与 from/to 只能二选一');
+      }
+      const from = new Date(query.from as string);
+      const to = new Date(query.to as string);
+      if (from.getTime() > to.getTime()) {
+        throw new BadRequestException('from 不能晚于 to');
+      }
+      if (to.getTime() - from.getTime() > STATS_MAX_SPAN_DAYS * DAY_MS) {
+        throw new BadRequestException(
+          `时间跨度不能超过 ${STATS_MAX_SPAN_DAYS} 天`,
+        );
+      }
+      return { from, to, days: null };
+    }
+
+    const days = query.days ?? DEFAULT_STATS_DAYS;
+    const to = new Date();
+    const from = new Date(to.getTime() - days * DAY_MS);
+    return { from, to, days };
   }
 
   async deleteMemory(id: string, adminId: string) {

@@ -2604,7 +2604,21 @@ export interface AiMemoryEventRow {
   sourceMessageId: string | null;
   /** system | admin */
   actor: string;
+  /** correction=用户改口触发的 UPDATE/DELETE；null=未标注或历史事件 */
+  reason: string | null;
   createdAt: string;
+}
+
+/** 近 N 天记忆质量聚合（不包含任何记忆值）。 */
+export interface AiMemoryStats {
+  range: { from: string; to: string; days: number | null };
+  total: number;
+  byAction: { ADD: number; UPDATE: number; DELETE: number; 'NO-OP': number };
+  /** reason='correction' 且动作是 UPDATE/DELETE。 */
+  corrections: number;
+  topKeys: Array<{ key: string; count: number }>;
+  /** 仅 groupBy=day 时返回；只含有事件的日期，不补零。 */
+  daily?: Array<{ date: string; count: number }>;
 }
 
 export interface AiMemorySummaryRow {
