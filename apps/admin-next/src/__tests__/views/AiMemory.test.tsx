@@ -6,13 +6,17 @@ import {
   PageHeaderMock,
   repoUiMock,
 } from '../mocks/view-helpers';
-import type { AiMemoryRow, ClientUserListItem } from '@/type/types';
+import type {
+  AiMemoryRow,
+  AiMemorySummaryRow,
+  ClientUserListItem,
+} from '@/type/types';
 
 const mockUseRequest = vi.hoisted(() => vi.fn());
 const mockGetUsers = vi.hoisted(() => vi.fn());
-const mockGetUserById = vi.hoisted(() => vi.fn());
 const mockGetMemoryUser = vi.hoisted(() => vi.fn());
 const mockDeleteMemory = vi.hoisted(() => vi.fn());
+const mockRestoreMemory = vi.hoisted(() => vi.fn());
 const mockDeleteUserMemories = vi.hoisted(() => vi.fn());
 const mockCanRead = vi.hoisted(() => vi.fn(() => true));
 const mockCanDelete = vi.hoisted(() => vi.fn(() => true));
@@ -25,11 +29,11 @@ vi.mock('ahooks', () => ({
 vi.mock('@/api', () => ({
   clientUserApi: {
     getUsers: (...args: unknown[]) => mockGetUsers(...args),
-    getUserById: (...args: unknown[]) => mockGetUserById(...args),
   },
   aiOpsApi: {
     getMemoryUser: (...args: unknown[]) => mockGetMemoryUser(...args),
     deleteMemory: (...args: unknown[]) => mockDeleteMemory(...args),
+    restoreMemory: (...args: unknown[]) => mockRestoreMemory(...args),
     deleteUserMemories: (...args: unknown[]) => mockDeleteUserMemories(...args),
   },
 }));
@@ -120,11 +124,37 @@ function memoryPayload(
   };
 }
 
-function openByDirectUserId(id = 'u1') {
-  fireEvent.change(screen.getByPlaceholderText('userId（高级）'), {
+function summary(
+  overrides: Partial<AiMemorySummaryRow> = {},
+): AiMemorySummaryRow {
+  return {
+    id: 's1',
+    userId: 'u1',
+    threadId: 'thread-1',
+    conversationId: 'conv-1',
+    summary: '用户咨询订单进度',
+    coveredMessageCount: 10,
+    coveredToSeqId: 8,
+    tokenCount: 20,
+    status: 'ACTIVE',
+    lastErrorCode: null,
+    coverageLag: 4,
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+/** 通过搜索流程选中用户（用户 ID 模式），替代已删除的高级直达入口。 */
+async function openUser(id = 'u1') {
+  fireEvent.change(screen.getByLabelText('搜索方式'), {
+    target: { value: 'userId' },
+  });
+  fireEvent.change(screen.getByPlaceholderText('用户 ID'), {
     target: { value: id },
   });
-  fireEvent.click(screen.getByRole('button', { name: '查看记忆' }));
+  fireEvent.click(screen.getByRole('button', { name: '搜索用户' }));
+  fireEvent.click(await screen.findByRole('button', { name: '查看记忆' }));
 }
 
 describe('AiMemoryPage', () => {
@@ -141,7 +171,9 @@ describe('AiMemoryPage', () => {
       pageSize: 10,
       totalPages: 1,
     });
-    mockGetUserById.mockResolvedValue(user);
+    mockDeleteMemory.mockReset();
+    mockRestoreMemory.mockReset();
+    mockDeleteUserMemories.mockReset();
   });
 
   afterEach(() => {
@@ -171,7 +203,7 @@ describe('AiMemoryPage', () => {
     ).toBeGreaterThan(0);
   });
 
-  it('groups memories by business category and keeps the raw key visible', () => {
+  it('groups memories by business category and keeps the raw key visible', async () => {
     mockUseRequest.mockReturnValue(
       makeUseRequest(
         memoryPayload([
@@ -194,7 +226,7 @@ describe('AiMemoryPage', () => {
     );
 
     render(<AiMemoryPage />);
-    openByDirectUserId();
+    await openUser();
 
     expect(
       screen.getByRole('heading', { level: 3, name: /基本信息/ }),
@@ -213,42 +245,69 @@ describe('AiMemoryPage', () => {
     expect(screen.getByTitle('所在城市（city）')).toBeTruthy();
     expect(screen.getByTitle('unknown_key（unknown_key）')).toBeTruthy();
     expect(screen.getByText(/软删除（需后台恢复）/)).toBeTruthy();
-    // v2：重要度、版本与变更历史入口都要可见。
+    // 已知值翻译后展示，原始值仍保留在技术信息里。
+    expect(screen.getByText('中文')).toBeTruthy();
+    expect(screen.getAllByText('技术信息').length).toBeGreaterThan(0);
     expect(screen.getAllByText(/重要度 60%/).length).toBeGreaterThan(0);
     expect(screen.getAllByText('版本 v1').length).toBeGreaterThan(0);
     expect(
       screen.getAllByRole('button', { name: '变更历史' }).length,
     ).toBeGreaterThan(0);
+    // 选中后搜索结果收起，不再重复同一用户。
+    expect(screen.queryByRole('button', { name: '查看记忆' })).toBeNull();
   });
 
-  it('shows an API error instead of an empty-state message', () => {
+  it('translates known memory values and keeps unknown ones raw', async () => {
+    mockUseRequest.mockReturnValue(
+      makeUseRequest(
+        memoryPayload([
+          memory({ id: 'm1', kind: 'fact', key: 'kyc_verified', value: 'true' }),
+          memory({ id: 'm2', kind: 'fact', key: 'kyc_verified', value: 'false' }),
+          memory({ id: 'm3', kind: 'preference', key: 'language', value: 'en' }),
+          memory({ id: 'm4', kind: 'fact', key: 'city', value: '宿务' }),
+        ]),
+      ),
+    );
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    expect(screen.getByText('已实名')).toBeTruthy();
+    expect(screen.getByText('未实名')).toBeTruthy();
+    expect(screen.getByText('英文')).toBeTruthy();
+    expect(screen.getByText('宿务')).toBeTruthy();
+  });
+
+  it('shows an API error instead of an empty-state message', async () => {
     mockUseRequest.mockReturnValue({
       ...makeUseRequest(null),
       error: { message: '读取记忆接口失败' },
     });
 
     render(<AiMemoryPage />);
-    openByDirectUserId();
+    await openUser();
 
     expect(screen.getByText('读取记忆接口失败')).toBeTruthy();
     expect(screen.queryByText('该用户暂无长期记忆')).toBeNull();
   });
 
-  it('shows an explicit empty state when the user has no memories', () => {
+  it('shows an explicit empty state when the user has no memories', async () => {
     mockUseRequest.mockReturnValue(makeUseRequest(memoryPayload([], [])));
 
     render(<AiMemoryPage />);
-    openByDirectUserId();
+    await openUser();
 
     expect(screen.getByText('该用户暂无长期记忆')).toBeTruthy();
     expect(screen.getByText('尚未生成')).toBeTruthy();
+    // 空摘要时不展示游标定义。
+    expect(screen.queryByText(/覆盖游标只前进/)).toBeNull();
   });
 
-  it('hides every delete action when the role cannot delete memories', () => {
+  it('hides every delete action when the role cannot delete memories', async () => {
     mockCanDelete.mockReturnValue(false);
 
     render(<AiMemoryPage />);
-    openByDirectUserId();
+    await openUser();
 
     expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
     expect(screen.queryByRole('button', { name: '删除全部记忆' })).toBeNull();
@@ -262,5 +321,225 @@ describe('AiMemoryPage', () => {
 
     expect(screen.getByText(/无权查看客户记忆/)).toBeTruthy();
     expect(screen.queryByPlaceholderText('手机号')).toBeNull();
+  });
+
+  it('空搜索词不发请求并给出校验提示', () => {
+    render(<AiMemoryPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '搜索用户' }));
+
+    expect(screen.getByText('请输入手机号或用户 ID')).toBeTruthy();
+    expect(mockGetUsers).not.toHaveBeenCalled();
+  });
+
+  it('用户 ID 搜索模式按 userId 参数查询', async () => {
+    render(<AiMemoryPage />);
+
+    fireEvent.change(screen.getByLabelText('搜索方式'), {
+      target: { value: 'userId' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('用户 ID'), {
+      target: { value: 'u9' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '搜索用户' }));
+
+    await waitFor(() => {
+      expect(mockGetUsers).toHaveBeenCalledWith({
+        page: 1,
+        pageSize: 10,
+        userId: 'u9',
+      });
+    });
+  });
+
+  it('单条删除：确认后调用接口并刷新', async () => {
+    const req = makeUseRequest(memoryPayload());
+    mockUseRequest.mockReturnValue(req);
+    mockDeleteMemory.mockResolvedValue(undefined);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    fireEvent.click(await screen.findByRole('button', { name: '删除' }));
+
+    await waitFor(() => expect(mockDeleteMemory).toHaveBeenCalledWith('m1'));
+    await waitFor(() => expect(req.refresh).toHaveBeenCalledTimes(1));
+  });
+
+  it('单条删除：取消确认既不调用接口也不刷新', async () => {
+    const req = makeUseRequest(memoryPayload());
+    mockUseRequest.mockReturnValue(req);
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    fireEvent.click(await screen.findByRole('button', { name: '删除' }));
+
+    expect(mockDeleteMemory).not.toHaveBeenCalled();
+    expect(req.refresh).not.toHaveBeenCalled();
+  });
+
+  it('单条删除失败：提示错误且不刷新', async () => {
+    const req = makeUseRequest(memoryPayload());
+    mockUseRequest.mockReturnValue(req);
+    mockDeleteMemory.mockRejectedValue({
+      response: { data: { message: '记忆已不存在' } },
+    });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const alertSpy = vi
+      .spyOn(window, 'alert')
+      .mockImplementation(() => undefined);
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    fireEvent.click(await screen.findByRole('button', { name: '删除' }));
+
+    await waitFor(() => expect(alertSpy).toHaveBeenCalledWith('记忆已不存在'));
+    expect(req.refresh).not.toHaveBeenCalled();
+  });
+
+  it('软删除记忆展示恢复按钮，确认后恢复并刷新', async () => {
+    const req = makeUseRequest(memoryPayload([memory({ status: 'DELETED' })]));
+    mockUseRequest.mockReturnValue(req);
+    mockRestoreMemory.mockResolvedValue(undefined);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    fireEvent.click(await screen.findByRole('button', { name: '恢复' }));
+
+    await waitFor(() => expect(mockRestoreMemory).toHaveBeenCalledWith('m1'));
+    await waitFor(() => expect(req.refresh).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
+  });
+
+  it('删除全部记忆：原因 + DELETE 两次确认后调用接口并刷新', async () => {
+    const req = makeUseRequest(memoryPayload());
+    mockUseRequest.mockReturnValue(req);
+    mockDeleteUserMemories.mockResolvedValue({ memories: 3, summaries: 2 });
+    vi.spyOn(window, 'prompt')
+      .mockReturnValueOnce('用户要求清理')
+      .mockReturnValueOnce('DELETE');
+    const alertSpy = vi
+      .spyOn(window, 'alert')
+      .mockImplementation(() => undefined);
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: '删除全部记忆' }),
+    );
+
+    await waitFor(() =>
+      expect(mockDeleteUserMemories).toHaveBeenCalledWith('u1'),
+    );
+    expect(alertSpy).toHaveBeenCalledWith('已删除 memories=3, summaries=2');
+    await waitFor(() => expect(req.refresh).toHaveBeenCalledTimes(1));
+  });
+
+  it('删除全部记忆：原因为空则取消，不调用接口', async () => {
+    const req = makeUseRequest(memoryPayload());
+    mockUseRequest.mockReturnValue(req);
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('   ');
+    const alertSpy = vi
+      .spyOn(window, 'alert')
+      .mockImplementation(() => undefined);
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: '删除全部记忆' }),
+    );
+
+    expect(alertSpy).toHaveBeenCalledWith('删除原因不能为空，已取消');
+    expect(mockDeleteUserMemories).not.toHaveBeenCalled();
+    expect(req.refresh).not.toHaveBeenCalled();
+  });
+
+  it('删除全部记忆：确认文本错误则取消，不调用接口', async () => {
+    const req = makeUseRequest(memoryPayload());
+    mockUseRequest.mockReturnValue(req);
+    vi.spyOn(window, 'prompt')
+      .mockReturnValueOnce('用户要求清理')
+      .mockReturnValueOnce('delete');
+    const alertSpy = vi
+      .spyOn(window, 'alert')
+      .mockImplementation(() => undefined);
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: '删除全部记忆' }),
+    );
+
+    expect(alertSpy).toHaveBeenCalledWith('确认文本不匹配，已取消');
+    expect(mockDeleteUserMemories).not.toHaveBeenCalled();
+    expect(req.refresh).not.toHaveBeenCalled();
+  });
+
+  it('摘要 FAILED / CLEARED 分别展示失败原因与清理说明', async () => {
+    mockUseRequest.mockReturnValue(
+      makeUseRequest(
+        memoryPayload(
+          [memory()],
+          [
+            summary({ status: 'FAILED', lastErrorCode: 'timeout' }),
+            summary({ id: 's2', threadId: 'thread-2', status: 'CLEARED' }),
+          ],
+        ),
+      ),
+    );
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    expect(await screen.findByText('生成失败')).toBeTruthy();
+    expect(screen.getByText(/摘要模型超时/)).toBeTruthy();
+    expect(screen.getByText('已清理')).toBeTruthy();
+    expect(screen.getByText(/该摘要不再注入上下文/)).toBeTruthy();
+    // 覆盖率滞后按「最新游标 − 已覆盖游标」展示。
+    expect(screen.getAllByText(/滞后 4 条/).length).toBeGreaterThan(0);
+  });
+
+  it('读取失败展示错误 banner，点击重试触发刷新', async () => {
+    const req = {
+      ...makeUseRequest(null),
+      error: { message: '读取记忆接口失败' },
+    };
+    mockUseRequest.mockReturnValue(req);
+
+    render(<AiMemoryPage />);
+    await openUser();
+
+    expect(screen.getByText('读取记忆接口失败')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(req.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('切换用户时丢弃上一个用户的陈旧响应', async () => {
+    mockGetUsers.mockResolvedValue({
+      list: [{ ...user, id: 'u2' }],
+      total: 1,
+      page: 1,
+      pageSize: 10,
+      totalPages: 1,
+    });
+    // useRequest 仍返回 u1 的数据，但当前查看的是 u2。
+    mockUseRequest.mockReturnValue(makeUseRequest(memoryPayload()));
+
+    render(<AiMemoryPage />);
+    await openUser('u2');
+
+    expect(await screen.findByText('正在加载该用户的记忆...')).toBeTruthy();
+    // 陈旧数据不得渲染：u1 的偏好 key 不应出现。
+    expect(screen.queryByTitle('语言偏好（language）')).toBeNull();
+    expect(screen.queryByText('该用户暂无长期记忆')).toBeNull();
   });
 });

@@ -16,6 +16,8 @@ import {
   canReadMemory,
   useAiOpsRole,
 } from '@/lib/ai-ops-permissions';
+import { formatDateTime } from '@/lib/datetime';
+import { formatMemoryValue } from '@/lib/memory-display';
 import { maskPhone } from '@/lib/security-utils';
 import type {
   AiMemoryRow,
@@ -81,12 +83,6 @@ function errorMessage(error: unknown): string {
     if (typeof message === 'string' && message) return message;
   }
   return '';
-}
-
-function formatTime(value: string | null | undefined): string {
-  if (!value) return '—';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
 function formatConfidence(value: number): string {
@@ -179,8 +175,6 @@ export default function AiMemoryPage() {
   const [selectedUser, setSelectedUser] = useState<ClientUserListItem | null>(
     null,
   );
-  const [directUserId, setDirectUserId] = useState('');
-  const profileSeq = useRef(0);
 
   // 变更历史抽屉：只看当前点击的那条记忆。
   const [historyTarget, setHistoryTarget] = useState<AiMemoryRow | null>(null);
@@ -250,23 +244,10 @@ export default function AiMemoryPage() {
   };
 
   const selectUser = (user: ClientUserListItem) => {
-    profileSeq.current += 1;
     setSelectedUser(user);
     setSelectedUserId(user.id);
-  };
-
-  const openByUserId = async () => {
-    const id = directUserId.trim();
-    if (!id) return;
-    const seq = ++profileSeq.current;
-    setSelectedUser(null);
-    setSelectedUserId(id);
-    try {
-      const profile = await clientUserApi.getUserById(id);
-      if (seq === profileSeq.current) setSelectedUser(profile);
-    } catch {
-      // 高级入口允许只凭 userId 查看；资料拉取失败时头部只展示 userId。
-    }
+    // 选中后收起搜索结果，避免同一用户在列表和头卡里重复出现。
+    setSearchResults(null);
   };
 
   const deleteOne = async (id: string) => {
@@ -328,7 +309,7 @@ export default function AiMemoryPage() {
       <div className="space-y-5 p-4">
         <PageHeader
           title="客户记忆"
-          description="按用户查看长期记忆；只展示蒸馏值，不展示原始对话"
+          description="查看某个用户被记住的长期记忆和会话摘要；记忆值可软删除或恢复，需要原文时从「查看来源会话」跳转。"
         />
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
           当前角色为 {role || 'viewer'}，无权查看客户记忆。请联系管理员开通
@@ -342,7 +323,7 @@ export default function AiMemoryPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="客户记忆"
-        description="按用户查看长期记忆；只展示蒸馏值，不展示原始对话"
+        description="查看某个用户被记住的长期记忆和会话摘要；记忆值可软删除或恢复，需要原文时从「查看来源会话」跳转。"
       />
 
       {/* 主入口：按手机号 / userId 找用户 */}
@@ -420,30 +401,11 @@ export default function AiMemoryPage() {
           )
         ) : null}
 
-        <details className="mt-4">
-          <summary className="cursor-pointer text-xs text-gray-500">
-            高级：直接输入 userId
-          </summary>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <input
-              className="min-w-[220px] rounded-lg border px-3 py-2 text-sm dark:border-white/10 dark:bg-gray-800"
-              placeholder="userId（高级）"
-              value={directUserId}
-              onChange={(e) => setDirectUserId(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void openByUserId();
-              }}
-            />
-            <Button variant="outline" onClick={() => void openByUserId()}>
-              查看记忆
-            </Button>
-          </div>
-        </details>
       </section>
 
       {!selectedUserId ? (
         <div className="py-6 text-center text-sm text-gray-400">
-          先搜索并选择用户，或使用高级入口直接输入 userId。
+          先搜索并选择用户。
         </div>
       ) : (
         <>
@@ -528,7 +490,8 @@ export default function AiMemoryPage() {
                                   </span>
                                 </h4>
                                 <p className="mt-1 break-words text-sm">
-                                  {memory.value || '（空值）'}
+                                  {formatMemoryValue(memory.key, memory.value) ||
+                                    '（空值）'}
                                 </p>
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
@@ -562,21 +525,13 @@ export default function AiMemoryPage() {
                             </div>
 
                             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500">
-                              <span>
-                                置信度 {formatConfidence(memory.confidence)}
-                              </span>
-                              <span>
-                                重要度 {formatImportance(memory.importance)}
-                              </span>
-                              <span>版本 v{memory.version}</span>
                               <span className={statusClass(memory.status)}>
                                 状态 {statusLabel(memory.status)}
                               </span>
-                              <span>过期 {formatTime(memory.expiresAt)}</span>
                               <span>
                                 最近使用{' '}
                                 {memory.lastUsedAt
-                                  ? formatTime(memory.lastUsedAt)
+                                  ? formatDateTime(memory.lastUsedAt)
                                   : '—'}
                               </span>
                               {memory.sourceConversationId ? (
@@ -590,15 +545,32 @@ export default function AiMemoryPage() {
                                   查看来源会话
                                 </Link>
                               ) : null}
-                              {memory.sourceMessageId ? (
-                                <span
-                                  className="font-mono"
-                                  title={memory.sourceMessageId}
-                                >
-                                  来源消息 {memory.sourceMessageId.slice(0, 8)}…
-                                </span>
-                              ) : null}
                             </div>
+
+                            {/* 置信度/重要度/版本等内部字段收进折叠，默认不占视线。 */}
+                            <details className="mt-2 text-xs text-gray-500">
+                              <summary className="cursor-pointer select-none">
+                                技术信息
+                              </summary>
+                              <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                                <span>
+                                  置信度 {formatConfidence(memory.confidence)}
+                                </span>
+                                <span>
+                                  重要度 {formatImportance(memory.importance)}
+                                </span>
+                                <span>版本 v{memory.version}</span>
+                                <span>过期 {formatDateTime(memory.expiresAt)}</span>
+                                {memory.sourceMessageId ? (
+                                  <span
+                                    className="font-mono"
+                                    title={memory.sourceMessageId}
+                                  >
+                                    来源消息 {memory.sourceMessageId.slice(0, 8)}…
+                                  </span>
+                                ) : null}
+                              </div>
+                            </details>
                           </article>
                         ))}
                       </div>
@@ -615,10 +587,6 @@ export default function AiMemoryPage() {
                 <h3 className="mb-3 text-sm font-semibold">
                   会话摘要（{summaries.length}）
                 </h3>
-                <p className="mb-3 text-xs text-gray-500">
-                  摘要按会话记录，覆盖游标只前进；滞后 = 会话最新消息游标 −
-                  摘要已覆盖消息游标。
-                </p>
                 {summaries.length === 0 ? (
                   <div className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-gray-400 dark:border-white/10">
                     <div className="font-medium">尚未生成</div>
@@ -640,10 +608,13 @@ export default function AiMemoryPage() {
                           >
                             {summaryStatusLabel(summary.status)}
                           </span>
-                          <span className="text-xs text-gray-500">
+                          <span
+                            className="text-xs text-gray-500"
+                            title="覆盖游标只前进：滞后 = 会话最新消息游标 − 摘要已覆盖消息游标"
+                          >
                             已覆盖 {summary.coveredMessageCount} 条 · 滞后{' '}
                             {summary.coverageLag ?? '—'} 条 · 最近生成{' '}
-                            {formatTime(summary.updatedAt)}
+                            {formatDateTime(summary.updatedAt)}
                           </span>
                         </div>
 

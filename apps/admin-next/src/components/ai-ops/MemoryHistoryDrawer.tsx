@@ -4,6 +4,7 @@ import { useMemo } from 'react';
 import { useRequest } from 'ahooks';
 import { X, History } from 'lucide-react';
 import { aiOpsApi } from '@/api';
+import { formatDateTime } from '@/lib/datetime';
 import type { AiMemoryEventRow, AiMemoryRow } from '@/type/types';
 import { AiErrorBanner } from './AiErrorBanner';
 
@@ -28,12 +29,6 @@ export function memoryActionLabel(action: string): string {
 export function formatImportance(value: number): string {
   if (!Number.isFinite(value)) return '—';
   return `${Math.round(value * 100)}%`;
-}
-
-function formatTime(value: string | null | undefined): string {
-  if (!value) return '—';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
 interface Props {
@@ -118,7 +113,7 @@ export function MemoryHistoryDrawer({ memory, onClose }: Props) {
                       {memoryActionLabel(event.action)}
                     </span>
                     <span className="text-xs text-gray-500">
-                      {formatTime(event.createdAt)} · {event.actor}
+                      {formatDateTime(event.createdAt)} · {event.actor}
                     </span>
                   </div>
 
