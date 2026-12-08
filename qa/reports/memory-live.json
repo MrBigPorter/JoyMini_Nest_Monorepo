@@ -1,0 +1,21 @@
+{
+  "startedAt": "2026-12-06T19:54:29.735Z",
+  "finishedAt": "2026-12-06T19:54:29.827Z",
+  "environment": {
+    "db": "qa",
+    "checkpointer": "memory",
+    "llm": "online",
+    "model": "",
+    "routingPinned": {
+      "classifier": "general@0.95"
+    },
+    "meilisearch": "stubbed (fallback path)"
+  },
+  "llmCalls": 0,
+  "maxCalls": 60,
+  "summary": {
+    "passed": 0,
+    "failed": 0
+  },
+  "cases": []
+}
