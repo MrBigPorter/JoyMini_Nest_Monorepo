@@ -69,6 +69,9 @@ describe('AuthService', () => {
     aiMemorySummary: {
       deleteMany: jest.fn(),
     },
+    aiMemoryEvent: {
+      deleteMany: jest.fn(),
+    },
   };
 
   const mockPrisma = {
@@ -378,14 +381,13 @@ describe('AuthService', () => {
     mockCtx.aiTrace.deleteMany.mockResolvedValue({ count: 2 });
     mockCtx.chatMessage.deleteMany.mockResolvedValue({ count: 2 });
     mockCtx.chatMember.deleteMany.mockResolvedValue({ count: 2 });
-    mockCtx.conversation.findMany.mockResolvedValue([
-      { id: 'conv_user_only' },
-    ]);
+    mockCtx.conversation.findMany.mockResolvedValue([{ id: 'conv_user_only' }]);
     mockCtx.conversationFlowBinding.deleteMany.mockResolvedValue({ count: 1 });
     mockCtx.groupJoinRequest.deleteMany.mockResolvedValue({ count: 0 });
     mockCtx.conversation.deleteMany.mockResolvedValue({ count: 1 });
     mockCtx.aiUserMemory.deleteMany.mockResolvedValue({ count: 3 });
     mockCtx.aiMemorySummary.deleteMany.mockResolvedValue({ count: 4 });
+    mockCtx.aiMemoryEvent.deleteMany.mockResolvedValue({ count: 2 });
     mockCtx.userBookmark.deleteMany.mockResolvedValue({ count: 5 });
     mockCtx.user.update.mockResolvedValue({});
 
@@ -449,6 +451,10 @@ describe('AuthService', () => {
       where: { userId: 'user_1' },
     });
     expect(mockCtx.aiMemorySummary.deleteMany).toHaveBeenCalledWith({
+      where: { userId: 'user_1' },
+    });
+    // 变更历史随注销一并清理。
+    expect(mockCtx.aiMemoryEvent.deleteMany).toHaveBeenCalledWith({
       where: { userId: 'user_1' },
     });
     expect(mockCtx.userBookmark.deleteMany).toHaveBeenCalledWith({

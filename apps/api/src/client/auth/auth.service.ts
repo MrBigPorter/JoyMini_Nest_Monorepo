@@ -165,7 +165,9 @@ export class AuthService {
         });
 
         // 7. 删除 trace（spans 走 onDelete: Cascade）。
-        const deletedTraces = await tx.aiTrace.deleteMany({ where: { userId } });
+        const deletedTraces = await tx.aiTrace.deleteMany({
+          where: { userId },
+        });
 
         // 8. 删除用户自己发送的消息与会话成员关系；其他成员消息保留。
         const deletedMessages = await tx.chatMessage.deleteMany({
@@ -206,6 +208,8 @@ export class AuthService {
         const [memoryDeleted, summaryDeleted] = await Promise.all([
           tx.aiUserMemory.deleteMany({ where: { userId } }),
           tx.aiMemorySummary.deleteMany({ where: { userId } }),
+          // 变更历史含旧/新记忆值，属于注销必须清理的数据。
+          tx.aiMemoryEvent.deleteMany({ where: { userId } }),
         ]);
 
         // 11. 删除所有书签
