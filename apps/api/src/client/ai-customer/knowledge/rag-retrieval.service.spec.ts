@@ -106,6 +106,65 @@ describe('RagRetrievalService 版本过滤（Task 5）', () => {
     expect(ids).toContain('d1');
     expect(ids).not.toContain('d2');
   });
+
+  it('当前版本已有 chunk 的文档不再走整篇兜底（避免整篇挤占 topK 后被截断）', async () => {
+    const { service, prisma } = build();
+    const doc = (overrides: Record<string, any>) => ({
+      version: 2,
+      activeVersion: 2,
+      priority: 'P0',
+      domain: 'rag',
+      language: 'zh',
+      ...overrides,
+    });
+    prisma.knowledgeDocument.findMany.mockResolvedValue([
+      // 有当前版本 chunk → 切片层能查到，不该再返回整篇
+      doc({
+        id: 'chunked',
+        title: '平台规则',
+        content: '平台规则 退款 7 个工作日',
+        keywords: ['平台规则'],
+        docId: 'platform-rules',
+      }),
+      // 完全没有 chunk → 仍需要整篇兜底
+      doc({
+        id: 'no-chunk',
+        title: '新文档',
+        content: '退款 5 个工作日到账',
+        keywords: ['退款'],
+        docId: 'refund',
+      }),
+      // 只有旧版本 chunk（activeVersion 那一版没切块）→ 切片层查不到，仍需兜底
+      doc({
+        id: 'stale-chunk',
+        title: '旧块文档',
+        content: '退款 3 个工作日到账',
+        keywords: ['退款'],
+        docId: 'refund-old',
+      }),
+    ]);
+    prisma.$queryRawUnsafe.mockResolvedValue([
+      { document_id: 'chunked', document_version: 2 },
+      { document_id: 'stale-chunk', document_version: 1 },
+    ]);
+
+    const results = await (service as any).keywordSearchDocs(
+      '退款',
+      ['退款'],
+      undefined,
+      5,
+    );
+
+    const ids = results.map((r: any) => r.documentId);
+    expect(ids).not.toContain('chunked');
+    expect(ids).toContain('no-chunk');
+    expect(ids).toContain('stale-chunk');
+
+    const [, queriedIds] = prisma.$queryRawUnsafe.mock.calls[0];
+    expect(queriedIds).toEqual(
+      expect.arrayContaining(['chunked', 'no-chunk', 'stale-chunk']),
+    );
+  });
 });
 
 /**

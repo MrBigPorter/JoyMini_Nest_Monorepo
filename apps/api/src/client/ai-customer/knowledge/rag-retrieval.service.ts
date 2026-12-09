@@ -770,6 +770,12 @@ export class RagRetrievalService {
   // 原始 Phase 1 retrieve() 逻辑的保留版。
   // 在 KnowledgeDocument 上做全表扫描 + JS 评分。
   // 性能最差但覆盖最全：即使 chunk 完全不存在也能查到。
+  //
+  // 只兜底「当前版本还没有 chunk」的文档：有 chunk 的文档一律走前三层的
+  // 切片检索。整篇正文当一条结果会同时踩两个坑——
+  //   1. 和切片抢 topK 名额，长文档后半篇的切片反而进不来；
+  //   2. 装配阶段按结果条数均分预算，整篇会被截断（约 1955 字符），
+  //      长文档后半篇到不了模型（2026-12-10「平台规则」只答到第 3 步）。
   // ===========================================================================
 
   private async keywordSearchDocs(
@@ -789,7 +795,13 @@ export class RagRetrievalService {
       // 版本过滤：这一层读的是 Document.content（最新写入的正文），不是某一版的 chunk。
       // 正在暂存新版本的文档（version > activeVersion）如果参与，就会把还没上线的
       // 正文提前返回给用户——那正是"规则改了但用户看到的是新版/旧版对不上"的另一条路径。
-      const docs = allDocs.filter((d) => d.activeVersion === d.version);
+      let docs = allDocs.filter((d) => d.activeVersion === d.version);
+
+      if (docs.length === 0) return [];
+
+      // 有「当前对外版本」chunk 的文档交给切片层，整篇兜底不参与。
+      const chunkedDocIds = await this.findDocsWithActiveVersionChunks(docs);
+      docs = docs.filter((doc) => !chunkedDocIds.has(doc.id));
 
       if (docs.length === 0) return [];
 
@@ -846,6 +858,39 @@ export class RagRetrievalService {
       this.logger.warn(`[keywordSearchDocs] failed: ${message}`);
       return [];
     }
+  }
+
+  /**
+   * 找出「当前对外版本已经有 chunk」的文档 id。
+   *
+   * 判断条件是 chunk.documentVersion === document.activeVersion：
+   * 只有这一版 chunk 会被切片层检索到。文档如果只残留旧版本 chunk，
+   * 切片层查不到，仍然需要整篇兜底。
+   */
+  private async findDocsWithActiveVersionChunks(
+    docs: Array<{ id: string; activeVersion: number }>,
+  ): Promise<Set<string>> {
+    const rows = await this.prisma.$queryRawUnsafe<
+      Array<{ document_id: string; document_version: number }>
+    >(
+      `SELECT DISTINCT document_id, document_version
+         FROM document_chunks
+        WHERE document_id = ANY($1::varchar[])`,
+      docs.map((doc) => doc.id),
+    );
+
+    const versionsByDoc = new Map<string, Set<number>>();
+    for (const row of rows ?? []) {
+      const versions = versionsByDoc.get(row.document_id) ?? new Set<number>();
+      versions.add(Number(row.document_version));
+      versionsByDoc.set(row.document_id, versions);
+    }
+
+    return new Set(
+      docs
+        .filter((doc) => versionsByDoc.get(doc.id)?.has(doc.activeVersion))
+        .map((doc) => doc.id),
+    );
   }
 
   // ===========================================================================
