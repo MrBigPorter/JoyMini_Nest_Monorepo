@@ -5,7 +5,9 @@ function makeService() {
   const prisma: any = {
     aiTrace: {
       create: jest.fn().mockResolvedValue({ id: 'trace-1', spans: [] }),
-      findMany: jest.fn().mockResolvedValue([{ id: 'trace-1' }]),
+      findMany: jest
+        .fn()
+        .mockResolvedValue([{ id: 'trace-1', conversationId: 'conv-1' }]),
       count: jest.fn().mockResolvedValue(1),
       findUnique: jest.fn(),
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -13,6 +15,9 @@ function makeService() {
     aiScore: {
       findMany: jest.fn().mockResolvedValue([]),
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
+    conversation: {
+      findMany: jest.fn().mockResolvedValue([]),
     },
   };
   return { service: new TraceService(prisma), prisma };
@@ -137,11 +142,38 @@ describe('TraceService', () => {
       where: { conversationId: 'conv-1', intent: 'order' },
     });
     expect(result).toEqual({
-      list: [{ id: 'trace-1' }],
+      list: [
+        {
+          id: 'trace-1',
+          conversationId: 'conv-1',
+          hasConversation: false,
+        },
+      ],
       total: 1,
       page: 2,
       pageSize: 10,
     });
+  });
+
+  it('list 标记 trace 的会话是否仍存在', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiTrace.findMany.mockResolvedValue([
+      { id: 'trace-1', conversationId: 'conv-1' },
+      { id: 'trace-2', conversationId: 'conv-gone' },
+    ]);
+    prisma.aiTrace.count.mockResolvedValue(2);
+    prisma.conversation.findMany.mockResolvedValue([{ id: 'conv-1' }]);
+
+    const result = await service.list();
+
+    expect(prisma.conversation.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['conv-1', 'conv-gone'] } },
+      select: { id: true },
+    });
+    expect(result.list).toEqual([
+      { id: 'trace-1', conversationId: 'conv-1', hasConversation: true },
+      { id: 'trace-2', conversationId: 'conv-gone', hasConversation: false },
+    ]);
   });
 
   it('list 对 pageSize 做上限保护', async () => {
@@ -158,10 +190,18 @@ describe('TraceService', () => {
 
   it('get 返回含 spans 的详情', async () => {
     const { service, prisma } = makeService();
-    const detail = { id: 'trace-1', spans: [{ id: 'span-1' }] };
+    const detail = {
+      id: 'trace-1',
+      conversationId: 'conv-1',
+      spans: [{ id: 'span-1' }],
+    };
     prisma.aiTrace.findUnique.mockResolvedValue(detail);
 
-    await expect(service.get('trace-1')).resolves.toEqual({ ...detail, scores: [] });
+    await expect(service.get('trace-1')).resolves.toEqual({
+      ...detail,
+      scores: [],
+      hasConversation: false,
+    });
     expect(prisma.aiTrace.findUnique).toHaveBeenCalledWith({
       where: { id: 'trace-1' },
       include: {

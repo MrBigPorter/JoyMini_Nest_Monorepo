@@ -71,6 +71,45 @@ function jsonBlock(value: unknown): string {
   }
 }
 
+/**
+ * 会话跳转：trace 与会话无外键，会话被删后 trace 仍在。
+ * 此时不渲染链接，只标注「会话已删除」，避免点进去必然报错。
+ */
+function ConversationLink({
+  conversationId,
+  hasConversation,
+  className,
+}: {
+  conversationId: string;
+  hasConversation?: boolean;
+  className?: string;
+}) {
+  if (hasConversation === false) {
+    return (
+      <span
+        className="break-all font-mono text-xs text-gray-400 dark:text-gray-500"
+        title="会话已删除，仅保留链路记录"
+      >
+        {conversationId}
+        <span className="ml-1 inline-block rounded bg-gray-100 px-1 py-0.5 align-middle text-[10px] text-gray-500 dark:bg-white/10 dark:text-gray-400">
+          会话已删除
+        </span>
+      </span>
+    );
+  }
+  return (
+    <Link
+      href={`/ai-ops/context?conversationId=${encodeURIComponent(
+        conversationId,
+      )}`}
+      className={className}
+      title={conversationId}
+    >
+      {conversationId}
+    </Link>
+  );
+}
+
 export default function AiTracesPage() {
   const role = useAiOpsRole();
   const rawTextPlaceholder = role === 'VIEWER' ? '只读账号不显示原文' : null;
@@ -232,15 +271,11 @@ export default function AiTracesPage() {
                       {formatTime(row.createdAt)}
                     </td>
                     <td className="px-2 py-2">
-                      <Link
-                        href={`/ai-ops/context?conversationId=${encodeURIComponent(
-                          row.conversationId,
-                        )}`}
+                      <ConversationLink
+                        conversationId={row.conversationId}
+                        hasConversation={row.hasConversation}
                         className="break-all font-mono text-xs text-primary-600 hover:underline dark:text-primary-400"
-                        title={row.conversationId}
-                      >
-                        {row.conversationId}
-                      </Link>
+                      />
                     </td>
                     <td className="px-2 py-2">{row.intent || '—'}</td>
                     <td className="px-2 py-2">
@@ -359,14 +394,11 @@ function TraceDetailBody({ detail }: { detail: AiTraceDetail }) {
         <div>
           <dt className="text-gray-500">会话</dt>
           <dd className="mt-1 break-all font-mono">
-            <Link
-              href={`/ai-ops/context?conversationId=${encodeURIComponent(
-                detail.conversationId,
-              )}`}
+            <ConversationLink
+              conversationId={detail.conversationId}
+              hasConversation={detail.hasConversation}
               className="text-primary-600 hover:underline dark:text-primary-400"
-            >
-              {detail.conversationId}
-            </Link>
+            />
           </dd>
         </div>
         <div>

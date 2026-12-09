@@ -3042,6 +3042,8 @@ export interface AiTraceRow {
   promptName: string | null;
   promptVersion: number | null;
   metadata: Record<string, any> | null;
+  /** trace 与会话无外键；会话已删除时该 trace 仍保留，但无法跳转上下文。 */
+  hasConversation?: boolean;
   createdAt: string;
 }
 

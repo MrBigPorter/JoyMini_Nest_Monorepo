@@ -142,6 +142,17 @@ describe('AiTracesPage', () => {
     );
   });
 
+  it('会话已删除时只标注不渲染链接', () => {
+    wireList({
+      data: { list: [{ ...row, hasConversation: false }], total: 1 },
+    });
+    render(<AiTracesPage />);
+
+    expect(screen.queryByRole('link', { name: /conv-1/ })).toBeNull();
+    expect(screen.getByText('conv-1')).toBeTruthy();
+    expect(screen.getByText('会话已删除')).toBeTruthy();
+  });
+
   it('VIEWER 看不到链路原文', async () => {
     mockRole.current = 'VIEWER';
     render(<AiTracesPage />);

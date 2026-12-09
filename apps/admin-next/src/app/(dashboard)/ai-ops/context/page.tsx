@@ -101,7 +101,9 @@ function errorMessage(error: unknown): string {
 const SNAPSHOT_ERROR_MESSAGES: Record<string, string> = {
   graph_not_initialized:
     'AI 图谱尚未初始化，暂时读不到会话上下文，请稍后重试。',
-  thread_not_found: '未找到该会话的 checkpoint（会话不存在或尚未产生对话）。',
+  conversation_not_found:
+    '会话记录已被删除（仅链路追踪保留），无法读取上下文。',
+  thread_not_found: '该会话尚未产生对话（暂无 checkpoint）。',
   inspect_failed: '读取会话上下文失败，请稍后重试。',
 };
 
@@ -109,24 +111,16 @@ function snapshotErrorMessage(code: string): string {
   return SNAPSHOT_ERROR_MESSAGES[code] ?? `读取上下文失败（${code}）`;
 }
 
+// 与 graph state 的 flowState schema 对齐（state.ts）：只有这三个字段。
+// step 本身即状态（IDLE/FILLING/CONFIRMING/QUERYING/RAG/COMPLETED/FAILED），
+// 不再另设 status 行；真正的槽位在 contextState.slots，归右卡片。
 const FLOW_ROWS: Array<{ label: string; keys: string[] }> = [
-  { label: '流程', keys: ['flow', 'activeFlow'] },
-  { label: '流程类型', keys: ['flowType', 'type'] },
+  { label: '流程', keys: ['activeFlow'] },
   { label: '步骤', keys: ['step'] },
-  { label: '状态', keys: ['status'] },
-  { label: '槽位', keys: ['slots', 'data'] },
+  { label: '流程数据', keys: ['data'] },
 ];
 
-const KNOWN_FLOW_KEYS = new Set([
-  'flow',
-  'activeFlow',
-  'flowType',
-  'type',
-  'step',
-  'status',
-  'slots',
-  'data',
-]);
+const KNOWN_FLOW_KEYS = new Set(['activeFlow', 'step', 'data']);
 
 const MESSAGE_ROLE_LABELS: Record<string, string> = {
   human: '用户',
@@ -284,6 +278,11 @@ export default function AiContextPage() {
   const extraFlowKeys = Object.keys(flowState).filter(
     (key) => !KNOWN_FLOW_KEYS.has(key) && hasContent(flowState[key]),
   );
+  // 只渲染有值的行：不存在的字段不再用「未提供」占位。
+  const flowRows = FLOW_ROWS.map((row) => ({
+    row,
+    value: pick(flowState, row.keys),
+  })).filter(({ value }) => hasContent(value));
   const slotEntries = isObject(contextState.slots)
     ? Object.entries(contextState.slots).filter(([, value]) =>
         hasContent(value),
@@ -503,26 +502,15 @@ export default function AiContextPage() {
                     按业务字段汇总，原始结构见页面底部。
                   </p>
                   <dl className="mt-3 divide-y divide-gray-100 text-sm dark:divide-white/5">
-                    {FLOW_ROWS.map((row) => {
-                      const value = pick(flowState, row.keys);
-                      return (
-                        <div
-                          key={row.label}
-                          className="grid grid-cols-[88px_1fr] gap-3 py-2"
-                        >
-                          <dt className="text-gray-500">{row.label}</dt>
-                          <dd
-                            className={
-                              hasContent(value)
-                                ? 'break-words'
-                                : 'text-gray-400'
-                            }
-                          >
-                            {readable(value)}
-                          </dd>
-                        </div>
-                      );
-                    })}
+                    {flowRows.map(({ row, value }) => (
+                      <div
+                        key={row.label}
+                        className="grid grid-cols-[88px_1fr] gap-3 py-2"
+                      >
+                        <dt className="text-gray-500">{row.label}</dt>
+                        <dd className="break-words">{readable(value)}</dd>
+                      </div>
+                    ))}
                     {extraFlowKeys.map((key) => (
                       <div
                         key={key}
@@ -535,6 +523,11 @@ export default function AiContextPage() {
                       </div>
                     ))}
                   </dl>
+                  {flowRows.length === 0 && extraFlowKeys.length === 0 ? (
+                    <div className="mt-3 text-sm text-gray-400">
+                      该会话没有进行中的流程数据。
+                    </div>
+                  ) : null}
                 </section>
 
                 <section className={cardClass}>

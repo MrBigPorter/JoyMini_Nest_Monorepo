@@ -455,7 +455,10 @@ export class AiCustomerService implements OnModuleDestroy {
       where: { id: conversationId },
       select: { threadId: true },
     });
-    if (!conversation?.threadId) return { error: 'thread_not_found' };
+    // 区分「会话已删」与「会话存在但还没聊」：前者 trace 仍在但上下文无从恢复，
+    // 管理端要能给出不同提示，而不是都报 thread_not_found。
+    if (!conversation) return { error: 'conversation_not_found' };
+    if (!conversation.threadId) return { error: 'thread_not_found' };
 
     const state = await this.compiledGraph.getState({
       configurable: { thread_id: conversation.threadId },

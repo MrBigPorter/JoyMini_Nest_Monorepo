@@ -185,7 +185,20 @@ export class TraceService {
       this.prisma.aiTrace.count({ where }),
     ]);
 
-    return { list, total, page, pageSize };
+    // trace 与会话没有外键：会话删除后 trace 仍是合法审计记录。
+    // 附上 hasConversation，管理端据此决定是否能跳转会话上下文。
+    const existing = await this.existingConversationIds(
+      list.map((row) => row.conversationId),
+    );
+    return {
+      list: list.map((row) => ({
+        ...row,
+        hasConversation: existing.has(row.conversationId),
+      })),
+      total,
+      page,
+      pageSize,
+    };
   }
 
   /** 详情：附上 span 时间线，按开始时间升序。 */
@@ -204,7 +217,25 @@ export class TraceService {
     ]);
 
     if (!trace) throw new NotFoundException('Trace not found');
-    return { ...trace, scores };
+    const existing = await this.existingConversationIds([
+      trace.conversationId,
+    ]);
+    return {
+      ...trace,
+      scores,
+      hasConversation: existing.has(trace.conversationId),
+    };
+  }
+
+  /** 批量确认 trace 指向的会话是否仍存在；空列表不发查询。 */
+  private async existingConversationIds(ids: string[]): Promise<Set<string>> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (unique.length === 0) return new Set();
+    const rows = await this.prisma.conversation.findMany({
+      where: { id: { in: unique } },
+      select: { id: true },
+    });
+    return new Set(rows.map((row) => row.id));
   }
 }
 
