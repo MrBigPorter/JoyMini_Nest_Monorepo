@@ -248,6 +248,11 @@ describe('KbVersionService.purgeStaleVersions（Task 7）', () => {
           ? jest.fn().mockRejectedValue(new Error('db down'))
           : jest.fn().mockResolvedValue({ count: 3 }),
       },
+      documentSection: {
+        deleteMany: opts.deleteRejects
+          ? jest.fn().mockRejectedValue(new Error('db down'))
+          : jest.fn().mockResolvedValue({ count: 2 }),
+      },
       $queryRawUnsafe: jest.fn(),
     };
     const meilisearch = {
@@ -285,11 +290,31 @@ describe('KbVersionService.purgeStaleVersions（Task 7）', () => {
     expect(prisma.documentChunk.deleteMany).toHaveBeenCalledWith({
       where: { documentId: 'doc_1', documentVersion: { lt: 4 } },
     });
+    // section 与 chunk 成对清理：版本条件完全一致。
+    expect(prisma.documentSection.deleteMany).toHaveBeenCalledWith({
+      where: { documentId: 'doc_1', documentVersion: { lt: 4 } },
+    });
     expect(meilisearch.deleteChunkVersionsBelow).toHaveBeenCalledWith(
       'doc_1',
       4,
     );
     expect(result.documents).toBe(1);
+  });
+
+  it('只清旧版本：activeVersion 与 staging 版本不在删除范围内', async () => {
+    const { service, prisma } = build({
+      staleDocs: [{ id: 'doc_1', activeVersion: 4 }],
+    });
+
+    await service.purgeStaleVersions(new Date());
+
+    const expected = { documentId: 'doc_1', documentVersion: { lt: 4 } };
+    expect(prisma.documentChunk.deleteMany).toHaveBeenCalledWith({
+      where: expected,
+    });
+    expect(prisma.documentSection.deleteMany).toHaveBeenCalledWith({
+      where: expected,
+    });
   });
 
   it('没有到保留期的文档：什么都不做', async () => {

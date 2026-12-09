@@ -1518,6 +1518,7 @@ export type AiConfigGroup =
   | 'security'
   | 'intent'
   | 'retrieval'
+  | 'ingest'
   | 'support'
   | 'usage'
   | 'retention'
@@ -2150,8 +2151,32 @@ export interface DocumentChunk {
   content: string;
   tokenCount: number;
   documentVersion: number;
+  /** 所属章节；旧版切分（无章节索引）时为 null */
+  sectionId?: string | null;
+  sectionIndex?: number | null;
+  headingPath?: string | null;
+  charStart?: number | null;
+  charEnd?: number | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 章节 manifest 中的一项（只含结构信息，不含正文）。 */
+export interface DocumentSectionSummary {
+  sectionIndex: number;
+  sectionKey: string;
+  headingPath: string;
+  headingLevel: number;
+  title: string;
+  tokenCount: number;
+}
+
+/** `GET /admin/rag/:id/sections` 的响应。 */
+export interface DocumentSectionManifest {
+  documentVersion: number | null;
+  sections: DocumentSectionSummary[];
+  /** 没有已激活版本时的说明 */
+  reason?: string;
 }
 
 export interface DocumentChunkDiffEntry {

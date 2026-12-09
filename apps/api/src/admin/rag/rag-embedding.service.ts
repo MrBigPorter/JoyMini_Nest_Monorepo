@@ -129,8 +129,8 @@ export class RagEmbeddingService {
     const versionClause =
       targetVersion != null ? ` AND document_version = $2` : '';
     const sql = force
-      ? `SELECT id, chunk_index, content, document_version FROM document_chunks WHERE document_id = $1${versionClause} ORDER BY chunk_index ASC`
-      : `SELECT id, chunk_index, content, document_version FROM document_chunks WHERE document_id = $1 AND embedding IS NULL${versionClause} ORDER BY chunk_index ASC`;
+      ? `SELECT id, chunk_index, content, document_version, section_id, section_index, heading_path FROM document_chunks WHERE document_id = $1${versionClause} ORDER BY chunk_index ASC`
+      : `SELECT id, chunk_index, content, document_version, section_id, section_index, heading_path FROM document_chunks WHERE document_id = $1 AND embedding IS NULL${versionClause} ORDER BY chunk_index ASC`;
     const sqlParams: unknown[] =
       targetVersion != null ? [documentId, targetVersion] : [documentId];
 
@@ -140,6 +140,9 @@ export class RagEmbeddingService {
         chunk_index: number;
         content: string;
         document_version: number;
+        section_id: string | null;
+        section_index: number | null;
+        heading_path: string | null;
       }[]
     >(sql, ...sqlParams);
 
@@ -201,6 +204,9 @@ export class RagEmbeddingService {
       chunkIndex: c.chunk_index,
       content: c.content,
       documentVersion: c.document_version,
+      sectionId: c.section_id,
+      sectionIndex: c.section_index,
+      headingPath: c.heading_path,
     }));
 
     // 用 p-limit 做并发控制（已存在于项目依赖中）
@@ -244,6 +250,9 @@ export class RagEmbeddingService {
       chunkIndex: number;
       content: string;
       documentVersion: number;
+      sectionId: string | null;
+      sectionIndex: number | null;
+      headingPath: string | null;
     },
     result: EmbeddingResult,
     document?: {
@@ -260,9 +269,14 @@ export class RagEmbeddingService {
     } | null,
   ): Promise<void> {
     try {
+      // 向量输入显式带上 headingPath：同一正文出现在不同章节下语义不同，
+      // 标题是区分它们的唯一线索。不含文档 title —— 改标题不该让全库向量失效。
+      const embeddingInput = chunk.headingPath
+        ? `${chunk.headingPath}\n${chunk.content}`
+        : chunk.content;
       // 调用 AiService.generateEmbedding() 将文本转为 1024 维向量
       // 参考 intent-classifier.ts 第 132 行同样的用法
-      const vec = await this.aiService.generateEmbedding(chunk.content, {
+      const vec = await this.aiService.generateEmbedding(embeddingInput, {
         task: 'retrieval.passage',
       });
 
@@ -311,6 +325,9 @@ export class RagEmbeddingService {
           contentType: document.contentType,
           locale: document.locale,
           isActive: document.isActive,
+          sectionId: chunk.sectionId,
+          sectionIndex: chunk.sectionIndex,
+          headingPath: chunk.headingPath,
           documentVersion: chunk.documentVersion,
           // 暂存期不可见：新版本要等 KbVersionService 过门、切换 activeVersion
           // 之后才翻转成 true。在此之前检索只返回旧版本。

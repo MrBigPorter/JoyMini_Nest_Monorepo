@@ -138,6 +138,26 @@ describe('MeilisearchService.indexChunk（缺陷 A）', () => {
     expect(doc.isActiveVersion).toBe(false);
   });
 
+  it('写入章节字段，供检索按 section 聚合与过滤', async () => {
+    const addDocuments = jest.fn().mockResolvedValue({ taskUid: 9 });
+    const service = makeService({
+      index: () => ({ addDocuments }),
+      tasks: { waitForTask: jest.fn().mockResolvedValue({}) },
+    });
+
+    await service.indexChunk({
+      ...chunkData(),
+      sectionId: 'sec_1',
+      sectionIndex: 3,
+      headingPath: 'Platform Rules > Prohibited Items',
+    });
+
+    const [doc] = addDocuments.mock.calls[0][0];
+    expect(doc.sectionId).toBe('sec_1');
+    expect(doc.sectionIndex).toBe(3);
+    expect(doc.headingPath).toBe('Platform Rules > Prohibited Items');
+  });
+
   it('缺省 isActiveVersion = true，保证老调用点写入的条目仍可被检索', async () => {
     const addDocuments = jest.fn().mockResolvedValue({ taskUid: 8 });
     const service = makeService({

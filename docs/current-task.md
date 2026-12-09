@@ -296,6 +296,7 @@ git worktree list
 | `docs/AI-joymini/96-OTP生产化-SDD.md`                  | T1-1 修复规格：fail-closed、pepper 启动校验、SmsProvider 抽象                        |
 | `docs/AI-joymini/97-项目全景评估与落地清单.md`         | **全景评估**：42 项能力总账、落地三档、剩余 14 项难度与顺序                          |
 | `docs/AI-joymini/98-转人工闭环-SDD.md`                 | T2-5 修复规格：状态机 + 认领 CAS + SLA 扫描 + **G6（T1-4 把客服 join_chat 挡住了）** |
+| `docs/AI-joymini/127-知识库章节级入库-SDD.md`          | 章节级入库：section/chunk 两级结构、统一写入、build-first 重建、成对保留清理 |
 | `tools/eval/`                                          | 回放工具（`run-replay.sh`）与基线文件                                                |
 | `docs/AI-joymini/91-一条消息的旅程.html`               | 调用链主干 7 框，读懂代码的地图                                                      |
 | `docs/coding-standards.md`                             | 9 维度检查                                                                           |

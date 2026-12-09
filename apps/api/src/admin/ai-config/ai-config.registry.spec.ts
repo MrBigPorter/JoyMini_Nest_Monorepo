@@ -229,6 +229,22 @@ describe('ai-config.registry', () => {
     expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'default' });
   });
 
+  it('章节级入库默认开启、热生效，可一键回退旧切分', () => {
+    const def = defOf('ingest.sectionIndex.enabled');
+    expect(def.group).toBe('ingest');
+    expect(def.type).toBe('boolean');
+    expect(def.defaultValue).toBe(true);
+    expect(def.appliesAt).toBe('runtime');
+    expect(validateAiConfigValue(def, 'false')).toEqual({
+      ok: true,
+      value: false,
+    });
+    expect(resolveFallbackValue(def)).toEqual({
+      value: true,
+      source: 'default',
+    });
+  });
+
   it('检查点清理开关默认关闭、热生效，可用 env 兜底', () => {
     const def = defOf('switches.checkpointRetentionEnabled');
     expect(def.type).toBe('boolean');

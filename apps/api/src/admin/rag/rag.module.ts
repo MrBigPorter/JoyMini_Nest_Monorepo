@@ -7,6 +7,7 @@ import { RagService } from './rag.service';
 import { RagSyncService } from './rag-sync.service';
 import { RagDocumentVersionService } from './rag-document-version.service';
 import { RagChunkService } from './rag-chunk.service';
+import { DocumentPersistenceService } from './document-persistence.service';
 import { RagEmbeddingService } from './rag-embedding.service';
 import { RagEmbeddingQueueModule } from './rag-embedding-queue.module';
 import { RagQualityService } from './rag-quality.service';
@@ -29,6 +30,7 @@ import { KnowledgeDomainService } from './knowledge-domain.service';
     RagSyncService,
     RagDocumentVersionService,
     RagChunkService,
+    DocumentPersistenceService,
     RagEmbeddingService,
     RagQualityService,
     RagVersionPurgeTask,

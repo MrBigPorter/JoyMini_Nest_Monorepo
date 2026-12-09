@@ -58,11 +58,10 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
     );
 
     const ragChunkService = {
-      chunkText: jest
-        .fn()
-        .mockResolvedValue([
-          { index: 0, content: '退款 5 个工作日', tokenCount: 10 },
-        ]),
+      chunkForIngest: jest.fn().mockResolvedValue({
+        sections: [],
+        chunks: [{ index: 0, content: '退款 5 个工作日', tokenCount: 10 }],
+      }),
     };
     const ragQualityService = {
       check: jest
@@ -70,18 +69,24 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
         .mockReturnValue({ passed: true, overallScore: 90, flags: [] }),
     };
     const queue = { add: jest.fn().mockResolvedValue({ id: 'job-1' }) };
+    const documentPersistence = {
+      persistVersion: jest
+        .fn()
+        .mockResolvedValue({ sectionCount: 0, chunkCount: 1 }),
+    };
 
     const service = new RagSyncService(
       prisma as any,
       ragChunkService as any,
       {} as any, // ragEmbeddingService
       ragQualityService as any,
+      documentPersistence as any,
       {} as any, // uploadService
       { resolve: jest.fn(async (domain: string) => domain) } as any, // knowledgeDomainService
       queue as any,
     );
 
-    return { service, prisma, queue };
+    return { service, prisma, queue, documentPersistence };
   };
 
   const file = {
@@ -101,12 +106,17 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
   });
 
   it('新 chunk 带新版本号，且入队任务携带 targetVersion', async () => {
-    const { service, prisma, queue } = build();
+    const { service, prisma, queue, documentPersistence } = build();
 
     await service.uploadFile(file);
 
-    const [createArgs] = prisma.documentChunk.createMany.mock.calls[0];
-    expect(createArgs.data[0].documentVersion).toBe(3);
+    // section 与 chunk 走统一持久化入口，版本号取递增后的 3。
+    expect(documentPersistence.persistVersion).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'doc_1', version: 3 }),
+      expect.objectContaining({ chunks: expect.any(Array) }),
+      3,
+    );
 
     // 上传覆盖同样要在历史里留下这一版。
     expect(prisma.knowledgeDocumentVersion.createMany).toHaveBeenCalledWith(

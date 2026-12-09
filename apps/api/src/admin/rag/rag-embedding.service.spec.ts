@@ -63,7 +63,7 @@ describe('RagEmbeddingService 索引顺序（缺陷 A）', () => {
       meilisearchService as any,
     );
 
-    return { service, calls, prisma };
+    return { service, calls, prisma, aiService, meilisearchService };
   };
 
   it('先写 Meili 再写向量，保证 Meili 失败时重试能补上', async () => {
@@ -97,6 +97,46 @@ describe('RagEmbeddingService 索引顺序（缺陷 A）', () => {
       'refund',
       'payout',
     ]);
+  });
+
+  it('向量输入带 headingPath，且 Meili 同时写入章节字段', async () => {
+    const { service, prisma, aiService, meilisearchService } = build();
+    prisma.$queryRawUnsafe.mockResolvedValue([
+      {
+        id: 'chunk_1',
+        chunk_index: 0,
+        content: '拒收违禁品的处罚',
+        document_version: 2,
+        section_id: 'sec_1',
+        section_index: 3,
+        heading_path: 'Platform Rules > Prohibited Items',
+      },
+    ]);
+
+    await service.embedDocument('doc_1');
+
+    expect(aiService.generateEmbedding).toHaveBeenCalledWith(
+      'Platform Rules > Prohibited Items\n拒收违禁品的处罚',
+      { task: 'retrieval.passage' },
+    );
+    expect(meilisearchService.indexChunk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sectionId: 'sec_1',
+        sectionIndex: 3,
+        headingPath: 'Platform Rules > Prohibited Items',
+        documentVersion: 2,
+      }),
+    );
+  });
+
+  it('旧版切分没有 headingPath 时向量输入就是 chunk 正文', async () => {
+    const { service, aiService } = build();
+
+    await service.embedDocument('doc_1');
+
+    expect(aiService.generateEmbedding).toHaveBeenCalledWith('退款政策', {
+      task: 'retrieval.passage',
+    });
   });
 
   it('Meili 失败时不计成功，向量也不写（留给重试）', async () => {

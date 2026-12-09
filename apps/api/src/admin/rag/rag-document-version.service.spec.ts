@@ -66,9 +66,10 @@ function buildService(
       .mockImplementation(async (fn: (client: typeof tx) => unknown) => fn(tx)),
   };
   const chunkService = {
-    chunkText: jest
-      .fn()
-      .mockResolvedValue([{ index: 0, content: 'old content', tokenCount: 2 }]),
+    chunkForIngest: jest.fn().mockResolvedValue({
+      sections: [],
+      chunks: [{ index: 0, content: 'old content', tokenCount: 2 }],
+    }),
   };
   const qualityService = {
     check: jest.fn().mockReturnValue({
@@ -86,16 +87,31 @@ function buildService(
       : jest.fn().mockResolvedValue({ id: 'job-1' }),
   };
   const auditLog = { recordTx: jest.fn().mockResolvedValue({ id: 'audit-1' }) };
+  const documentPersistence = {
+    persistVersion: jest
+      .fn()
+      .mockResolvedValue({ sectionCount: 0, chunkCount: 1 }),
+  };
 
   const service = new RagDocumentVersionService(
     prisma as never,
     chunkService as never,
     qualityService as never,
+    documentPersistence as never,
     queue as never,
     auditLog as never,
   );
 
-  return { service, prisma, tx, chunkService, qualityService, queue, auditLog };
+  return {
+    service,
+    prisma,
+    tx,
+    chunkService,
+    qualityService,
+    documentPersistence,
+    queue,
+    auditLog,
+  };
 }
 
 describe('RagDocumentVersionService', () => {
@@ -145,7 +161,8 @@ describe('RagDocumentVersionService', () => {
   });
 
   it('回滚创建新版本：正文快照、chunks、审计同事务，入队成功 queued=true', async () => {
-    const { service, tx, chunkService, auditLog, queue } = buildService();
+    const { service, tx, chunkService, documentPersistence, auditLog, queue } =
+      buildService();
 
     const result = await service.rollback(
       'doc-1',
@@ -160,11 +177,16 @@ describe('RagDocumentVersionService', () => {
         data: expect.objectContaining({ content: 'old content' }),
       }),
     );
-    expect(chunkService.chunkText).toHaveBeenCalledWith('old content');
-    expect(tx.documentChunk.createMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: [expect.objectContaining({ documentVersion: 4 })],
-      }),
+    expect(chunkService.chunkForIngest).toHaveBeenCalledWith(
+      'old content',
+      'Refund policy v2',
+    );
+    // 回滚同样走统一持久化入口，section 与 chunk 按新版本 4 写入。
+    expect(documentPersistence.persistVersion).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({ id: 'doc-1', version: 4 }),
+      expect.objectContaining({ chunks: expect.any(Array) }),
+      4,
     );
     expect(tx.knowledgeDocumentVersion.createMany).toHaveBeenCalledWith(
       expect.objectContaining({

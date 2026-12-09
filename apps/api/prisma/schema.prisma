@@ -2083,9 +2083,22 @@ model KnowledgeDocument {
   autoKeywords          String[]                   @map("auto_keywords") @db.VarChar(100)
   /// 软删除时间；检索与列表默认过滤
   deletedAt             DateTime?                  @map("deleted_at")
+  /// 源文件格式（markdown / pdf）；null=历史数据未采集
+  sourceFormat          String?                    @map("source_format") @db.VarChar(20)
+  /// 源文件 MIME 类型；null=历史数据未采集
+  mimeType              String?                    @map("mime_type") @db.VarChar(100)
+  /// 源文件字节数；null=历史数据未采集
+  fileSize              Int?                       @map("file_size")
+  /// PDF 页数；非 PDF 为 null
+  pageCount             Int?                       @map("page_count") @db.SmallInt
+  /// 实际使用的解析器标识（如 markdown-extractor / pdf-extractor）
+  parser                String?                    @map("parser") @db.VarChar(50)
+  /// 最近一次写入版本的章节数；null=旧数据或未启用章节索引
+  sectionCount          Int?                       @map("section_count") @db.SmallInt
   /// 多租户缝：当前恒为 null
   tenantId              String?                    @map("tenant_id") @db.VarChar(32)
   documentChunks        DocumentChunk[]
+  sections              DocumentSection[]
   versions              KnowledgeDocumentVersion[]
 
   /// 唯一约束：同一语言的同一文档只能有一条记录
@@ -2137,13 +2150,65 @@ model DocumentChunk {
   tokenCount      Int?                         @map("token_count") @db.SmallInt
   /// 生成此 chunk 时对应的文档版本（用于检测过期）
   documentVersion Int                          @default(1) @map("document_version") @db.SmallInt
+  /// 所属章节；旧数据为 null（2026-12 章节索引上线前写入）
+  sectionId       String?                      @map("section_id") @db.VarChar(32)
+  /// 章节在文档内的序号；与 sectionId 同步冗余，检索时免 join
+  sectionIndex    Int?                         @map("section_index") @db.SmallInt
+  /// 完整标题路径快照，与 document_sections.heading_path 一致
+  headingPath     String?                      @map("heading_path") @db.VarChar(1000)
+  /// chunk 在所属 section.content 内的起始字符偏移
+  charStart       Int?                         @map("char_start")
+  /// chunk 在所属 section.content 内的结束字符偏移（不含）
+  charEnd         Int?                         @map("char_end")
+  /// chunk 内容 sha256（含 headingPath 前缀），用于增量复用
+  contentHash     String?                      @map("content_hash") @db.VarChar(64)
   createdAt       DateTime                     @default(now()) @map("created_at")
   updatedAt       DateTime                     @updatedAt @map("updated_at")
 
-  document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  document KnowledgeDocument  @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  section  DocumentSection? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
 
   @@index([documentId])
+  @@index([documentId, documentVersion], map: "idx_document_chunks_doc_version")
+  @@index([sectionId], map: "idx_document_chunks_section_id")
   @@map("document_chunks")
+}
+
+/// 文档章节 — 入库结构的真源。
+/// section 单元为 H2；H3 及更深标题并入所属 H2 的 headingPath。
+/// 与 document_chunks 按 document_version 成对保留、成对清理。
+model DocumentSection {
+  id               String                      @id @default(cuid()) @map("id") @db.VarChar(32)
+  documentId       String                      @map("document_id") @db.VarChar(32)
+  documentVersion  Int                         @map("document_version") @db.SmallInt
+  sectionIndex     Int                         @map("section_index") @db.SmallInt
+  /// 规范化 headingPath；同一 headingPath 重复出现时追加 #2、#3
+  sectionKey       String                      @map("section_key") @db.VarChar(1000)
+  /// 完整标题路径，如 "Platform Rules > Account Suspension > Grounds"
+  headingPath      String                      @map("heading_path") @db.VarChar(1000)
+  /// H2 为 2；整篇 fallback section 为 0
+  headingLevel     Int                         @map("heading_level") @db.SmallInt
+  title            String                      @map("title") @db.VarChar(255)
+  /// 不含标题行的章节正文
+  content          String                      @db.Text
+  contentHash      String                      @map("content_hash") @db.VarChar(64)
+  tokenCount       Int                         @map("token_count") @db.SmallInt
+  /// broad 模式的章节摘要（后续 change 生成；本 change 只建列）
+  summary          String?                     @db.Text
+  summaryHash      String?                     @map("summary_hash") @db.VarChar(64)
+  /// 摘要向量（后续 change 生成）；Prisma 无法声明 HNSW，索引由后续迁移补
+  summaryEmbedding Unsupported("vector(1024)")?
+  createdAt        DateTime                    @default(now()) @map("created_at")
+  updatedAt        DateTime                    @updatedAt @map("updated_at")
+
+  document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  chunks   DocumentChunk[]
+
+  /// 同一文档同一版本内章节序号唯一
+  @@unique([documentId, documentVersion, sectionIndex], map: "uk_document_sections_doc_version_index")
+  @@index([documentId, documentVersion], map: "idx_document_sections_doc_version")
+  @@index([documentId, sectionKey], map: "idx_document_sections_doc_key")
+  @@map("document_sections")
 }
 
 /// 一次候选生成运行 — 审计、成本与补偿扫描的依据

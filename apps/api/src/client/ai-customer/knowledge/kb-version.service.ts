@@ -127,6 +127,14 @@ export class KbVersionService {
             documentVersion: { lt: doc.activeVersion },
           },
         });
+        // section 与 chunk 生命周期一致：只清 chunk 会留下永不使用的章节行，
+        // 回滚后 manifest 与检索原子也会对不上。两边用同一个版本条件成对删除。
+        await this.prisma.documentSection.deleteMany({
+          where: {
+            documentId: doc.id,
+            documentVersion: { lt: doc.activeVersion },
+          },
+        });
 
         await this.meilisearchService.deleteChunkVersionsBelow(
           doc.id,

@@ -843,11 +843,19 @@ function ChunkListModal({
                 key={chunk.id}
                 className="rounded-xl border border-gray-100 p-4 dark:border-white/10"
               >
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="text-xs font-medium text-gray-500">
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-gray-500">
                     {t('knowledgeBase.chunkIndex', { index: chunk.chunkIndex })}
+                    {chunk.headingPath ? (
+                      <span
+                        className="truncate rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-normal text-teal-700 dark:bg-teal-900/30 dark:text-teal-300"
+                        title={chunk.headingPath}
+                      >
+                        {chunk.headingPath}
+                      </span>
+                    ) : null}
                   </span>
-                  <div className="flex items-center gap-2 text-xs text-gray-400">
+                  <div className="flex shrink-0 items-center gap-2 text-xs text-gray-400">
                     <span>
                       {t('knowledgeBase.tokenCount', {
                         count: chunk.tokenCount,

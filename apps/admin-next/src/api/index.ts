@@ -70,6 +70,7 @@ import {
   KnowledgeDocument,
   DocumentChunk,
   DocumentChunkDiff,
+  DocumentSectionManifest,
   CreateKnowledgeDocPayload,
   UpdateKnowledgeDocPayload,
   QueryKnowledgeDocParams,
@@ -1265,9 +1266,17 @@ export const knowledgeApi = {
       { extraFields },
     ),
 
-  /** Get chunks for a document */
-  getChunks: (documentId: string) =>
-    http.get<DocumentChunk[]>(`/v1/admin/rag/documents/${documentId}/chunks`),
+  /** Get chunks for a document（默认当前 activeVersion，可指定历史版本） */
+  getChunks: (documentId: string, version?: number) =>
+    http.get<DocumentChunk[]>(
+      `/v1/admin/rag/documents/${documentId}/chunks`,
+      version != null ? { version } : undefined,
+    ),
+  /** Get the section manifest of the active version */
+  getSections: (documentId: string) =>
+    http.get<DocumentSectionManifest>(
+      `/v1/admin/rag/documents/${documentId}/sections`,
+    ),
   /** Server-side diff of the two latest chunk versions */
   getChunksDiff: (documentId: string) =>
     http.get<DocumentChunkDiff>(

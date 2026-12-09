@@ -95,6 +95,10 @@ export function DocDetailModal({
       .list({ documentId: doc.id, page: 1, pageSize: 10 })
       .catch(() => null),
   );
+  // 章节清单只取当前 activeVersion；失败时降级为「未采集」，不阻塞详情页。
+  const { data: sectionManifest } = useRequest(() =>
+    knowledgeApi.getSections(doc.id).catch(() => null),
+  );
   const latestRun = runs?.[0];
   const candidates = candidatesData?.items ?? [];
 
@@ -249,6 +253,42 @@ export function DocDetailModal({
               版本历史
             </button>
           </div>
+        </div>
+
+        {/* 章节结构：检索与预算都以 section 为单位，运营需要先看到切分结果 */}
+        <div className="border-t border-gray-100 pt-4 mt-4 dark:border-white/10">
+          <h3 className="mb-2 flex items-center gap-2 text-sm font-medium text-gray-900 dark:text-white">
+            章节结构
+            {sectionManifest?.documentVersion ? (
+              <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-normal text-gray-600 dark:bg-white/10 dark:text-gray-300">
+                v{sectionManifest.documentVersion}
+              </span>
+            ) : null}
+          </h3>
+          {sectionManifest && sectionManifest.sections.length > 0 ? (
+            <ul className="max-h-44 space-y-1 overflow-y-auto">
+              {sectionManifest.sections.map((section) => (
+                <li
+                  key={section.sectionIndex}
+                  className="flex items-center gap-2 rounded-lg bg-gray-50 px-2 py-1 text-xs dark:bg-white/5"
+                >
+                  <span className="w-6 shrink-0 text-right font-mono text-[10px] text-gray-400">
+                    {section.sectionIndex}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-gray-700 dark:text-gray-300">
+                    {section.headingPath}
+                  </span>
+                  <span className="shrink-0 text-[10px] text-gray-400">
+                    {section.tokenCount} tok
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-gray-400">
+              {sectionManifest?.reason ?? '暂无章节清单'}
+            </p>
+          )}
         </div>
 
         {/* Processing Pipeline */}

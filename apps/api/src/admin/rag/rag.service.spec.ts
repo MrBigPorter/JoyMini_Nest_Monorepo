@@ -39,6 +39,7 @@ function buildService() {
     kbGenerationRun: { deleteMany: jest.fn().mockReturnValue('runs') },
     kbSyntheticGolden: { deleteMany: jest.fn().mockReturnValue('golden') },
     documentChunk: { findMany: jest.fn().mockResolvedValue([]) },
+    documentSection: { findMany: jest.fn().mockResolvedValue([]) },
     $transaction: jest.fn().mockResolvedValue([]),
   };
   const meilisearch = {
@@ -47,6 +48,12 @@ function buildService() {
   const queue = { add: jest.fn().mockResolvedValue({ id: 'job-1' }) };
   const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
 
+  const documentPersistence = {
+    persistVersion: jest
+      .fn()
+      .mockResolvedValue({ sectionCount: 0, chunkCount: 1 }),
+  };
+
   const service = new RagService(
     prisma as any,
     {} as any,
@@ -54,6 +61,7 @@ function buildService() {
     {} as any,
     meilisearch as any,
     {} as any,
+    documentPersistence as any,
     queue as any,
     auditLog as any,
   );
@@ -416,21 +424,34 @@ describe('RagService 正文写入与版本保留', () => {
       processAttempts: 0,
     };
 
+    // 用可变状态模拟真实行：CAS 之后 getById 必须读到新版本，
+    // 否则 staging 版本号会与数据库里的实际值不一致。
+    const state: any = { ...doc };
+
     const prisma: any = {
       knowledgeDocument: {
-        findUnique: jest.fn().mockResolvedValue(doc),
-        create: jest.fn().mockImplementation(async ({ data }: any) => ({
-          id: 'doc-1',
-          version: 1,
-          processAttempts: 0,
-          ...data,
-        })),
-        update: jest.fn().mockImplementation(async ({ data }: any) => ({
-          ...doc,
-          ...data,
-          ...(data.version?.increment ? { version: doc.version + 1 } : {}),
-        })),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn(async () => ({ ...state })),
+        create: jest.fn().mockImplementation(async ({ data }: any) => {
+          const created = { id: 'doc-1', version: 1, processAttempts: 0, ...data };
+          Object.assign(state, created);
+          return created;
+        }),
+        update: jest.fn().mockImplementation(async ({ data }: any) => {
+          const { version, ...rest } = data;
+          if (version?.increment) state.version += version.increment;
+          Object.assign(state, rest);
+          return { ...state };
+        }),
+        updateMany: jest.fn().mockImplementation(async ({ where, data }: any) => {
+          // 版本 CAS：where 里带了旧版本而当前版本已变，说明另一个任务抢先了。
+          if (where.version !== undefined && where.version !== state.version) {
+            return { count: 0 };
+          }
+          const { version, ...rest } = data;
+          if (version !== undefined) state.version = version;
+          Object.assign(state, rest);
+          return { count: 1 };
+        }),
       },
       knowledgeDocumentVersion: {
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -439,14 +460,18 @@ describe('RagService 正文写入与版本保留', () => {
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      documentSection: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
     };
     prisma.$transaction = jest.fn(async (arg: any) =>
       typeof arg === 'function' ? arg(prisma) : Promise.all(arg),
     );
     const chunkService = {
-      chunkText: jest
-        .fn()
-        .mockResolvedValue([{ index: 0, content: 'chunk', tokenCount: 5 }]),
+      chunkForIngest: jest.fn().mockResolvedValue({
+        sections: [],
+        chunks: [{ index: 0, content: 'chunk', tokenCount: 5 }],
+      }),
     };
     const qualityService = {
       check: jest.fn().mockReturnValue({ overallScore: 90, flags: [] }),
@@ -458,6 +483,11 @@ describe('RagService 正文写入与版本保留', () => {
     const queue = { add: jest.fn().mockResolvedValue({ id: 'job-1' }) };
     const domains = { resolve: jest.fn(async (domain: string) => domain) };
     const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
+    const documentPersistence = {
+      persistVersion: jest
+        .fn()
+        .mockResolvedValue({ sectionCount: 0, chunkCount: 1 }),
+    };
 
     const service = new RagService(
       prisma as any,
@@ -466,11 +496,21 @@ describe('RagService 正文写入与版本保留', () => {
       qualityService as any,
       meilisearch as any,
       domains as any,
+      documentPersistence as any,
       queue as any,
       auditLog as any,
     );
 
-    return { service, prisma, chunkService, meilisearch, queue, auditLog, doc };
+    return {
+      service,
+      prisma,
+      chunkService,
+      meilisearch,
+      queue,
+      auditLog,
+      documentPersistence,
+      doc,
+    };
   }
 
   it('create 写入正文 sha256，而不是只写正文', async () => {
@@ -502,7 +542,8 @@ describe('RagService 正文写入与版本保留', () => {
   });
 
   it('create 自动切片并入队，运营不需要再手动重建', async () => {
-    const { service, prisma, chunkService, queue } = buildContentService();
+    const { service, prisma, chunkService, documentPersistence, queue } =
+      buildContentService();
     prisma.knowledgeDocument.findUnique.mockResolvedValue(null);
 
     const result = await service.create({
@@ -512,9 +553,14 @@ describe('RagService 正文写入与版本保留', () => {
       content: '# 退款\n5 个工作日到账',
     } as any);
 
-    expect(chunkService.chunkText).toHaveBeenCalled();
-    const [chunkArgs] = prisma.documentChunk.createMany.mock.calls[0];
-    expect(chunkArgs.data[0].documentVersion).toBe(1);
+    expect(chunkService.chunkForIngest).toHaveBeenCalled();
+    // section 与 chunk 由统一持久化入口写入，版本取新建文档的 version。
+    expect(documentPersistence.persistVersion).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'doc-1' }),
+      expect.objectContaining({ chunks: expect.any(Array) }),
+      1,
+    );
     expect(queue.add).toHaveBeenCalledWith(
       'embed',
       expect.objectContaining({
@@ -601,7 +647,8 @@ describe('RagService 正文写入与版本保留', () => {
   });
 
   it('updateContent 刷新哈希、追加新版本分块且不删旧版本', async () => {
-    const { service, prisma, queue, auditLog } = buildContentService();
+    const { service, prisma, queue, auditLog, documentPersistence } =
+      buildContentService();
     const newContent = '# 新退款政策\n7 个工作日到账';
 
     await service.updateContent('doc-1', newContent);
@@ -614,8 +661,13 @@ describe('RagService 正文写入与版本保留', () => {
     // 旧版本必须保留，供切换前读取与保留期内回滚。
     expect(prisma.documentChunk.deleteMany).not.toHaveBeenCalled();
 
-    const [createArgs] = prisma.documentChunk.createMany.mock.calls[0];
-    expect(createArgs.data[0].documentVersion).toBe(3);
+    // section 与 chunk 由统一入口同事务写入，版本取递增后的 3。
+    expect(documentPersistence.persistVersion).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'doc-1', version: 3 }),
+      expect.objectContaining({ chunks: expect.any(Array) }),
+      3,
+    );
 
     // 正文与快照同事务：新版本必须在历史里可查。
     expect(prisma.knowledgeDocumentVersion.createMany).toHaveBeenCalledWith(
@@ -651,25 +703,30 @@ describe('RagService 正文写入与版本保留', () => {
     );
   });
 
-  it('reindex 只重建当前版本，旧版本分块与索引都保留', async () => {
-    const { service, prisma, meilisearch, auditLog } = buildContentService();
+  it('reindex 走 build-first：新版本先写入，旧版本分块与索引都保留', async () => {
+    const { service, prisma, meilisearch, auditLog, documentPersistence } =
+      buildContentService();
 
     await service.reindex('doc-1');
 
-    expect(meilisearch.deleteChunkVersion).toHaveBeenCalledWith('doc-1', 2);
+    // 旧 activeVersion 在激活前继续服务：不删它的分块，也不删它的索引。
+    expect(meilisearch.deleteChunkVersion).not.toHaveBeenCalled();
     expect(meilisearch.deleteChunksByDocument).not.toHaveBeenCalled();
-    expect(prisma.documentChunk.deleteMany).toHaveBeenCalledWith({
-      where: { documentId: 'doc-1', documentVersion: 2 },
-    });
+    expect(prisma.documentChunk.deleteMany).not.toHaveBeenCalled();
 
-    const [createArgs] = prisma.documentChunk.createMany.mock.calls[0];
-    expect(createArgs.data[0].documentVersion).toBe(2);
+    // CAS 版本 +1：staging 版本从 2 提升到 3。
+    expect(documentPersistence.persistVersion).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'doc-1', version: 3 }),
+      expect.objectContaining({ chunks: expect.any(Array) }),
+      3,
+    );
 
     expect(auditLog.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'reindex',
         target: 'doc-1',
-        from: 'chunks=1',
+        from: 'chunks=0',
         to: 'chunks=1',
       }),
     );
@@ -683,17 +740,80 @@ describe('RagService 正文写入与版本保留', () => {
     expect(result).toEqual({
       queued: true,
       chunksCreated: 1,
-      documentVersion: 2,
+      documentVersion: 3,
     });
     expect(queue.add).toHaveBeenCalledWith(
       'embed',
-      expect.objectContaining({ documentId: 'doc-1', targetVersion: 2 }),
-      { jobId: 'rag-doc-doc-1-v2' },
+      expect.objectContaining({ documentId: 'doc-1', targetVersion: 3 }),
+      { jobId: 'rag-doc-doc-1-v3' },
     );
     expect(prisma.knowledgeDocument.update).toHaveBeenCalledWith({
       where: { id: 'doc-1' },
-      data: { processStatus: 'chunked' },
+      data: expect.objectContaining({ processStatus: 'chunked' }),
     });
+  });
+
+  it('reindex 复用已有 staging 版本：只清该版本，不另起新版本', async () => {
+    const { service, prisma, documentPersistence, queue, doc } =
+      buildContentService();
+    // version 3 尚未激活（activeVersion 仍是 2），说明上一轮重建中断了。
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      ...doc,
+      version: 3,
+    });
+
+    await service.reindex('doc-1');
+
+    // 只清 staging 自己的行，不触碰 activeVersion 及更旧的版本。
+    expect(prisma.documentChunk.deleteMany).toHaveBeenCalledWith({
+      where: { documentId: 'doc-1', documentVersion: 3 },
+    });
+    expect(prisma.documentSection.deleteMany).toHaveBeenCalledWith({
+      where: { documentId: 'doc-1', documentVersion: 3 },
+    });
+    // 复用已有 staging：不再走 CAS 递增（clearProcessFailure 的清理调用不算）。
+    expect(prisma.knowledgeDocument.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ version: expect.any(Number) }),
+      }),
+    );
+    expect(documentPersistence.persistVersion).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'doc-1', version: 3 }),
+      expect.objectContaining({ chunks: expect.any(Array) }),
+      3,
+    );
+    expect(queue.add).toHaveBeenCalledWith(
+      'embed',
+      expect.objectContaining({ targetVersion: 3 }),
+      { jobId: 'rag-doc-doc-1-v3' },
+    );
+  });
+
+  it('并发 reindex：CAS 抢输返回 409 且不写新版本', async () => {
+    const { service, prisma, documentPersistence } = buildContentService();
+    // 另一个任务已经把版本从 2 推到 3，本次 CAS 期望 2 就会落空。
+    prisma.knowledgeDocument.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.reindex('doc-1')).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(documentPersistence.persistVersion).not.toHaveBeenCalled();
+  });
+
+  it('processStepChunk 写 staging 版本，不按 documentId 跨版本删除', async () => {
+    const { service, prisma, documentPersistence } = buildContentService();
+
+    const result = await service.processStepChunk('doc-1');
+
+    expect(result.chunksCreated).toBe(1);
+    expect(prisma.documentChunk.deleteMany).not.toHaveBeenCalled();
+    expect(documentPersistence.persistVersion).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'doc-1', version: 3 }),
+      expect.objectContaining({ chunks: expect.any(Array) }),
+      3,
+    );
   });
 
   it('reindex 入队失败：持久化 enqueue 并返回 503', async () => {
@@ -819,14 +939,107 @@ describe('RagService.getChunksDiff', () => {
     });
   });
 
-  it('getChunks 仍返回全量数组（tools/eval 依赖）', async () => {
+  it('getChunks 默认只查 activeVersion，避免混入 staging 版本', async () => {
     const { service, prisma } = buildService();
-    prisma.documentChunk.findMany.mockResolvedValue([chunk(1, 0, 'a')]);
+    prisma.documentChunk.findMany.mockResolvedValue([chunk(2, 0, 'a')]);
 
     const chunks = await service.getChunks('doc-1');
 
     expect(Array.isArray(chunks)).toBe(true);
     expect(chunks).toHaveLength(1);
+    expect(prisma.documentChunk.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { documentId: 'doc-1', documentVersion: 2 },
+      }),
+    );
+  });
+
+  it('从未激活的文档回落到 version，处理中的版本也能查看', async () => {
+    const { service, prisma } = buildService();
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      id: 'doc-1',
+      activeVersion: 0,
+      version: 3,
+      deletedAt: null,
+    });
+
+    await service.getChunks('doc-1');
+
+    expect(prisma.documentChunk.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { documentId: 'doc-1', documentVersion: 3 },
+      }),
+    );
+  });
+
+  it('显式 version 参数优先，用于回滚排障', async () => {
+    const { service, prisma } = buildService();
+
+    await service.getChunks('doc-1', 1);
+
+    expect(prisma.documentChunk.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { documentId: 'doc-1', documentVersion: 1 },
+      }),
+    );
+  });
+});
+
+describe('RagService.getSections 章节清单', () => {
+  it('只返回 activeVersion 的有序章节', async () => {
+    const { service, prisma } = buildService();
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      id: 'doc-1',
+      activeVersion: 2,
+      version: 3,
+      deletedAt: null,
+    });
+    prisma.documentSection.findMany.mockResolvedValue([
+      { sectionIndex: 0, sectionKey: 'refund', headingPath: 'Refund' },
+      { sectionIndex: 1, sectionKey: 'faq', headingPath: 'FAQ' },
+    ]);
+
+    const result = await service.getSections('doc-1');
+
+    expect(prisma.documentSection.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { documentId: 'doc-1', documentVersion: 2 },
+        orderBy: { sectionIndex: 'asc' },
+      }),
+    );
+    expect(result.documentVersion).toBe(2);
+    expect(result.sections).toHaveLength(2);
+  });
+
+  it('activeVersion = 0 时返回空清单并说明原因', async () => {
+    const { service, prisma } = buildService();
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      id: 'doc-1',
+      activeVersion: 0,
+      version: 1,
+      deletedAt: null,
+    });
+
+    const result = await service.getSections('doc-1');
+
+    expect(result).toEqual({
+      documentVersion: null,
+      sections: [],
+      reason: expect.stringContaining('暂无'),
+    });
+    expect(prisma.documentSection.findMany).not.toHaveBeenCalled();
+  });
+
+  it('软删文档按未找到处理', async () => {
+    const { service, prisma } = buildService();
+    prisma.knowledgeDocument.findUnique.mockResolvedValue({
+      id: 'doc-1',
+      activeVersion: 2,
+      version: 3,
+      deletedAt: new Date(),
+    });
+
+    await expect(service.getSections('doc-1')).rejects.toThrow('已被删除');
   });
 });
 

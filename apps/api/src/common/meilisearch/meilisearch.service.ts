@@ -182,7 +182,14 @@ export class MeilisearchService implements OnModuleInit {
       // 为什么加 keywords？
       //   现成知识文档正文是英文，但 keywords 是双语的（如「退货邮费」）。
       //   不搜 keywords，中文 query 对英文正文没有词项重叠，BM25 等于白开。
-      await index.updateSearchableAttributes(['content', 'title', 'keywords']);
+      // 顺序即权重：标题与章节路径最能说明「这段在讲什么」，
+      // 正文放最后，避免长 body 把标题命中淹没。
+      await index.updateSearchableAttributes([
+        'title',
+        'keywords',
+        'headingPath',
+        'content',
+      ]);
 
       // ── 第三步：配置过滤字段（filterableAttributes）──
       //
@@ -212,6 +219,9 @@ export class MeilisearchService implements OnModuleInit {
         // 版本切换：检索固定过滤 isActiveVersion = true；documentVersion 用于清理旧版本
         'documentVersion',
         'isActiveVersion',
+        // 章节级索引：按 section 聚合候选、按节过滤
+        'sectionId',
+        'sectionIndex',
       ]);
 
       // ── 第四步：配置排序字段（sortableAttributes）──
@@ -514,6 +524,10 @@ export class MeilisearchService implements OnModuleInit {
     contentType: string;
     locale: string;
     isActive: boolean;
+    /** 所属章节 id / 序号 / 标题路径；旧版切分缺省为空 */
+    sectionId?: string | null;
+    sectionIndex?: number | null;
+    headingPath?: string | null;
     /** 该 chunk 来自文档的哪个版本（用于清理旧版本） */
     documentVersion?: number;
     /**
@@ -550,6 +564,9 @@ export class MeilisearchService implements OnModuleInit {
           contentType: data.contentType,
           locale: data.locale,
           isActive: data.isActive,
+          sectionId: data.sectionId ?? null,
+          sectionIndex: data.sectionIndex ?? null,
+          headingPath: data.headingPath ?? null,
           documentVersion: data.documentVersion ?? 1,
           isActiveVersion: data.isActiveVersion ?? true,
         },

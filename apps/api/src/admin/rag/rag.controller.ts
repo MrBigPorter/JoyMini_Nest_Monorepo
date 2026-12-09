@@ -369,10 +369,28 @@ export class RagController {
 
   @Get(':id/chunks')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
-  @ApiOperation({ summary: 'Get all chunks for a document' })
+  @ApiOperation({
+    summary: 'Get chunks for a document (defaults to the active version)',
+  })
   @ApiParam({ name: 'id', description: 'Document UUID' })
-  async getChunks(@Param('id') id: string) {
-    return this.ragService.getChunks(id);
+  @ApiParam({
+    name: 'version',
+    required: false,
+    description: 'Optional document version; defaults to activeVersion',
+  })
+  async getChunks(
+    @Param('id') id: string,
+    @Query('version', new ParseIntPipe({ optional: true })) version?: number,
+  ) {
+    return this.ragService.getChunks(id, version);
+  }
+
+  @Get(':id/sections')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: 'Get the section manifest of the active version' })
+  @ApiParam({ name: 'id', description: 'Document UUID' })
+  async getSections(@Param('id') id: string) {
+    return this.ragService.getSections(id);
   }
 
   @Get(':id/chunks/diff')

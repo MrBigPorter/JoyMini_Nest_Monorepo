@@ -10,6 +10,7 @@ import axios from 'axios';
 import { RagChunkService } from './rag-chunk.service';
 import { RagEmbeddingService } from './rag-embedding.service';
 import { RagQualityService } from './rag-quality.service';
+import { DocumentPersistenceService } from './document-persistence.service';
 import { UploadService } from '@api/common/upload/upload.service';
 import { AiService } from '@api/common/ai/ai.service';
 import { PrismaService } from '@api/common/prisma/prisma.service';
@@ -338,6 +339,7 @@ export class RagSyncService {
     private readonly ragChunkService: RagChunkService,
     private readonly ragEmbeddingService: RagEmbeddingService,
     private readonly ragQualityService: RagQualityService,
+    private readonly documentPersistence: DocumentPersistenceService,
     private readonly uploadService: UploadService,
     private readonly knowledgeDomainService: KnowledgeDomainService,
     @InjectQueue(RAG_EMBEDDING_QUEUE)
@@ -500,21 +502,39 @@ export class RagSyncService {
     // 使用 docId_locale 联合唯一键做 upsert。
     // 相同 docId + locale 上传两次 → update（version +1）
     // 相同 docId + 不同 locale → create（多语言共存）
+    // 切分在事务外先算好（纯函数），section/chunk 与文档、快照同事务写入。
+    const chunked = await this.ragChunkService.chunkForIngest(
+      doc.content,
+      merged.title,
+    );
+    const sectionCount =
+      chunked.sections.length > 0 ? chunked.sections.length : null;
+
     let document: any;
     let action: 'created' | 'updated';
 
     if (existing) {
       // 上传/复活与正文快照同事务：正文换了，历史里必有这一版。
       document = await this.prisma.$transaction(async (tx) => {
-        const doc = await tx.knowledgeDocument.update({
+        const docRow = await tx.knowledgeDocument.update({
           where: { docId_locale: { docId, locale } },
-          data: { ...data, version: existing.version + 1 },
+          data: {
+            ...data,
+            version: existing.version + 1,
+            sectionCount,
+          },
         });
-        await writeDocumentSnapshot(tx, doc, {
+        await writeDocumentSnapshot(tx, docRow, {
           source: 'upload',
           createdBy: actorId ?? null,
         });
-        return doc;
+        await this.documentPersistence.persistVersion(
+          tx,
+          docRow,
+          chunked,
+          docRow.version,
+        );
+        return docRow;
       });
       action = 'updated';
     } else {
@@ -522,37 +542,31 @@ export class RagSyncService {
         // activeVersion 从 0 开始：新文档在向量化完成前没有任何可读版本。
         // 如果让它和 version 同为 1，首轮 activate 会走「already-active」短路，
         // 而这时 chunk 的 isActiveVersion 还是 false —— 文档会永远搜不到。
-        const doc = await tx.knowledgeDocument.create({
-          data: { docId, locale, ...data, activeVersion: 0 },
+        const docRow = await tx.knowledgeDocument.create({
+          data: { docId, locale, ...data, activeVersion: 0, sectionCount },
         });
-        await writeDocumentSnapshot(tx, doc, {
+        await writeDocumentSnapshot(tx, docRow, {
           source: 'upload',
           createdBy: actorId ?? null,
         });
-        return doc;
+        await this.documentPersistence.persistVersion(
+          tx,
+          docRow,
+          chunked,
+          docRow.version,
+        );
+        return docRow;
       });
       action = 'created';
     }
 
-    // ==================== 第 5 步：切片 ====================
-    // 先删除旧 chunks（CASCADE 会自动清理 document_chunks 中外键关联的记录）
-    // 然后使用 LangChain 的 RecursiveCharacterTextSplitter 按 Markdown 结构切分
-    // 切分依据优先级：## 标题 → ### 子标题 → 段落 → 行 → 中文句号 → 字符
+    // ==================== 第 5 步：切片结果确认 ====================
     // 不删旧 chunk：新版本以 documentVersion = 新版本号追加写入，旧版本原地保留。
     // 旧版本是读请求在切换前的唯一数据来源（删了就有"查不到"窗口），
     // 也是回滚窗口期内切回去的依据。清理由 KbVersionService 按保留期统一做。
-    const chunks = await this.ragChunkService.chunkText(document.content);
+    const chunks = chunked.chunks;
 
     if (chunks.length > 0) {
-      await this.prisma.documentChunk.createMany({
-        data: chunks.map((chunk) => ({
-          documentId: document.id,
-          chunkIndex: chunk.index,
-          content: chunk.content,
-          tokenCount: chunk.tokenCount,
-          documentVersion: document.version,
-        })),
-      });
       this.logger.log(
         `Created ${chunks.length} chunks for document ${document.id} (v${document.version})`,
       );

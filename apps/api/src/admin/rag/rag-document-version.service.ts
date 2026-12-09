@@ -12,6 +12,7 @@ import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { sha256 } from '@api/common/crypto.util';
 import { RagChunkService } from './rag-chunk.service';
 import { RagQualityService } from './rag-quality.service';
+import { DocumentPersistenceService } from './document-persistence.service';
 import { RAG_EMBEDDING_QUEUE } from './rag-embedding-queue.constants';
 import { enqueueDocumentProcessing } from './rag-enqueue.util';
 import { writeDocumentSnapshot } from './knowledge-version.util';
@@ -45,6 +46,7 @@ export class RagDocumentVersionService {
     private readonly prisma: PrismaService,
     private readonly ragChunkService: RagChunkService,
     private readonly ragQualityService: RagQualityService,
+    private readonly documentPersistence: DocumentPersistenceService,
     @InjectQueue(RAG_EMBEDDING_QUEUE)
     private readonly ragEmbeddingQueue: Queue,
     private readonly auditLog: AuditLogService,
@@ -121,7 +123,10 @@ export class RagDocumentVersionService {
       );
     }
 
-    const chunks = await this.ragChunkService.chunkText(snapshot.content);
+    const chunked = await this.ragChunkService.chunkForIngest(
+      snapshot.content,
+      snapshot.title,
+    );
     const quality = this.ragQualityService.check(
       snapshot.content,
       Buffer.byteLength(snapshot.content, 'utf8'),
@@ -154,6 +159,8 @@ export class RagDocumentVersionService {
             parseChecks: quality.checks as unknown as object,
             version: { increment: 1 },
             processStatus: 'chunked',
+            sectionCount:
+              chunked.sections.length > 0 ? chunked.sections.length : null,
             processError: null,
             processFailedAt: null,
             processFailedStage: null,
@@ -166,17 +173,12 @@ export class RagDocumentVersionService {
           where: { id: documentId },
         });
 
-        if (chunks.length > 0) {
-          await tx.documentChunk.createMany({
-            data: chunks.map((chunk) => ({
-              documentId,
-              chunkIndex: chunk.index,
-              content: chunk.content,
-              tokenCount: chunk.tokenCount,
-              documentVersion: next.version,
-            })),
-          });
-        }
+        await this.documentPersistence.persistVersion(
+          tx,
+          next,
+          chunked,
+          next.version,
+        );
 
         await writeDocumentSnapshot(tx, next, {
           source: 'rollback',

@@ -29,6 +29,7 @@ export type AiConfigGroup =
   | 'security'
   | 'intent'
   | 'retrieval'
+  | 'ingest'
   | 'support'
   | 'usage'
   | 'retention'
@@ -392,6 +393,21 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     minRole: ADMIN,
     requiresConfirm: false,
     highRisk: false,
+    appliesAt: 'runtime',
+  }),
+
+  // ── 知识入库 ──────────────────────────────────────────────
+  define({
+    key: 'ingest.sectionIndex.enabled',
+    group: 'ingest',
+    label: '章节级入库',
+    description:
+      '开启后按 Markdown 标题解析 section，并以 section 为单位切 chunk（chunk 带 heading path 与字符偏移）；关闭时退回旧的纯文本切分，仅用于紧急回退。',
+    type: 'boolean',
+    defaultValue: true,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: true,
     appliesAt: 'runtime',
   }),
 
