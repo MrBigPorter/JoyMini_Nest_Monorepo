@@ -259,7 +259,7 @@ describe('inspectConversationState · 槽位只读分类', () => {
           messages: [],
           contextState: {
             slots: {
-              codeword: '紫色小猫',
+              recipient: '送给妈妈',
               walletBalance: { available: 1 },
               amount: 500,
             },
@@ -272,11 +272,11 @@ describe('inspectConversationState · 槽位只读分类', () => {
     const snapshot = await (service as any).inspectConversationState('c1');
 
     expect(snapshot.slotSources).toEqual({
-      codeword: 'user',
+      recipient: 'user',
       walletBalance: 'tool',
       amount: 'other',
     });
-    expect(JSON.stringify(snapshot.slotSources)).not.toContain('紫色小猫');
+    expect(JSON.stringify(snapshot.slotSources)).not.toContain('送给妈妈');
   });
 
   it('没有槽位时返回空分类，不抛错', async () => {
@@ -330,7 +330,7 @@ describe('onModuleInit · 注入检测启动告警', () => {
     await makeStartableService().onModuleInit();
 
     expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('injection detection is weakened'),
+      expect.stringContaining('detection is weakened'),
     );
   });
 
@@ -342,7 +342,7 @@ describe('onModuleInit · 注入检测启动告警', () => {
     await makeStartableService().onModuleInit();
 
     expect(warn).not.toHaveBeenCalledWith(
-      expect.stringContaining('injection detection is weakened'),
+      expect.stringContaining('detection is weakened'),
     );
   });
 });

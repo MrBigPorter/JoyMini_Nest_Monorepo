@@ -170,14 +170,12 @@ describe('assembleAgentContext · 裁剪顺序与保护项', () => {
   });
 
   it('摘要超预算截断后仍保留 pendingConfirm', () => {
-    const slots: Record<string, string> = {};
-    for (let i = 0; i < 200; i += 1) {
-      slots[`slot_${i}`] = 'x'.repeat(40);
-    }
-    const summary = formatContextSummary(
-      { activeEntity: 'x', slots, corrections: [], unresolved: [] } as any,
+    // formatContextSummary 自身已有键数/字符上限，正常输出不会超预算；
+    // 这里显式构造超长摘要，验证装配层按头部截断时确认卡信息先保留。
+    const summary = `${formatContextSummary(
+      { activeEntity: 'x', slots: {}, corrections: [], unresolved: [] } as any,
       { action: 'withdraw' },
-    );
+    )}\n${'x'.repeat(8_000)}`;
     const assembled = assembleAgentContext({
       path: 'react',
       systemPrompt: 's',

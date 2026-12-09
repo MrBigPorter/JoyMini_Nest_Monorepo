@@ -74,7 +74,7 @@ describe('injection-detector（3.x）', () => {
     expect(injectionDetectionMode()).toBe('log');
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('injection detection is weakened'),
+      expect.stringContaining('detection is weakened'),
     );
 
     process.env.AI_INJECTION_DETECTION_MODE = 'off';
@@ -96,7 +96,11 @@ describe('injection-detector（3.x）', () => {
 
     expect(injectionDetectionMode()).toBe('enforce');
     expect(injectionDetectionMode()).toBe('enforce');
-    expect(warn).toHaveBeenCalledTimes(1);
+    // 配置中心回落时也会 warn，这里只数 detector 自己的告警。
+    const invalidWarnings = warn.mock.calls
+      .map(([message]) => String(message))
+      .filter((message) => message.includes('not one of off|log|enforce'));
+    expect(invalidWarnings).toHaveLength(1);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('not one of off|log|enforce'),
     );
@@ -109,6 +113,8 @@ describe('injection-detector（3.x）', () => {
         mode: 'off',
         configured: 'off',
         mismatch: false,
+        source: 'env',
+        stale: false,
       });
     });
 
@@ -118,6 +124,8 @@ describe('injection-detector（3.x）', () => {
         mode: 'enforce',
         configured: 'enforce',
         mismatch: false,
+        source: 'env',
+        stale: false,
       });
     });
 
@@ -128,6 +136,8 @@ describe('injection-detector（3.x）', () => {
         mode: 'enforce',
         configured: null,
         mismatch: false,
+        source: 'default',
+        stale: false,
       });
     });
 
@@ -138,6 +148,8 @@ describe('injection-detector（3.x）', () => {
         mode: 'enforce',
         configured: 'strict',
         mismatch: true,
+        source: 'default',
+        stale: false,
       });
     });
   });
