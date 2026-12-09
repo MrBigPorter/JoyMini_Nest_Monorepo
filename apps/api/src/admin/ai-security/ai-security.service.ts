@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { AiConfigCacheService } from '@api/admin/ai-config/ai-config.cache.service';
 import { resolveInjectionMode } from '@api/client/ai-customer/injection-detector';
 import { QuerySecurityEventsDto } from './dto/query-security.dto';
 
@@ -10,6 +11,7 @@ export class AiSecurityService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditLog: AuditLogService,
+    private readonly aiConfigCache: AiConfigCacheService,
   ) {}
 
   async list(query: QuerySecurityEventsDto) {
@@ -97,6 +99,10 @@ export class AiSecurityService {
       }),
     ]);
 
+    // 管理端读取可以等一次刷新：同步读取在 TTL 刚过期时会先把旧值标成
+    // stale，页面会把「后台刷新中」误报成「刷新失败」。依赖真不可用时
+    // get() 仍返回带 stale 的最后已知值，语义与 config-center spec 一致。
+    await this.aiConfigCache.get('security.injectionMode');
     const injectionMode = resolveInjectionMode();
 
     return {

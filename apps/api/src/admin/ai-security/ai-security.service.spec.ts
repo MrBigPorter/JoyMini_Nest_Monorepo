@@ -18,10 +18,16 @@ function makeService() {
     typeof arg === 'function' ? arg(prisma) : Promise.all(arg),
   );
   const auditLog = { recordTx: jest.fn().mockResolvedValue({ id: 'audit-1' }) };
+  const aiConfigCache = { get: jest.fn().mockResolvedValue(undefined) };
   return {
-    service: new AiSecurityService(prisma, auditLog as any),
+    service: new AiSecurityService(
+      prisma,
+      auditLog as any,
+      aiConfigCache as any,
+    ),
     prisma,
     auditLog,
+    aiConfigCache,
   };
 }
 
@@ -90,6 +96,15 @@ describe('AiSecurityService', () => {
     const result = await service.summary({} as any);
 
     expect(result.byStatus).toEqual([{ status: 'NEW', count: 1 }]);
+  });
+
+  it('summary 返回前等待配置刷新，避免把过期误报成刷新失败', async () => {
+    const { service, prisma, aiConfigCache } = makeService();
+    prisma.aiSecurityEvent.groupBy.mockResolvedValue([]);
+
+    await service.summary({} as any);
+
+    expect(aiConfigCache.get).toHaveBeenCalledWith('security.injectionMode');
   });
 
   it('summary 展示 detector 生效模式，并标记配置不一致', async () => {
