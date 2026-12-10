@@ -292,3 +292,40 @@ describe('四条回答路径 · 一致性与 path 标签', () => {
     expect(text).toContain('path="synthesizer"');
   });
 });
+
+describe('handleRagQuery · broad 文档结果直通', () => {
+  const documentResult = (id: string, body: string) => ({
+    ...chunk,
+    chunkId: `doc:${id}`,
+    documentId: id,
+    content: body,
+    resultKind: 'document' as const,
+    includedSections: ['Shipping Policy > Delivery'],
+    omittedSections: [],
+  });
+
+  it('resultKind=document 的结果不再按条数均分截断', () => {
+    const bodyA = `DOC-A ${'a'.repeat(5000)}`;
+    const bodyB = `DOC-B ${'b'.repeat(5000)}`;
+
+    const documents = buildRagDocuments([
+      documentResult('d1', bodyA),
+      documentResult('d2', bodyB),
+    ] as any);
+
+    // 两条都完整保留：若退回公平份额，单条仅约一半预算，会被截断。
+    expect(documents).toContain(bodyA);
+    expect(documents).toContain(bodyB);
+    expect(documents).not.toContain('…[truncated]');
+  });
+
+  it('混合结果时 specific 片段仍在剩余预算内截断', () => {
+    const documents = buildRagDocuments([
+      documentResult('d1', 'DOC body'),
+      { ...chunk, chunkId: 'c-long', content: 'z'.repeat(20_000) } as any,
+    ]);
+
+    expect(documents).toContain('DOC body');
+    expect(documents).toContain('…[truncated]');
+  });
+});

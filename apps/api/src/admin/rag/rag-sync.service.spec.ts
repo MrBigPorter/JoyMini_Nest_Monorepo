@@ -15,8 +15,29 @@ jest.mock('@api/common/ai/ai.service', () => ({ AiService: class {} }));
 jest.mock('@api/common/prisma/prisma.service', () => ({
   PrismaService: class {},
 }));
+// PDF 提取链路：Unstructured 不可用（快速失败），pdf-parse 返回可控页数。
+jest.mock('axios', () => ({
+  __esModule: true,
+  default: {
+    post: jest.fn().mockRejectedValue(new Error('unstructured down')),
+  },
+}));
+jest.mock('pdf-parse', () => ({
+  PDFParse: class {
+    async getText() {
+      return { text: 'PDF body', total: 3 };
+    }
+  },
+}));
 
+const mockConfig: { values: Record<string, unknown> } = { values: {} };
+jest.mock('../ai-config/ai-config.runtime', () => ({
+  getAiConfig: (key: string) => mockConfig.values[key],
+}));
+
+import { UnprocessableEntityException } from '@nestjs/common';
 import { RagSyncService } from './rag-sync.service';
+import { RagFileValidationService } from './rag-file-validation.service';
 import { sha256 } from '@api/common/crypto.util';
 
 /**
@@ -81,6 +102,7 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
       {} as any, // ragEmbeddingService
       ragQualityService as any,
       documentPersistence as any,
+      new RagFileValidationService(),
       {} as any, // uploadService
       { resolve: jest.fn(async (domain: string) => domain) } as any, // knowledgeDomainService
       queue as any,
@@ -130,7 +152,7 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
       {
         documentId: 'doc_1',
         targetVersion: 3,
-        force: true,
+        force: false,
         trigger: 'upload',
       },
       { jobId: 'rag-doc-doc_1-v3' },
@@ -198,6 +220,185 @@ describe('RagSyncService 更新路径改为追加（Task 4）', () => {
         processError: 'redis down',
         processAttempts: { increment: 1 },
       }),
+    });
+  });
+});
+
+/**
+ * 入库健壮性：校验、解析失败落库、解析元数据。
+ */
+describe('RagSyncService 入库健壮性', () => {
+  const build = (existingDoc: any = { id: 'doc_1', version: 2 }) => {
+    const prisma: any = {
+      knowledgeDocument: {
+        findUnique: jest.fn().mockResolvedValue(existingDoc),
+        update: jest.fn().mockImplementation(async ({ data }: any) => ({
+          id: 'doc_1',
+          version: data?.version ?? 2,
+          domain: 'wallet',
+          content: data?.content ?? '',
+        })),
+        create: jest.fn().mockImplementation(async ({ data }: any) => ({
+          id: 'doc_new',
+          version: 1,
+          ...data,
+        })),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      knowledgeDocumentVersion: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      documentChunk: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+    prisma.$transaction = jest.fn(async (fn: (tx: any) => unknown) =>
+      fn(prisma),
+    );
+
+    const service = new RagSyncService(
+      prisma as any,
+      {
+        chunkForIngest: jest.fn().mockResolvedValue({
+          sections: [],
+          chunks: [{ index: 0, content: '正文', tokenCount: 10 }],
+        }),
+      } as any,
+      {} as any,
+      {
+        check: jest
+          .fn()
+          .mockReturnValue({ passed: true, overallScore: 90, flags: [] }),
+      } as any,
+      {
+        persistVersion: jest
+          .fn()
+          .mockResolvedValue({ sectionCount: 0, chunkCount: 1 }),
+      } as any,
+      new RagFileValidationService(),
+      {} as any,
+      { resolve: jest.fn(async (domain: string) => domain) } as any,
+      { add: jest.fn().mockResolvedValue({ id: 'job-1' }) } as any,
+    );
+
+    return { service, prisma };
+  };
+
+  const badMd = {
+    originalname: 'broken.md',
+    size: 10,
+    buffer: Buffer.from('no frontmatter here', 'utf-8'),
+  } as any;
+  const goodMd = {
+    originalname: 'refund.md',
+    size: 40,
+    buffer: Buffer.from(
+      '---\ntitle: 退款\ndomain: wallet\ndocId: refund-policy\n---\n\n退款 5 个工作日到账\n',
+      'utf-8',
+    ),
+  } as any;
+  const pdf = {
+    originalname: 'policy.pdf',
+    size: 20,
+    buffer: Buffer.from('%PDF-1.7\nbody', 'latin1'),
+    mimetype: 'application/pdf',
+  } as any;
+
+  beforeEach(() => {
+    mockConfig.values = {};
+  });
+
+  it('解析失败（已有文档）只更新失败字段，返回 422 带 documentId', async () => {
+    const { service, prisma } = build();
+
+    await expect(service.uploadFile(badMd)).rejects.toMatchObject({
+      status: 422,
+    });
+
+    expect(prisma.knowledgeDocument.updateMany).toHaveBeenCalledWith({
+      where: { id: 'doc_1', deletedAt: null },
+      data: expect.objectContaining({
+        processStatus: 'failed',
+        processFailedStage: 'parse',
+        processAttempts: { increment: 1 },
+      }),
+    });
+    // 正文与版本绝对不能被失败路径改写。
+    expect(prisma.knowledgeDocument.update).not.toHaveBeenCalled();
+  });
+
+  it('解析失败且无文档：可确定 domain 时建不可检索 stub', async () => {
+    const { service, prisma } = build(null);
+
+    await expect(
+      service.uploadFile(badMd, { domain: 'wallet' }),
+    ).rejects.toMatchObject({
+      status: 422,
+      response: expect.objectContaining({ documentId: 'doc_new' }),
+    });
+
+    expect(prisma.knowledgeDocument.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          isActive: false,
+          activeVersion: 0,
+          processFailedStage: 'parse',
+        }),
+      }),
+    );
+  });
+
+  it('解析失败且无法确定 domain：不建 stub，返回 persisted=false', async () => {
+    const { service, prisma } = build(null);
+
+    await expect(service.uploadFile(badMd)).rejects.toMatchObject({
+      status: 422,
+      response: expect.objectContaining({ persisted: false }),
+    });
+    expect(prisma.knowledgeDocument.create).not.toHaveBeenCalled();
+  });
+
+  it('解析超时按 parse 失败落库，不无限等待', async () => {
+    const { service, prisma } = build();
+    mockConfig.values['ingest.parseTimeoutMs'] = 10;
+    (service as any).extractors = [
+      { canHandle: () => true, extract: () => new Promise(() => {}) },
+    ];
+
+    await expect(service.uploadFile(goodMd)).rejects.toBeInstanceOf(
+      UnprocessableEntityException,
+    );
+    expect(prisma.knowledgeDocument.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ processFailedStage: 'parse' }),
+      }),
+    );
+  });
+
+  it('Markdown 上传写入解析来源元数据（pageCount 为 null）', async () => {
+    const { service, prisma } = build();
+
+    await service.uploadFile(goodMd);
+
+    const [updateArgs] = prisma.knowledgeDocument.update.mock.calls[0];
+    expect(updateArgs.data).toMatchObject({
+      sourceFormat: 'md',
+      mimeType: 'text/markdown',
+      fileSize: goodMd.buffer.length,
+      pageCount: null,
+      parser: 'markdown',
+    });
+  });
+
+  it('PDF 上传记录页数、格式与解析器', async () => {
+    const { service, prisma } = build(null);
+
+    await service.uploadFile(pdf, { domain: 'wallet' });
+
+    const [createArgs] = prisma.knowledgeDocument.create.mock.calls[0];
+    expect(createArgs.data).toMatchObject({
+      sourceFormat: 'pdf',
+      mimeType: 'application/pdf',
+      pageCount: 3,
+      parser: 'pdf-parse',
     });
   });
 });

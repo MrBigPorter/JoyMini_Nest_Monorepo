@@ -16,6 +16,7 @@ describe('KbVersionService（Task 6）', () => {
     activeVersion?: number;
     casCount?: number;
     meiliRejects?: boolean;
+    sectionRejects?: boolean;
   }) => {
     const prisma: any = {
       knowledgeDocument: {
@@ -38,6 +39,13 @@ describe('KbVersionService（Task 6）', () => {
         ]),
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      documentSection: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 's_old', documentVersion: 3 },
+          { id: 's_new', documentVersion: 4 },
+        ]),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
       $queryRawUnsafe: jest
         .fn()
         .mockResolvedValue([{ count: opts.ready ?? 2 }]),
@@ -50,8 +58,12 @@ describe('KbVersionService（Task 6）', () => {
       setChunkActiveFlags: opts.meiliRejects
         ? jest.fn().mockRejectedValue(new Error('meili down'))
         : jest.fn().mockResolvedValue(undefined),
+      setSectionActiveFlags: opts.sectionRejects
+        ? jest.fn().mockRejectedValue(new Error('section index down'))
+        : jest.fn().mockResolvedValue(undefined),
       deleteChunksByDocument: jest.fn().mockResolvedValue(undefined),
       deleteChunkVersionsBelow: jest.fn().mockResolvedValue(undefined),
+      deleteSectionVersionsBelow: jest.fn().mockResolvedValue(undefined),
     };
 
     const redis = { set: jest.fn().mockResolvedValue('OK') };
@@ -88,6 +100,11 @@ describe('KbVersionService（Task 6）', () => {
       { chunkId: 'c_old', isActiveVersion: false },
       { chunkId: 'c_new', isActiveVersion: true },
     ]);
+    // 章节索引与正文索引成对翻：两侧只返回新版本。
+    expect(meilisearch.setSectionActiveFlags).toHaveBeenCalledWith([
+      { sectionId: 's_old', isActiveVersion: false },
+      { sectionId: 's_new', isActiveVersion: true },
+    ]);
     // CAS 以「当前 activeVersion」为条件，防并发切换
     expect(prisma.knowledgeDocument.updateMany).toHaveBeenCalledWith({
       where: { id: 'doc_1', activeVersion: 3 },
@@ -106,6 +123,24 @@ describe('KbVersionService（Task 6）', () => {
     expect(prisma.knowledgeDocument.updateMany).not.toHaveBeenCalled();
   });
 
+  it('章节索引翻标记失败 → 两侧一起补偿回旧版本，不写 PG', async () => {
+    const { service, prisma, meilisearch } = build({
+      total: 2,
+      ready: 2,
+      sectionRejects: true,
+    });
+
+    await expect(service.activate('doc_1', 4)).rejects.toThrow(
+      'section index down',
+    );
+    expect(prisma.knowledgeDocument.updateMany).not.toHaveBeenCalled();
+    // chunk 已经翻到新版，失败后必须补偿回旧版，避免两本索引版本不一致。
+    expect(meilisearch.setChunkActiveFlags).toHaveBeenLastCalledWith([
+      { chunkId: 'c_old', isActiveVersion: true },
+      { chunkId: 'c_new', isActiveVersion: false },
+    ]);
+  });
+
   it('CAS 抢输（别人刚切过）→ 回滚 Meili 标记，返回未切换', async () => {
     const { service, meilisearch } = build({ total: 2, ready: 2, casCount: 0 });
 
@@ -113,10 +148,14 @@ describe('KbVersionService（Task 6）', () => {
 
     expect(result.switched).toBe(false);
     expect(result.reason).toBe('cas-failed');
-    // 补偿：把标记翻回切换前的状态
+    // 补偿：把标记翻回切换前的状态（两侧一起）
     expect(meilisearch.setChunkActiveFlags).toHaveBeenLastCalledWith([
       { chunkId: 'c_old', isActiveVersion: true },
       { chunkId: 'c_new', isActiveVersion: false },
+    ]);
+    expect(meilisearch.setSectionActiveFlags).toHaveBeenLastCalledWith([
+      { sectionId: 's_old', isActiveVersion: true },
+      { sectionId: 's_new', isActiveVersion: false },
     ]);
   });
 
@@ -133,6 +172,11 @@ describe('KbVersionService（Task 6）', () => {
     expect(meilisearch.setChunkActiveFlags).toHaveBeenCalledWith([
       { chunkId: 'c_old', isActiveVersion: true },
       { chunkId: 'c_new', isActiveVersion: false },
+    ]);
+    // 回滚后 chunk 与 section 两侧都要回到旧版本，否则 broad 检索仍命中新版。
+    expect(meilisearch.setSectionActiveFlags).toHaveBeenCalledWith([
+      { sectionId: 's_old', isActiveVersion: true },
+      { sectionId: 's_new', isActiveVersion: false },
     ]);
     expect(prisma.knowledgeDocument.updateMany).toHaveBeenCalledWith({
       where: { id: 'doc_1', activeVersion: 4 },
@@ -165,6 +209,11 @@ describe('KbVersionService（Task 6）', () => {
     expect(meilisearch.setChunkActiveFlags).toHaveBeenLastCalledWith([
       { chunkId: 'c_old', isActiveVersion: false },
       { chunkId: 'c_new', isActiveVersion: true },
+    ]);
+    // section 索引与 chunk 成对补偿，避免只回滚了一半。
+    expect(meilisearch.setSectionActiveFlags).toHaveBeenLastCalledWith([
+      { sectionId: 's_old', isActiveVersion: false },
+      { sectionId: 's_new', isActiveVersion: true },
     ]);
   });
 
@@ -199,6 +248,11 @@ describe('KbVersionService（Task 6）', () => {
     expect(meilisearch.setChunkActiveFlags).toHaveBeenCalledWith([
       { chunkId: 'c_old', isActiveVersion: false },
       { chunkId: 'c_new', isActiveVersion: true },
+    ]);
+    // 章节索引同样要按同一版本重刷，否则 broad 侧仍读不到新版本。
+    expect(meilisearch.setSectionActiveFlags).toHaveBeenCalledWith([
+      { sectionId: 's_old', isActiveVersion: false },
+      { sectionId: 's_new', isActiveVersion: true },
     ]);
     expect(prisma.knowledgeDocument.updateMany).not.toHaveBeenCalled();
   });
@@ -257,10 +311,9 @@ describe('KbVersionService.purgeStaleVersions（Task 7）', () => {
     };
     const meilisearch = {
       setChunkActiveFlags: jest.fn(),
-      deleteChunkVersionsBelow:
-        opts.deleteRejects === true
-          ? jest.fn().mockResolvedValue(undefined)
-          : jest.fn().mockResolvedValue(undefined),
+      setSectionActiveFlags: jest.fn(),
+      deleteChunkVersionsBelow: jest.fn().mockResolvedValue(undefined),
+      deleteSectionVersionsBelow: jest.fn().mockResolvedValue(undefined),
       deleteChunksByDocument: jest.fn(),
     };
     const service = new KbVersionService(
@@ -295,6 +348,11 @@ describe('KbVersionService.purgeStaleVersions（Task 7）', () => {
       where: { documentId: 'doc_1', documentVersion: { lt: 4 } },
     });
     expect(meilisearch.deleteChunkVersionsBelow).toHaveBeenCalledWith(
+      'doc_1',
+      4,
+    );
+    // Meili 的章节索引同样按版本清理，两侧保留期一致。
+    expect(meilisearch.deleteSectionVersionsBelow).toHaveBeenCalledWith(
       'doc_1',
       4,
     );

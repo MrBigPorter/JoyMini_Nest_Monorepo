@@ -13,7 +13,11 @@ export interface EnqueueDocumentProcessingOptions {
   /** 本次要处理的文档版本，worker 只向量化这一版。 */
   targetVersion: number;
   trigger?: 'upload' | 'reindex' | 'manual' | 'rollback' | 'create';
-  /** 默认 true：重建/上传都写入全新 chunk，旧向量作废。 */
+  /**
+   * 默认 false：新版本按 section_key + content_hash 复用上一 active 版本的
+   * 向量与摘要，只补算 embedding IS NULL 的变化 chunk。
+   * 确实需要整版重算（例如以后支持换 embedding 模型）时显式传 true。
+   */
   force?: boolean;
 }
 
@@ -39,7 +43,7 @@ export async function enqueueDocumentProcessing(
     documentId,
     targetVersion,
     trigger = 'manual',
-    force = true,
+    force = false,
   } = options;
   const jobId = ragDocumentJobId(documentId, targetVersion);
 

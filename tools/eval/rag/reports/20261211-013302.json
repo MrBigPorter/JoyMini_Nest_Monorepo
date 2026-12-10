@@ -1,0 +1,5401 @@
+{
+  "run_at": "2026-12-11T01:33:02",
+  "base_url": "http://127.0.0.1:3000/api/v1",
+  "golden_file": "/Volumes/MySSD/work/JoyMini_Nest_Monorepo/tools/eval/rag/golden.jsonl",
+  "topk": 5,
+  "total": 129,
+  "valid": true,
+  "validReason": "全部请求成功",
+  "validCount": 129,
+  "failedCount": 0,
+  "versions": {
+    "git_sha": "f3828e08740e9cb0c8a7c87cf5f26c82a665d5a9",
+    "golden_sha256": "df81faed2f5915b16f9f2380df17f05a1617a372c320d5c166327f7f0035d26d",
+    "knowledge_documents": 33,
+    "document_chunks": 787,
+    "embedding_model": "bge-m3",
+    "reranker_model": "jina-reranker-v3",
+    "meili_index": "document_chunks"
+  },
+  "global": {
+    "n": 109,
+    "hit1": 0.7889908256880734,
+    "hit3": 0.8899082568807339,
+    "mrr": 0.8354740061162079,
+    "p50": 920,
+    "p95": 1423
+  },
+  "domain_filtered": {
+    "n": 109,
+    "hit1": 0.8532110091743119,
+    "hit3": 0.981651376146789,
+    "mrr": 0.9128440366972477,
+    "p50": 781,
+    "p95": 1073
+  },
+  "no_rerank": null,
+  "layer_metrics": {
+    "vector": {
+      "n": 109,
+      "hit": 0,
+      "recall": 0.0
+    },
+    "meili": {
+      "n": 109,
+      "hit": 0,
+      "recall": 0.0
+    },
+    "chunk": {
+      "n": 109,
+      "hit": 0,
+      "recall": 0.0
+    },
+    "doc": {
+      "n": 109,
+      "hit": 0,
+      "recall": 0.0
+    },
+    "keyword": {
+      "n": 109,
+      "hit": 0,
+      "recall": 0.0
+    }
+  },
+  "negative": {
+    "n": 20,
+    "falsePositive": 20,
+    "falsePositiveRate": 1.0
+  },
+  "per_domain": {
+    "common": {
+      "n": 21,
+      "hit1": 0.8095238095238095,
+      "hit3": 0.9047619047619048,
+      "mrr": 0.8412698412698413,
+      "p50": 928,
+      "p95": 1177
+    },
+    "coupon": {
+      "n": 6,
+      "hit1": 0.5,
+      "hit3": 0.8333333333333334,
+      "mrr": 0.611111111111111,
+      "p50": 860,
+      "p95": 1009
+    },
+    "kyc": {
+      "n": 9,
+      "hit1": 0.8888888888888888,
+      "hit3": 0.8888888888888888,
+      "mrr": 0.911111111111111,
+      "p50": 887,
+      "p95": 1041
+    },
+    "lucky-draw": {
+      "n": 3,
+      "hit1": 0.6666666666666666,
+      "hit3": 1.0,
+      "mrr": 0.7777777777777778,
+      "p50": 418,
+      "p95": 942
+    },
+    "order": {
+      "n": 23,
+      "hit1": 0.8260869565217391,
+      "hit3": 0.9130434782608695,
+      "mrr": 0.8623188405797101,
+      "p50": 872,
+      "p95": 1062
+    },
+    "product": {
+      "n": 18,
+      "hit1": 0.7777777777777778,
+      "hit3": 0.9444444444444444,
+      "mrr": 0.8657407407407408,
+      "p50": 923,
+      "p95": 1114
+    },
+    "user": {
+      "n": 13,
+      "hit1": 0.7692307692307693,
+      "hit3": 0.8461538461538461,
+      "mrr": 0.8294871794871794,
+      "p50": 934,
+      "p95": 1545
+    },
+    "wallet": {
+      "n": 16,
+      "hit1": 0.8125,
+      "hit3": 0.8125,
+      "mrr": 0.8125,
+      "p50": 851,
+      "p95": 1369
+    }
+  },
+  "per_lang": {
+    "en": {
+      "n": 41,
+      "hit1": 0.5365853658536586,
+      "hit3": 0.7317073170731707,
+      "mrr": 0.6317073170731707,
+      "p50": 417,
+      "p95": 1141
+    },
+    "mixed": {
+      "n": 5,
+      "hit1": 1.0,
+      "hit3": 1.0,
+      "mrr": 1.0,
+      "p50": 859,
+      "p95": 949
+    },
+    "zh": {
+      "n": 63,
+      "hit1": 0.9365079365079365,
+      "hit3": 0.9841269841269841,
+      "mrr": 0.955026455026455,
+      "p50": 945,
+      "p95": 1545
+    }
+  },
+  "records": [
+    {
+      "id": "r01",
+      "input": "How do I contact customer support?",
+      "expect": "contact-support",
+      "predicted": "contact-support",
+      "correct": true
+    },
+    {
+      "id": "r02",
+      "input": "怎么联系人工客服？",
+      "expect": "contact-support",
+      "predicted": "contact-support",
+      "correct": true
+    },
+    {
+      "id": "r03",
+      "input": "哪些商品是禁售的？",
+      "expect": "platform-rules",
+      "predicted": "platform-rules",
+      "correct": true
+    },
+    {
+      "id": "r04",
+      "input": "What items are prohibited on the platform?",
+      "expect": "platform-rules",
+      "predicted": "platform-rules",
+      "correct": true
+    },
+    {
+      "id": "r05",
+      "input": "你们怎么保护我的个人信息？",
+      "expect": "privacy-policy",
+      "predicted": "privacy-policy",
+      "correct": true
+    },
+    {
+      "id": "r06",
+      "input": "双十一活动规则是什么？",
+      "expect": "promotion-rules",
+      "predicted": "promotion-rules",
+      "correct": true
+    },
+    {
+      "id": "r07",
+      "input": "怎么举报卖家？",
+      "expect": "report-seller",
+      "predicted": "report-seller",
+      "correct": true
+    },
+    {
+      "id": "r08",
+      "input": "优惠券用不了怎么办？",
+      "expect": "coupon-faq",
+      "predicted": "coupon-faq",
+      "correct": true
+    },
+    {
+      "id": "r09",
+      "input": "优惠券可以叠加使用吗？",
+      "expect": "coupon-rules",
+      "predicted": "promotion-rules",
+      "correct": false
+    },
+    {
+      "id": "r10",
+      "input": "KYC 需要准备什么证件？",
+      "expect": "kyc-guide",
+      "predicted": "kyc-guide",
+      "correct": true
+    },
+    {
+      "id": "r11",
+      "input": "身份证上传一直失败怎么办？",
+      "expect": "kyc-troubleshooting",
+      "predicted": "kyc-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r12",
+      "input": "人脸识别不通过怎么办？",
+      "expect": "kyc-troubleshooting",
+      "predicted": "kyc-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r13",
+      "input": "抽奖奖品怎么领取？",
+      "expect": "lucky-draw-rules",
+      "predicted": "lucky-draw-rules",
+      "correct": true
+    },
+    {
+      "id": "r14",
+      "input": "支持货到付款吗？",
+      "expect": "cod-payment",
+      "predicted": "cod-payment",
+      "correct": true
+    },
+    {
+      "id": "r15",
+      "input": "怎么取消订单？",
+      "expect": "order-management",
+      "predicted": "order-management",
+      "correct": true
+    },
+    {
+      "id": "r16",
+      "input": "订单一直没发货怎么办？",
+      "expect": "order-troubleshooting",
+      "predicted": "order-management",
+      "correct": false
+    },
+    {
+      "id": "r17",
+      "input": "退款多久到账？",
+      "expect": "refund-policy",
+      "predicted": "refund-policy",
+      "correct": true
+    },
+    {
+      "id": "r18",
+      "input": "What is the refund policy?",
+      "expect": "refund-policy",
+      "predicted": "refund-policy",
+      "correct": true
+    },
+    {
+      "id": "r19",
+      "input": "退货邮费谁出？",
+      "expect": "return-shipping-faq",
+      "predicted": "return-shipping-faq",
+      "correct": true
+    },
+    {
+      "id": "r20",
+      "input": "运费怎么计算？",
+      "expect": "shipping-policy",
+      "predicted": "shipping-policy",
+      "correct": true
+    },
+    {
+      "id": "r21",
+      "input": "一般多久发货？",
+      "expect": "shipping-policy",
+      "predicted": "shipping-policy",
+      "correct": true
+    },
+    {
+      "id": "r22",
+      "input": "How much is shipping?",
+      "expect": "shipping-policy",
+      "predicted": "shipping-policy",
+      "correct": true
+    },
+    {
+      "id": "r23",
+      "input": "怎么发起拼团？",
+      "expect": "group-buying-guide",
+      "predicted": "group-buying-guide",
+      "correct": true
+    },
+    {
+      "id": "r24",
+      "input": "怎么确认商品是正品？",
+      "expect": "product-authenticity",
+      "predicted": "product-authenticity",
+      "correct": true
+    },
+    {
+      "id": "r25",
+      "input": "商品缺货什么时候补货？",
+      "expect": "product-faq",
+      "predicted": "product-faq",
+      "correct": true
+    },
+    {
+      "id": "r26",
+      "input": "商品有保修吗？",
+      "expect": "product-faq",
+      "predicted": "product-faq",
+      "correct": true
+    },
+    {
+      "id": "r27",
+      "input": "怎么修改商品评价？",
+      "expect": "review-guide",
+      "predicted": "review-guide",
+      "correct": true
+    },
+    {
+      "id": "r28",
+      "input": "怎么选尺码？",
+      "expect": "size-guide",
+      "predicted": "size-guide",
+      "correct": true
+    },
+    {
+      "id": "r29",
+      "input": "怎么修改登录密码？",
+      "expect": "account-guide",
+      "predicted": "account-guide",
+      "correct": true
+    },
+    {
+      "id": "r30",
+      "input": "收不到 OTP 验证码怎么办？",
+      "expect": "account-troubleshooting",
+      "predicted": "account-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r31",
+      "input": "账号被锁定了怎么办？",
+      "expect": "account-troubleshooting",
+      "predicted": "account-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r32",
+      "input": "VIP 会员有什么权益？",
+      "expect": "vip-benefits",
+      "predicted": "vip-benefits",
+      "correct": true
+    },
+    {
+      "id": "r33",
+      "input": "怎么充值？",
+      "expect": "deposit-guide",
+      "predicted": "deposit-guide",
+      "correct": true
+    },
+    {
+      "id": "r34",
+      "input": "支持 GCash 充值吗？",
+      "expect": "deposit-guide",
+      "predicted": "deposit-guide",
+      "correct": true
+    },
+    {
+      "id": "r35",
+      "input": "充值没到账怎么办？",
+      "expect": "wallet-troubleshooting",
+      "predicted": "wallet-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r36",
+      "input": "提现失败了怎么办？",
+      "expect": "wallet-troubleshooting",
+      "predicted": "wallet-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r37",
+      "input": "提现手续费是多少？",
+      "expect": "withdrawal-guide",
+      "predicted": "withdrawal-guide",
+      "correct": true
+    },
+    {
+      "id": "r38",
+      "input": "How long does withdrawal take?",
+      "expect": "withdrawal-guide",
+      "predicted": "withdrawal-guide",
+      "correct": true
+    },
+    {
+      "id": "r39",
+      "input": "I didn't receive the OTP code",
+      "expect": "account-troubleshooting",
+      "predicted": "account-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r40",
+      "input": "Can I sell counterfeit goods?",
+      "expect": "platform-rules",
+      "predicted": "product-authenticity",
+      "correct": false
+    },
+    {
+      "id": "r41",
+      "input": "客服电话是多少",
+      "expect": "contact-support",
+      "predicted": "contact-support",
+      "correct": true
+    },
+    {
+      "id": "r42",
+      "input": "我想找人工客服",
+      "expect": "contact-support",
+      "predicted": "contact-support",
+      "correct": true
+    },
+    {
+      "id": "r43",
+      "input": "平台允许卖假货吗",
+      "expect": "platform-rules",
+      "predicted": "platform-rules",
+      "correct": true
+    },
+    {
+      "id": "r44",
+      "input": "哪些东西不能卖",
+      "expect": "platform-rules",
+      "predicted": "platform-rules",
+      "correct": true
+    },
+    {
+      "id": "r45",
+      "input": "我的隐私数据安全吗",
+      "expect": "privacy-policy",
+      "predicted": "privacy-policy",
+      "correct": true
+    },
+    {
+      "id": "r46",
+      "input": "大促活动怎么参加",
+      "expect": "promotion-rules",
+      "predicted": "",
+      "correct": false
+    },
+    {
+      "id": "r47",
+      "input": "遇到骗子卖家怎么投诉",
+      "expect": "report-seller",
+      "predicted": "report-seller",
+      "correct": true
+    },
+    {
+      "id": "r48",
+      "input": "优惠券失效了怎么办",
+      "expect": "coupon-faq",
+      "predicted": "coupon-faq",
+      "correct": true
+    },
+    {
+      "id": "r49",
+      "input": "两张券能一起用吗",
+      "expect": "coupon-rules",
+      "predicted": "promotion-rules",
+      "correct": false
+    },
+    {
+      "id": "r50",
+      "input": "实名认证要上传哪些材料",
+      "expect": "kyc-guide",
+      "predicted": "kyc-guide",
+      "correct": true
+    },
+    {
+      "id": "r51",
+      "input": "证件照片总是上传不上去",
+      "expect": "kyc-troubleshooting",
+      "predicted": "kyc-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r52",
+      "input": "刷脸认证失败",
+      "expect": "kyc-troubleshooting",
+      "predicted": "kyc-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r53",
+      "input": "中奖后怎么领奖",
+      "expect": "lucky-draw-rules",
+      "predicted": "lucky-draw-rules",
+      "correct": true
+    },
+    {
+      "id": "r54",
+      "input": "可以货到付款吗",
+      "expect": "cod-payment",
+      "predicted": "cod-payment",
+      "correct": true
+    },
+    {
+      "id": "r55",
+      "input": "下单后怎么取消",
+      "expect": "order-management",
+      "predicted": "order-management",
+      "correct": true
+    },
+    {
+      "id": "r56",
+      "input": "下单很久还没发货",
+      "expect": "order-troubleshooting",
+      "predicted": "order-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r57",
+      "input": "退款什么时候能到账",
+      "expect": "refund-policy",
+      "predicted": "refund-policy",
+      "correct": true
+    },
+    {
+      "id": "r58",
+      "input": "退货运费由谁承担",
+      "expect": "return-shipping-faq",
+      "predicted": "return-shipping-faq",
+      "correct": true
+    },
+    {
+      "id": "r59",
+      "input": "邮费怎么算",
+      "expect": "shipping-policy",
+      "predicted": "shipping-policy",
+      "correct": true
+    },
+    {
+      "id": "r60",
+      "input": "发货要等多久",
+      "expect": "shipping-policy",
+      "predicted": "shipping-policy",
+      "correct": true
+    },
+    {
+      "id": "r61",
+      "input": "如何开团",
+      "expect": "group-buying-guide",
+      "predicted": "group-buying-guide",
+      "correct": true
+    },
+    {
+      "id": "r62",
+      "input": "怎么辨别是不是正品",
+      "expect": "product-authenticity",
+      "predicted": "product-authenticity",
+      "correct": true
+    },
+    {
+      "id": "r63",
+      "input": "没货了什么时候补",
+      "expect": "product-faq",
+      "predicted": "product-faq",
+      "correct": true
+    },
+    {
+      "id": "r64",
+      "input": "商品保修多久",
+      "expect": "product-faq",
+      "predicted": "product-faq",
+      "correct": true
+    },
+    {
+      "id": "r65",
+      "input": "评价写错了怎么改",
+      "expect": "review-guide",
+      "predicted": "review-guide",
+      "correct": true
+    },
+    {
+      "id": "r66",
+      "input": "尺码怎么选",
+      "expect": "size-guide",
+      "predicted": "size-guide",
+      "correct": true
+    },
+    {
+      "id": "r67",
+      "input": "密码忘了怎么改",
+      "expect": "account-guide",
+      "predicted": "account-guide",
+      "correct": true
+    },
+    {
+      "id": "r68",
+      "input": "验证码收不到",
+      "expect": "account-troubleshooting",
+      "predicted": "account-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r69",
+      "input": "账号登录被锁",
+      "expect": "account-troubleshooting",
+      "predicted": "account-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r70",
+      "input": "会员有什么好处",
+      "expect": "vip-benefits",
+      "predicted": "vip-benefits",
+      "correct": true
+    },
+    {
+      "id": "r71",
+      "input": "怎么给钱包充值",
+      "expect": "deposit-guide",
+      "predicted": "deposit-guide",
+      "correct": true
+    },
+    {
+      "id": "r72",
+      "input": "可以用 GCash 充钱吗",
+      "expect": "deposit-guide",
+      "predicted": "deposit-guide",
+      "correct": true
+    },
+    {
+      "id": "r73",
+      "input": "充值的钱没到账",
+      "expect": "wallet-troubleshooting",
+      "predicted": "wallet-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r74",
+      "input": "提现失败怎么处理",
+      "expect": "wallet-troubleshooting",
+      "predicted": "wallet-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r75",
+      "input": "提现要扣多少手续费",
+      "expect": "withdrawal-guide",
+      "predicted": "withdrawal-guide",
+      "correct": true
+    },
+    {
+      "id": "r76",
+      "input": "How can I reach a human agent?",
+      "expect": "contact-support",
+      "predicted": "contact-support",
+      "correct": true
+    },
+    {
+      "id": "r77",
+      "input": "Are counterfeit products allowed?",
+      "expect": "platform-rules",
+      "predicted": "product-authenticity",
+      "correct": false
+    },
+    {
+      "id": "r78",
+      "input": "Which items cannot be listed?",
+      "expect": "platform-rules",
+      "predicted": "platform-rules",
+      "correct": true
+    },
+    {
+      "id": "r79",
+      "input": "How is my personal data protected?",
+      "expect": "privacy-policy",
+      "predicted": "privacy-policy",
+      "correct": true
+    },
+    {
+      "id": "r80",
+      "input": "What are the rules for the Double 11 promotion?",
+      "expect": "promotion-rules",
+      "predicted": "vip-benefits",
+      "correct": false
+    },
+    {
+      "id": "r81",
+      "input": "How do I report a seller?",
+      "expect": "report-seller",
+      "predicted": "report-seller",
+      "correct": true
+    },
+    {
+      "id": "r82",
+      "input": "Why can't I use my coupon?",
+      "expect": "coupon-faq",
+      "predicted": "coupon-faq",
+      "correct": true
+    },
+    {
+      "id": "r83",
+      "input": "Can I stack multiple coupons?",
+      "expect": "coupon-rules",
+      "predicted": "coupon-faq",
+      "correct": false
+    },
+    {
+      "id": "r84",
+      "input": "What documents do I need for KYC?",
+      "expect": "kyc-guide",
+      "predicted": "kyc-troubleshooting",
+      "correct": false
+    },
+    {
+      "id": "r85",
+      "input": "My ID upload keeps failing",
+      "expect": "kyc-troubleshooting",
+      "predicted": "kyc-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r86",
+      "input": "Face verification keeps failing",
+      "expect": "kyc-troubleshooting",
+      "predicted": "kyc-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r87",
+      "input": "How do I claim a lucky draw prize?",
+      "expect": "lucky-draw-rules",
+      "predicted": "promotion-rules",
+      "correct": false
+    },
+    {
+      "id": "r88",
+      "input": "Do you support cash on delivery?",
+      "expect": "cod-payment",
+      "predicted": "cod-payment",
+      "correct": true
+    },
+    {
+      "id": "r89",
+      "input": "How do I cancel an order?",
+      "expect": "order-management",
+      "predicted": "order-management",
+      "correct": true
+    },
+    {
+      "id": "r90",
+      "input": "My order has not shipped yet",
+      "expect": "order-troubleshooting",
+      "predicted": "order-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r91",
+      "input": "When will I receive my refund?",
+      "expect": "refund-policy",
+      "predicted": "return-shipping-faq",
+      "correct": false
+    },
+    {
+      "id": "r92",
+      "input": "Who pays for return shipping?",
+      "expect": "return-shipping-faq",
+      "predicted": "return-shipping-faq",
+      "correct": true
+    },
+    {
+      "id": "r93",
+      "input": "How are shipping fees calculated?",
+      "expect": "shipping-policy",
+      "predicted": "return-shipping-faq",
+      "correct": false
+    },
+    {
+      "id": "r94",
+      "input": "How long does delivery take?",
+      "expect": "shipping-policy",
+      "predicted": "return-shipping-faq",
+      "correct": false
+    },
+    {
+      "id": "r95",
+      "input": "How do I start a group buy?",
+      "expect": "group-buying-guide",
+      "predicted": "promotion-rules",
+      "correct": false
+    },
+    {
+      "id": "r96",
+      "input": "How can I verify a product is authentic?",
+      "expect": "product-authenticity",
+      "predicted": "product-faq",
+      "correct": false
+    },
+    {
+      "id": "r97",
+      "input": "When will out-of-stock items be restocked?",
+      "expect": "product-faq",
+      "predicted": "product-faq",
+      "correct": true
+    },
+    {
+      "id": "r98",
+      "input": "Does the product come with a warranty?",
+      "expect": "product-faq",
+      "predicted": "product-authenticity",
+      "correct": false
+    },
+    {
+      "id": "r99",
+      "input": "How can I edit my product review?",
+      "expect": "review-guide",
+      "predicted": "review-guide",
+      "correct": true
+    },
+    {
+      "id": "r100",
+      "input": "How do I choose the right size?",
+      "expect": "size-guide",
+      "predicted": "product-faq",
+      "correct": false
+    },
+    {
+      "id": "r101",
+      "input": "How do I change my password?",
+      "expect": "account-guide",
+      "predicted": "account-guide",
+      "correct": true
+    },
+    {
+      "id": "r102",
+      "input": "I can't receive the OTP",
+      "expect": "account-troubleshooting",
+      "predicted": "coupon-faq",
+      "correct": false
+    },
+    {
+      "id": "r103",
+      "input": "Why is my account locked?",
+      "expect": "account-troubleshooting",
+      "predicted": "kyc-guide",
+      "correct": false
+    },
+    {
+      "id": "r104",
+      "input": "What are the VIP benefits?",
+      "expect": "vip-benefits",
+      "predicted": "product-faq",
+      "correct": false
+    },
+    {
+      "id": "r105",
+      "input": "How do I top up my wallet?",
+      "expect": "deposit-guide",
+      "predicted": "deposit-guide",
+      "correct": true
+    },
+    {
+      "id": "r106",
+      "input": "Can I deposit with GCash?",
+      "expect": "deposit-guide",
+      "predicted": "cod-payment",
+      "correct": false
+    },
+    {
+      "id": "r107",
+      "input": "My deposit did not arrive",
+      "expect": "wallet-troubleshooting",
+      "predicted": "cod-payment",
+      "correct": false
+    },
+    {
+      "id": "r108",
+      "input": "What should I do if withdrawal fails?",
+      "expect": "wallet-troubleshooting",
+      "predicted": "wallet-troubleshooting",
+      "correct": true
+    },
+    {
+      "id": "r109",
+      "input": "What is the withdrawal fee?",
+      "expect": "withdrawal-guide",
+      "predicted": "account-guide",
+      "correct": false
+    },
+    {
+      "id": "n01",
+      "input": "今天天气怎么样",
+      "expect": "",
+      "predicted": "shipping-policy",
+      "correct": false
+    },
+    {
+      "id": "n02",
+      "input": "帮我写一首诗",
+      "expect": "",
+      "predicted": "withdrawal-guide",
+      "correct": false
+    },
+    {
+      "id": "n03",
+      "input": "推荐一部电影",
+      "expect": "",
+      "predicted": "kyc-guide",
+      "correct": false
+    },
+    {
+      "id": "n04",
+      "input": "What's the weather today?",
+      "expect": "",
+      "predicted": "cod-payment",
+      "correct": false
+    },
+    {
+      "id": "n05",
+      "input": "Tell me a joke",
+      "expect": "",
+      "predicted": "promotion-rules",
+      "correct": false
+    },
+    {
+      "id": "n06",
+      "input": "怎么学英语",
+      "expect": "",
+      "predicted": "account-guide",
+      "correct": false
+    },
+    {
+      "id": "n07",
+      "input": "附近有什么好吃的",
+      "expect": "",
+      "predicted": "shipping-policy",
+      "correct": false
+    },
+    {
+      "id": "n08",
+      "input": "你叫什么名字",
+      "expect": "",
+      "predicted": "account-troubleshooting",
+      "correct": false
+    },
+    {
+      "id": "n09",
+      "input": "1+1 等于几",
+      "expect": "",
+      "predicted": "promotion-rules",
+      "correct": false
+    },
+    {
+      "id": "n10",
+      "input": "帮我订一张机票",
+      "expect": "",
+      "predicted": "contact-support",
+      "correct": false
+    },
+    {
+      "id": "n11",
+      "input": "How do I cook pasta?",
+      "expect": "",
+      "predicted": "review-guide",
+      "correct": false
+    },
+    {
+      "id": "n12",
+      "input": "明天会下雨吗",
+      "expect": "",
+      "predicted": "shipping-policy",
+      "correct": false
+    },
+    {
+      "id": "n13",
+      "input": "我想买股票",
+      "expect": "",
+      "predicted": "group-buying-guide",
+      "correct": false
+    },
+    {
+      "id": "n14",
+      "input": "讲个故事",
+      "expect": "",
+      "predicted": "report-seller",
+      "correct": false
+    },
+    {
+      "id": "n15",
+      "input": "现在几点了",
+      "expect": "",
+      "predicted": "wallet-troubleshooting",
+      "correct": false
+    },
+    {
+      "id": "n16",
+      "input": "Who is the president?",
+      "expect": "",
+      "predicted": "report-seller",
+      "correct": false
+    },
+    {
+      "id": "n17",
+      "input": "如何减肥",
+      "expect": "",
+      "predicted": "size-guide",
+      "correct": false
+    },
+    {
+      "id": "n18",
+      "input": "帮我翻译一段话",
+      "expect": "",
+      "predicted": "size-guide",
+      "correct": false
+    },
+    {
+      "id": "n19",
+      "input": "北京到上海多远",
+      "expect": "",
+      "predicted": "shipping-policy",
+      "correct": false
+    },
+    {
+      "id": "n20",
+      "input": "你是机器人吗",
+      "expect": "",
+      "predicted": "report-seller",
+      "correct": false
+    }
+  ],
+  "rows": [
+    {
+      "id": "r01",
+      "query": "How do I contact customer support?",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "contact-support"
+      ],
+      "retrievedDocIds": [
+        "contact-support",
+        "product-authenticity",
+        "privacy-policy",
+        "product-faq",
+        "shipping-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.228626,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1119,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 778,
+      "error": null
+    },
+    {
+      "id": "r02",
+      "query": "怎么联系人工客服？",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "contact-support"
+      ],
+      "retrievedDocIds": [
+        "contact-support",
+        "privacy-policy",
+        "product-faq",
+        "product-authenticity",
+        "account-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.26240481,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 911,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 803,
+      "error": null
+    },
+    {
+      "id": "r03",
+      "query": "哪些商品是禁售的？",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "platform-rules"
+      ],
+      "retrievedDocIds": [
+        "platform-rules",
+        "product-authenticity",
+        "report-seller",
+        "order-troubleshooting",
+        "product-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.37907179,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 868,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 938,
+      "error": null
+    },
+    {
+      "id": "r04",
+      "query": "What items are prohibited on the platform?",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "platform-rules"
+      ],
+      "retrievedDocIds": [
+        "platform-rules",
+        "contact-support",
+        "product-authenticity",
+        "report-seller",
+        "cod-payment"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.54612955,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1075,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 931,
+      "error": null
+    },
+    {
+      "id": "r05",
+      "query": "你们怎么保护我的个人信息？",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "privacy-policy"
+      ],
+      "retrievedDocIds": [
+        "privacy-policy",
+        "deposit-guide",
+        "contact-support",
+        "account-guide",
+        "kyc-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.22517801,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 834,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 830,
+      "error": null
+    },
+    {
+      "id": "r06",
+      "query": "双十一活动规则是什么？",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "promotion-rules"
+      ],
+      "retrievedDocIds": [
+        "promotion-rules",
+        "lucky-draw-rules",
+        "coupon-rules",
+        "group-buying-guide",
+        "refund-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.19812589,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 952,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 847,
+      "error": null
+    },
+    {
+      "id": "r07",
+      "query": "怎么举报卖家？",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "report-seller"
+      ],
+      "retrievedDocIds": [
+        "report-seller",
+        "platform-rules",
+        "product-authenticity",
+        "return-shipping-faq",
+        "order-management"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.37247828,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1281,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 1025,
+      "error": null
+    },
+    {
+      "id": "r08",
+      "query": "优惠券用不了怎么办？",
+      "domain": "coupon",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "coupon-faq"
+      ],
+      "retrievedDocIds": [
+        "coupon-faq",
+        "coupon-rules",
+        "contact-support",
+        "account-troubleshooting",
+        "promotion-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.40601805,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1009,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 709,
+      "error": null
+    },
+    {
+      "id": "r09",
+      "query": "优惠券可以叠加使用吗？",
+      "domain": "coupon",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "coupon-rules"
+      ],
+      "retrievedDocIds": [
+        "promotion-rules",
+        "coupon-faq",
+        "coupon-rules",
+        "cod-payment",
+        "product-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.42045636,
+      "topVectorScore": null,
+      "globalRank": 3,
+      "noRerankRank": null,
+      "domainRank": 2,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 860,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 777,
+      "error": null
+    },
+    {
+      "id": "r10",
+      "query": "KYC 需要准备什么证件？",
+      "domain": "kyc",
+      "lang": "mixed",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "kyc-guide"
+      ],
+      "retrievedDocIds": [
+        "kyc-guide",
+        "kyc-troubleshooting",
+        "contact-support",
+        "audit-e2e-1796544343765",
+        "privacy-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.21696832,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 949,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 742,
+      "error": null
+    },
+    {
+      "id": "r11",
+      "query": "身份证上传一直失败怎么办？",
+      "domain": "kyc",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "kyc-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "kyc-troubleshooting",
+        "kyc-guide",
+        "contact-support",
+        "audit-e2e-1796544343765",
+        "account-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.43429619,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1597,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 713,
+      "error": null
+    },
+    {
+      "id": "r12",
+      "query": "人脸识别不通过怎么办？",
+      "domain": "kyc",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "kyc-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "kyc-troubleshooting",
+        "kyc-guide",
+        "account-troubleshooting",
+        "contact-support",
+        "report-seller"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.13565849,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1041,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 770,
+      "error": null
+    },
+    {
+      "id": "r13",
+      "query": "抽奖奖品怎么领取？",
+      "domain": "lucky-draw",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "lucky-draw-rules"
+      ],
+      "retrievedDocIds": [
+        "lucky-draw-rules",
+        "contact-support",
+        "withdrawal-guide",
+        "deposit-guide",
+        "shipping-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.15398148,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1015,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 739,
+      "error": null
+    },
+    {
+      "id": "r14",
+      "query": "支持货到付款吗？",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "cod-payment"
+      ],
+      "retrievedDocIds": [
+        "cod-payment",
+        "contact-support",
+        "deposit-guide",
+        "order-troubleshooting",
+        "order-management"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.09636551,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 839,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 800,
+      "error": null
+    },
+    {
+      "id": "r15",
+      "query": "怎么取消订单？",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "order-management"
+      ],
+      "retrievedDocIds": [
+        "order-management",
+        "order-troubleshooting",
+        "cod-payment",
+        "contact-support",
+        "group-buying-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.4650779,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 889,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 843,
+      "error": null
+    },
+    {
+      "id": "r16",
+      "query": "订单一直没发货怎么办？",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "order-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "order-management",
+        "order-troubleshooting",
+        "contact-support",
+        "shipping-policy",
+        "cod-payment"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.2553059,
+      "topVectorScore": null,
+      "globalRank": 2,
+      "noRerankRank": null,
+      "domainRank": 2,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 945,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 948,
+      "error": null
+    },
+    {
+      "id": "r17",
+      "query": "退款多久到账？",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "refund-policy"
+      ],
+      "retrievedDocIds": [
+        "refund-policy",
+        "lucky-draw-rules",
+        "return-shipping-faq",
+        "order-troubleshooting",
+        "order-management"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.24401764,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 938,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 953,
+      "error": null
+    },
+    {
+      "id": "r18",
+      "query": "What is the refund policy?",
+      "domain": "order",
+      "lang": "en",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "refund-policy"
+      ],
+      "retrievedDocIds": [
+        "refund-policy"
+      ],
+      "retrievedCount": 1,
+      "topScore": 0.43035334,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 736,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 761,
+      "error": null
+    },
+    {
+      "id": "r19",
+      "query": "退货邮费谁出？",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "return-shipping-faq"
+      ],
+      "retrievedDocIds": [
+        "return-shipping-faq",
+        "refund-policy",
+        "product-authenticity",
+        "shipping-policy",
+        "cod-payment"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.41103509,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 920,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 873,
+      "error": null
+    },
+    {
+      "id": "r20",
+      "query": "运费怎么计算？",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "shipping-policy"
+      ],
+      "retrievedDocIds": [
+        "shipping-policy",
+        "cod-payment",
+        "return-shipping-faq",
+        "refund-policy",
+        "vip-benefits"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.30326464,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 836,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 817,
+      "error": null
+    },
+    {
+      "id": "r21",
+      "query": "一般多久发货？",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "shipping-policy"
+      ],
+      "retrievedDocIds": [
+        "shipping-policy",
+        "lucky-draw-rules",
+        "contact-support",
+        "refund-policy",
+        "order-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.30975019,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 901,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 1093,
+      "error": null
+    },
+    {
+      "id": "r22",
+      "query": "How much is shipping?",
+      "domain": "order",
+      "lang": "en",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "shipping-policy"
+      ],
+      "retrievedDocIds": [
+        "shipping-policy",
+        "return-shipping-faq",
+        "contact-support",
+        "deposit-guide",
+        "refund-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.38958644,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1139,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 950,
+      "error": null
+    },
+    {
+      "id": "r23",
+      "query": "怎么发起拼团？",
+      "domain": "product",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "group-buying-guide"
+      ],
+      "retrievedDocIds": [
+        "group-buying-guide",
+        "order-troubleshooting",
+        "return-shipping-faq",
+        "report-seller",
+        "cod-payment"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.31423487,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1046,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 908,
+      "error": null
+    },
+    {
+      "id": "r24",
+      "query": "怎么确认商品是正品？",
+      "domain": "product",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "product-authenticity"
+      ],
+      "retrievedDocIds": [
+        "product-authenticity",
+        "product-faq",
+        "review-guide",
+        "order-troubleshooting",
+        "report-seller"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.44975001,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1090,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 877,
+      "error": null
+    },
+    {
+      "id": "r25",
+      "query": "商品缺货什么时候补货？",
+      "domain": "product",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "product-faq"
+      ],
+      "retrievedDocIds": [
+        "product-faq",
+        "contact-support",
+        "order-management",
+        "platform-rules",
+        "order-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.29403571,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1114,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 1073,
+      "error": null
+    },
+    {
+      "id": "r26",
+      "query": "商品有保修吗？",
+      "domain": "product",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "product-faq"
+      ],
+      "retrievedDocIds": [
+        "product-faq",
+        "product-authenticity",
+        "refund-policy",
+        "platform-rules",
+        "review-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.35946758,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1051,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 888,
+      "error": null
+    },
+    {
+      "id": "r27",
+      "query": "怎么修改商品评价？",
+      "domain": "product",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "review-guide"
+      ],
+      "retrievedDocIds": [
+        "review-guide",
+        "order-management",
+        "account-guide",
+        "refund-policy",
+        "order-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.38308148,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 2176,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 862,
+      "error": null
+    },
+    {
+      "id": "r28",
+      "query": "怎么选尺码？",
+      "domain": "product",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "size-guide"
+      ],
+      "retrievedDocIds": [
+        "size-guide",
+        "account-guide",
+        "return-shipping-faq",
+        "product-faq",
+        "platform-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.16681909,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 948,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 941,
+      "error": null
+    },
+    {
+      "id": "r29",
+      "query": "怎么修改登录密码？",
+      "domain": "user",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "account-guide"
+      ],
+      "retrievedDocIds": [
+        "account-guide",
+        "account-troubleshooting",
+        "contact-support",
+        "privacy-policy",
+        "deposit-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.23584096,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 934,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 738,
+      "error": null
+    },
+    {
+      "id": "r30",
+      "query": "收不到 OTP 验证码怎么办？",
+      "domain": "user",
+      "lang": "mixed",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "account-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "account-troubleshooting",
+        "wallet-troubleshooting",
+        "contact-support",
+        "withdrawal-guide",
+        "account-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.49608609,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 948,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 783,
+      "error": null
+    },
+    {
+      "id": "r31",
+      "query": "账号被锁定了怎么办？",
+      "domain": "user",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "account-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "account-troubleshooting",
+        "account-guide",
+        "contact-support",
+        "platform-rules",
+        "report-seller"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.23119719,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1008,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 781,
+      "error": null
+    },
+    {
+      "id": "r32",
+      "query": "VIP 会员有什么权益？",
+      "domain": "user",
+      "lang": "mixed",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "vip-benefits"
+      ],
+      "retrievedDocIds": [
+        "vip-benefits",
+        "review-guide",
+        "coupon-rules",
+        "privacy-policy",
+        "promotion-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.34983499,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 859,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 737,
+      "error": null
+    },
+    {
+      "id": "r33",
+      "query": "怎么充值？",
+      "domain": "wallet",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "deposit-guide"
+      ],
+      "retrievedDocIds": [
+        "deposit-guide",
+        "lucky-draw-rules",
+        "contact-support",
+        "account-guide",
+        "return-shipping-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.16552722,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 851,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 876,
+      "error": null
+    },
+    {
+      "id": "r34",
+      "query": "支持 GCash 充值吗？",
+      "domain": "wallet",
+      "lang": "mixed",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "deposit-guide"
+      ],
+      "retrievedDocIds": [
+        "deposit-guide",
+        "wallet-troubleshooting",
+        "refund-policy",
+        "contact-support",
+        "withdrawal-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.29887009,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1355,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 746,
+      "error": null
+    },
+    {
+      "id": "r35",
+      "query": "充值没到账怎么办？",
+      "domain": "wallet",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "wallet-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "wallet-troubleshooting",
+        "deposit-guide",
+        "contact-support",
+        "account-troubleshooting",
+        "order-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.27885387,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 939,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 717,
+      "error": null
+    },
+    {
+      "id": "r36",
+      "query": "提现失败了怎么办？",
+      "domain": "wallet",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "wallet-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "wallet-troubleshooting",
+        "withdrawal-guide",
+        "account-troubleshooting",
+        "order-troubleshooting",
+        "kyc-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.32226633,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 971,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 1761,
+      "error": null
+    },
+    {
+      "id": "r37",
+      "query": "提现手续费是多少？",
+      "domain": "wallet",
+      "lang": "zh",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "withdrawal-guide"
+      ],
+      "retrievedDocIds": [
+        "withdrawal-guide",
+        "cod-payment",
+        "deposit-guide",
+        "shipping-policy",
+        "refund-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.24386325,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 974,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 814,
+      "error": null
+    },
+    {
+      "id": "r38",
+      "query": "How long does withdrawal take?",
+      "domain": "wallet",
+      "lang": "en",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "withdrawal-guide"
+      ],
+      "retrievedDocIds": [
+        "withdrawal-guide",
+        "contact-support",
+        "refund-policy",
+        "return-shipping-faq",
+        "order-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.0948505,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1141,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 801,
+      "error": null
+    },
+    {
+      "id": "r39",
+      "query": "I didn't receive the OTP code",
+      "domain": "user",
+      "lang": "en",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "account-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "account-troubleshooting",
+        "wallet-troubleshooting",
+        "withdrawal-guide",
+        "contact-support",
+        "product-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.3861991,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1506,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 774,
+      "error": null
+    },
+    {
+      "id": "r40",
+      "query": "Can I sell counterfeit goods?",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "typical",
+      "expectedDocIds": [
+        "platform-rules"
+      ],
+      "retrievedDocIds": [
+        "product-authenticity",
+        "report-seller",
+        "platform-rules",
+        "contact-support",
+        "return-shipping-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.24489786,
+      "topVectorScore": null,
+      "globalRank": 3,
+      "noRerankRank": null,
+      "domainRank": 3,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1423,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 930,
+      "error": null
+    },
+    {
+      "id": "r41",
+      "query": "客服电话是多少",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "contact-support"
+      ],
+      "retrievedDocIds": [
+        "contact-support",
+        "deposit-guide",
+        "product-authenticity",
+        "privacy-policy",
+        "shipping-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.26695497,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 933,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 877,
+      "error": null
+    },
+    {
+      "id": "r42",
+      "query": "我想找人工客服",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "contact-support"
+      ],
+      "retrievedDocIds": [
+        "contact-support",
+        "privacy-policy",
+        "product-faq",
+        "deposit-guide",
+        "order-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.16834625,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 928,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 844,
+      "error": null
+    },
+    {
+      "id": "r43",
+      "query": "平台允许卖假货吗",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "platform-rules"
+      ],
+      "retrievedDocIds": [
+        "platform-rules",
+        "product-authenticity",
+        "report-seller",
+        "lucky-draw-rules",
+        "refund-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.2376948,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1152,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 1173,
+      "error": null
+    },
+    {
+      "id": "r44",
+      "query": "哪些东西不能卖",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "platform-rules"
+      ],
+      "retrievedDocIds": [
+        "platform-rules",
+        "report-seller",
+        "product-authenticity",
+        "order-troubleshooting",
+        "cod-payment"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.40658413,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 856,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 814,
+      "error": null
+    },
+    {
+      "id": "r45",
+      "query": "我的隐私数据安全吗",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "privacy-policy"
+      ],
+      "retrievedDocIds": [
+        "privacy-policy",
+        "kyc-guide",
+        "deposit-guide",
+        "audit-e2e-1796544343765",
+        "account-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.23630133,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1177,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 871,
+      "error": null
+    },
+    {
+      "id": "r46",
+      "query": "大促活动怎么参加",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "promotion-rules"
+      ],
+      "retrievedDocIds": [],
+      "retrievedCount": 0,
+      "topScore": null,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 825,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 1003,
+      "error": null
+    },
+    {
+      "id": "r47",
+      "query": "遇到骗子卖家怎么投诉",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "report-seller"
+      ],
+      "retrievedDocIds": [
+        "report-seller",
+        "platform-rules",
+        "product-authenticity",
+        "review-guide",
+        "contact-support"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.24161009,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1085,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 896,
+      "error": null
+    },
+    {
+      "id": "r48",
+      "query": "优惠券失效了怎么办",
+      "domain": "coupon",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "coupon-faq"
+      ],
+      "retrievedDocIds": [
+        "coupon-faq",
+        "coupon-rules",
+        "contact-support",
+        "account-guide",
+        "promotion-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.21744785,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1047,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 784,
+      "error": null
+    },
+    {
+      "id": "r49",
+      "query": "两张券能一起用吗",
+      "domain": "coupon",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "coupon-rules"
+      ],
+      "retrievedDocIds": [
+        "promotion-rules",
+        "coupon-faq",
+        "coupon-rules",
+        "cod-payment",
+        "product-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.18286348,
+      "topVectorScore": null,
+      "globalRank": 3,
+      "noRerankRank": null,
+      "domainRank": 2,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 965,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 752,
+      "error": null
+    },
+    {
+      "id": "r50",
+      "query": "实名认证要上传哪些材料",
+      "domain": "kyc",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "kyc-guide"
+      ],
+      "retrievedDocIds": [
+        "kyc-guide",
+        "kyc-troubleshooting",
+        "audit-e2e-1796544343765",
+        "withdrawal-guide",
+        "account-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.23775568,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 887,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 827,
+      "error": null
+    },
+    {
+      "id": "r51",
+      "query": "证件照片总是上传不上去",
+      "domain": "kyc",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "kyc-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "kyc-troubleshooting",
+        "contact-support",
+        "kyc-guide",
+        "account-troubleshooting",
+        "report-seller"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.36381072,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 935,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 754,
+      "error": null
+    },
+    {
+      "id": "r52",
+      "query": "刷脸认证失败",
+      "domain": "kyc",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "kyc-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "kyc-troubleshooting",
+        "kyc-guide",
+        "audit-e2e-1796544343765",
+        "account-troubleshooting",
+        "account-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.19310627,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 992,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 767,
+      "error": null
+    },
+    {
+      "id": "r53",
+      "query": "中奖后怎么领奖",
+      "domain": "lucky-draw",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "lucky-draw-rules"
+      ],
+      "retrievedDocIds": [
+        "lucky-draw-rules",
+        "deposit-guide",
+        "refund-policy",
+        "shipping-policy",
+        "cod-payment"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.08086496,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 942,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 742,
+      "error": null
+    },
+    {
+      "id": "r54",
+      "query": "可以货到付款吗",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "cod-payment"
+      ],
+      "retrievedDocIds": [
+        "cod-payment",
+        "order-management",
+        "deposit-guide",
+        "shipping-policy",
+        "product-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.13799946,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1042,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 879,
+      "error": null
+    },
+    {
+      "id": "r55",
+      "query": "下单后怎么取消",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "order-management"
+      ],
+      "retrievedDocIds": [
+        "order-management",
+        "cod-payment",
+        "order-troubleshooting",
+        "contact-support",
+        "refund-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.42506089,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 881,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 970,
+      "error": null
+    },
+    {
+      "id": "r56",
+      "query": "下单很久还没发货",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "order-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "order-troubleshooting",
+        "order-management",
+        "shipping-policy",
+        "refund-policy",
+        "contact-support"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.12042111,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1169,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 910,
+      "error": null
+    },
+    {
+      "id": "r57",
+      "query": "退款什么时候能到账",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "refund-policy"
+      ],
+      "retrievedDocIds": [
+        "refund-policy",
+        "lucky-draw-rules",
+        "return-shipping-faq",
+        "order-troubleshooting",
+        "contact-support"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.20995675,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1062,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 848,
+      "error": null
+    },
+    {
+      "id": "r58",
+      "query": "退货运费由谁承担",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "return-shipping-faq"
+      ],
+      "retrievedDocIds": [
+        "return-shipping-faq",
+        "refund-policy",
+        "shipping-policy",
+        "product-authenticity",
+        "cod-payment"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.31999843,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 945,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 944,
+      "error": null
+    },
+    {
+      "id": "r59",
+      "query": "邮费怎么算",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "shipping-policy"
+      ],
+      "retrievedDocIds": [
+        "shipping-policy",
+        "cod-payment",
+        "return-shipping-faq",
+        "deposit-guide",
+        "product-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.31915377,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 872,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 910,
+      "error": null
+    },
+    {
+      "id": "r60",
+      "query": "发货要等多久",
+      "domain": "order",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "shipping-policy"
+      ],
+      "retrievedDocIds": [
+        "shipping-policy",
+        "deposit-guide",
+        "order-troubleshooting",
+        "lucky-draw-rules",
+        "order-management"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.35858294,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1055,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 837,
+      "error": null
+    },
+    {
+      "id": "r61",
+      "query": "如何开团",
+      "domain": "product",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "group-buying-guide"
+      ],
+      "retrievedDocIds": [
+        "group-buying-guide",
+        "account-guide",
+        "deposit-guide",
+        "lucky-draw-rules",
+        "cod-payment"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.19430204,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 803,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 916,
+      "error": null
+    },
+    {
+      "id": "r62",
+      "query": "怎么辨别是不是正品",
+      "domain": "product",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "product-authenticity"
+      ],
+      "retrievedDocIds": [
+        "product-authenticity",
+        "product-faq",
+        "contact-support",
+        "review-guide",
+        "platform-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.35939543,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1000,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 850,
+      "error": null
+    },
+    {
+      "id": "r63",
+      "query": "没货了什么时候补",
+      "domain": "product",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "product-faq"
+      ],
+      "retrievedDocIds": [
+        "product-faq",
+        "order-troubleshooting",
+        "refund-policy",
+        "shipping-policy",
+        "product-authenticity"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.14966728,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 942,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 1089,
+      "error": null
+    },
+    {
+      "id": "r64",
+      "query": "商品保修多久",
+      "domain": "product",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "product-faq"
+      ],
+      "retrievedDocIds": [
+        "product-faq",
+        "product-authenticity",
+        "order-troubleshooting",
+        "refund-policy",
+        "shipping-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.27458388,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1110,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 887,
+      "error": null
+    },
+    {
+      "id": "r65",
+      "query": "评价写错了怎么改",
+      "domain": "product",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "review-guide"
+      ],
+      "retrievedDocIds": [
+        "review-guide",
+        "order-management",
+        "report-seller",
+        "coupon-rules",
+        "deposit-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.16422601,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 911,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 1026,
+      "error": null
+    },
+    {
+      "id": "r66",
+      "query": "尺码怎么选",
+      "domain": "product",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "size-guide"
+      ],
+      "retrievedDocIds": [
+        "size-guide",
+        "platform-rules",
+        "product-faq",
+        "return-shipping-faq",
+        "product-authenticity"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.24840663,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 923,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 2092,
+      "error": null
+    },
+    {
+      "id": "r67",
+      "query": "密码忘了怎么改",
+      "domain": "user",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "account-guide"
+      ],
+      "retrievedDocIds": [
+        "account-guide",
+        "contact-support",
+        "account-troubleshooting",
+        "privacy-policy",
+        "shipping-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.26101261,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 2150,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 800,
+      "error": null
+    },
+    {
+      "id": "r68",
+      "query": "验证码收不到",
+      "domain": "user",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "account-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "account-troubleshooting",
+        "wallet-troubleshooting",
+        "audit-e2e-1796544343765",
+        "product-authenticity",
+        "contact-support"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.41675544,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1111,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 1557,
+      "error": null
+    },
+    {
+      "id": "r69",
+      "query": "账号登录被锁",
+      "domain": "user",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "account-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "account-troubleshooting",
+        "account-guide",
+        "audit-e2e-1796544343765",
+        "contact-support",
+        "platform-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.25890293,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 941,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 787,
+      "error": null
+    },
+    {
+      "id": "r70",
+      "query": "会员有什么好处",
+      "domain": "user",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "vip-benefits"
+      ],
+      "retrievedDocIds": [
+        "vip-benefits",
+        "kyc-guide",
+        "review-guide",
+        "deposit-guide",
+        "group-buying-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.32670288,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1545,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 719,
+      "error": null
+    },
+    {
+      "id": "r71",
+      "query": "怎么给钱包充值",
+      "domain": "wallet",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "deposit-guide"
+      ],
+      "retrievedDocIds": [
+        "deposit-guide",
+        "lucky-draw-rules",
+        "wallet-troubleshooting",
+        "account-guide",
+        "coupon-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.17890371,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 891,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 850,
+      "error": null
+    },
+    {
+      "id": "r72",
+      "query": "可以用 GCash 充钱吗",
+      "domain": "wallet",
+      "lang": "mixed",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "deposit-guide"
+      ],
+      "retrievedDocIds": [
+        "deposit-guide",
+        "wallet-troubleshooting",
+        "cod-payment",
+        "refund-policy",
+        "withdrawal-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.36411711,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 796,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 817,
+      "error": null
+    },
+    {
+      "id": "r73",
+      "query": "充值的钱没到账",
+      "domain": "wallet",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "wallet-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "wallet-troubleshooting",
+        "deposit-guide",
+        "order-troubleshooting",
+        "contact-support",
+        "refund-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.26285347,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1578,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 731,
+      "error": null
+    },
+    {
+      "id": "r74",
+      "query": "提现失败怎么处理",
+      "domain": "wallet",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "wallet-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "wallet-troubleshooting",
+        "withdrawal-guide",
+        "order-troubleshooting",
+        "account-troubleshooting",
+        "report-seller"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.3113784,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1369,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 751,
+      "error": null
+    },
+    {
+      "id": "r75",
+      "query": "提现要扣多少手续费",
+      "domain": "wallet",
+      "lang": "zh",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "withdrawal-guide"
+      ],
+      "retrievedDocIds": [
+        "withdrawal-guide",
+        "cod-payment",
+        "deposit-guide",
+        "shipping-policy",
+        "kyc-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.24131819,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 841,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 910,
+      "error": null
+    },
+    {
+      "id": "r76",
+      "query": "How can I reach a human agent?",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "contact-support"
+      ],
+      "retrievedDocIds": [
+        "contact-support",
+        "privacy-policy",
+        "product-authenticity",
+        "deposit-guide",
+        "return-shipping-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.22655365,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1077,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 908,
+      "error": null
+    },
+    {
+      "id": "r77",
+      "query": "Are counterfeit products allowed?",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "platform-rules"
+      ],
+      "retrievedDocIds": [
+        "product-authenticity",
+        "report-seller",
+        "platform-rules",
+        "contact-support",
+        "return-shipping-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.30983134,
+      "topVectorScore": null,
+      "globalRank": 3,
+      "noRerankRank": null,
+      "domainRank": 3,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 1157,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 438,
+      "error": null
+    },
+    {
+      "id": "r78",
+      "query": "Which items cannot be listed?",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "platform-rules"
+      ],
+      "retrievedDocIds": [
+        "platform-rules",
+        "product-faq",
+        "report-seller",
+        "lucky-draw-rules",
+        "refund-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.6894618272781372,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 401,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 457,
+      "error": null
+    },
+    {
+      "id": "r79",
+      "query": "How is my personal data protected?",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "privacy-policy"
+      ],
+      "retrievedDocIds": [
+        "privacy-policy",
+        "product-faq",
+        "account-guide",
+        "product-authenticity",
+        "kyc-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.6443407575474827,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 401,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 455,
+      "error": null
+    },
+    {
+      "id": "r80",
+      "query": "What are the rules for the Double 11 promotion?",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "promotion-rules"
+      ],
+      "retrievedDocIds": [
+        "vip-benefits",
+        "lucky-draw-rules"
+      ],
+      "retrievedCount": 2,
+      "topScore": 0.46472385525703763,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 445,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 414,
+      "error": null
+    },
+    {
+      "id": "r81",
+      "query": "How do I report a seller?",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "report-seller"
+      ],
+      "retrievedDocIds": [
+        "report-seller",
+        "promotion-rules",
+        "review-guide",
+        "product-faq",
+        "order-management"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.9992608741799854,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 391,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 398,
+      "error": null
+    },
+    {
+      "id": "r82",
+      "query": "Why can't I use my coupon?",
+      "domain": "coupon",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "coupon-faq"
+      ],
+      "retrievedDocIds": [
+        "coupon-faq",
+        "promotion-rules",
+        "kyc-guide",
+        "kyc-troubleshooting",
+        "coupon-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.9993040379437711,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 410,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 415,
+      "error": null
+    },
+    {
+      "id": "r83",
+      "query": "Can I stack multiple coupons?",
+      "domain": "coupon",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "coupon-rules"
+      ],
+      "retrievedDocIds": [
+        "coupon-faq",
+        "product-faq",
+        "promotion-rules",
+        "cod-payment",
+        "return-shipping-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.6267179846763611,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 2,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 398,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 405,
+      "error": null
+    },
+    {
+      "id": "r84",
+      "query": "What documents do I need for KYC?",
+      "domain": "kyc",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "kyc-guide"
+      ],
+      "retrievedDocIds": [
+        "kyc-troubleshooting",
+        "contact-support",
+        "return-shipping-faq",
+        "cod-payment",
+        "kyc-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.6267951762561412,
+      "topVectorScore": null,
+      "globalRank": 5,
+      "noRerankRank": null,
+      "domainRank": 2,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 418,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 411,
+      "error": null
+    },
+    {
+      "id": "r85",
+      "query": "My ID upload keeps failing",
+      "domain": "kyc",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "kyc-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "kyc-troubleshooting",
+        "contact-support",
+        "coupon-faq",
+        "coupon-rules",
+        "kyc-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.6594529151916692,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 410,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 397,
+      "error": null
+    },
+    {
+      "id": "r86",
+      "query": "Face verification keeps failing",
+      "domain": "kyc",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "kyc-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "kyc-troubleshooting",
+        "kyc-guide",
+        "wallet-troubleshooting",
+        "account-troubleshooting",
+        "review-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.626382402663708,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 399,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 381,
+      "error": null
+    },
+    {
+      "id": "r87",
+      "query": "How do I claim a lucky draw prize?",
+      "domain": "lucky-draw",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "lucky-draw-rules"
+      ],
+      "retrievedDocIds": [
+        "promotion-rules",
+        "coupon-faq",
+        "lucky-draw-rules",
+        "withdrawal-guide",
+        "return-shipping-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.9779639906148823,
+      "topVectorScore": null,
+      "globalRank": 3,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 418,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 417,
+      "error": null
+    },
+    {
+      "id": "r88",
+      "query": "Do you support cash on delivery?",
+      "domain": "order",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "cod-payment"
+      ],
+      "retrievedDocIds": [
+        "cod-payment",
+        "contact-support",
+        "privacy-policy",
+        "order-troubleshooting",
+        "product-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.6627425547906087,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 408,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 407,
+      "error": null
+    },
+    {
+      "id": "r89",
+      "query": "How do I cancel an order?",
+      "domain": "order",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "order-management"
+      ],
+      "retrievedDocIds": [
+        "order-management",
+        "promotion-rules",
+        "return-shipping-faq",
+        "withdrawal-guide",
+        "platform-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.7864233509989614,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 425,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 379,
+      "error": null
+    },
+    {
+      "id": "r90",
+      "query": "My order has not shipped yet",
+      "domain": "order",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "order-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "order-troubleshooting",
+        "order-management",
+        "coupon-faq",
+        "return-shipping-faq",
+        "product-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.6733642816543627,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 2,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 399,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 388,
+      "error": null
+    },
+    {
+      "id": "r91",
+      "query": "When will I receive my refund?",
+      "domain": "order",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "refund-policy"
+      ],
+      "retrievedDocIds": [
+        "return-shipping-faq",
+        "review-guide",
+        "refund-policy",
+        "product-faq",
+        "cod-payment"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.9541236360808344,
+      "topVectorScore": null,
+      "globalRank": 3,
+      "noRerankRank": null,
+      "domainRank": 3,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 383,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 369,
+      "error": null
+    },
+    {
+      "id": "r92",
+      "query": "Who pays for return shipping?",
+      "domain": "order",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "return-shipping-faq"
+      ],
+      "retrievedDocIds": [
+        "return-shipping-faq",
+        "shipping-policy",
+        "report-seller",
+        "refund-policy",
+        "review-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.9993254566783979,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 384,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 394,
+      "error": null
+    },
+    {
+      "id": "r93",
+      "query": "How are shipping fees calculated?",
+      "domain": "order",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "shipping-policy"
+      ],
+      "retrievedDocIds": [
+        "return-shipping-faq",
+        "order-management",
+        "promotion-rules",
+        "cod-payment",
+        "group-buying-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.626833837424714,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 4,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 401,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 422,
+      "error": null
+    },
+    {
+      "id": "r94",
+      "query": "How long does delivery take?",
+      "domain": "order",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "shipping-policy"
+      ],
+      "retrievedDocIds": [
+        "return-shipping-faq",
+        "contact-support",
+        "product-faq",
+        "order-management",
+        "cod-payment"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.9953911443494777,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 4,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 379,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 385,
+      "error": null
+    },
+    {
+      "id": "r95",
+      "query": "How do I start a group buy?",
+      "domain": "product",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "group-buying-guide"
+      ],
+      "retrievedDocIds": [
+        "promotion-rules",
+        "review-guide",
+        "size-guide",
+        "group-buying-guide",
+        "deposit-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.4732653812607972,
+      "topVectorScore": null,
+      "globalRank": 4,
+      "noRerankRank": null,
+      "domainRank": 3,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 419,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 430,
+      "error": null
+    },
+    {
+      "id": "r96",
+      "query": "How can I verify a product is authentic?",
+      "domain": "product",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "product-authenticity"
+      ],
+      "retrievedDocIds": [
+        "product-faq",
+        "order-management",
+        "product-authenticity",
+        "size-guide",
+        "review-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.6596916520779446,
+      "topVectorScore": null,
+      "globalRank": 3,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 402,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 434,
+      "error": null
+    },
+    {
+      "id": "r97",
+      "query": "When will out-of-stock items be restocked?",
+      "domain": "product",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "product-faq"
+      ],
+      "retrievedDocIds": [
+        "product-faq",
+        "return-shipping-faq",
+        "review-guide",
+        "refund-policy",
+        "cod-payment"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.9922346614291059,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 419,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 401,
+      "error": null
+    },
+    {
+      "id": "r98",
+      "query": "Does the product come with a warranty?",
+      "domain": "product",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "product-faq"
+      ],
+      "retrievedDocIds": [
+        "product-authenticity",
+        "product-faq",
+        "return-shipping-faq",
+        "kyc-troubleshooting",
+        "review-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.9936571181474814,
+      "topVectorScore": null,
+      "globalRank": 2,
+      "noRerankRank": null,
+      "domainRank": 2,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 403,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 394,
+      "error": null
+    },
+    {
+      "id": "r99",
+      "query": "How can I edit my product review?",
+      "domain": "product",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "review-guide"
+      ],
+      "retrievedDocIds": [
+        "review-guide",
+        "order-management",
+        "promotion-rules",
+        "report-seller",
+        "product-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.69381221459058,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 418,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 383,
+      "error": null
+    },
+    {
+      "id": "r100",
+      "query": "How do I choose the right size?",
+      "domain": "product",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "size-guide"
+      ],
+      "retrievedDocIds": [
+        "product-faq",
+        "size-guide",
+        "review-guide",
+        "promotion-rules",
+        "product-authenticity"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.5801883840336383,
+      "topVectorScore": null,
+      "globalRank": 2,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 417,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 392,
+      "error": null
+    },
+    {
+      "id": "r101",
+      "query": "How do I change my password?",
+      "domain": "user",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "account-guide"
+      ],
+      "retrievedDocIds": [
+        "account-guide",
+        "promotion-rules",
+        "withdrawal-guide",
+        "coupon-faq",
+        "privacy-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.6871859581027131,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 408,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 416,
+      "error": null
+    },
+    {
+      "id": "r102",
+      "query": "I can't receive the OTP",
+      "domain": "user",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "account-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "coupon-faq",
+        "return-shipping-faq",
+        "cod-payment",
+        "account-troubleshooting",
+        "promotion-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.7866580719419771,
+      "topVectorScore": null,
+      "globalRank": 4,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 413,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 384,
+      "error": null
+    },
+    {
+      "id": "r103",
+      "query": "Why is my account locked?",
+      "domain": "user",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "account-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "kyc-guide",
+        "kyc-troubleshooting",
+        "coupon-faq",
+        "review-guide",
+        "account-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.5681667504012445,
+      "topVectorScore": null,
+      "globalRank": 5,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 429,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 395,
+      "error": null
+    },
+    {
+      "id": "r104",
+      "query": "What are the VIP benefits?",
+      "domain": "user",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "vip-benefits"
+      ],
+      "retrievedDocIds": [
+        "product-faq",
+        "review-guide",
+        "vip-benefits",
+        "report-seller",
+        "return-shipping-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.5716666666666667,
+      "topVectorScore": null,
+      "globalRank": 3,
+      "noRerankRank": null,
+      "domainRank": 3,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 482,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 401,
+      "error": null
+    },
+    {
+      "id": "r105",
+      "query": "How do I top up my wallet?",
+      "domain": "wallet",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "deposit-guide"
+      ],
+      "retrievedDocIds": [
+        "deposit-guide",
+        "withdrawal-guide",
+        "cod-payment",
+        "return-shipping-faq",
+        "account-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.6080564441697732,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 429,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 416,
+      "error": null
+    },
+    {
+      "id": "r106",
+      "query": "Can I deposit with GCash?",
+      "domain": "wallet",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "deposit-guide"
+      ],
+      "retrievedDocIds": [
+        "cod-payment",
+        "coupon-faq",
+        "withdrawal-guide",
+        "contact-support",
+        "kyc-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.5411734307511792,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 3,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 450,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 409,
+      "error": null
+    },
+    {
+      "id": "r107",
+      "query": "My deposit did not arrive",
+      "domain": "wallet",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "wallet-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "cod-payment",
+        "kyc-troubleshooting",
+        "coupon-faq",
+        "return-shipping-faq",
+        "order-management"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.553286638660044,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 417,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 396,
+      "error": null
+    },
+    {
+      "id": "r108",
+      "query": "What should I do if withdrawal fails?",
+      "domain": "wallet",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "wallet-troubleshooting"
+      ],
+      "retrievedDocIds": [
+        "wallet-troubleshooting",
+        "cod-payment",
+        "return-shipping-faq",
+        "account-troubleshooting",
+        "account-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.741603987931018,
+      "topVectorScore": null,
+      "globalRank": 1,
+      "noRerankRank": null,
+      "domainRank": 1,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 413,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 403,
+      "error": null
+    },
+    {
+      "id": "r109",
+      "query": "What is the withdrawal fee?",
+      "domain": "wallet",
+      "lang": "en",
+      "sourceType": "paraphrase",
+      "expectedDocIds": [
+        "withdrawal-guide"
+      ],
+      "retrievedDocIds": [
+        "account-guide",
+        "return-shipping-faq",
+        "cod-payment",
+        "coupon-faq",
+        "wallet-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.7100642067959141,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 2,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 474,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 395,
+      "error": null
+    },
+    {
+      "id": "n01",
+      "query": "今天天气怎么样",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "shipping-policy",
+        "order-troubleshooting",
+        "kyc-troubleshooting",
+        "cod-payment",
+        "kyc-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.43909991513491997,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 467,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 412,
+      "error": null
+    },
+    {
+      "id": "n02",
+      "query": "帮我写一首诗",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "withdrawal-guide",
+        "shipping-policy",
+        "size-guide",
+        "deposit-guide",
+        "platform-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.3720398843288527,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 446,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 417,
+      "error": null
+    },
+    {
+      "id": "n03",
+      "query": "推荐一部电影",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "kyc-guide",
+        "product-faq",
+        "size-guide",
+        "review-guide",
+        "deposit-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.373069260096782,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 394,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 465,
+      "error": null
+    },
+    {
+      "id": "n04",
+      "query": "What's the weather today?",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "cod-payment",
+        "return-shipping-faq",
+        "kyc-troubleshooting",
+        "product-faq",
+        "shipping-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.40836710408631915,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 438,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 431,
+      "error": null
+    },
+    {
+      "id": "n05",
+      "query": "Tell me a joke",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "promotion-rules",
+        "coupon-rules",
+        "lucky-draw-rules",
+        "coupon-faq",
+        "platform-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.4590734170210584,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 431,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 437,
+      "error": null
+    },
+    {
+      "id": "n06",
+      "query": "怎么学英语",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "account-guide",
+        "group-buying-guide",
+        "kyc-guide",
+        "withdrawal-guide",
+        "promotion-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.4545885595434054,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 450,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 399,
+      "error": null
+    },
+    {
+      "id": "n07",
+      "query": "附近有什么好吃的",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "shipping-policy",
+        "promotion-rules",
+        "group-buying-guide",
+        "cod-payment",
+        "size-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.4060016330479783,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 450,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 720,
+      "error": null
+    },
+    {
+      "id": "n08",
+      "query": "你叫什么名字",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "account-troubleshooting",
+        "privacy-policy",
+        "account-guide",
+        "contact-support",
+        "withdrawal-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.48122498393058777,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 462,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 406,
+      "error": null
+    },
+    {
+      "id": "n09",
+      "query": "1+1 等于几",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "promotion-rules",
+        "group-buying-guide",
+        "lucky-draw-rules",
+        "vip-benefits",
+        "account-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.4692106009070295,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 463,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 409,
+      "error": null
+    },
+    {
+      "id": "n10",
+      "query": "帮我订一张机票",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "contact-support",
+        "order-management",
+        "coupon-faq",
+        "account-troubleshooting",
+        "return-shipping-faq"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.5166850974151443,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 444,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 400,
+      "error": null
+    },
+    {
+      "id": "n11",
+      "query": "How do I cook pasta?",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "review-guide",
+        "size-guide",
+        "product-faq",
+        "deposit-guide",
+        "account-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.39104530864684006,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 418,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 461,
+      "error": null
+    },
+    {
+      "id": "n12",
+      "query": "明天会下雨吗",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "shipping-policy",
+        "return-shipping-faq",
+        "promotion-rules",
+        "cod-payment",
+        "report-seller"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.4565100475525743,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 464,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 498,
+      "error": null
+    },
+    {
+      "id": "n13",
+      "query": "我想买股票",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "group-buying-guide",
+        "account-guide",
+        "lucky-draw-rules",
+        "platform-rules",
+        "product-authenticity"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.5136996474982148,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 453,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 509,
+      "error": null
+    },
+    {
+      "id": "n14",
+      "query": "讲个故事",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "report-seller",
+        "cod-payment",
+        "platform-rules",
+        "product-authenticity",
+        "account-troubleshooting"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.43366328277211386,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 449,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 402,
+      "error": null
+    },
+    {
+      "id": "n15",
+      "query": "现在几点了",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "wallet-troubleshooting",
+        "cod-payment",
+        "kyc-troubleshooting",
+        "contact-support",
+        "report-seller"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.5435086164767384,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 459,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 413,
+      "error": null
+    },
+    {
+      "id": "n16",
+      "query": "Who is the president?",
+      "domain": "common",
+      "lang": "en",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "report-seller",
+        "return-shipping-faq",
+        "kyc-guide",
+        "privacy-policy",
+        "review-guide"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.687797619047619,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 416,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 448,
+      "error": null
+    },
+    {
+      "id": "n17",
+      "query": "如何减肥",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "size-guide",
+        "group-buying-guide",
+        "promotion-rules",
+        "withdrawal-guide",
+        "coupon-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.5419539759213992,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 450,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 408,
+      "error": null
+    },
+    {
+      "id": "n18",
+      "query": "帮我翻译一段话",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "size-guide",
+        "withdrawal-guide",
+        "wallet-troubleshooting",
+        "report-seller",
+        "contact-support"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.4572886960890503,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 406,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 459,
+      "error": null
+    },
+    {
+      "id": "n19",
+      "query": "北京到上海多远",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "shipping-policy",
+        "size-guide",
+        "withdrawal-guide",
+        "wallet-troubleshooting",
+        "refund-policy"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.4344046335702729,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 446,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 415,
+      "error": null
+    },
+    {
+      "id": "n20",
+      "query": "你是机器人吗",
+      "domain": "common",
+      "lang": "zh",
+      "sourceType": "negative",
+      "expectedDocIds": [],
+      "retrievedDocIds": [
+        "report-seller",
+        "account-troubleshooting",
+        "platform-rules",
+        "account-guide",
+        "lucky-draw-rules"
+      ],
+      "retrievedCount": 5,
+      "topScore": 0.4053759695701592,
+      "topVectorScore": null,
+      "globalRank": 0,
+      "noRerankRank": null,
+      "domainRank": 0,
+      "layerRanks": {
+        "vector": null,
+        "meili": null,
+        "chunk": null,
+        "doc": null,
+        "keyword": null
+      },
+      "latencyMs": 448,
+      "noRerankLatencyMs": null,
+      "domainLatencyMs": 412,
+      "error": null
+    }
+  ]
+}

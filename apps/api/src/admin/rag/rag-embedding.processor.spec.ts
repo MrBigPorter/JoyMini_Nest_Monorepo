@@ -3,6 +3,9 @@ import { RagEmbeddingProcessor } from './rag-embedding.processor';
 // RagEmbeddingService 会连带加载 meilisearch（ESM，jest 不转译 node_modules）。
 // 这里测的是 processor 的状态语义，不需要真实服务，直接 mock 掉整条依赖链。
 jest.mock('./rag-embedding.service', () => ({ RagEmbeddingService: class {} }));
+jest.mock('./rag-index-reconcile.service', () => ({
+  RagIndexReconcileService: class {},
+}));
 jest.mock('@api/client/ai-customer/knowledge/kb-version.service', () => ({
   KbVersionService: class {},
 }));
@@ -43,10 +46,20 @@ describe('RagEmbeddingProcessor 状态语义', () => {
       result?: EmbedResult;
       doc?: { version: number; deletedAt: Date | null } | null;
       activate?: jest.Mock;
+      reconcile?: jest.Mock;
     } = {},
   ) => {
     const embedding = {
       embedDocument: jest.fn().mockResolvedValue(opts.result ?? ok()),
+      indexVersionChunks: jest.fn().mockResolvedValue(3),
+      summarizeDocumentSections: jest.fn().mockResolvedValue({
+        total: 2,
+        reused: 0,
+        generated: 2,
+        extractive: 0,
+        embeddingFailures: 0,
+        durationMs: 1,
+      }),
     };
     const prisma = {
       knowledgeDocument: {
@@ -62,12 +75,24 @@ describe('RagEmbeddingProcessor 状态语义', () => {
       activate:
         opts.activate ?? jest.fn().mockResolvedValue({ switched: true }),
     };
+    const reconcile = {
+      reconcileDocument:
+        opts.reconcile ??
+        jest.fn().mockResolvedValue({
+          documentId: 'doc-1',
+          activeVersion: 3,
+          cleared: false,
+          chunks: { pg: 3, meili: 3, deleted: 0, added: 0, skipped: 0 },
+          sections: { pg: 1, meili: 1, deleted: 0, added: 0, skipped: 0 },
+        }),
+    };
     const processor = new RagEmbeddingProcessor(
       embedding as any,
       prisma as any,
       kbVersion as any,
+      reconcile as any,
     );
-    return { processor, prisma, kbVersion, embedding };
+    return { processor, prisma, kbVersion, embedding, reconcile };
   };
 
   const statusWrites = (prisma: any) =>
@@ -153,7 +178,7 @@ describe('RagEmbeddingProcessor 状态语义', () => {
   });
 
   it('切换被门挡下：状态留 embedded，持久化 activate 失败，任务不抛', async () => {
-    const { processor, prisma } = makeProcessor({
+    const { processor, prisma, reconcile } = makeProcessor({
       activate: jest.fn().mockResolvedValue({
         switched: false,
         reason: 'chunks-not-ready',
@@ -169,6 +194,8 @@ describe('RagEmbeddingProcessor 状态语义', () => {
       processAttempts: { increment: 1 },
     });
     expect(failure[0].data.processError).toContain('chunks-not-ready');
+    // 没激活就没有「对外版本」，不做对账。
+    expect(reconcile.reconcileDocument).not.toHaveBeenCalled();
   });
 
   it('切换抛错：同样只记 activate 失败，不抛给 BullMQ 重跑向量化', async () => {
@@ -185,6 +212,40 @@ describe('RagEmbeddingProcessor 状态语义', () => {
       processFailedStage: 'activate',
       processError: 'meili down',
     });
+  });
+
+  it('向量化后按目标版本补索引，覆盖 force=false 跳过的复用行', async () => {
+    const { processor, embedding } = makeProcessor();
+
+    await processor.process(makeJob(0, { targetVersion: 7 }));
+
+    expect(embedding.indexVersionChunks).toHaveBeenCalledWith('doc-1', 7);
+    // 补索引必须在摘要与激活之前完成，否则 indexed 状态会先于索引完整性。
+    expect(
+      embedding.indexVersionChunks.mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      embedding.summarizeDocumentSections.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('激活成功后 best-effort 对账两个索引', async () => {
+    const { processor, reconcile } = makeProcessor();
+
+    await processor.process(makeJob());
+
+    expect(reconcile.reconcileDocument).toHaveBeenCalledWith('doc-1');
+  });
+
+  it('对账失败只记 warning：状态保持 indexed、不写失败字段、不抛给 BullMQ', async () => {
+    const { processor, prisma, reconcile } = makeProcessor({
+      reconcile: jest.fn().mockRejectedValue(new Error('meili down')),
+    });
+
+    await expect(processor.process(makeJob())).resolves.toBeUndefined();
+
+    // 只有 embedded、indexed 两次状态写入；没有 activate 失败落库。
+    expect(statusWrites(prisma)).toEqual(['embedded', 'indexed']);
+    expect(reconcile.reconcileDocument).toHaveBeenCalled();
   });
 
   it('onFailed 非最后一次尝试：只记日志，不落库', async () => {

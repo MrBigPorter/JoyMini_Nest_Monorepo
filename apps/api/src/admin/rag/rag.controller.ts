@@ -39,6 +39,7 @@ import {
 
 import { RagService } from './rag.service';
 import { RagSyncService } from './rag-sync.service';
+import { RagIndexReconcileService } from './rag-index-reconcile.service';
 import { RagDocumentVersionService } from './rag-document-version.service';
 import { CreateRagDocDto } from './dto/create-rag-doc.dto';
 import { UpdateRagDocDto } from './dto/update-rag-doc.dto';
@@ -68,6 +69,7 @@ export class RagController {
   constructor(
     private readonly ragService: RagService,
     private readonly ragSyncService: RagSyncService,
+    private readonly ragIndexReconcileService: RagIndexReconcileService,
     private readonly kbVersionService: KbVersionService,
     private readonly ragRetrievalService: RagRetrievalService,
     private readonly ragFaithfulnessService: RagFaithfulnessService,
@@ -415,6 +417,27 @@ export class RagController {
   @ApiParam({ name: 'id', description: 'Document UUID' })
   async reindex(@Param('id') id: string) {
     return this.ragService.reindex(id);
+  }
+
+  /**
+   * 以 PG active 版本为准对账两个 Meili 索引：
+   * 删除孤儿、补缺失；不改变 activeVersion，幂等。
+   */
+  @Post(':id/reconcile-index')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_REINDEX,
+    targetParam: 'id',
+  })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Reconcile Meilisearch chunk & section indexes with the PG active version',
+  })
+  @ApiParam({ name: 'id', description: 'Document UUID' })
+  async reconcileIndex(@Param('id') id: string) {
+    return this.ragIndexReconcileService.reconcileDocument(id);
   }
 
   // ==================== 正文版本快照 ====================

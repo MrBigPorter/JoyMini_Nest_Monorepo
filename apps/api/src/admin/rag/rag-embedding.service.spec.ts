@@ -153,3 +153,378 @@ describe('RagEmbeddingService 索引顺序（缺陷 A）', () => {
     expect(prisma.$executeRawUnsafe).not.toHaveBeenCalled();
   });
 });
+
+describe('RagEmbeddingService 复用行补索引', () => {
+  const build = (rows: any[]) => {
+    const prisma = {
+      $queryRawUnsafe: jest.fn().mockResolvedValue(rows),
+      knowledgeDocument: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'doc_1',
+          title: '退款政策',
+          domain: 'wallet',
+          docId: 'refund-policy',
+          keywords: ['refund'],
+          autoKeywords: ['Refund'],
+          priority: 'P0',
+          contentType: 'policy',
+          locale: 'zh',
+          isActive: true,
+        }),
+      },
+    };
+    const meilisearchService = {
+      indexChunk: jest.fn().mockResolvedValue(1),
+      indexSections: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = new RagEmbeddingService(
+      prisma as any,
+      { generateEmbedding: jest.fn() } as any,
+      meilisearchService as any,
+    );
+    return { service, prisma, meilisearchService };
+  };
+
+  it('把该版本所有已有向量的 chunk 幂等写回 Meili（含复用行）', async () => {
+    const { service, meilisearchService } = build([
+      {
+        id: 'chunk_1',
+        chunk_index: 0,
+        content: '退款政策',
+        document_version: 4,
+        section_id: 'sec_1',
+        section_index: 0,
+        heading_path: '退款',
+      },
+      {
+        id: 'chunk_2',
+        chunk_index: 1,
+        content: '退款时效',
+        document_version: 4,
+        section_id: 'sec_1',
+        section_index: 0,
+        heading_path: '退款',
+      },
+    ]);
+
+    const count = await service.indexVersionChunks('doc_1', 4);
+
+    expect(count).toBe(2);
+    expect(meilisearchService.indexChunk).toHaveBeenCalledTimes(2);
+    expect(meilisearchService.indexChunk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chunkId: 'chunk_2',
+        documentVersion: 4,
+        isActiveVersion: false,
+        keywords: ['refund'],
+      }),
+    );
+  });
+
+  it('该版本没有已向量化 chunk 时不写索引', async () => {
+    const { service, prisma, meilisearchService } = build([]);
+
+    const count = await service.indexVersionChunks('doc_1', 4);
+
+    expect(count).toBe(0);
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalledWith(
+      expect.stringContaining('embedding IS NOT NULL'),
+      'doc_1',
+      4,
+    );
+    expect(meilisearchService.indexChunk).not.toHaveBeenCalled();
+  });
+
+  it('对账补写 chunk 时可保持 active 标记（不翻成不可见）', async () => {
+    const { service, meilisearchService } = build([
+      {
+        id: 'chunk_1',
+        chunk_index: 0,
+        content: '退款政策',
+        document_version: 4,
+        section_id: 'sec_1',
+        section_index: 0,
+        heading_path: '退款',
+      },
+    ]);
+
+    await service.indexVersionChunks('doc_1', 4, { isActiveVersion: true });
+
+    expect(meilisearchService.indexChunk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chunkId: 'chunk_1',
+        documentVersion: 4,
+        isActiveVersion: true,
+      }),
+    );
+  });
+
+  it('indexVersionSections 只写已有摘要的章节，并可保持 active 标记', async () => {
+    const { service, prisma, meilisearchService } = build([
+      {
+        id: 'sec_1',
+        section_index: 0,
+        heading_path: '退款',
+        title: '退款',
+        summary: '退款 5 个工作日到账',
+      },
+    ]);
+
+    const count = await service.indexVersionSections('doc_1', 4, {
+      isActiveVersion: true,
+    });
+
+    expect(count).toBe(1);
+    expect(prisma.$queryRawUnsafe.mock.calls[0][0]).toContain(
+      'summary IS NOT NULL',
+    );
+    expect(meilisearchService.indexSections).toHaveBeenCalledWith([
+      expect.objectContaining({
+        sectionId: 'sec_1',
+        documentVersion: 4,
+        isActiveVersion: true,
+      }),
+    ]);
+  });
+});
+
+describe('RagEmbeddingService 章节摘要', () => {
+  const hashOf = (headingPath: string, contentHash: string) =>
+    require('crypto')
+      .createHash('sha256')
+      .update(`${headingPath}${contentHash}`)
+      .digest('hex');
+
+  const sectionRow = (overrides: Record<string, any> = {}) => ({
+    id: 'sec_1',
+    section_index: 0,
+    heading_path: '平台规则 > 违禁商品',
+    title: '违禁商品',
+    content: '禁止销售仿牌与危险品。',
+    content_hash: 'content-a',
+    summary: null,
+    summary_hash: null,
+    has_embedding: false,
+    ...overrides,
+  });
+
+  const build = (rows: any[]) => {
+    const prisma = {
+      $queryRawUnsafe: jest.fn().mockResolvedValue(rows),
+      $executeRawUnsafe: jest.fn().mockResolvedValue(1),
+      knowledgeDocument: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'doc_1',
+          title: '平台规则',
+          domain: 'common',
+          docId: 'platform-rules',
+          keywords: ['规则'],
+          autoKeywords: [],
+          priority: 'P0',
+          contentType: 'policy',
+          locale: 'zh',
+          isActive: true,
+        }),
+      },
+    };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1, 0.2]),
+      generateText: jest.fn().mockResolvedValue(null),
+    };
+    const meilisearchService = {
+      indexChunk: jest.fn(),
+      indexSections: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = new RagEmbeddingService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+    );
+    return { service, prisma, aiService, meilisearchService };
+  };
+
+  it('hash 未变且向量已存在时全部复用，不调模型也不写库', async () => {
+    const row = sectionRow({
+      summary: '已有摘要',
+      summary_hash: hashOf('平台规则 > 违禁商品', 'content-a'),
+      has_embedding: true,
+    });
+    const { service, prisma, aiService } = build([row]);
+
+    const result = await service.summarizeDocumentSections('doc_1', 2);
+
+    expect(result.reused).toBe(1);
+    expect(result.generated).toBe(0);
+    expect(aiService.generateText).not.toHaveBeenCalled();
+    expect(aiService.generateEmbedding).not.toHaveBeenCalled();
+    expect(prisma.$executeRawUnsafe).not.toHaveBeenCalled();
+  });
+
+  it('每文档一次批量调用，按 sectionIndex 写回摘要与向量', async () => {
+    const rows = [
+      sectionRow(),
+      sectionRow({
+        id: 'sec_2',
+        section_index: 1,
+        heading_path: '平台规则 > 处罚',
+        content: '首次违规警告。',
+      }),
+    ];
+    const { service, prisma, aiService, meilisearchService } = build(rows);
+    aiService.generateText.mockResolvedValue(
+      '```json\n[{"sectionIndex":0,"summary":"禁止仿牌"},{"sectionIndex":1,"summary":"首次违规警告"}]\n```',
+    );
+
+    const result = await service.summarizeDocumentSections('doc_1', 2);
+
+    expect(aiService.generateText).toHaveBeenCalledTimes(1);
+    expect(result.generated).toBe(2);
+    expect(result.extractive).toBe(0);
+    // 2 次摘要写入 + 2 次向量写入
+    expect(prisma.$executeRawUnsafe).toHaveBeenCalledTimes(4);
+    const summaryWrite = prisma.$executeRawUnsafe.mock.calls[0];
+    expect(summaryWrite[0]).toContain('IS DISTINCT FROM');
+    expect(summaryWrite[1]).toBe('禁止仿牌');
+    expect(aiService.generateEmbedding).toHaveBeenCalledWith(
+      '平台规则 > 违禁商品\n禁止仿牌',
+      { task: 'retrieval.passage' },
+    );
+
+    // section 索引：id 用 sectionId，暂存期 isActiveVersion=false
+    expect(meilisearchService.indexSections).toHaveBeenCalledTimes(1);
+    expect(meilisearchService.indexSections.mock.calls[0][0]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          sectionId: 'sec_1',
+          documentVersion: 2,
+          headingPath: '平台规则 > 违禁商品',
+          summary: '禁止仿牌',
+          isActiveVersion: false,
+        }),
+      ]),
+    );
+  });
+
+  it('模型失败时回退 extractive，仍写摘要与向量', async () => {
+    const { service, prisma, aiService } = build([sectionRow()]);
+    aiService.generateText.mockResolvedValue(null);
+
+    const result = await service.summarizeDocumentSections('doc_1', 2);
+
+    expect(result.extractive).toBe(1);
+    expect(result.generated).toBe(1);
+    expect(prisma.$executeRawUnsafe.mock.calls[0][1]).toBe(
+      '平台规则 > 违禁商品：禁止销售仿牌与危险品。',
+    );
+    expect(aiService.generateEmbedding).toHaveBeenCalledTimes(1);
+  });
+
+  it('仅缺向量时复用已存摘要，不重新调模型', async () => {
+    const row = sectionRow({
+      summary: '已有摘要',
+      summary_hash: hashOf('平台规则 > 违禁商品', 'content-a'),
+      has_embedding: false,
+    });
+    const { service, prisma, aiService } = build([row]);
+
+    const result = await service.summarizeDocumentSections('doc_1', 2);
+
+    expect(aiService.generateText).not.toHaveBeenCalled();
+    expect(prisma.$executeRawUnsafe).toHaveBeenCalledTimes(1);
+    expect(prisma.$executeRawUnsafe.mock.calls[0][0]).toContain(
+      'summary_embedding',
+    );
+    expect(aiService.generateEmbedding).toHaveBeenCalledWith(
+      '平台规则 > 违禁商品\n已有摘要',
+      { task: 'retrieval.passage' },
+    );
+    expect(result.reused).toBe(0);
+  });
+
+  it('同一 section 重复投递时第二次不再调模型', async () => {
+    const state = [sectionRow()];
+    const prisma = {
+      $queryRawUnsafe: jest.fn().mockImplementation(async () => state),
+      $executeRawUnsafe: jest
+        .fn()
+        .mockImplementation(async (sql: string, ...params: any[]) => {
+          if (sql.includes('summary_embedding')) {
+            const row = state.find((item) => item.id === params[1]);
+            if (row) row.has_embedding = true;
+          } else {
+            const row = state.find((item) => item.id === params[2]);
+            if (row) {
+              row.summary = params[0];
+              row.summary_hash = params[1];
+            }
+          }
+          return 1;
+        }),
+      knowledgeDocument: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'doc_1',
+          title: '平台规则',
+          domain: 'common',
+          docId: 'platform-rules',
+          keywords: ['规则'],
+          autoKeywords: [],
+          priority: 'P0',
+          contentType: 'policy',
+          locale: 'zh',
+          isActive: true,
+        }),
+      },
+    };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1]),
+      generateText: jest
+        .fn()
+        .mockResolvedValue('[{"sectionIndex":0,"summary":"LLM 摘要"}]'),
+    };
+    const meilisearchService = {
+      indexChunk: jest.fn(),
+      indexSections: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = new RagEmbeddingService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+    );
+
+    await service.summarizeDocumentSections('doc_1', 2);
+    const second = await service.summarizeDocumentSections('doc_1', 2);
+
+    expect(aiService.generateText).toHaveBeenCalledTimes(1);
+    expect(aiService.generateEmbedding).toHaveBeenCalledTimes(1);
+    expect(second.reused).toBe(1);
+    expect(second.generated).toBe(0);
+  });
+
+  it('章节内容变化导致 hash 变化时重新生成', async () => {
+    const staleHash = hashOf('平台规则 > 违禁商品', 'old-content');
+    const row = sectionRow({
+      summary: '旧摘要',
+      summary_hash: staleHash,
+      has_embedding: true,
+    });
+    const { service, aiService } = build([row]);
+    aiService.generateText.mockResolvedValue(
+      '[{"sectionIndex":0,"summary":"新摘要"}]',
+    );
+
+    const result = await service.summarizeDocumentSections('doc_1', 2);
+
+    expect(result.generated).toBe(1);
+    expect(result.reused).toBe(0);
+    expect(aiService.generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it('没有 section 的版本直接返回空结果，不报错', async () => {
+    const { service, prisma } = build([]);
+
+    const result = await service.summarizeDocumentSections('doc_1', 2);
+
+    expect(result.total).toBe(0);
+    expect(prisma.$executeRawUnsafe).not.toHaveBeenCalled();
+  });
+});

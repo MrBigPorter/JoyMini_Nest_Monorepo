@@ -2,6 +2,9 @@
 /* eslint-disable @typescript-eslint/unbound-method -- 测试里把原型方法当值传给 Reflect.getMetadata，不存在 this 绑定风险 */
 jest.mock('./rag.service', () => ({ RagService: class {} }));
 jest.mock('./rag-sync.service', () => ({ RagSyncService: class {} }));
+jest.mock('./rag-index-reconcile.service', () => ({
+  RagIndexReconcileService: class {},
+}));
 jest.mock('./rag-faithfulness.service', () => ({
   RagFaithfulnessService: class {},
 }));
@@ -53,6 +56,7 @@ describe('RagController GET meta/corpus-fingerprint', () => {
     },
   };
   const controller = new RagController(
+    {} as never,
     {} as never,
     {} as never,
     {} as never,

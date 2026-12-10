@@ -168,7 +168,7 @@ describe('RagService.restore 恢复', () => {
       'embed',
       {
         documentId: 'doc-1',
-        force: true,
+        force: false,
         targetVersion: 2,
         trigger: 'reindex',
       },
@@ -321,7 +321,7 @@ describe('RagService 入队与失败可见', () => {
       'embed',
       {
         documentId: 'doc-1',
-        force: true,
+        force: false,
         targetVersion: 3,
         trigger: 'manual',
       },
@@ -432,7 +432,12 @@ describe('RagService 正文写入与版本保留', () => {
       knowledgeDocument: {
         findUnique: jest.fn(async () => ({ ...state })),
         create: jest.fn().mockImplementation(async ({ data }: any) => {
-          const created = { id: 'doc-1', version: 1, processAttempts: 0, ...data };
+          const created = {
+            id: 'doc-1',
+            version: 1,
+            processAttempts: 0,
+            ...data,
+          };
           Object.assign(state, created);
           return created;
         }),
@@ -442,16 +447,21 @@ describe('RagService 正文写入与版本保留', () => {
           Object.assign(state, rest);
           return { ...state };
         }),
-        updateMany: jest.fn().mockImplementation(async ({ where, data }: any) => {
-          // 版本 CAS：where 里带了旧版本而当前版本已变，说明另一个任务抢先了。
-          if (where.version !== undefined && where.version !== state.version) {
-            return { count: 0 };
-          }
-          const { version, ...rest } = data;
-          if (version !== undefined) state.version = version;
-          Object.assign(state, rest);
-          return { count: 1 };
-        }),
+        updateMany: jest
+          .fn()
+          .mockImplementation(async ({ where, data }: any) => {
+            // 版本 CAS：where 里带了旧版本而当前版本已变，说明另一个任务抢先了。
+            if (
+              where.version !== undefined &&
+              where.version !== state.version
+            ) {
+              return { count: 0 };
+            }
+            const { version, ...rest } = data;
+            if (version !== undefined) state.version = version;
+            Object.assign(state, rest);
+            return { count: 1 };
+          }),
       },
       knowledgeDocumentVersion: {
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -686,7 +696,7 @@ describe('RagService 正文写入与版本保留', () => {
       'embed',
       {
         documentId: 'doc-1',
-        force: true,
+        force: false,
         targetVersion: 3,
         trigger: 'manual',
       },

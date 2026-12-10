@@ -15,6 +15,7 @@ import { ClientCouponModule } from '@api/client/coupon/coupon.module';
 import { ClientFlashSaleModule } from '@api/client/flash-sale/flash-sale.module';
 import { AiCustomerService } from '@api/client/ai-customer/ai-customer.service';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
+import { RagQueryRouterService } from '@api/client/ai-customer/knowledge/rag-query-router.service';
 import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-resolver.service';
 import { AiCustomerController } from '@api/client/ai-customer/ai-customer.controller';
 import { AiMessageListener } from '@api/client/ai-customer/ai-message.listener';
@@ -72,6 +73,7 @@ const EXPECTED_AGENT_TAGS = AGENT_TAGS_FOR_TOOLS;
     AiCustomerService,
     AiMessageListener,
     RagRetrievalService,
+    RagQueryRouterService,
     PromptResolverService,
     StreamReservationStore,
     AiActionConfirmService,

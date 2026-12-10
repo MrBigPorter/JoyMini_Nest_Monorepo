@@ -3,6 +3,7 @@ import {
   Logger,
   BadRequestException,
   ServiceUnavailableException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
@@ -21,6 +22,8 @@ import { KnowledgeDomainService } from './knowledge-domain.service';
 import { writeDocumentSnapshot } from './knowledge-version.util';
 import { sha256 } from '@api/common/crypto.util';
 import { Prisma } from '@prisma/client';
+import { getAiConfig } from '../ai-config/ai-config.runtime';
+import { RagFileValidationService } from './rag-file-validation.service';
 
 // =============================================================================
 // 策略接口 — TextExtractor
@@ -42,12 +45,25 @@ import { Prisma } from '@prisma/client';
  * 提取结果的数据结构。
  * content 和 metadata 都是纯文本/纯数据，不涉及二进制图像。
  */
+/** 解析来源元数据：由 extractor 如实上报，不依赖浏览器 Content-Type。 */
+export interface RagParseMeta {
+  /** pdf | md */
+  sourceFormat: string;
+  mimeType: string;
+  fileSize: number;
+  /** PDF 页数；Markdown 或解析器无法给出时为 null */
+  pageCount: number | null;
+  /** markdown | pdf-parse | unstructured */
+  parser: string;
+}
+
 interface ExtractedDoc {
   title: string;
   content: string;
   /** pdf-parse 原始文本输出（仅 PDF 提取器需要），用于双源对撞基准 */
   rawContent?: string;
   metadata: Record<string, any>;
+  parseMeta: RagParseMeta;
 }
 
 /**
@@ -79,7 +95,7 @@ interface TextExtractor {
 // =============================================================================
 class MarkdownExtractor implements TextExtractor {
   canHandle(filename: string): boolean {
-    return filename.endsWith('.md');
+    return filename.toLowerCase().endsWith('.md');
   }
 
   async extract(file: Express.Multer.File): Promise<ExtractedDoc> {
@@ -98,9 +114,18 @@ class MarkdownExtractor implements TextExtractor {
     }
 
     return {
-      title: parsed.frontmatter.title || file.originalname.replace(/\.md$/, ''),
+      title:
+        parsed.frontmatter.title ||
+        file.originalname.replace(/\.md$/i, ''),
       content: parsed.markdown,
       metadata: parsed.frontmatter,
+      parseMeta: {
+        sourceFormat: 'md',
+        mimeType: 'text/markdown',
+        fileSize: file.buffer.length,
+        pageCount: null,
+        parser: 'markdown',
+      },
     };
   }
 
@@ -179,19 +204,28 @@ const UNSTRUCTURED_URL =
 
 class PdfExtractor implements TextExtractor {
   canHandle(filename: string): boolean {
-    return filename.endsWith('.pdf');
+    return filename.toLowerCase().endsWith('.pdf');
   }
 
   async extract(file: Express.Multer.File): Promise<ExtractedDoc> {
     const title = file.originalname.replace(/\.pdf$/i, '');
     const logger = new Logger('PdfExtractor');
+    const parseMeta: RagParseMeta = {
+      sourceFormat: 'pdf',
+      mimeType: 'application/pdf',
+      fileSize: file.buffer.length,
+      pageCount: null,
+      parser: 'pdf-parse',
+    };
 
     // ── 1. 先用 pdf-parse 提取原始文本（诚实基准线）──
     // pdf-parse 是"照妖镜"：输出物理真实，绝不漏字/瞎编。
     // 用作双源对撞的 rawContent 基准。
     let rawContent: string | null = null;
     try {
-      rawContent = await this.extractWithPdfParse(file);
+      const parsed = await this.extractWithPdfParse(file);
+      rawContent = parsed.text;
+      parseMeta.pageCount = parsed.pageCount;
     } catch (err) {
       logger.warn(
         `pdf-parse failed: ${err instanceof Error ? err.message : 'Unknown'}`,
@@ -229,6 +263,7 @@ class PdfExtractor implements TextExtractor {
           content,
           rawContent: rawContent ?? undefined,
           metadata: { needsMetadata: true },
+          parseMeta: { ...parseMeta, parser: 'unstructured' },
         };
       }
     } catch {
@@ -236,13 +271,19 @@ class PdfExtractor implements TextExtractor {
     }
 
     // ── 降级: pdf-parse 同时作为 content 和 rawContent ──
-    const content = rawContent ?? (await this.extractWithPdfParse(file));
+    if (rawContent === null) {
+      const parsed = await this.extractWithPdfParse(file);
+      rawContent = parsed.text;
+      parseMeta.pageCount = parsed.pageCount;
+    }
+    const content = rawContent ?? '';
 
     return {
       title,
       content,
       rawContent: content,
       metadata: { needsMetadata: true },
+      parseMeta,
     };
   }
 
@@ -302,7 +343,7 @@ class PdfExtractor implements TextExtractor {
    */
   private async extractWithPdfParse(
     file: Express.Multer.File,
-  ): Promise<string> {
+  ): Promise<{ text: string; pageCount: number | null }> {
     // pdf-parse v2.x: exports { PDFParse } class
     // Constructor takes LoadParameters: { data: Uint8Array }
     // Method: getText() → TextResult { text: string }
@@ -322,7 +363,12 @@ class PdfExtractor implements TextExtractor {
     }
     const parser = new PDFParse({ data: new Uint8Array(file.buffer) });
     const result = await parser.getText();
-    return result.text || '';
+    return {
+      text: result.text || '',
+      // pdf-parse v2 的 TextResult.total 就是页数；拿不到时降级为 null，
+      // 由页数校验放行而不是误杀。
+      pageCount: typeof result.total === 'number' ? result.total : null,
+    };
   }
 }
 
@@ -340,6 +386,7 @@ export class RagSyncService {
     private readonly ragEmbeddingService: RagEmbeddingService,
     private readonly ragQualityService: RagQualityService,
     private readonly documentPersistence: DocumentPersistenceService,
+    private readonly fileValidation: RagFileValidationService,
     private readonly uploadService: UploadService,
     private readonly knowledgeDomainService: KnowledgeDomainService,
     @InjectQueue(RAG_EMBEDDING_QUEUE)
@@ -385,16 +432,21 @@ export class RagSyncService {
     action: 'created' | 'updated';
     needsMetadata: boolean;
   }> {
-    // ==================== 第 1 步：选择提取器 ====================
+    // ==================== 第 1 步：真实性校验 + 选择提取器 ====================
+    // 扩展名初筛（大小写不敏感）+ magic bytes / UTF-8 / 大小检查。
+    // 重命名风险（report.pdf 实际是图片）必须在这里拦住，而不是等解析报错——
+    // 否则运营分不清「文件传坏了」和「解析挂了」。
+    const validation = this.fileValidation.validate(file);
+
     // 基于文件名的后缀来判断。为什么不检查 mimetype？
     //   - 浏览器上传时 mimetype 可能是 application/octet-stream
     //   - curl 请求可能不设置 Content-Type
     //   文件名后缀是最可靠的判断依据。
-    //   缺点是重命名风险（report.pdf 实际上是图片），但这是内部管理后台，上传者可信任。
     const extractor = this.extractors.find((e) =>
       e.canHandle(file.originalname),
     );
     if (!extractor) {
+      // 校验已覆盖扩展名白名单，这里只可能是 extractor 注册遗漏。
       throw new BadRequestException(
         `Unsupported file type: ${file.originalname}. Supported: .md, .pdf`,
       );
@@ -402,9 +454,21 @@ export class RagSyncService {
 
     // ==================== 第 2 步：提取文本和元数据 ====================
     // 调用对应提取器的 extract() 方法。
-    // 对于 .md：直接 buffer.toString('utf-8') + 正则解析 frontmatter（纯文本操作）
-    // 对于 .pdf：pdf-parse 提取文本流（非 OCR，只是读取 PDF 容器中的文字编码）
-    const doc = await extractor.extract(file);
+    // 解析必须带超时：坏文件可能让解析器挂住，接口不能无限等待。
+    // 超时/异常统一按 parse 失败落库，而不是只返回一个 400。
+    const doc = await this.parseWithFailurePersistence(
+      extractor.extract(file),
+      file,
+      overrides,
+    );
+
+    // 页数上限只能在解析后判断（不解析无法可靠数页），但仍早于任何 DB 写入。
+    if (validation.format === 'pdf') {
+      this.fileValidation.assertPdfPageLimit(
+        doc.parseMeta.pageCount,
+        validation.mode,
+      );
+    }
 
     // ==================== 第 2b 步：双源提取 + 原始文件存储 ====================
     // 双源对撞架构（详见 docs/AI-joymini/62-Enterprise-Parse-Quality-Dual-Source-Architecture.md）：
@@ -486,6 +550,12 @@ export class RagSyncService {
       content: doc.content,
       // 每次上传都刷新正文哈希，供生成幂等与"正文是否变过"判断。
       contentHash: sha256(doc.content),
+      // 解析来源：质量统计要能区分 md 与 pdf，排障要能看出用了哪个解析器。
+      sourceFormat: doc.parseMeta.sourceFormat,
+      mimeType: doc.parseMeta.mimeType,
+      fileSize: doc.parseMeta.fileSize,
+      pageCount: doc.parseMeta.pageCount,
+      parser: doc.parseMeta.parser,
       rawContent: rawContent,
       fileUrl: fileUrl,
       isActive: true,
@@ -643,5 +713,175 @@ export class RagSyncService {
       // - .pdf 文件：true（没有 frontmatter，需要用户填写）
       needsMetadata: !!doc.metadata.needsMetadata,
     };
+  }
+
+  /**
+   * 解析带超时；失败时先落库再抛 422。
+   *
+   * 为什么失败也要落库？
+   *   只返回 400 的话，运营在管理端看不到这次上传，无法判断该重试还是改文件；
+   *   `processStatus/processFailedStage='parse'` 让失败成为一条可查询的记录。
+   */
+  private async parseWithFailurePersistence(
+    extraction: Promise<ExtractedDoc>,
+    file: Express.Multer.File,
+    overrides?: {
+      domain?: string;
+      locale?: string;
+      keywords?: string;
+      contentType?: string;
+      priority?: string;
+    },
+  ): Promise<ExtractedDoc> {
+    const timeoutMs = this.numberConfig('ingest.parseTimeoutMs', 30000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`parse timeout after ${timeoutMs}ms`)),
+          timeoutMs,
+        );
+        timer.unref?.();
+      });
+      return await Promise.race([extraction, timeout]);
+    } catch (error) {
+      return this.persistParseFailure(file, overrides, error);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * parse 失败落库：
+   *   - 已有同 docId+locale 文档 → 只更新失败字段，不动正文与版本；
+   *   - 可确定 domain 且无文档 → 建不可检索的 stub，返回 422 带 documentId；
+   *   - 无法确定 domain → 422 `{ persisted: false }`（domain 是必填列，建不了文档）。
+   */
+  private async persistParseFailure(
+    file: Express.Multer.File,
+    overrides:
+      | {
+          domain?: string;
+          locale?: string;
+          keywords?: string;
+          contentType?: string;
+          priority?: string;
+        }
+      | undefined,
+    error: unknown,
+  ): Promise<never> {
+    const rawMessage =
+      error instanceof Error ? error.message : 'Unknown parse error';
+    const message = rawMessage.slice(0, 500);
+    const docId =
+      file.originalname.replace(/\.[^.]+$/, '') || file.originalname;
+    const locale = overrides?.locale ?? 'en';
+
+    this.logger.error(
+      `[parse] ${file.originalname} failed (docId=${docId}, locale=${locale}): ${message}`,
+    );
+
+    const failureData = {
+      processStatus: 'failed',
+      processFailedStage: 'parse',
+      processError: message,
+      processFailedAt: new Date(),
+    };
+
+    const existing = await this.prisma.knowledgeDocument.findUnique({
+      where: { docId_locale: { docId, locale } },
+    });
+    if (existing) {
+      await this.prisma.knowledgeDocument.updateMany({
+        where: { id: existing.id, deletedAt: null },
+        data: { ...failureData, processAttempts: { increment: 1 } },
+      });
+      throw new UnprocessableEntityException({
+        code: 'parse_failed',
+        message,
+        documentId: existing.id,
+        persisted: true,
+      });
+    }
+
+    const domain = await this.resolveFailureDomain(overrides?.domain);
+    if (!domain) {
+      throw new UnprocessableEntityException({
+        code: 'parse_failed',
+        message,
+        persisted: false,
+      });
+    }
+
+    try {
+      // stub 不可检索：isActive=false + activeVersion=0，所有检索层按 active 过滤。
+      const stub = await this.prisma.knowledgeDocument.create({
+        data: {
+          docId,
+          locale,
+          title: docId,
+          domain,
+          content: '',
+          isActive: false,
+          activeVersion: 0,
+          ...failureData,
+          processAttempts: 1,
+        },
+        select: { id: true },
+      });
+      throw new UnprocessableEntityException({
+        code: 'parse_failed',
+        message,
+        documentId: stub.id,
+        persisted: true,
+      });
+    } catch (createError) {
+      if (createError instanceof UnprocessableEntityException) {
+        throw createError;
+      }
+      // 并发下别的请求先创建了同一 docId+locale：按「已存在」路径补写失败字段。
+      const raced = await this.prisma.knowledgeDocument.findUnique({
+        where: { docId_locale: { docId, locale } },
+      });
+      if (raced) {
+        await this.prisma.knowledgeDocument.updateMany({
+          where: { id: raced.id, deletedAt: null },
+          data: { ...failureData, processAttempts: { increment: 1 } },
+        });
+        throw new UnprocessableEntityException({
+          code: 'parse_failed',
+          message,
+          documentId: raced.id,
+          persisted: true,
+        });
+      }
+      const createMessage =
+        createError instanceof Error ? createError.message : 'Unknown error';
+      this.logger.error(
+        `[parse] failed to persist failure stub for ${docId}: ${createMessage}`,
+      );
+      throw new UnprocessableEntityException({
+        code: 'parse_failed',
+        message,
+        persisted: false,
+      });
+    }
+  }
+
+  /** 失败路径的 domain 归一；无法确定时返回 null，不把非法值写进库。 */
+  private async resolveFailureDomain(
+    domain: string | undefined,
+  ): Promise<string | null> {
+    if (!domain) return null;
+    try {
+      return await this.knowledgeDomainService.resolve(domain);
+    } catch {
+      return null;
+    }
+  }
+
+  private numberConfig(key: string, fallback: number): number {
+    const value = getAiConfig(key);
+    return typeof value === 'number' && value > 0 ? value : fallback;
   }
 }

@@ -77,6 +77,13 @@ export class MeilisearchService implements OnModuleInit {
    */
   private readonly indexName = 'document_chunks';
 
+  /**
+   * 章节摘要索引：broad 模式按 aspect 召回的单元。
+   * 只放 headingPath / title / summary / keywords，不放正文——
+   * 正文由 chunk 索引负责，两个索引各查一遍、不互相污染。
+   */
+  private readonly sectionIndexName = 'document_sections';
+
   constructor(private readonly configService: ConfigService) {
     this.meiliUrl =
       this.configService.get<string>('MEILISEARCH_URL') ||
@@ -112,6 +119,7 @@ export class MeilisearchService implements OnModuleInit {
 
       // 确保索引存在并配置
       await this.ensureIndex();
+      await this.ensureSectionIndex();
       await this.ensureIntentExamplesIndex();
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
@@ -156,30 +164,6 @@ export class MeilisearchService implements OnModuleInit {
     if (!this.client) return;
 
     try {
-      // ── 第一步：获取或创建索引 ──
-      // 相当于：拿起菜单索引本，看看有没有写"document_chunks"这一章
-      const index = this.client.index(this.indexName);
-
-      // 检查索引是否存在
-      try {
-        await index.getRawInfo();
-        this.logger.debug(`Index "${this.indexName}" already exists`);
-      } catch {
-        // 索引不存在 → 自动创建
-        // 技巧：Meilisearch 没有单独的"CREATE TABLE"命令，
-        // 插入一条数据就会自动建索引。我们插一条再删掉。
-        // 就像在空本子上写一行字，本子就"存在"了，然后擦掉那行字。
-        await index.addDocuments([{ id: '__init__' }]);
-        await index.deleteDocument('__init__');
-        this.logger.log(`✅ Created index "${this.indexName}" in Meilisearch`);
-      }
-
-      // ── 第二步：一次性配置全部索引设置 ──
-      //
-      // 为什么合并成一次 updateSettings？
-      //   多次 update* 会拆成多个异步任务，多实例同时启动时任务交错，
-      //   收敛结果依赖提交顺序。单次提交只有一个任务，重复执行结果一致。
-      //
       // searchableAttributes 顺序即权重：标题与章节路径最能说明
       // 「这段在讲什么」，正文放最后，避免长 body 把标题命中淹没。
       // keywords 是双语的（如「退货邮费」），中文 query 靠它命中英文正文。
@@ -187,55 +171,141 @@ export class MeilisearchService implements OnModuleInit {
       // synonyms 是查询期展开，不改索引词项；停用词刻意不配——
       // Meili 的 stopWords 会同时从索引里删字，违反「英文检索不退化」，
       // 停用词只在服务端归一化查询时处理。
-      const settingsTask = await index.updateSettings({
-        searchableAttributes: ['title', 'keywords', 'headingPath', 'content'],
-        filterableAttributes: [
-          'domain',
-          'docId',
-          'documentId',
-          'chunkIndex',
-          'priority',
-          'contentType',
-          'keywords',
-          'locale',
-          'isActive',
-          // 版本切换：检索固定过滤 isActiveVersion = true；documentVersion 用于清理旧版本
-          'documentVersion',
-          'isActiveVersion',
-          // 章节级索引：按 section 聚合候选、按节过滤
-          'sectionId',
-          'sectionIndex',
-        ],
-        sortableAttributes: ['chunkIndex'],
-        synonyms: {
-          rules: ['policy', 'patakaran'],
-          policy: ['rules', 'patakaran'],
-          patakaran: ['rules', 'policy'],
-          appeal: ['dispute', 'apela'],
-          dispute: ['appeal', 'apela'],
-          apela: ['appeal', 'dispute'],
-          penalty: ['parusa'],
-          parusa: ['penalty'],
-          shipping: ['delivery', 'pagpapadala'],
-          delivery: ['shipping', 'pagpapadala'],
-          pagpapadala: ['shipping', 'delivery'],
-          refund: ['return'],
-          return: ['refund'],
+      await this.ensureIndexSettings(
+        this.indexName,
+        {
+          searchableAttributes: ['title', 'keywords', 'headingPath', 'content'],
+          filterableAttributes: [
+            'domain',
+            'docId',
+            'documentId',
+            'chunkIndex',
+            'priority',
+            'contentType',
+            'keywords',
+            'locale',
+            'isActive',
+            // 版本切换：检索固定过滤 isActiveVersion = true；documentVersion 用于清理旧版本
+            'documentVersion',
+            'isActiveVersion',
+            // 章节级索引：按 section 聚合候选、按节过滤
+            'sectionId',
+            'sectionIndex',
+          ],
+          sortableAttributes: ['chunkIndex'],
+          synonyms: {
+            rules: ['policy', 'patakaran'],
+            policy: ['rules', 'patakaran'],
+            patakaran: ['rules', 'policy'],
+            appeal: ['dispute', 'apela'],
+            dispute: ['appeal', 'apela'],
+            apela: ['appeal', 'dispute'],
+            penalty: ['parusa'],
+            parusa: ['penalty'],
+            shipping: ['delivery', 'pagpapadala'],
+            delivery: ['shipping', 'pagpapadala'],
+            pagpapadala: ['shipping', 'delivery'],
+            refund: ['return'],
+            return: ['refund'],
+          },
+          typoTolerance: { disableOnNumbers: true },
         },
-        typoTolerance: { disableOnNumbers: true },
-      });
-
-      // 等设置任务真正落地：多实例并发写同一份设置时，任务会串行执行，
-      // 这里等到完成就保证后续检索看到的是收敛后的配置。
-      await this.waitForTask(settingsTask);
-
-      this.logger.log(
-        `✅ Configured index "${this.indexName}" (searchable: title, keywords, headingPath, content)`,
+        'title, keywords, headingPath, content',
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.warn(`[ensureIndex] Failed to configure index: ${message}`);
     }
+  }
+
+  /**
+   * 章节摘要索引。与 chunk 索引共用「取或建 + 一次 updateSettings」逻辑，
+   * 保证多实例启动时设置收敛方式完全一致。
+   */
+  private async ensureSectionIndex(): Promise<void> {
+    if (!this.client) return;
+
+    try {
+      await this.ensureIndexSettings(
+        this.sectionIndexName,
+        {
+          // summary 是短文本，放第一位让泛问直接命中摘要语义；
+          // headingPath 保留章节指向，title / keywords 提供文档级线索。
+          searchableAttributes: ['headingPath', 'title', 'summary', 'keywords'],
+          filterableAttributes: [
+            'domain',
+            'docId',
+            'documentId',
+            'documentVersion',
+            'isActiveVersion',
+            'sectionIndex',
+            'priority',
+            'contentType',
+            'locale',
+            'isActive',
+          ],
+          sortableAttributes: ['sectionIndex'],
+          synonyms: {
+            rules: ['policy', 'patakaran'],
+            policy: ['rules', 'patakaran'],
+            patakaran: ['rules', 'policy'],
+            appeal: ['dispute', 'apela'],
+            dispute: ['appeal', 'apela'],
+            apela: ['appeal', 'dispute'],
+            penalty: ['parusa'],
+            parusa: ['penalty'],
+            shipping: ['delivery', 'pagpapadala'],
+            delivery: ['shipping', 'pagpapadala'],
+            pagpapadala: ['shipping', 'delivery'],
+            refund: ['return'],
+            return: ['refund'],
+          },
+          typoTolerance: { disableOnNumbers: true },
+        },
+        'headingPath, title, summary, keywords',
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(
+        `[ensureSectionIndex] Failed to configure index: ${message}`,
+      );
+    }
+  }
+
+  /**
+   * 通用「取或建索引 + 一次性 updateSettings」。
+   *
+   * 为什么合并成一次 updateSettings？
+   *   多次 update* 会拆成多个异步任务，多实例同时启动时任务交错，
+   *   收敛结果依赖提交顺序。单次提交只有一个任务，重复执行结果一致。
+   */
+  private async ensureIndexSettings(
+    indexName: string,
+    settings: Record<string, unknown>,
+    searchableLabel: string,
+  ): Promise<void> {
+    if (!this.client) return;
+
+    const index = this.client.index(indexName);
+
+    try {
+      await index.getRawInfo();
+      this.logger.debug(`Index "${indexName}" already exists`);
+    } catch {
+      // Meilisearch 没有单独的 CREATE：插一条再删掉即可建索引。
+      await index.addDocuments([{ id: '__init__' }]);
+      await index.deleteDocument('__init__');
+      this.logger.log(`✅ Created index "${indexName}" in Meilisearch`);
+    }
+
+    const settingsTask = await index.updateSettings(settings);
+    // 等设置任务真正落地：多实例并发写同一份设置时，任务会串行执行，
+    // 这里等到完成就保证后续检索看到的是收敛后的配置。
+    await this.waitForTask(settingsTask);
+
+    this.logger.log(
+      `✅ Configured index "${indexName}" (searchable: ${searchableLabel})`,
+    );
   }
 
   /**
@@ -897,5 +967,310 @@ export class MeilisearchService implements OnModuleInit {
    */
   get isAvailable(): boolean {
     return this.client !== null;
+  }
+
+  // ===========================================================================
+  // 章节摘要索引（broad 文档模式）
+  // ===========================================================================
+
+  /**
+   * 批量写入 section 摘要文档。
+   *
+   * 入库时一律 isActiveVersion=false：新版本要等 KbVersionService 过门后，
+   * 由 setSectionActiveFlags 一起翻 true，与 chunk 索引同进同出。
+   *
+   * 失败必须抛：调用方（入库 job）据此重试，避免「chunk 索引有、section
+   * 索引缺」的版本。重试是幂等的，addDocuments 按 sectionId upsert。
+   */
+  async indexSections(
+    sections: Array<{
+      sectionId: string;
+      documentId: string;
+      documentVersion: number;
+      sectionIndex: number;
+      headingPath: string;
+      title: string;
+      summary: string;
+      keywords: string[];
+      domain: string;
+      docId: string;
+      priority: string;
+      contentType: string;
+      locale: string;
+      isActive: boolean;
+      isActiveVersion?: boolean;
+    }>,
+  ): Promise<void> {
+    if (!this.client) {
+      this.logger.error(
+        '[indexSections] Meilisearch client unavailable; section summaries not indexed',
+      );
+      throw new Error('Meilisearch client unavailable');
+    }
+    if (sections.length === 0) return;
+
+    try {
+      const index = this.client.index(this.sectionIndexName);
+      const task = await index.addDocuments(
+        sections.map((section) => ({
+          id: section.sectionId,
+          sectionId: section.sectionId,
+          documentId: section.documentId,
+          documentVersion: section.documentVersion,
+          sectionIndex: section.sectionIndex,
+          headingPath: section.headingPath,
+          title: section.title,
+          summary: section.summary,
+          keywords: section.keywords,
+          domain: section.domain,
+          docId: section.docId,
+          priority: section.priority,
+          contentType: section.contentType,
+          locale: section.locale,
+          isActive: section.isActive,
+          isActiveVersion: section.isActiveVersion ?? false,
+        })),
+      );
+      await this.client.tasks.waitForTask(task.taskUid);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(
+        `[indexSections] Failed to index ${sections.length} section(s): ${message}`,
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * 在 section 摘要里做 BM25 检索（broad 模式的召回层之一）。
+   * 只返回当前对外版本；domain 可选。client 不可用或搜索失败返回空数组，
+   * 由调用方降级到 summary 向量层。
+   */
+  async searchSections(
+    query: string,
+    domain?: string,
+    topK: number = 20,
+  ): Promise<
+    Array<{
+      sectionId: string;
+      sectionIndex: number;
+      headingPath: string;
+      title: string;
+      summary: string;
+      documentId: string;
+      documentVersion: number;
+      domain: string;
+      docId: string;
+      keywords: string[];
+      priority: string;
+      contentType: string;
+      score: number;
+    }>
+  > {
+    if (!this.client) return [];
+
+    try {
+      const index = this.client.index(this.sectionIndexName);
+      const filterParts: string[] = ['isActiveVersion = true'];
+      if (domain) filterParts.push(`domain = "${domain}"`);
+
+      const response = await index.search(query, {
+        limit: topK,
+        filter: filterParts,
+        attributesToSearchOn: ['headingPath', 'title', 'summary', 'keywords'],
+        matchingStrategy: 'last',
+        showRankingScore: true,
+      });
+
+      const hits = response.hits || [];
+      if (hits.length === 0) return [];
+
+      this.logger.log(
+        `[Meili sections] ${hits.length} sections match ` +
+          `(top score: ${typeof hits[0]._rankingScore === 'number' ? hits[0]._rankingScore.toFixed(4) : 'N/A'})`,
+      );
+
+      return hits.map((hit: any) => ({
+        sectionId: hit.sectionId || hit.id || '',
+        sectionIndex:
+          typeof hit.sectionIndex === 'number' ? hit.sectionIndex : 0,
+        headingPath: hit.headingPath || '',
+        title: hit.title || '',
+        summary: hit.summary || '',
+        documentId: hit.documentId || '',
+        documentVersion:
+          typeof hit.documentVersion === 'number' ? hit.documentVersion : 1,
+        domain: hit.domain || '',
+        docId: hit.docId || '',
+        keywords: Array.isArray(hit.keywords) ? hit.keywords : [],
+        priority: hit.priority || '',
+        contentType: hit.contentType || '',
+        score: typeof hit._rankingScore === 'number' ? hit._rankingScore : 0,
+      }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(`[Meili sections] Search failed: ${message}`);
+      return [];
+    }
+  }
+
+  /**
+   * 翻转一批 section 的「是否当前对外版本」标记。
+   * 与 setChunkActiveFlags 成对调用：两侧都翻成功才算切换完成。
+   */
+  async setSectionActiveFlags(
+    flags: Array<{ sectionId: string; isActiveVersion: boolean }>,
+  ): Promise<void> {
+    if (!this.client) {
+      this.logger.error(
+        '[setSectionActiveFlags] Meilisearch client unavailable; version flags not switched',
+      );
+      throw new Error('Meilisearch client unavailable');
+    }
+    if (flags.length === 0) return;
+
+    try {
+      const index = this.client.index(this.sectionIndexName);
+      const task = await index.updateDocuments(
+        flags.map((flag) => ({
+          id: flag.sectionId,
+          isActiveVersion: flag.isActiveVersion,
+        })),
+      );
+      await this.client.tasks.waitForTask(task.taskUid);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`[setSectionActiveFlags] Failed: ${message}`);
+      throw error;
+    }
+  }
+
+  /**
+   * 删除一篇文档里低于指定版本的 section 索引。
+   * 与 deleteChunkVersionsBelow 成对执行——只删一侧，回滚后那一层就是空的。
+   */
+  async deleteSectionVersionsBelow(
+    documentId: string,
+    version: number,
+  ): Promise<void> {
+    if (!this.client) return;
+
+    try {
+      const index = this.client.index(this.sectionIndexName);
+      const task = await index.deleteDocuments({
+        filter: `documentId = "${documentId}" AND documentVersion < ${version}`,
+      });
+      await this.client.tasks.waitForTask(task.taskUid);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(
+        `[deleteSectionVersionsBelow] Failed for ${documentId} < v${version}: ${message}`,
+      );
+    }
+  }
+
+  // ===========================================================================
+  // 索引对账（reconcile）
+  // ===========================================================================
+  //
+  // 对账需要先知道「Meili 里现在有哪些 id」，才能和 PG 的 active 版本做 diff。
+  // 这些方法失败必须抛：对账的全部意义就是发现漂移，静默跳过等于假装一致。
+
+  /** 列出某文档某版本的 chunk 索引 id（只取 id，空 query 返回全部命中）。 */
+  async listChunkIdsByVersion(
+    documentId: string,
+    version: number,
+  ): Promise<string[]> {
+    return this.listEntryIds(this.indexName, documentId, version);
+  }
+
+  /** 列出某文档某版本的 section 索引 id。 */
+  async listSectionIdsByVersion(
+    documentId: string,
+    version: number,
+  ): Promise<string[]> {
+    return this.listEntryIds(this.sectionIndexName, documentId, version);
+  }
+
+  /** 列出某文档在两个索引中的全部 id（不分版本，用于清理软删文档）。 */
+  async listChunkIdsByDocument(documentId: string): Promise<string[]> {
+    return this.listEntryIds(this.indexName, documentId);
+  }
+
+  async listSectionIdsByDocument(documentId: string): Promise<string[]> {
+    return this.listEntryIds(this.sectionIndexName, documentId);
+  }
+
+  /** 按 id 批量删除 chunk 索引条目（孤儿清理）。 */
+  async deleteChunksByIds(chunkIds: string[]): Promise<void> {
+    await this.deleteEntriesByIds(this.indexName, chunkIds);
+  }
+
+  /** 按 id 批量删除 section 索引条目（孤儿清理）。 */
+  async deleteSectionsByIds(sectionIds: string[]): Promise<void> {
+    await this.deleteEntriesByIds(this.sectionIndexName, sectionIds);
+  }
+
+  private async listEntryIds(
+    indexName: string,
+    documentId: string,
+    version?: number,
+  ): Promise<string[]> {
+    if (!this.client) {
+      // 对账任务依赖这个列表判断漂移；返回空数组会把孤儿误判为已清理。
+      throw new Error('Meilisearch client unavailable');
+    }
+
+    const index = this.client.index(indexName);
+    const filter = [`documentId = "${documentId}"`];
+    if (version != null) filter.push(`documentVersion = ${version}`);
+
+    const ids: string[] = [];
+    const pageSize = 1000;
+    try {
+      // 单文档条目远小于上限；分段读取只是防御性写法。
+      for (let offset = 0; offset < 10000; offset += pageSize) {
+        const response = await index.search('', {
+          filter,
+          limit: pageSize,
+          offset,
+          attributesToRetrieve: ['id'],
+        });
+        const hits = response.hits || [];
+        for (const hit of hits) {
+          if (hit?.id) ids.push(String(hit.id));
+        }
+        if (hits.length < pageSize) break;
+      }
+      return ids;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(
+        `[listEntryIds] Failed for ${indexName} document ${documentId}: ${message}`,
+      );
+      throw error;
+    }
+  }
+
+  private async deleteEntriesByIds(
+    indexName: string,
+    ids: string[],
+  ): Promise<void> {
+    if (!this.client) {
+      throw new Error('Meilisearch client unavailable');
+    }
+    if (ids.length === 0) return;
+
+    try {
+      const index = this.client.index(indexName);
+      const task = await index.deleteDocuments(ids);
+      await this.client.tasks.waitForTask(task.taskUid);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(
+        `[deleteEntriesByIds] Failed for ${ids.length} ${indexName} entries: ${message}`,
+      );
+      throw error;
+    }
   }
 }

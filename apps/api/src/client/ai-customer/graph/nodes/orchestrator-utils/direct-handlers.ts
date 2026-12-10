@@ -155,6 +155,16 @@ export function buildRagDocuments(
   const headers = results.map(
     (r: any) => `## ${r.title} (domain: ${r.domain}, priority: ${r.priority})\n`,
   );
+  // broad 文档结果已在检索层按 broadBudgetTokens 装配完成：
+  // 它已只包含选中的整节并标注 omitted，这里不再二次均分或截断。
+  const documentResults = results.filter(
+    (r) => r.resultKind === 'document',
+  );
+  const chunkResults = results.filter((r) => r.resultKind !== 'document');
+  const documentTokens = documentResults.reduce(
+    (sum, r) => sum + safeEstimateText(r.content ?? '').tokens,
+    0,
+  );
 
   // 先扣固定开销（版本提示 + 分隔符 + 来源行），剩余预算按结果条数公平分配。
   // 短结果只拿自己需要的，长结果也不会再按条数被切成固定等分。
@@ -166,10 +176,21 @@ export function buildRagDocuments(
       ? safeEstimateText(`${versionNotice}${separator}`).tokens
       : 0);
   const available = Math.max(1, turnBudget - fixedTokens);
-  const fairShare = Math.max(1, Math.floor(available / results.length));
+  // 文档结果已占用自己的预算，specific 片段只在剩余空间里均分。
+  const chunkAvailable = Math.max(0, available - documentTokens);
+  const fairShare = Math.max(
+    1,
+    chunkResults.length > 0
+      ? Math.floor(chunkAvailable / chunkResults.length)
+      : chunkAvailable,
+  );
 
   const blocks = results.map((r: any, index: number) => {
     const content = r.content ?? '';
+    if (r.resultKind === 'document') {
+      // 直通：整节/整表不能在中途被切断。
+      return `${headers[index]}${content}`;
+    }
     const bodyBudget = Math.max(
       1,
       Math.min(safeEstimateText(content).tokens, fairShare),

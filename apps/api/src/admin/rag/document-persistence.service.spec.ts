@@ -19,6 +19,7 @@ describe('DocumentPersistenceService.persistVersion', () => {
       documentChunk: {
         createMany: jest.fn().mockResolvedValue({ count: 2 }),
       },
+      $executeRawUnsafe: jest.fn().mockResolvedValue(0),
     };
     return tx;
   }
@@ -177,6 +178,67 @@ describe('DocumentPersistenceService.persistVersion', () => {
         headingPath: null,
       }),
     );
+  });
+
+  it('新版本按 section_key+content_hash 从上一 active 版本复用摘要与向量', async () => {
+    const service = new DocumentPersistenceService();
+    const tx = buildTx();
+
+    await service.persistVersion(
+      tx as any,
+      { id: 'doc-1', activeVersion: 2 },
+      chunked,
+      3,
+    );
+
+    expect(tx.$executeRawUnsafe).toHaveBeenCalledTimes(2);
+    const [sectionSql, ...sectionParams] = tx.$executeRawUnsafe.mock.calls[0];
+    expect(sectionSql).toContain('UPDATE document_sections');
+    expect(sectionSql).toContain('section_key');
+    expect(sectionSql).toContain('content_hash');
+    expect(sectionParams).toEqual(['doc-1', 3, 2]);
+
+    const [chunkSql, ...chunkParams] = tx.$executeRawUnsafe.mock.calls[1];
+    expect(chunkSql).toContain('UPDATE document_chunks');
+    expect(chunkSql).toContain('embedding');
+    expect(chunkSql).toContain('section_index');
+    expect(chunkParams).toEqual(['doc-1', 3, 2]);
+  });
+
+  it('首次上传（activeVersion=0）或同版本重跑时不触发复用查询', async () => {
+    const service = new DocumentPersistenceService();
+
+    const first = buildTx();
+    await service.persistVersion(
+      first as any,
+      { id: 'doc-1', activeVersion: 0 },
+      chunked,
+      1,
+    );
+    expect(first.$executeRawUnsafe).not.toHaveBeenCalled();
+
+    const sameVersion = buildTx();
+    await service.persistVersion(
+      sameVersion as any,
+      { id: 'doc-1', activeVersion: 3 },
+      chunked,
+      3,
+    );
+    expect(sameVersion.$executeRawUnsafe).not.toHaveBeenCalled();
+  });
+
+  it('复用只更新目标版本行，重复执行结果不变（幂等 UPDATE）', async () => {
+    const service = new DocumentPersistenceService();
+    const tx = buildTx();
+    const doc = { id: 'doc-1', activeVersion: 2 };
+
+    await service.persistVersion(tx as any, doc, chunked, 3);
+    const firstCalls = tx.$executeRawUnsafe.mock.calls.length;
+    await service.persistVersion(tx as any, doc, chunked, 3);
+
+    // 两次都只跑同样的两条 UPDATE，没有插入/删除分支。
+    expect(tx.$executeRawUnsafe.mock.calls.length).toBe(firstCalls * 2);
+    expect((tx.documentChunk as any).deleteMany).toBeUndefined();
   });
 
   it('chunk 引用了未返回的 section 时 sectionId 退化为 null，不写入悬空外键', async () => {
