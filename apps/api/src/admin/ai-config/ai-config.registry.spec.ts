@@ -212,13 +212,31 @@ describe('ai-config.registry', () => {
     }
 
     const duplicate = validateAiConfigValue(def, [
-      { key: 'budget', label: '预算', category: 'recommendation', valueType: 'number', description: 'x' },
-      { key: 'budget', label: '预算2', category: 'recommendation', valueType: 'number', description: 'y' },
+      {
+        key: 'budget',
+        label: '预算',
+        category: 'recommendation',
+        valueType: 'number',
+        description: 'x',
+      },
+      {
+        key: 'budget',
+        label: '预算2',
+        category: 'recommendation',
+        valueType: 'number',
+        description: 'y',
+      },
     ]);
     expect(duplicate.ok).toBe(false);
 
     const toolKey = validateAiConfigValue(def, [
-      { key: 'walletBalance', label: '余额', category: 'wallet', valueType: 'text', description: 'x' },
+      {
+        key: 'walletBalance',
+        label: '余额',
+        category: 'wallet',
+        valueType: 'text',
+        description: 'x',
+      },
     ]);
     expect(toolKey.ok).toBe(false);
   });
@@ -226,7 +244,10 @@ describe('ai-config.registry', () => {
   it('会话属性模型抽取开关默认开启', () => {
     const def = defOf('switches.sessionAttributeLlm');
     expect(def.type).toBe('boolean');
-    expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'default' });
+    expect(resolveFallbackValue(def)).toEqual({
+      value: true,
+      source: 'default',
+    });
   });
 
   it('章节级入库默认开启、热生效，可一键回退旧切分', () => {
@@ -243,6 +264,49 @@ describe('ai-config.registry', () => {
       value: true,
       source: 'default',
     });
+  });
+
+  it('检索候选上限与重排超时默认值、范围与热生效符合设计', () => {
+    const maxCandidates = defOf('retrieval.rerankMaxCandidates');
+    expect(maxCandidates.type).toBe('number');
+    expect(maxCandidates.defaultValue).toBe(40);
+    expect(maxCandidates.appliesAt).toBe('runtime');
+    expect(maxCandidates.env).toBeUndefined();
+    expect(validateAiConfigValue(maxCandidates, 10).ok).toBe(true);
+    expect(validateAiConfigValue(maxCandidates, 100).ok).toBe(true);
+    expect(validateAiConfigValue(maxCandidates, 9).ok).toBe(false);
+
+    const timeout = defOf('retrieval.rerankTimeoutMs');
+    expect(timeout.defaultValue).toBe(1800);
+    expect(timeout.appliesAt).toBe('runtime');
+    expect(timeout.env).toBeUndefined();
+    expect(validateAiConfigValue(timeout, 300).ok).toBe(true);
+    expect(validateAiConfigValue(timeout, 10_001).ok).toBe(false);
+  });
+
+  it('旧关键词层默认关闭、热生效，无 env 兜底', () => {
+    const def = defOf('retrieval.legacyKeywordLayer.enabled');
+    expect(def.type).toBe('boolean');
+    expect(def.defaultValue).toBe(false);
+    expect(def.appliesAt).toBe('runtime');
+    expect(def.env).toBeUndefined();
+    expect(resolveFallbackValue(def)).toEqual({
+      value: false,
+      source: 'default',
+    });
+    expect(validateAiConfigValue(def, 'true')).toEqual({
+      ok: true,
+      value: true,
+    });
+  });
+
+  it('查询改写超时默认 1200ms、热生效', () => {
+    const def = defOf('retrieval.rewriteTimeoutMs');
+    expect(def.defaultValue).toBe(1200);
+    expect(def.appliesAt).toBe('runtime');
+    expect(def.env).toBeUndefined();
+    expect(validateAiConfigValue(def, 200).ok).toBe(true);
+    expect(validateAiConfigValue(def, 5001).ok).toBe(false);
   });
 
   it('检查点清理开关默认关闭、热生效，可用 env 兜底', () => {

@@ -192,17 +192,65 @@ describe('MeilisearchService.indexChunk（缺陷 A）', () => {
     ]);
   });
 
-  it('searchChunks 在 keywords 里也搜索（中文 query 能命中英文正文）', async () => {
+  it('searchChunks 搜索标题、关键词、章节路径与正文，并启用排名分与宽松匹配', async () => {
     const search = jest.fn().mockResolvedValue({ hits: [] });
     const service = makeService({ index: () => ({ search }) });
 
     await service.searchChunks('退货运费谁出');
 
-    expect(search.mock.calls[0][1].attributesToSearchOn).toEqual([
-      'content',
+    const params = search.mock.calls[0][1];
+    expect(params.attributesToSearchOn).toEqual([
       'title',
       'keywords',
+      'headingPath',
+      'content',
     ]);
+    expect(params.matchingStrategy).toBe('last');
+    expect(params.showRankingScore).toBe(true);
+  });
+
+  it('searchChunks 命中映射带出章节字段，缺失时保持 undefined', async () => {
+    const search = jest.fn().mockResolvedValue({
+      hits: [
+        {
+          chunkId: 'c1',
+          chunkIndex: 0,
+          content: 'content',
+          documentId: 'd1',
+          title: 'Platform Rules',
+          domain: 'common',
+          docId: 'platform-rules',
+          keywords: [],
+          priority: 'P0',
+          contentType: 'policy',
+          sectionId: 'sec_1',
+          sectionIndex: 2,
+          headingPath: 'Platform Rules > Prohibited Items',
+          _rankingScore: 0.9,
+        },
+        {
+          chunkId: 'c2',
+          chunkIndex: 1,
+          content: 'legacy content',
+          documentId: 'd2',
+          title: 'Legacy',
+          domain: 'common',
+          docId: 'legacy',
+          keywords: [],
+          priority: 'P1',
+          contentType: 'faq',
+        },
+      ],
+    });
+    const service = makeService({ index: () => ({ search }) });
+
+    const [withSection, legacy] = await service.searchChunks('rules');
+
+    expect(withSection.sectionId).toBe('sec_1');
+    expect(withSection.sectionIndex).toBe(2);
+    expect(withSection.headingPath).toBe('Platform Rules > Prohibited Items');
+    expect(legacy.sectionId).toBeUndefined();
+    expect(legacy.headingPath).toBeUndefined();
   });
 
   it('提交后等索引任务真正完成才返回', async () => {
@@ -217,6 +265,65 @@ describe('MeilisearchService.indexChunk（缺陷 A）', () => {
     await service.indexChunk(chunkData());
 
     expect(waitForTask).toHaveBeenCalledWith(42);
+  });
+});
+
+describe('MeilisearchService.ensureIndex（设置幂等收敛）', () => {
+  const makeSettingsClient = () => {
+    const updateSettings = jest.fn().mockResolvedValue({ taskUid: 11 });
+    const addDocuments = jest.fn();
+    const waitForTask = jest.fn().mockResolvedValue({});
+    const client = {
+      index: () => ({
+        getRawInfo: jest.fn().mockResolvedValue({ uid: 'document_chunks' }),
+        updateSettings,
+        addDocuments,
+      }),
+      tasks: { waitForTask },
+    };
+    return { client, updateSettings, addDocuments, waitForTask };
+  };
+
+  it('一次写入全部设置，并等任务落地', async () => {
+    const { client, updateSettings, waitForTask } = makeSettingsClient();
+    const service = new MeilisearchService({
+      get: jest.fn().mockReturnValue(undefined),
+    } as any);
+    (service as any).client = client;
+
+    await (service as any).ensureIndex();
+
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    const settings = updateSettings.mock.calls[0][0];
+    expect(settings.searchableAttributes).toEqual([
+      'title',
+      'keywords',
+      'headingPath',
+      'content',
+    ]);
+    expect(settings.synonyms.rules).toContain('patakaran');
+    expect(settings.typoTolerance.disableOnNumbers).toBe(true);
+    expect(settings).not.toHaveProperty('stopWords');
+    expect(waitForTask).toHaveBeenCalledWith(11);
+  });
+
+  it('重复初始化不重复建索引、不重复写文档，设置保持一致', async () => {
+    const { client, updateSettings, addDocuments } = makeSettingsClient();
+    const service = new MeilisearchService({
+      get: jest.fn().mockReturnValue(undefined),
+    } as any);
+    (service as any).client = client;
+
+    await (service as any).ensureIndex();
+    await (service as any).ensureIndex();
+
+    // 索引已存在时不再插初始化文档
+    expect(addDocuments).not.toHaveBeenCalled();
+    // 两次写入内容完全一致（幂等）
+    expect(updateSettings).toHaveBeenCalledTimes(2);
+    expect(updateSettings.mock.calls[0][0]).toEqual(
+      updateSettings.mock.calls[1][0],
+    );
   });
 });
 

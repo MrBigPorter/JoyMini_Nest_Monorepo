@@ -20,13 +20,14 @@ import {
 import { GENERAL_CHAT_PROMPT } from '@api/client/ai-customer/graph/agents/prompts/general-chat-prompt';
 import {
   formatContextSummary,
+  safeEstimateText,
   trimContextToBudget,
 } from '@api/client/ai-customer/graph/utils/context-manager';
 import {
   ContextBudgetReport,
   fitTextSegments,
   reportContextBudget,
-  truncateTextToTokenBudget,
+  truncateRagTextToTokenBudget,
 } from '@api/client/ai-customer/graph/utils/context-budget';
 import { CONTEXT_BUDGET_PROFILES } from '@api/client/ai-customer/graph/constants';
 import { Logger } from '@nestjs/common';
@@ -148,20 +149,38 @@ export function buildRagDocuments(
   versionNotice?: string | null,
 ): string {
   if (results.length === 0) return '';
+
   const turnBudget = CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.turn;
-  const perChunkBudget = Math.max(1, Math.floor(turnBudget / results.length));
-  const blocks = results.map((r: any) => {
-    const header = `## ${r.title} (domain: ${r.domain}, priority: ${r.priority})\n`;
+  const separator = '\n\n---\n\n';
+  const headers = results.map(
+    (r: any) => `## ${r.title} (domain: ${r.domain}, priority: ${r.priority})\n`,
+  );
+
+  // 先扣固定开销（版本提示 + 分隔符 + 来源行），剩余预算按结果条数公平分配。
+  // 短结果只拿自己需要的，长结果也不会再按条数被切成固定等分。
+  const fixedTokens =
+    headers.reduce((sum, header) => sum + safeEstimateText(header).tokens, 0) +
+    Math.max(0, results.length - 1) *
+      safeEstimateText(separator).tokens +
+    (versionNotice
+      ? safeEstimateText(`${versionNotice}${separator}`).tokens
+      : 0);
+  const available = Math.max(1, turnBudget - fixedTokens);
+  const fairShare = Math.max(1, Math.floor(available / results.length));
+
+  const blocks = results.map((r: any, index: number) => {
+    const content = r.content ?? '';
     const bodyBudget = Math.max(
       1,
-      perChunkBudget - Math.ceil(header.length / 2.5) - 8,
+      Math.min(safeEstimateText(content).tokens, fairShare),
     );
-    const body = truncateTextToTokenBudget(r.content ?? '', bodyBudget).text;
-    return `${header}${body}`;
+    const body = truncateRagTextToTokenBudget(content, bodyBudget).text;
+    return `${headers[index]}${body}`;
   });
+
   return [versionNotice ?? null, ...blocks]
     .filter(Boolean)
-    .join('\n\n---\n\n');
+    .join(separator);
 }
 
 /**

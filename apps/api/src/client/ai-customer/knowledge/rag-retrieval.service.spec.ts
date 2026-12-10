@@ -3,7 +3,9 @@ jest.mock('meilisearch', () => ({ Meilisearch: class {} }));
 
 import {
   buildQueryList,
+  isNonEnglishQuery,
   mergeChunksByChunkId,
+  normalizeNonEnglishQuery,
   RagRetrievalService,
 } from './rag-retrieval.service';
 
@@ -242,7 +244,7 @@ describe('RagRetrievalService Meili 命中存活校验', () => {
 
     const { results, debug } = await service.retrieveDetailed('退款');
 
-    expect(debug.layers.meili.docIds).toEqual([]);
+    expect(debug.layers.fulltext.docIds).toEqual([]);
     expect(results).toEqual([]);
   });
 });
@@ -312,6 +314,366 @@ describe('RagRetrievalService rerank 开关', () => {
     expect(results.map((r) => r.chunkId)).toEqual(['high', 'low']);
     expect(results[0].score).toBe(0.99);
     expect(chunks).toHaveLength(2);
+  });
+});
+
+describe('RagRetrievalService 全池重排', () => {
+  const chunk = (id: string, score: number, headingPath?: string) => ({
+    chunkId: `c-${id}`,
+    chunkIndex: 0,
+    content: `content-${id}`,
+    documentId: `doc-${id}`,
+    title: `title-${id}`,
+    domain: 'common',
+    docId: `doc-${id}`,
+    keywords: [],
+    priority: 'P0',
+    contentType: 'policy',
+    headingPath,
+    score,
+  });
+
+  const build = () => {
+    const prisma = {
+      $queryRawUnsafe: jest.fn(),
+      knowledgeDocument: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1]),
+      rerank: jest.fn(),
+    };
+    const meilisearchService = {
+      searchChunks: jest.fn().mockResolvedValue([]),
+      isAvailable: true,
+    };
+    return new RagRetrievalService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+      { get: jest.fn().mockReturnValue(undefined) } as any,
+    );
+  };
+
+  it('topK=3 时候选池不少于 30 条，且整池送进重排（含标题与章节路径）', async () => {
+    const service: any = build();
+    const pool = Array.from({ length: 35 }, (_, i) =>
+      chunk(String(i), 0.8 - i * 0.01, 'H1 > H2'),
+    );
+    const vectorSearch = jest
+      .spyOn(service, 'vectorSearch')
+      .mockResolvedValue(pool);
+    service.aiService.rerank.mockResolvedValue([]);
+
+    await service.retrieve('退款', { topK: 3 });
+
+    expect(vectorSearch.mock.calls[0][2]).toBe(30);
+    const [query, documents] = service.aiService.rerank.mock.calls[0];
+    expect(query).toBe('退款');
+    expect(documents).toHaveLength(35);
+    expect(documents[0]).toBe('title-0\nH1 > H2\ncontent-0');
+  });
+
+  it('重排超时 → 回退 RRF 排序并标记 rerankTimedOut', async () => {
+    const service: any = build();
+    jest
+      .spyOn(service, 'vectorSearch')
+      .mockResolvedValue([chunk('a', 0.8), chunk('b', 0.6)]);
+    jest.spyOn(service, 'rerankTimeoutMs').mockReturnValue(10);
+    service.aiService.rerank.mockReturnValue(new Promise(() => undefined));
+
+    const { results, debug } = await service.retrieveDetailed('退款', {
+      topK: 3,
+    });
+
+    expect(debug.rerankTimedOut).toBe(true);
+    expect(debug.rerank).toBe(true);
+    expect(debug.rerankInput).toBe(2);
+    expect(results.map((r: any) => r.docId)).toEqual(['doc-a', 'doc-b']);
+  });
+
+  it('重排超时且最高分低于阈值 → 仍拒答', async () => {
+    const service: any = build();
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      { ...chunk('noise', 0.01), content: 'unrelated content' },
+    ]);
+    jest.spyOn(service, 'rerankTimeoutMs').mockReturnValue(10);
+    service.aiService.rerank.mockReturnValue(new Promise(() => undefined));
+
+    const { results, debug } = await service.retrieveDetailed(
+      'what is the weather today',
+      { topK: 3 },
+    );
+
+    expect(debug.rerankTimedOut).toBe(true);
+    expect(results).toEqual([]);
+  });
+
+  it('重排超时但最高分达到阈值且带词面锚点 → 正常回答', async () => {
+    const service: any = build();
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      chunk('refund', 0.6),
+    ]);
+    jest.spyOn(service, 'rerankTimeoutMs').mockReturnValue(10);
+    service.aiService.rerank.mockReturnValue(new Promise(() => undefined));
+
+    const { results, debug } = await service.retrieveDetailed('refund status', {
+      topK: 3,
+    });
+
+    expect(debug.rerankTimedOut).toBe(true);
+    expect(results.map((r: any) => r.docId)).toEqual(['doc-refund']);
+  });
+});
+
+describe('RagRetrievalService 文档归并', () => {
+  const chunk = (input: {
+    id: string;
+    documentId: string;
+    content: string;
+    score: number;
+    sectionId?: string;
+    sectionIndex?: number;
+    chunkIndex?: number;
+    charStart?: number;
+    charEnd?: number;
+  }) => ({
+    chunkId: input.id,
+    chunkIndex: input.chunkIndex ?? 0,
+    content: input.content,
+    sectionId: input.sectionId,
+    sectionIndex: input.sectionIndex,
+    charStart: input.charStart,
+    charEnd: input.charEnd,
+    documentId: input.documentId,
+    title: `${input.documentId}-title`,
+    domain: 'common',
+    docId: input.documentId,
+    keywords: [],
+    priority: 'P0',
+    contentType: 'policy',
+    score: input.score,
+  });
+
+  const build = () => {
+    const prisma = {
+      $queryRawUnsafe: jest.fn(),
+      knowledgeDocument: { findMany: jest.fn().mockResolvedValue([]) },
+      documentSection: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1]),
+      rerank: jest.fn().mockResolvedValue([]),
+    };
+    const meilisearchService = {
+      searchChunks: jest.fn().mockResolvedValue([]),
+      isAvailable: true,
+    };
+    return new RagRetrievalService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+      { get: jest.fn().mockReturnValue(undefined) } as any,
+    );
+  };
+
+  it('vectorSearch 映射章节字段，历史分块缺字段不报错', async () => {
+    const service: any = build();
+    service.prisma.$queryRawUnsafe.mockResolvedValue([
+      {
+        chunk_id: 'c1',
+        chunk_index: 1,
+        content: 'body',
+        section_id: 'sec_1',
+        section_index: 2,
+        heading_path: 'H1 > H2',
+        char_start: 10,
+        char_end: 40,
+        document_id: 'd1',
+        title: 'Doc',
+        domain: 'common',
+        doc_id: 'doc-1',
+        keywords: ['k'],
+        priority: 'P0',
+        content_type: 'policy',
+        similarity: 0.7,
+      },
+      {
+        chunk_id: 'c2',
+        chunk_index: 2,
+        content: 'legacy',
+        section_id: null,
+        section_index: null,
+        heading_path: null,
+        char_start: null,
+        char_end: null,
+        document_id: 'd1',
+        title: 'Doc',
+        domain: 'common',
+        doc_id: 'doc-1',
+        keywords: [],
+        priority: 'P0',
+        content_type: 'policy',
+        similarity: 0.6,
+      },
+    ]);
+
+    const rows = await service.vectorSearch('退款');
+
+    expect(rows[0]).toMatchObject({
+      sectionId: 'sec_1',
+      sectionIndex: 2,
+      headingPath: 'H1 > H2',
+      charStart: 10,
+      charEnd: 40,
+    });
+    expect(rows[1].sectionId).toBeUndefined();
+    expect(rows[1].headingPath).toBeUndefined();
+  });
+
+  it('同文档 3 段合并为 1 条，覆盖 ≥60% 时取章节全文', async () => {
+    const service: any = build();
+    const sectionContent = 'A'.repeat(300);
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      chunk({
+        id: 'c3',
+        documentId: 'doc-1',
+        content: 'C'.repeat(100),
+        score: 0.7,
+        sectionId: 'sec_1',
+        sectionIndex: 1,
+        chunkIndex: 2,
+        charStart: 200,
+        charEnd: 300,
+      }),
+      chunk({
+        id: 'c1',
+        documentId: 'doc-1',
+        content: 'A'.repeat(100),
+        score: 0.9,
+        sectionId: 'sec_1',
+        sectionIndex: 1,
+        chunkIndex: 0,
+        charStart: 0,
+        charEnd: 100,
+      }),
+      chunk({
+        id: 'c2',
+        documentId: 'doc-1',
+        content: 'B'.repeat(100),
+        score: 0.8,
+        sectionId: 'sec_1',
+        sectionIndex: 1,
+        chunkIndex: 1,
+        charStart: 100,
+        charEnd: 200,
+      }),
+    ]);
+    service.prisma.documentSection.findMany.mockResolvedValue([
+      { id: 'sec_1', content: sectionContent },
+    ]);
+
+    const { results, debug } = await service.retrieveDetailed('退款', {
+      topK: 3,
+    });
+
+    expect(results).toHaveLength(1);
+    expect(results[0].content).toBe(sectionContent);
+    expect(results[0].score).toBe(0.9);
+    expect(debug.groups).toBe(1);
+  });
+
+  it('覆盖不足时按字符区间拼接并显式标缺口', async () => {
+    const service: any = build();
+    const sectionContent = `${'A'.repeat(100)}${'B'.repeat(100)}${'C'.repeat(100)}`;
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      chunk({
+        id: 'c1',
+        documentId: 'doc-1',
+        content: 'A'.repeat(100),
+        score: 0.9,
+        sectionId: 'sec_1',
+        sectionIndex: 1,
+        chunkIndex: 0,
+        charStart: 0,
+        charEnd: 100,
+      }),
+      chunk({
+        id: 'c2',
+        documentId: 'doc-1',
+        content: 'C'.repeat(20),
+        score: 0.8,
+        sectionId: 'sec_1',
+        sectionIndex: 1,
+        chunkIndex: 2,
+        charStart: 280,
+        charEnd: 300,
+      }),
+    ]);
+    service.prisma.documentSection.findMany.mockResolvedValue([
+      { id: 'sec_1', content: sectionContent },
+    ]);
+
+    const { results } = await service.retrieveDetailed('退款', { topK: 3 });
+
+    expect(results).toHaveLength(1);
+    expect(results[0].content).toBe(`${'A'.repeat(100)}\n…\n${'C'.repeat(20)}`);
+  });
+
+  it('无 sectionId 的历史分块按顺序拼接', async () => {
+    const service: any = build();
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      chunk({
+        id: 'c2',
+        documentId: 'doc-1',
+        content: 'second',
+        score: 0.7,
+        chunkIndex: 1,
+      }),
+      chunk({
+        id: 'c1',
+        documentId: 'doc-1',
+        content: 'first',
+        score: 0.9,
+        chunkIndex: 0,
+      }),
+    ]);
+
+    const { results } = await service.retrieveDetailed('退款', { topK: 3 });
+
+    expect(results).toHaveLength(1);
+    expect(results[0].content).toBe('first\n\n…\n\nsecond');
+  });
+
+  it('两文档五命中 + topK=3 → 返回 2 条且同文档不重复', async () => {
+    const service: any = build();
+    const mk = (doc: string, i: number, score: number) =>
+      chunk({
+        id: `${doc}-${i}`,
+        documentId: doc,
+        content: `${doc} piece ${i}`,
+        score,
+        chunkIndex: i,
+      });
+    jest
+      .spyOn(service, 'vectorSearch')
+      .mockResolvedValue([
+        mk('docA', 0, 0.9),
+        mk('docB', 0, 0.8),
+        mk('docA', 1, 0.7),
+        mk('docB', 1, 0.6),
+        mk('docA', 2, 0.5),
+      ]);
+
+    const { results } = await service.retrieveDetailed('退款', { topK: 3 });
+
+    expect(results).toHaveLength(2);
+    expect(results.map((r: any) => r.documentId)).toEqual(['docA', 'docB']);
+  });
+
+  it('含编号的英文查询不做非英文归一化', () => {
+    expect(normalizeNonEnglishQuery('order #A123 delivery')).toBeNull();
+    expect(normalizeNonEnglishQuery('How much is shipping?')).toBeNull();
+    expect(isNonEnglishQuery('How much is shipping?')).toBe(false);
   });
 });
 
@@ -753,13 +1115,15 @@ describe('RagRetrievalService 分层 debug', () => {
     );
   };
 
-  it('retrieveDetailed 返回四层 docId 与 rerank 前后分数', async () => {
+  it('默认只跑向量与全文两层，返回 docId 与 rerank 前后分数', async () => {
     const service: any = build();
     jest.spyOn(service, 'vectorSearch').mockResolvedValue([chunk('v', 0.8)]);
-    jest
+    const keywordChunks = jest
       .spyOn(service, 'keywordSearchChunks')
       .mockResolvedValue([chunk('k', 0.5)]);
-    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([]);
+    const keywordDocs = jest
+      .spyOn(service, 'keywordSearchDocs')
+      .mockResolvedValue([]);
     service.meilisearchService.searchChunks.mockResolvedValue([
       chunk('m', 0.7),
     ]);
@@ -770,16 +1134,20 @@ describe('RagRetrievalService 分层 debug', () => {
     service.rerank = jest.fn(async (_q: string, c: any[]) => ({
       results: c.slice(0, 2).map((x) => ({ ...x, score: 0.9 })),
       used: true,
+      timedOut: false,
     }));
 
     const { results, debug } = await service.retrieveDetailed('退货运费谁出');
 
+    expect(keywordChunks).not.toHaveBeenCalled();
+    expect(keywordDocs).not.toHaveBeenCalled();
     expect(results).toHaveLength(2);
     expect(debug.layers.vector.docIds).toEqual(['v']);
-    expect(debug.layers.meili.docIds).toEqual(['m']);
-    expect(debug.layers.chunk.docIds).toEqual(['k']);
-    expect(debug.layers.doc.docIds).toEqual([]);
-    expect(debug.candidates).toBe(3);
+    expect(debug.layers.fulltext.docIds).toEqual(['m']);
+    expect(debug.layers.legacy).toBeUndefined();
+    expect(debug.candidates).toBe(2);
+    expect(debug.rerankInput).toBe(2);
+    expect(debug.rerankTimedOut).toBe(false);
     expect(debug.returned).toBe(2);
     expect(debug.rerank).toBe(true);
     expect(debug.topScoreBeforeRerank).toBe(0.8);
@@ -791,6 +1159,33 @@ describe('RagRetrievalService 分层 debug', () => {
       threshold: expect.any(Number),
       floor: expect.any(Number),
     });
+  });
+
+  it('回滚开关打开时恢复旧关键词两层并计入 debug', async () => {
+    const service: any = build();
+    jest.spyOn(service, 'legacyKeywordLayerEnabled').mockReturnValue(true);
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([chunk('v', 0.8)]);
+    jest
+      .spyOn(service, 'keywordSearchChunks')
+      .mockResolvedValue([chunk('k', 0.5)]);
+    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([chunk('d', 0.3)]);
+    service.meilisearchService.searchChunks.mockResolvedValue([
+      chunk('m', 0.7),
+    ]);
+    service.prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'm-d' },
+    ]);
+    service.rerank = jest.fn(async (_q: string, c: any[]) => ({
+      results: c.slice(0, 2).map((x) => ({ ...x, score: 0.9 })),
+      used: true,
+      timedOut: false,
+    }));
+
+    const { debug } = await service.retrieveDetailed('退货运费谁出');
+
+    expect(debug.layers.legacy?.chunk.docIds).toEqual(['k']);
+    expect(debug.layers.legacy?.doc.docIds).toEqual(['d']);
+    expect(debug.candidates).toBe(4);
   });
 
   it('retrieve 仍只返回数组（默认行为不变）', async () => {
@@ -845,17 +1240,16 @@ describe('RagRetrievalService RRF 降级', () => {
     );
   };
 
-  it('低原始分但多层命中的 chunk 排到第一', async () => {
+  it('低原始分但两层命中的 chunk 排到第一', async () => {
     const service: any = build();
     const a = chunk('vector-only', 0.9);
     const b = chunk('multi-layer', 0.3);
-    jest.spyOn(service, 'vectorSearch').mockResolvedValue([a]);
+    // b 在向量层排第 2、全文层排第 1；RRF 累加后应超过只在向量层排第 1 的 a。
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([a, b]);
     service.meilisearchService.searchChunks.mockResolvedValue([b]);
     service.prisma.knowledgeDocument.findMany.mockResolvedValue([
       { id: 'multi-layer-d' },
     ]);
-    jest.spyOn(service, 'keywordSearchChunks').mockResolvedValue([b]);
-    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([]);
     service.aiService.rerank = jest.fn().mockResolvedValue(null);
 
     const results = await service.retrieve('退款', { topK: 5 });
@@ -935,14 +1329,15 @@ describe('RagRetrievalService 相关性门卫', () => {
     expect(results).toEqual([]);
   });
 
-  it('关键词层命中且结果含查询实词 → 即使 rerank 分低也保留', async () => {
+  it('全文层命中且结果含查询实词 → 即使 rerank 分低也保留', async () => {
     const service: any = build();
     jest.spyOn(service, 'vectorSearch').mockResolvedValue([]);
-    service.meilisearchService.searchChunks.mockResolvedValue([]);
-    jest
-      .spyOn(service, 'keywordSearchChunks')
-      .mockResolvedValue([chunk('refund', 0.5)]);
-    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([]);
+    service.meilisearchService.searchChunks.mockResolvedValue([
+      chunk('refund', 0.5),
+    ]);
+    service.prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'refund-d' },
+    ]);
     service.aiService.rerank.mockResolvedValue([
       { index: 0, relevance_score: 0.1 },
     ]);
@@ -951,14 +1346,15 @@ describe('RagRetrievalService 相关性门卫', () => {
     expect(results.map((r: any) => r.docId)).toEqual(['refund']);
   });
 
-  it('关键词层命中但结果里没有查询实词 → 仍拒绝（泛词命中不再放行）', async () => {
+  it('全文层命中但结果里没有查询实词 → 仍拒绝（泛词命中不再放行）', async () => {
     const service: any = build();
     jest.spyOn(service, 'vectorSearch').mockResolvedValue([]);
-    service.meilisearchService.searchChunks.mockResolvedValue([]);
-    jest
-      .spyOn(service, 'keywordSearchChunks')
-      .mockResolvedValue([chunk('refund', 0.5)]);
-    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([]);
+    service.meilisearchService.searchChunks.mockResolvedValue([
+      chunk('refund', 0.5),
+    ]);
+    service.prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'refund-d' },
+    ]);
     service.aiService.rerank.mockResolvedValue([
       { index: 0, relevance_score: 0.1 },
     ]);
@@ -969,14 +1365,15 @@ describe('RagRetrievalService 相关性门卫', () => {
     expect(results).toEqual([]);
   });
 
-  it('中文关键词层命中 → 低于 0.131 也保留（正常操作问题）', async () => {
+  it('中文全文层命中 → 低于 0.131 也保留（正常操作问题）', async () => {
     const service: any = build();
     jest.spyOn(service, 'vectorSearch').mockResolvedValue([]);
-    service.meilisearchService.searchChunks.mockResolvedValue([]);
-    jest
-      .spyOn(service, 'keywordSearchChunks')
-      .mockResolvedValue([chunk('account', 0.5)]);
-    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([]);
+    service.meilisearchService.searchChunks.mockResolvedValue([
+      chunk('account', 0.5),
+    ]);
+    service.prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'account-d' },
+    ]);
     service.aiService.rerank.mockResolvedValue([
       { index: 0, relevance_score: 0.1 },
     ]);
@@ -1095,5 +1492,97 @@ describe('RagRetrievalService 多问法检索', () => {
     });
 
     expect(results).toHaveLength(1);
+  });
+});
+
+describe('RagRetrievalService 非英文查询归一化', () => {
+  const build = () => {
+    const prisma = { $queryRawUnsafe: jest.fn().mockResolvedValue([]) };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1, 0.2]),
+    };
+    const meilisearchService = {
+      searchChunks: jest.fn().mockResolvedValue([]),
+      isAvailable: true,
+    };
+    const configService = { get: jest.fn().mockReturnValue(undefined) };
+    const service = new RagRetrievalService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+      configService as any,
+    );
+    return { service, meilisearchService };
+  };
+
+  it('菲语问句识别为非英文，纯英文不触发', () => {
+    expect(isNonEnglishQuery('ano ang rules ng platform')).toBe(true);
+    expect(isNonEnglishQuery('hello how are you')).toBe(false);
+    // at 是英文常用词，不能作为 Tagalog 触发器
+    expect(isNonEnglishQuery('meet me at the counter')).toBe(false);
+  });
+
+  it('归一化移除助词，保留实词', () => {
+    expect(normalizeNonEnglishQuery('ano ang rules ng platform')).toBe(
+      'rules platform',
+    );
+  });
+
+  it('纯英文与中文短句不产生归一化查询', () => {
+    expect(normalizeNonEnglishQuery('Where is my refund?')).toBeNull();
+    expect(normalizeNonEnglishQuery('怎么退货')).toBeNull();
+  });
+
+  it('归一化保留数字、编号与产品名', () => {
+    expect(normalizeNonEnglishQuery('magkano ang order 12345')).toBe(
+      'order 12345',
+    );
+  });
+
+  it('归一化命中时不再搜原串', async () => {
+    const { service, meilisearchService } = build();
+    meilisearchService.searchChunks.mockResolvedValue([
+      { chunkId: 'c1', score: 0.8 },
+    ] as any);
+
+    await (service as any).searchFulltext(
+      'ano ang rules ng platform',
+      undefined,
+      30,
+    );
+
+    expect(meilisearchService.searchChunks).toHaveBeenCalledTimes(1);
+    expect(meilisearchService.searchChunks.mock.calls[0][0]).toBe(
+      'rules platform',
+    );
+  });
+
+  it('归一化 0 命中时回退原串', async () => {
+    const { service, meilisearchService } = build();
+    meilisearchService.searchChunks
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ chunkId: 'c1', score: 0.5 }] as any);
+
+    await (service as any).searchFulltext(
+      'ano ang rules ng platform',
+      undefined,
+      30,
+    );
+
+    expect(meilisearchService.searchChunks).toHaveBeenCalledTimes(2);
+    expect(meilisearchService.searchChunks.mock.calls[1][0]).toBe(
+      'ano ang rules ng platform',
+    );
+  });
+
+  it('纯英文只搜原串一次', async () => {
+    const { service, meilisearchService } = build();
+
+    await (service as any).searchFulltext('Where is my refund?', undefined, 30);
+
+    expect(meilisearchService.searchChunks).toHaveBeenCalledTimes(1);
+    expect(meilisearchService.searchChunks.mock.calls[0][0]).toBe(
+      'Where is my refund?',
+    );
   });
 });

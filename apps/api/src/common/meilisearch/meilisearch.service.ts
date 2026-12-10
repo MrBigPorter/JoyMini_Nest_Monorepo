@@ -174,69 +174,81 @@ export class MeilisearchService implements OnModuleInit {
         this.logger.log(`✅ Created index "${this.indexName}" in Meilisearch`);
       }
 
-      // ── 第二步：配置搜索字段（searchableAttributes）──
+      // ── 第二步：一次性配置全部索引设置 ──
       //
-      // 翻译成人话:
-      //   告诉 Meilisearch："用户搜词的时候，在 content、title、keywords 里找"
+      // 为什么合并成一次 updateSettings？
+      //   多次 update* 会拆成多个异步任务，多实例同时启动时任务交错，
+      //   收敛结果依赖提交顺序。单次提交只有一个任务，重复执行结果一致。
       //
-      // 为什么加 keywords？
-      //   现成知识文档正文是英文，但 keywords 是双语的（如「退货邮费」）。
-      //   不搜 keywords，中文 query 对英文正文没有词项重叠，BM25 等于白开。
-      // 顺序即权重：标题与章节路径最能说明「这段在讲什么」，
-      // 正文放最后，避免长 body 把标题命中淹没。
-      await index.updateSearchableAttributes([
-        'title',
-        'keywords',
-        'headingPath',
-        'content',
-      ]);
+      // searchableAttributes 顺序即权重：标题与章节路径最能说明
+      // 「这段在讲什么」，正文放最后，避免长 body 把标题命中淹没。
+      // keywords 是双语的（如「退货邮费」），中文 query 靠它命中英文正文。
+      //
+      // synonyms 是查询期展开，不改索引词项；停用词刻意不配——
+      // Meili 的 stopWords 会同时从索引里删字，违反「英文检索不退化」，
+      // 停用词只在服务端归一化查询时处理。
+      const settingsTask = await index.updateSettings({
+        searchableAttributes: ['title', 'keywords', 'headingPath', 'content'],
+        filterableAttributes: [
+          'domain',
+          'docId',
+          'documentId',
+          'chunkIndex',
+          'priority',
+          'contentType',
+          'keywords',
+          'locale',
+          'isActive',
+          // 版本切换：检索固定过滤 isActiveVersion = true；documentVersion 用于清理旧版本
+          'documentVersion',
+          'isActiveVersion',
+          // 章节级索引：按 section 聚合候选、按节过滤
+          'sectionId',
+          'sectionIndex',
+        ],
+        sortableAttributes: ['chunkIndex'],
+        synonyms: {
+          rules: ['policy', 'patakaran'],
+          policy: ['rules', 'patakaran'],
+          patakaran: ['rules', 'policy'],
+          appeal: ['dispute', 'apela'],
+          dispute: ['appeal', 'apela'],
+          apela: ['appeal', 'dispute'],
+          penalty: ['parusa'],
+          parusa: ['penalty'],
+          shipping: ['delivery', 'pagpapadala'],
+          delivery: ['shipping', 'pagpapadala'],
+          pagpapadala: ['shipping', 'delivery'],
+          refund: ['return'],
+          return: ['refund'],
+        },
+        typoTolerance: { disableOnNumbers: true },
+      });
 
-      // ── 第三步：配置过滤字段（filterableAttributes）──
-      //
-      // 翻译成人话:
-      //   告诉 Meilisearch："搜索时可以用这些字段做 WHERE 过滤"
-      //
-      // 每个字段的用途:
-      //   domain      → WHERE domain = 'wallet'（只看钱包相关的文档）
-      //   docId       → WHERE docId = 'withdrawal-guide'（只看某篇文档）
-      //   documentId  → WHERE documentId = 'abc-123'（只看某个 ID）
-      //   chunkIndex  → WHERE chunkIndex < 5（只看前几段）
-      //   priority    → WHERE priority = 'P0'（只看最高优先级）
-      //   contentType → WHERE contentType = 'how-to'（只看操作指南）
-      //   keywords    → WHERE keywords CONTAINS 'refund'（只看含退款关键词的）
-      //   locale      → WHERE locale = 'en'（只看英文）
-      //   isActive    → WHERE isActive = true（只看活跃文档）
-      await index.updateFilterableAttributes([
-        'domain',
-        'docId',
-        'documentId',
-        'chunkIndex',
-        'priority',
-        'contentType',
-        'keywords',
-        'locale',
-        'isActive',
-        // 版本切换：检索固定过滤 isActiveVersion = true；documentVersion 用于清理旧版本
-        'documentVersion',
-        'isActiveVersion',
-        // 章节级索引：按 section 聚合候选、按节过滤
-        'sectionId',
-        'sectionIndex',
-      ]);
-
-      // ── 第四步：配置排序字段（sortableAttributes）──
-      //
-      // 告诉 Meilisearch："结果可以按 chunk 序号排序"
-      // 这样同一个文档的多个 chunk 可以按顺序排列
-      await index.updateSortableAttributes(['chunkIndex']);
+      // 等设置任务真正落地：多实例并发写同一份设置时，任务会串行执行，
+      // 这里等到完成就保证后续检索看到的是收敛后的配置。
+      await this.waitForTask(settingsTask);
 
       this.logger.log(
-        `✅ Configured index "${this.indexName}" (searchable: content, title; filterable: domain, docId, ...)`,
+        `✅ Configured index "${this.indexName}" (searchable: title, keywords, headingPath, content)`,
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.warn(`[ensureIndex] Failed to configure index: ${message}`);
     }
+  }
+
+  /**
+   * 等待索引/设置任务落地。测试替身可以没有 tasks，缺失时直接跳过；
+   * 真实客户端必须等，否则启动后立刻检索可能看到旧设置。
+   */
+  private async waitForTask(task?: { taskUid?: number }): Promise<void> {
+    const taskUid = task?.taskUid;
+    const tasks = (this.client as any)?.tasks;
+    if (taskUid === undefined || typeof tasks?.waitForTask !== 'function') {
+      return;
+    }
+    await tasks.waitForTask(taskUid);
   }
 
   /**
@@ -324,6 +336,10 @@ export class MeilisearchService implements OnModuleInit {
       chunkId: string;
       chunkIndex: number;
       content: string;
+      /** 章节字段；旧版索引里的分块可能为空 */
+      sectionId?: string;
+      sectionIndex?: number;
+      headingPath?: string;
       documentId: string;
       title: string;
       domain: string;
@@ -353,8 +369,14 @@ export class MeilisearchService implements OnModuleInit {
       const searchParams: any = {
         limit: topK,
         filter: filterParts,
-        // content/title 是正文，keywords 是双语关键词（中文 query 靠它命中英文文档）
-        attributesToSearchOn: ['content', 'title', 'keywords'],
+        // 顺序即权重：标题与章节路径先于正文。keywords 是双语关键词，
+        // 中文 query 靠它命中英文正文；headingPath 让「处罚表在哪一节」这类
+        // 带章节指向的问句也能命中。
+        attributesToSearchOn: ['title', 'keywords', 'headingPath', 'content'],
+        // last：允许最后一个查询词不命中，菲语/口语问句不会因为一个助词整句落空。
+        matchingStrategy: 'last',
+        // 只有打开才返回 _rankingScore；否则命中分恒为 0，无法校准门卫。
+        showRankingScore: true,
       };
 
       // 调用 Meilisearch API 搜索
@@ -373,6 +395,10 @@ export class MeilisearchService implements OnModuleInit {
         chunkId: hit.chunkId || '',
         chunkIndex: typeof hit.chunkIndex === 'number' ? hit.chunkIndex : 0,
         content: hit.content || '',
+        sectionId: hit.sectionId ?? undefined,
+        sectionIndex:
+          typeof hit.sectionIndex === 'number' ? hit.sectionIndex : undefined,
+        headingPath: hit.headingPath ?? undefined,
         documentId: hit.documentId || '',
         title: hit.title || '',
         domain: hit.domain || '',

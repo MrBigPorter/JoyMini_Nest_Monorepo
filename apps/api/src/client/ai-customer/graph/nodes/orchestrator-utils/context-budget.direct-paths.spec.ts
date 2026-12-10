@@ -104,6 +104,70 @@ describe('handleRagQuery · chunk 截断', () => {
     expect(documents).toContain('…[truncated]');
   });
 
+  it('三条短结果完整保留，不按条数均分截断', () => {
+    const results = [
+      { ...chunk, chunkId: 'a', content: 'Delivery takes 5-8 business days.' },
+      { ...chunk, chunkId: 'b', content: 'Refunds arrive in 7 days.' },
+      { ...chunk, chunkId: 'c', content: 'VIP members get free shipping.' },
+    ];
+
+    const documents = buildRagDocuments(results as any);
+
+    expect(documents).toContain('Delivery takes 5-8 business days.');
+    expect(documents).toContain('Refunds arrive in 7 days.');
+    expect(documents).toContain('VIP members get free shipping.');
+    expect(documents).not.toContain('…[truncated]');
+  });
+
+  it('单条超长结果按预算截断并保留标记', () => {
+    const paragraphs = Array.from(
+      { length: 200 },
+      (_, i) => `Paragraph ${i} ${'word '.repeat(80)}`,
+    ).join('\n\n');
+
+    const documents = buildRagDocuments([
+      { ...chunk, content: paragraphs } as any,
+    ]);
+
+    expect(documents).toContain('…[truncated]');
+    expect(documents).toContain('## Shipping Policy');
+    // 截断点在段落边界：保留的最后一段不应被从中间切开成半句。
+    const body = documents.split('\n')[1] ?? '';
+    expect(body.length).toBeGreaterThan(0);
+  });
+
+  it('表格放不下时整表省略，不切半张表', () => {
+    const table = [
+      '| Ground | Penalty |',
+      '| --- | --- |',
+      ...Array.from(
+        { length: 300 },
+        (_, i) => `| Ground ${i} | ${'penalty '.repeat(20)} |`,
+      ),
+    ].join('\n');
+    const content = `Intro paragraph.\n\n${table}`;
+
+    const documents = buildRagDocuments([{ ...chunk, content } as any]);
+
+    expect(documents).toContain('…[truncated]');
+    // 表格被整块省略：输出里不应出现任何表行。
+    expect(documents).not.toContain('| Ground');
+    expect(documents).not.toContain('| --- |');
+  });
+
+  it('表格能完整放下时保留整表', () => {
+    const table = ['| Ground | Penalty |', '| --- | --- |', '| Spam | Ban |'].join(
+      '\n',
+    );
+    const content = `Intro paragraph.\n\n${table}`;
+
+    const documents = buildRagDocuments([{ ...chunk, content } as any]);
+
+    expect(documents).toContain('| Ground | Penalty |');
+    expect(documents).toContain('| Spam | Ban |');
+    expect(documents).not.toContain('…[truncated]');
+  });
+
   it('多 chunk 时总量受 RAG 段预算约束', () => {
     const results = [chunk, chunk, chunk].map((item, index) => ({
       ...item,

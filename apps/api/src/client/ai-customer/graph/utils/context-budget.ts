@@ -305,6 +305,76 @@ export function truncateTextToTokenBudget(
   };
 }
 
+/**
+ * RAG 结果正文截断：优先在空行（章节/段落）边界收口，其次整块表格。
+ *
+ * 与通用截断的区别：表格块一旦放不下就整块省略，绝不在表格中间切开
+ * ——半张表比没有表更容易让模型读错。
+ */
+export function truncateRagTextToTokenBudget(
+  text: string,
+  maxTokens: number,
+): { text: string; truncated: boolean } {
+  if (!text || maxTokens <= 0) {
+    return { text: text ?? '', truncated: false };
+  }
+  if (safeEstimateText(text).tokens <= maxTokens) {
+    return { text, truncated: false };
+  }
+
+  const markerTokens = safeEstimateText(TRUNCATION_MARKER).tokens;
+  if (maxTokens <= markerTokens) {
+    return { text: '', truncated: true };
+  }
+
+  const capacity = maxTokens - markerTokens;
+  const blocks = text.split(/\n{2,}/);
+  const kept: string[] = [];
+  let used = 0;
+  let truncated = false;
+
+  for (const block of blocks) {
+    const tokens = safeEstimateText(block).tokens;
+    if (used + tokens <= capacity) {
+      kept.push(block);
+      used += tokens;
+      continue;
+    }
+
+    if (isMarkdownTableBlock(block)) {
+      // 整表放不下 → 整表省略，不切半张
+      truncated = true;
+      break;
+    }
+
+    const remaining = capacity - used;
+    if (remaining > 0) {
+      const partial = truncateTextToTokenBudget(block, remaining);
+      if (partial.text) kept.push(partial.text);
+    }
+    truncated = true;
+    break;
+  }
+
+  const body = kept.join('\n\n');
+  const truncatedText =
+    truncated && !body.endsWith(TRUNCATION_MARKER)
+      ? `${body}${TRUNCATION_MARKER}`
+      : body;
+  return { text: truncatedText, truncated };
+}
+
+/** Markdown 表格块：多数非空行以 `|` 开头。 */
+function isMarkdownTableBlock(block: string): boolean {
+  const lines = block
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return false;
+  const tableRows = lines.filter((line) => line.startsWith('|')).length;
+  return tableRows >= Math.max(1, Math.ceil(lines.length * 0.6));
+}
+
 /** 截断历史中单条超长工具结果；保留 ToolMessage 身份与 tool_call_id。 */
 export function truncateLongToolResults(
   messages: any[],
