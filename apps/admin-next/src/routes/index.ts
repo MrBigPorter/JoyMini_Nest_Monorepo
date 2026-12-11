@@ -49,9 +49,11 @@ export type RouteGroup =
   | 'Commerce'
   | 'Marketing'
   | 'Customer Service'
-  | 'AI Operations · 今日'
-  | 'AI Operations · 业务'
-  | 'AI Operations · 工程'
+  | '质量工作台 · 从这里开始'
+  | '质量工作台 · 每天'
+  | '质量工作台 · 每次发版'
+  | '质量工作台 · 知识维护'
+  | '质量工作台 · 故障排查'
   | 'Analytics'
   | 'System';
 
@@ -60,6 +62,11 @@ export interface RouteConfig {
   name: string;
   icon: React.ComponentType<{ size?: number; className?: string }>;
   group: RouteGroup;
+  /**
+   * 页面标题下的一行中文说明（什么时候来、能做什么）。
+   * 唯一真源：页面通过 PageHeader 按 pathname 读取，不在页面里手写。
+   */
+  description?: string;
   hidden?: boolean;
   /** 这些角色看不到该路由；未加载角色时按隐藏处理，避免闪烁。 */
   hiddenForRoles?: readonly string[];
@@ -130,30 +137,6 @@ export const routes: RouteConfig[] = [
 
   // Customer Service
   {
-    path: '/knowledge',
-    name: 'knowledgeBase',
-    icon: FileText,
-    group: 'Customer Service',
-  },
-  {
-    path: '/ai-prompt',
-    name: 'aiPrompt',
-    icon: Sparkles,
-    group: 'Customer Service',
-  },
-  {
-    path: '/intent-examples',
-    name: 'intentExamples',
-    icon: BrainCircuit,
-    group: 'Customer Service',
-  },
-  {
-    path: '/knowledge/candidates',
-    name: 'kbCandidates',
-    icon: ClipboardCheck,
-    group: 'Customer Service',
-  },
-  {
     path: '/customer-service',
     name: 'im',
     icon: MessageSquare,
@@ -174,41 +157,114 @@ export const routes: RouteConfig[] = [
     hidden: true,
   },
 
-  // AI Operations
+  // AI 质量工作台 · 从这里开始
   {
     path: '/ai-ops',
     name: 'aiOpsOverview',
     hiddenForRoles: ['EDITOR'],
     icon: Gauge,
-    group: 'AI Operations · 今日',
+    group: '质量工作台 · 从这里开始',
+    description: '先来这里：三条节奏的入口，今天有问题就从卡点进去。',
   },
+
+  // AI 质量工作台 · 每天
   {
     path: '/ai-ops/quality',
     name: 'aiOpsQuality',
     hiddenForRoles: ['EDITOR'],
     icon: ClipboardCheck,
-    group: 'AI Operations · 业务',
+    group: '质量工作台 · 每天',
+    description: '线上答错的反馈在这里分诊：判对错、加入回归或排除。',
   },
   {
     path: '/ai-ops/support',
     name: 'aiOpsSupport',
     hiddenForRoles: ['EDITOR'],
     icon: Headset,
-    group: 'AI Operations · 业务',
+    group: '质量工作台 · 每天',
+    description: '看转人工队列与等待超时，及时接住用户。',
   },
   {
     path: '/ai-ops/insights',
     name: 'aiOpsInsights',
     hiddenForRoles: ['EDITOR'],
     icon: BarChart3,
-    group: 'AI Operations · 业务',
+    group: '质量工作台 · 每天',
+    description: '看运营指标，以及今天对比昨天同一时段的变化。',
   },
+
+  // AI 质量工作台 · 每次发版
+  {
+    path: '/ai-ops/eval',
+    name: 'aiOpsEval',
+    hiddenForRoles: ['EDITOR'],
+    icon: ClipboardCheck,
+    group: '质量工作台 · 每次发版',
+    description: '改完代码或提示词后跑固定题集，和基线比分数，出发布证据。',
+  },
+  {
+    path: '/ai-ops/knowledge-quality',
+    name: 'aiOpsKnowledgeQuality',
+    hiddenForRoles: ['EDITOR'],
+    icon: FileText,
+    group: '质量工作台 · 每次发版',
+    description: '文档更新后看解析质量，测检索能不能问到。',
+  },
+  {
+    path: '/ai-ops/annotations',
+    name: 'aiOpsAnnotations',
+    icon: ListChecks,
+    group: '质量工作台 · 每次发版',
+    hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
+    description: '人工标注一批会话，用来校准判官准不准。',
+  },
+  {
+    path: '/ai-ops/reports',
+    name: 'aiOpsReports',
+    icon: ClipboardCheck,
+    group: '质量工作台 · 每次发版',
+    hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
+    description: '看历次评测趋势和发布门禁状态。',
+  },
+
+  // AI 质量工作台 · 知识维护
+  {
+    path: '/knowledge',
+    name: 'knowledgeBase',
+    icon: FileText,
+    group: '质量工作台 · 知识维护',
+    description: '上传和维护知识文档；重建索引、进审核页修订正文。',
+  },
+  {
+    path: '/knowledge/candidates',
+    name: 'kbCandidates',
+    icon: ClipboardCheck,
+    group: '质量工作台 · 知识维护',
+    description: '审核知识候选，批准后才进入当前版本。',
+  },
+  {
+    path: '/ai-prompt',
+    name: 'aiPrompt',
+    icon: Sparkles,
+    group: '质量工作台 · 知识维护',
+    description: '维护系统提示词版本，改完要重新评测。',
+  },
+  {
+    path: '/intent-examples',
+    name: 'intentExamples',
+    icon: BrainCircuit,
+    group: '质量工作台 · 知识维护',
+    description: '维护意图例句与阈值，纠正分错类的问题。',
+  },
+
+  // AI 质量工作台 · 故障排查
   {
     path: '/ai-ops/runtime',
     name: 'aiOpsRuntime',
     icon: ServerCog,
-    group: 'AI Operations · 工程',
+    group: '质量工作台 · 故障排查',
     hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
+    description: '服务异常时看运行状态、队列与死信。',
   },
   {
     // 配置中心读权限对所有角色开放；写按钮按 minRole 禁用，VIEWER/EDITOR 也能
@@ -216,77 +272,72 @@ export const routes: RouteConfig[] = [
     path: '/ai-ops/config',
     name: 'aiOpsConfig',
     icon: SlidersHorizontal,
-    group: 'AI Operations · 工程',
+    group: '质量工作台 · 故障排查',
+    description: '确认当前实际生效的开关与参数。',
   },
   {
     path: '/ai-ops/flows',
     name: 'aiOpsFlows',
     icon: Workflow,
-    group: 'AI Operations · 工程',
+    group: '质量工作台 · 故障排查',
     hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
+    description: '看意图路由与流程版本是否按预期走。',
   },
   {
     path: '/ai-ops/usage',
     name: 'aiOpsUsage',
     icon: Coins,
-    group: 'AI Operations · 工程',
+    group: '质量工作台 · 故障排查',
     hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
+    description: '看 Token 用量与成本，定位异常增长。',
   },
   {
     path: '/ai-ops/memory',
     name: 'aiOpsMemory',
     icon: Brain,
-    group: 'AI Operations · 工程',
+    group: '质量工作台 · 故障排查',
     hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
+    description: '看客户记忆是否命中、是否串会话。',
   },
   {
     path: '/ai-ops/security',
     name: 'aiOpsSecurity',
     icon: ShieldAlert,
-    group: 'AI Operations · 工程',
+    group: '质量工作台 · 故障排查',
     hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
+    description: '看注入与安全事件的拦截与命中。',
   },
   {
     path: '/ai-ops/audit',
     name: 'aiOpsAudit',
     icon: ScrollText,
-    group: 'AI Operations · 工程',
+    group: '质量工作台 · 故障排查',
     hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
+    description: '查操作审计，复盘谁在什么时候改了什么。',
   },
   {
     path: '/ai-ops/context',
     name: 'aiOpsContext',
     icon: Braces,
-    group: 'AI Operations · 工程',
+    group: '质量工作台 · 故障排查',
     hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
+    description: '看上下文预算与实际用量，排查被截断。',
   },
   {
     path: '/ai-ops/traces',
     name: 'aiOpsTraces',
     icon: GitBranch,
-    group: 'AI Operations · 工程',
+    group: '质量工作台 · 故障排查',
     hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
+    description: '按单条对话追查节点、工具与耗时。',
   },
   {
     path: '/ai-ops/analysis',
     name: 'aiOpsAnalysis',
     icon: BarChart3,
-    group: 'AI Operations · 工程',
+    group: '质量工作台 · 故障排查',
     hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
-  },
-  {
-    path: '/ai-ops/reports',
-    name: 'aiOpsReports',
-    icon: ClipboardCheck,
-    group: 'AI Operations · 工程',
-    hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
-  },
-  {
-    path: '/ai-ops/annotations',
-    name: 'aiOpsAnnotations',
-    icon: ListChecks,
-    group: 'AI Operations · 工程',
-    hiddenForRoles: ENGINEERING_HIDDEN_ROLES,
+    description: '看失败问题聚类，决定补知识还是补回归。',
   },
 
   // Analytics
@@ -357,4 +408,21 @@ export function getVisibleRoutes(role?: string | null): RouteConfig[] {
     if (!current) return false;
     return !route.hiddenForRoles.includes(current);
   });
+}
+
+/** 按 pathname 读取路由条目；忽略末尾斜杠。 */
+export function getRouteByPath(pathname: string): RouteConfig | undefined {
+  const normalized =
+    pathname.length > 1 && pathname.endsWith('/')
+      ? pathname.slice(0, -1)
+      : pathname;
+  return routes.find((route) => route.path === normalized);
+}
+
+/**
+ * 页面说明的唯一读取入口：PageHeader 未显式传 description 时按当前
+ * pathname 取；页面不再各自手写一行说明。
+ */
+export function getRouteDescription(pathname: string): string | undefined {
+  return getRouteByPath(pathname)?.description;
 }

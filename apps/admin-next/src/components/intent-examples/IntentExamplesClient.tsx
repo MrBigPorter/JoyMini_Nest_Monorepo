@@ -740,7 +740,6 @@ export function IntentExamplesClient() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="意图例句"
-        description="管理用于意图分类的例句；修改后会自动重新向量化。"
       />
 
       {/* Test Panel */}

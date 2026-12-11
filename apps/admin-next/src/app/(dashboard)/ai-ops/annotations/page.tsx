@@ -5,6 +5,7 @@ import { useRequest } from 'ahooks';
 import { Button } from '@repo/ui';
 import { aiOpsApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
+import { FlowStepBar } from '@/components/ai-ops/flow-step-bar';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { TargetHistoryDrawer } from '@/components/ai-ops/TargetHistoryDrawer';
 import { canAnnotate, useAiOpsRole } from '@/lib/ai-ops-permissions';
@@ -109,7 +110,7 @@ export default function AiAnnotationsPage() {
   if (!allowed) {
     return (
       <div className="space-y-5 p-4">
-        <PageHeader title="人工标注" description="按运营口径标注评测样本" />
+        <PageHeader title="人工标注" />
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
           当前角色为 {role || 'viewer'}，无权标注。请联系管理员开通权限。
         </div>
@@ -121,8 +122,8 @@ export default function AiAnnotationsPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="人工标注"
-        description="按运营口径标注评测样本；完成进度按当前管理员统计"
       />
+      <FlowStepBar path="/ai-ops/annotations" />
 
       {error ? (
         <AiErrorBanner

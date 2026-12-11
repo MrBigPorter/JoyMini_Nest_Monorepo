@@ -344,7 +344,6 @@ export default function AiMemoryPage() {
       <div className="space-y-5 p-4">
         <PageHeader
           title="客户记忆"
-          description="查看某个用户被记住的长期记忆和会话摘要；记忆值可软删除或恢复，需要原文时从「查看来源会话」跳转。"
         />
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
           当前角色为 {role || 'viewer'}，无权查看客户记忆。请联系管理员开通
@@ -358,7 +357,6 @@ export default function AiMemoryPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="客户记忆"
-        description="查看某个用户被记住的长期记忆和会话摘要；记忆值可软删除或恢复，需要原文时从「查看来源会话」跳转。"
       />
 
       {/* 近 7 天记忆质量：只读聚合，不包含任何记忆值；独立请求，不阻塞按用户查询。 */}

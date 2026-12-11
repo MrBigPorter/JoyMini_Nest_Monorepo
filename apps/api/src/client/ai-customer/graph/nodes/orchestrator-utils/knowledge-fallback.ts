@@ -1,14 +1,18 @@
 /**
  * 知识兜底判定：当所有 Agent 都返回“不在我范围/无法处理”这类拒绝，
- * 而用户问的是流程/规则/政策类信息题时，改用知识库回答。
+ * 或 Agent 直接报错时，改用知识库回答。
  *
- * 只处理信息题；动作请求（提现、领券、下单）不走这里。
+ * 只处理“没有可用事实”的场景；动作请求且已有工具事实时由编排层
+ * 决定追加 KB 而不是替换（见 answer-grounding 的采用规则）。
  */
 /**
- * 信息类问题判定 —— 全链路唯一事实来源。
+ * 信息类问题判定。
  *
- * 用途有三处：知识兜底、强制检索、连续失败计数。任何一处都不应该
- * 再自己写一份正则，否则「什么算信息题」会在不同出口给出不同答案。
+ * 注意：它 **不再** 决定是否预取知识库 —— 预取只看意图
+ * （`shouldConsultKnowledge`）。保留正则只服务两个出口：
+ * 1. 意图分数低于执行门槛、回落闲聊前先查一次库；
+ * 2. 判断 Agent 输出是否为拒答话术。
+ * 不要再把它接回主预取判据，否则「什么算信息题」会出现第二份答案。
  *
  * 为什么英文标记不写成裸 `what|how`：`how` 会命中 `show`，
  * `what` 会把所有英文问句都吞进来；这里只保留带功能词的组合。
@@ -54,23 +58,33 @@ export const KNOWLEDGE_CONSULT_INTENTS: ReadonlySet<string> = new Set([
   'rag',
 ]);
 
-/** 业务域/知识意图 + 信息类问句 → 回答前必须先检索知识库。 */
-export function shouldConsultKnowledge(
-  intent: string | undefined,
-  userInput: string,
-): boolean {
-  if (!intent || !KNOWLEDGE_CONSULT_INTENTS.has(intent)) return false;
-  return isInformationalQuestion(userInput);
+/**
+ * 该意图的回答是否需要知识库依据。
+ *
+ * 判据只看意图，与问句形态无关：词表漏掉的说法会让知识库整轮缺席，
+ * 而意图集合是稳定的业务边界。`pendingConfirm` 与 `general` 由调用方
+ * 另行排除。
+ */
+export function shouldConsultKnowledge(intent: string | undefined): boolean {
+  return !!intent && KNOWLEDGE_CONSULT_INTENTS.has(intent);
 }
 
 export const SCOPE_REFUSAL =
   /(不在我的服务范围|不在我负责|不在我的?职责|无法为您处理|无法处理|我这边只能|请使用对应的?功能|请使用.{0,8}查询功能|只能.{0,8}(搜索|浏览|查询)|没有直接的信息|没有相关的?信息|不方便.{0,6}(准确|指引)|怕说错|怕误导|建议.{0,10}(联系人工客服|帮助中心|页脚)|页面底部找到|没有(直接)?(查看|调取|解释)|没有权限.{0,8}(查看|解释|查询))/;
 
+/**
+ * 所有 Agent 输出都是拒绝/无信息话术，或 Agent 直接报错 → 没有可用事实，
+ * 应由知识库兜底。与问句是否为信息题无关：动作请求被拒绝时，知识库里的
+ * 流程/规则同样应该答出去。
+ */
 export function shouldUseKnowledgeFallback(
-  userInput: string,
-  outputs: Array<{ content: string }>,
+  outputs: Array<{ content: string; success?: boolean; error?: string }>,
 ): boolean {
   if (outputs.length === 0) return false;
-  if (!isInformationalQuestion(userInput)) return false;
-  return outputs.every((output) => SCOPE_REFUSAL.test(output.content));
+  return outputs.every(
+    (output) =>
+      output.success === false ||
+      !!output.error ||
+      SCOPE_REFUSAL.test(output.content),
+  );
 }

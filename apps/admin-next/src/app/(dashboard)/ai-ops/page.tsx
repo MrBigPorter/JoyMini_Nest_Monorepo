@@ -5,6 +5,8 @@ import { useRequest } from 'ahooks';
 import { aiOpsApi, aiQualityApi, chatApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
+import { EffectStrip } from '@/components/ai-ops/effect-strip';
+import { RhythmCards } from '@/components/ai-ops/rhythm-cards';
 import { getVisibleRoutes } from '@/routes';
 import { useAiOpsRole } from '@/lib/ai-ops-permissions';
 import type {
@@ -361,12 +363,14 @@ export default function AiOpsOverviewPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="今日运营"
-        description="今天哪里不对：队列、未回复消息、SLA、Token"
       />
 
       <div className="text-xs text-gray-500">
         数据截止：{new Date().toLocaleString()}（页面每 15–60 秒刷新）
       </div>
+
+      <EffectStrip />
+      <RhythmCards />
 
       {hasError ? (
         <AiErrorBanner

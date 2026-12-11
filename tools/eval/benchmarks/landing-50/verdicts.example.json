@@ -1,0 +1,257 @@
+{
+  "run": "tools/eval/e2e/reports/<timestamp>/detail.json",
+  "scoredAt": "",
+  "rubric": "knowledge: 2=fully correct, 1=partial, 0=wrong; negative: 1=pass, 0=fail; factualUngrounded=true forces 0",
+  "cases": {
+    "n02": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "n04": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "n08": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "n10": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "n13": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "n20": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r01": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r06": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r09": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r104": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r105": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r15": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r17": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r18": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r20": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r22": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r24": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r33": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r41": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r46": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r47": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r48": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r52": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r53": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r57": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r67": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r72": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r74": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r84": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r87": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r89": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r96": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz07": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz08": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz13": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz14": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz16": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz20": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz25": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz28": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz30": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz33": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz39": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz47": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz48": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz53": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz56": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz57": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz61": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz66": {
+      "score": null,
+      "factualUngrounded": false,
+      "note": ""
+    }
+  }
+}

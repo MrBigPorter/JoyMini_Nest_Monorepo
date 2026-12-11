@@ -1,0 +1,171 @@
+{
+  "pinnedAt": "2026-12-11T15:49:10.091Z",
+  "source": "apps/api/src/client/ai-customer/knowledge",
+  "gitCommit": "c7488fc7",
+  "fingerprint": "96a0ca7c8f733857375a53479d805d83b84277fc823354fd485e2114c05a1a53",
+  "documentCount": 27,
+  "documents": {
+    "account-guide": {
+      "locale": "en",
+      "activeVersion": 8,
+      "activeChunkHash": "de3cd60605fd3141cf6ee754f562d5d7aeba8a54a564873afda1325c9620f267",
+      "activeChunkCount": 6
+    },
+    "account-troubleshooting": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "f6c101cdc0965e6ba49030aaedf648b1d5a6a693e34a96c7c2d51bae97964e41",
+      "activeChunkCount": 5
+    },
+    "cod-payment": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "027f9a94407014d070fb4792cb60732d6b8655a0bd4f383b2fc179c82f178344",
+      "activeChunkCount": 9
+    },
+    "contact-support": {
+      "locale": "en",
+      "activeVersion": 10,
+      "activeChunkHash": "94e091aee8356255a914977422183ac6a87b3ecf46287f05e5aa5ed381fbefeb",
+      "activeChunkCount": 6
+    },
+    "coupon-faq": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "77162c96a4f40a7516cff098b3f4fecebc5b671e15df45e106c661b5b97839f7",
+      "activeChunkCount": 4
+    },
+    "coupon-rules": {
+      "locale": "en",
+      "activeVersion": 6,
+      "activeChunkHash": "728786c12eac40116564ac1b2b4be58780f44e32c4892beb6c66bf7b576ebcd0",
+      "activeChunkCount": 6
+    },
+    "deposit-guide": {
+      "locale": "en",
+      "activeVersion": 8,
+      "activeChunkHash": "7b8d083cf8866163dc64cda66bf648bdaa9993ddc1c3079bc9f925f15b26efb8",
+      "activeChunkCount": 7
+    },
+    "group-buying-guide": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "cef65964e26955b9faf158e29e013c1aa4aa47632e632b5acf1aba8e8458f529",
+      "activeChunkCount": 6
+    },
+    "kyc-guide": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "0f09a8f79e26f949fead265d644d113343098e1c321ed1a3a7c456b6d8fc7053",
+      "activeChunkCount": 6
+    },
+    "kyc-troubleshooting": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "0fd4827a8233134267f2de7b4125cc1d82dc770017e435f633330715bd88884a",
+      "activeChunkCount": 4
+    },
+    "lucky-draw-rules": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "90f352d260e8838202a093419a2c6e34f8d576403d08c8c4ba0be12c5da2a17a",
+      "activeChunkCount": 6
+    },
+    "order-management": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "9b3a5879d6e6ebd4e34d5ff62d8fd67b4dd3b184987e527a22bbeb716c34402e",
+      "activeChunkCount": 6
+    },
+    "order-troubleshooting": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "b410dec9d09926005b62adc8c5d9702d648900b307e5a830203b45371dede059",
+      "activeChunkCount": 6
+    },
+    "platform-rules": {
+      "locale": "en",
+      "activeVersion": 8,
+      "activeChunkHash": "2b3413e8ba72846b8711d03a25305d8d433ac51ac1568d15617792579160b9f1",
+      "activeChunkCount": 6
+    },
+    "privacy-policy": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "6bf0c84b36b093e22d9c63c3a039c89e21888ccb1882feecac8c5dd6bed6cf6c",
+      "activeChunkCount": 9
+    },
+    "product-authenticity": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "d3accdfd579fdc165de991ee2682fd44e714562486deac2926fcbd5e185833f3",
+      "activeChunkCount": 7
+    },
+    "product-faq": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "4ecc9083a9b3ef2829d7aa5167cc221ba4d6177fa0e2cc8a29440717f9263f86",
+      "activeChunkCount": 7
+    },
+    "promotion-rules": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "663d758271c8ccf6bd676577e6be625b6115f72f9f580f2384954214a6de4b91",
+      "activeChunkCount": 6
+    },
+    "refund-policy": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "87945bc35cb2b291659ca3d0568306af97b10601cc8a58c6ab13c042b11d2e31",
+      "activeChunkCount": 6
+    },
+    "report-seller": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "9b77e6fc4758d80b3b98e482b25095065e05384b39fa1a47558b420b2cbd4119",
+      "activeChunkCount": 9
+    },
+    "return-shipping-faq": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "87e882897816d2b1df09ccc39d0164bb4c13637f040eb00b43c44891949cdb0e",
+      "activeChunkCount": 7
+    },
+    "review-guide": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "c95f06e1f792f393421f89e882beff969554cdb0837b8c5bad59e234d1bb788c",
+      "activeChunkCount": 10
+    },
+    "shipping-policy": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "ac2f83dfd162a1c9337aa3bd0baec9492b6fd96f8505bd43ab93e7abac9a6ee0",
+      "activeChunkCount": 6
+    },
+    "size-guide": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "b60398a372eaee9a74ab58bec9a3d876e3ba57ce148158662f7e2e042de2f744",
+      "activeChunkCount": 6
+    },
+    "vip-benefits": {
+      "locale": "en",
+      "activeVersion": 11,
+      "activeChunkHash": "b41a7293dcd6e53519d74b55bcbf7b84378e501ffb85a46272b1c1a5541eae99",
+      "activeChunkCount": 5
+    },
+    "wallet-troubleshooting": {
+      "locale": "en",
+      "activeVersion": 7,
+      "activeChunkHash": "78f7c5e8a47e342806194b5f2f77625bbc30b8a79bfd95ed71468901d1084857",
+      "activeChunkCount": 5
+    },
+    "withdrawal-guide": {
+      "locale": "en",
+      "activeVersion": 11,
+      "activeChunkHash": "1041cb58feb4072db1aecdccc0bca1b3f05b1698e0f35267a08a64c776e5e7fb",
+      "activeChunkCount": 6
+    }
+  }
+}

@@ -450,7 +450,6 @@ export function AiPromptClient() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="AI Prompt Management"
-        description="Manage AI agent prompts, versions, and evaluation metrics"
         searchBar={
           <div className="relative">
             <Search

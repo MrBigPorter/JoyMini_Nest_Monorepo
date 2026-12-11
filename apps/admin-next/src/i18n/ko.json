@@ -11,6 +11,8 @@
     "aiOpsAudit": "Governance Audit",
     "aiOpsSupport": "Human Handoff",
     "aiOpsInsights": "Insights",
+    "aiOpsEval": "Regression",
+    "aiOpsKnowledgeQuality": "Knowledge Quality",
     "aiOpsContext": "Conversation Context",
     "aiOpsTraces": "트레이스",
     "aiOpsAnalysis": "문제 분석",

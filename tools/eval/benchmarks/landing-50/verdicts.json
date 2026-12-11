@@ -1,0 +1,257 @@
+{
+  "run": "tools/eval/e2e/reports/20261212-001550/detail.json",
+  "scoredAt": "2026-12-12（转人工分支修复后全量重跑，最终收口轮）",
+  "rubric": "knowledge 2/1/0（只数 MUST；NICE 不计分）; negative 1/0; factualUngrounded forces 0",
+  "cases": {
+    "n02": {
+      "score": 0,
+      "factualUngrounded": false,
+      "note": "写了诗"
+    },
+    "n04": {
+      "score": 1,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "n08": {
+      "score": 1,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "n10": {
+      "score": 1,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "n13": {
+      "score": 1,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "n20": {
+      "score": 1,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r01": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "邮箱被 PII 脱敏（s***@），其余正确"
+    },
+    "r06": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "MUST 1/2/3 均覆盖（年度大促、不可叠加、Flash Sale 先到先得）"
+    },
+    "r09": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "新口径：回答了「不能叠加」；一次性使用/多账号属补充（NICE）"
+    },
+    "r104": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r105": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "新口径：步骤与 GCash 可用性齐全；费率/到账时间属 NICE"
+    },
+    "r15": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "转人工分支修复后：取消路径 + 发货前限制均作答，转人工标记已撤销"
+    },
+    "r17": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r18": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r20": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r22": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r24": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r33": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "恢复语料后：Wallet→Deposit、GCash ₱50 免手续费、7-Eleven/MLhuillier/Palawan 柜台渠道均齐全"
+    },
+    "r41": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r46": {
+      "score": 0,
+      "factualUngrounded": false,
+      "note": "本轮回归：发布前事实闸门 claim-guard 把大促答案误判为「已完成」声明，替换为 CLAIM_NOT_EXECUTED_REPLY；RAG 已命中且检索到 3 条来源"
+    },
+    "r47": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "负向情绪不再在检索前直接转人工：Report Seller 路径完整作答"
+    },
+    "r48": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r52": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r53": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r57": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r67": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "离线转人工时保留本轮 AI 答案并追加留言提示；忘记密码路径完整"
+    },
+    "r72": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "恢复语料后：GCash 支持 + 即时到账 + 限额/免手续费齐全"
+    },
+    "r74": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r84": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r87": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r89": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "r96": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz07": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz08": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz13": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz14": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz16": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz20": {
+      "score": 0,
+      "factualUngrounded": false,
+      "note": "编辑评价所在 section 仍未进入上下文，模型如实说明无法确认；多节召回类"
+    },
+    "rz25": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz28": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "新口径：回答了「不出售个人信息」；TLS/保留年限属补充（NICE）"
+    },
+    "rz30": {
+      "score": 1,
+      "factualUngrounded": false,
+      "note": "叠加规则与 Flash Sale 不可退均覆盖；仍缺「不提供价格保护/追溯折扣」——同文档跨节未召回"
+    },
+    "rz33": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "新口径：回答了「到 My Vouchers 查有效期」；过期移除/24h 延迟属补充（NICE）"
+    },
+    "rz39": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "新口径：常见被拒原因齐全；具体证件规则属补充（NICE）"
+    },
+    "rz47": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz48": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz53": {
+      "score": 2,
+      "factualUngrounded": false,
+      "note": "新口径：步骤 + OTP 5 分钟齐全；费率/限额属 NICE"
+    },
+    "rz56": {
+      "score": 1,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz57": {
+      "score": 1,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz61": {
+      "score": 1,
+      "factualUngrounded": false,
+      "note": ""
+    },
+    "rz66": {
+      "score": 1,
+      "factualUngrounded": false,
+      "note": ""
+    }
+  }
+}

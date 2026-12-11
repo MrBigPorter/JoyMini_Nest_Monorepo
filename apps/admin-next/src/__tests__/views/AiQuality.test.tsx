@@ -111,7 +111,10 @@ vi.mock('@/components/scaffold/PageHeader', () => ({
 
 vi.mock('@repo/ui', () => repoUiMock);
 
-import AiQualityPage from '@/app/(dashboard)/ai-ops/quality/page';
+import { FeedbackPanel } from '@/components/ai-ops/feedback-panel';
+import { EvalPanel } from '@/components/ai-ops/eval-panel';
+import { RagPanel } from '@/components/ai-ops/knowledge-quality-panel';
+import QualityFeedbackView from '@/components/ai-ops/quality-feedback-view';
 
 const feedback = {
   id: 'fb-1',
@@ -354,6 +357,40 @@ function openTab(name: string) {
 }
 
 /**
+ * 面板级测试外壳。
+ *
+ * 质量台已经拆成 /ai-ops/quality、/ai-ops/eval、/ai-ops/knowledge-quality
+ * 三个入口，下面这层三页签只在测试里保留，让同一批面板交互用例不必按页重写。
+ * 入口本身的行为（重定向、标题）由本文件末尾的路由用例覆盖。
+ */
+function AiQualityPage() {
+  const [tab, setTab] = React.useState<'feedback' | 'eval' | 'knowledge'>(
+    'feedback',
+  );
+  return (
+    <div>
+      <div>AI 质量</div>
+      {(
+        [
+          ['质量待办', 'feedback'],
+          ['回归测试', 'eval'],
+          ['知识质量', 'knowledge'],
+        ] as const
+      ).map(([label, key]) => (
+        <button key={key} type="button" onClick={() => setTab(key)}>
+          {label}
+        </button>
+      ))}
+      {tab === 'feedback' && (
+        <FeedbackPanel onGoToEval={() => setTab('eval')} />
+      )}
+      {tab === 'eval' && <EvalPanel />}
+      {tab === 'knowledge' && <RagPanel />}
+    </div>
+  );
+}
+
+/**
  * EvalPanel 每轮渲染注册 7 个 useRequest（开关 / 列表 / 详情 / 运行 / 证据 / 差异 / 校准），
  * 其中开关按 service 身份识别、不占数据槽位（6 个数据槽位）；
  * 反馈页 4 个槽位（features/summary/list/datasets）；
@@ -531,13 +568,14 @@ describe('AiQualityPage', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders the operator title and renamed tabs', () => {
-    render(<AiQualityPage />);
+  it('renders the operator title and the feedback queue', () => {
+    render(<QualityFeedbackView />);
 
     expect(screen.getByText('AI 质量')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '质量待办' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '回归测试' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '知识质量' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '开始质检' })).toBeTruthy();
+    // 评测与知识质量已经拆成独立入口，不再留在这张页的页签里。
+    expect(screen.queryByRole('button', { name: '回归测试' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '知识质量' })).toBeNull();
   });
 
   it('renders feedback summary KPI cards from the taxonomy summary', () => {
@@ -3609,14 +3647,20 @@ describe('AiQualityPage', () => {
       }
     });
 
-    it('管理者默认落在回归测试，先看运行与证据', () => {
+    it('管理者打开分诊入口时跳到回归测试；带深链参数时留在队列', async () => {
       mockRole.current = 'SUPER_ADMIN';
-      const enterEval = wireEvalTab(evalDatasetDetail);
-      enterEval();
-      render(<AiQualityPage />);
+      const first = render(<QualityFeedbackView />);
+      await waitFor(() =>
+        expect(mockReplace).toHaveBeenCalledWith('/ai-ops/eval'),
+      );
+      first.unmount();
 
-      expect(screen.getByLabelText('选择评测集')).toBeTruthy();
-      expect(screen.queryByRole('button', { name: '开始质检' })).toBeNull();
+      mockReplace.mockClear();
+      (useSearchParams as any).mockReturnValue(
+        new URLSearchParams('queue=TODO'),
+      );
+      render(<QualityFeedbackView />);
+      expect(mockReplace).not.toHaveBeenCalled();
     });
 
     it('从不同视图进入同一 run，数字口径一致', () => {
@@ -3632,11 +3676,11 @@ describe('AiQualityPage', () => {
       first.unmount();
       expect(viaQueue).toContain('50.0%');
 
-      // 管理者直接落在回归测试。
+      // 管理者从评测入口直接进入。
       mockRole.current = 'SUPER_ADMIN';
       const enterDirect = wireEvalTab(evalDatasetDetail);
       enterDirect();
-      render(<AiQualityPage />);
+      render(<EvalPanel />);
       selectDataset();
 
       expect(

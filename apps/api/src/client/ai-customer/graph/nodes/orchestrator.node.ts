@@ -261,7 +261,13 @@ export const createOrchestratorNode =
       timedOut?: boolean;
     } = {
       attempted: false,
-      skipReason: 'not_informational',
+      // 提前返回的原因按「服务 / 意图 / 问句」逐级判定，不再让所有
+      // 非检索路径共用 not_informational；下方各分支会再覆盖成更精确的值。
+      skipReason: !ragRetrievalService
+        ? 'service_unavailable'
+        : !shouldConsultKnowledge(state.intent)
+          ? 'general_chat'
+          : 'not_informational',
     };
 
     /**
@@ -357,6 +363,27 @@ export const createOrchestratorNode =
     let nextContextState = contextUpdate.state;
     const transfer = detectTransferRequest(userInput, state);
     if (transfer.shouldTransfer) {
+      // 情绪词命中 ≠ 用户想找人工。
+      //
+      // 「遇到骗子卖家怎么投诉」这类政策问句只是恰好带了强负面词，
+      // 旧逻辑在检索之前就把它推进离线留言，正确答案（举报路径）整轮缺席。
+      // 这里只对 negative_sentiment 放宽：先按信息题查一次库，有命中就
+      // 正常作答；没命中或不是信息题，仍按原逻辑转人工。
+      // explicit_request / repeated_attempts 是用户的明确意图，不在此列。
+      if (transfer.reason === 'negative_sentiment') {
+        const kbAnswer = await consultKnowledgeBeforeGeneralChat();
+        if (kbAnswer) {
+          emitStage('intent', {
+            intent: state.intent,
+            labels: top3(labels),
+            fallback: 'knowledge_before_transfer',
+            executionOrder: ['rag'],
+            latencyMs: Date.now() - nodeStartedAt,
+          });
+          return kbAnswer;
+        }
+      }
+
       logger.log(
         `[orchestrator] transfer request detected: ${transfer.reason}`,
       );
@@ -401,7 +428,7 @@ export const createOrchestratorNode =
           labels: [],
           pendingConfirm: null,
           ragSources: [],
-          retrievalMeta,
+          retrievalMeta: { attempted: false, skipReason: 'transfer_to_human' },
           flowState: preserveFlowState(state),
           contextState: nextContextState,
           promptBinding: {
@@ -426,7 +453,7 @@ export const createOrchestratorNode =
           labels: [],
           pendingConfirm: null,
           ragSources: [],
-          retrievalMeta,
+          retrievalMeta: { attempted: false, skipReason: 'transfer_to_human' },
           flowState: preserveFlowState(state),
           contextState: nextContextState,
           promptBinding: null,
@@ -456,6 +483,10 @@ export const createOrchestratorNode =
         labels: [],
         pendingConfirm: null,
         ragSources: [],
+        retrievalMeta: {
+          attempted: false,
+          skipReason: 'clarification_required',
+        },
         flowState: preserveFlowState(state),
         contextState: nextContextState,
         // 澄清文案由规则生成，没有调用提示词。
@@ -642,6 +673,101 @@ export const createOrchestratorNode =
       .map(([label, score]) => ({ label, score }))
       .sort((a, b) => b.score - a.score);
 
+    // ================================================================
+    // 2.4 知识库预取（裁决前启动，全轮只发一次）
+    // ================================================================
+    // 判据只看意图，不再要求问句命中 INFORMATIONAL：词表漏掉的说法
+    // 会让知识库整轮缺席（r47/r67）。多意图裁决为 ask 时也要用这份
+    // 结果先作答，所以必须赶在裁决之前发出去；后续 rag 路径与合成
+    // 阶段共用同一个 promise，避免二次检索。
+    const prefetchIntent = domainLabels[0]?.label ?? state.intent;
+    let ragPrefetch: Promise<RetrievedChunk[]> | null = null;
+
+    if (!ragRetrievalService) {
+      retrievalMeta = { attempted: false, skipReason: 'service_unavailable' };
+    } else if (state.pendingConfirm) {
+      // 确认卡场景不能插一段政策回答，会干扰用户确认
+      retrievalMeta = { attempted: false, skipReason: 'pending_confirm' };
+    } else if (!shouldConsultKnowledge(prefetchIntent)) {
+      retrievalMeta = { attempted: false, skipReason: 'general_chat' };
+    } else {
+      retrievalMeta = { attempted: true, skipReason: null };
+      ragPrefetch = retrieveKnowledge(
+        userInput,
+        ragRetrievalService,
+        queryRewriteService,
+      ).catch((err: any) => {
+        // 预取失败不阻塞回答：本轮退回「无依据」路径，由发布门禁兜底
+        logger.warn(
+          `[orchestrator] rag prefetch failed: ${err?.message ?? err}`,
+        );
+        retrievalMeta = { attempted: false, skipReason: 'service_error' };
+        return [] as RetrievedChunk[];
+      });
+    }
+
+    /**
+     * ask 分支：先用已命中的知识作答，再把澄清句附在后面。
+     * 检索未命中、超时或失败时返回 null，调用方保持原来的反问。
+     */
+    const answerBeforeClarification = async (
+      clarification: string,
+    ): Promise<OrchestratorStateUpdate | null> => {
+      if (!ragPrefetch || !ragRetrievalService) return null;
+      const prefetched = await awaitWithTimeout<RetrievedChunk[]>(
+        ragPrefetch,
+        readPrefetchWaitMs(),
+        [],
+      );
+      if (prefetched.timedOut) {
+        retrievalMeta = { attempted: true, skipReason: null, timedOut: true };
+        logger.warn(
+          `[orchestrator] rag prefetch timed out before clarification after ${readPrefetchWaitMs()}ms`,
+        );
+        return null;
+      }
+      if (prefetched.value.length === 0) return null;
+      try {
+        const ragResult = await handleRagQuery(
+          state,
+          llmConfig,
+          ragRetrievalService,
+          null,
+          {
+            queryRewriteService,
+            prefetchedResults: prefetched.value,
+          },
+          nextContextState,
+        );
+        const lastMessage = ragResult.messages?.[ragResult.messages.length - 1];
+        const answer =
+          typeof lastMessage?.content === 'string' ? lastMessage.content : '';
+        if (!answer) return null;
+        return {
+          messages: [
+            ...state.messages,
+            new AIMessage(`${answer}\n\n${clarification}`),
+          ],
+          previousIntent: state.intent,
+          repeatCount: 0,
+          labels: [],
+          pendingConfirm: null,
+          ragSources: ragResult.ragSources ?? [],
+          retrievalMeta,
+          flowState: preserveFlowState(state),
+          contextState: nextContextState,
+          promptBinding: ragResult.promptBinding ?? null,
+          promptBindings: ragResult.promptBindings ?? [],
+          maxIterationsReached: false,
+        };
+      } catch (err: any) {
+        logger.warn(
+          `[orchestrator] knowledge answer before clarification failed: ${err?.message ?? err}`,
+        );
+        return null;
+      }
+    };
+
     // ── 转人工检测已在函数开头完成（见「0. 转人工检测」）──
 
     if (domainLabels.length === 1) {
@@ -681,15 +807,20 @@ export const createOrchestratorNode =
       );
 
       if (llmDecision.action === 'ask') {
-        // LLM 认为不确定 → 回复反问句，不执行任何 agent
-        // 反问句内容不写日志（#89 FR-7），意图可以由 stage="intent" 事件统计
+        // LLM 认为不确定 → 先用已命中的知识作答，再把澄清句附在后面。
+        // 没命中知识才退回只反问（反问问内容不写日志，#89 FR-7）。
+        const clarification =
+          llmDecision.message ?? 'Could you please clarify your request?';
+        const knowledgeReply =
+          await answerBeforeClarification(clarification);
+        if (knowledgeReply) {
+          logger.log(
+            `[orchestrator] clarification answered from knowledge base: sources=${knowledgeReply.ragSources?.length ?? 0}`,
+          );
+          return knowledgeReply;
+        }
         return {
-          messages: [
-            ...state.messages,
-            new AIMessage(
-              llmDecision.message ?? 'Could you please clarify your request?',
-            ),
-          ],
+          messages: [...state.messages, new AIMessage(clarification)],
           previousIntent: state.intent,
           repeatCount: 0,
           labels: [],
@@ -745,47 +876,7 @@ export const createOrchestratorNode =
         `(from effective labels: ${effectiveLabels.join(', ')})`,
     );
 
-    // ================================================================
-    // 2.5 信息类问题预取知识库
-    // ================================================================
-    // 业务域 Agent 只绑了域工具，回答「多久发货 / 要什么材料」这类政策题时
-    // 容易凭模型自带知识作答。这里在流水线跑起来之前先把知识库检索发出去，
-    // 和 Agent 并行，收尾时再取结果参与合成 —— 不额外拉长主链路。
-    const currentIntent = executionOrder[0] ?? state.intent;
-    let ragPrefetch: Promise<RetrievedChunk[]> | null = null;
-
-    if (!ragRetrievalService) {
-      retrievalMeta = { attempted: false, skipReason: 'service_unavailable' };
-    } else if (state.pendingConfirm) {
-      // 确认卡场景不能插一段政策回答，会干扰用户确认
-      retrievalMeta = { attempted: false, skipReason: 'pending_confirm' };
-    } else if (executionOrder.includes('rag')) {
-      // 知识库意图本身会走 direct handler 检索（不论问句形态），不重复预取。
-      // 必须在 shouldConsultKnowledge 之前判断：否则「rag 意图 + 非信息类问句」
-      // 会被记成 not_informational，而实际上 handler 已经检索过。
-      retrievalMeta = { attempted: true, skipReason: null };
-    } else if (!shouldConsultKnowledge(currentIntent, userInput)) {
-      retrievalMeta = {
-        attempted: false,
-        skipReason: isInformationalQuestion(userInput)
-          ? 'general_chat'
-          : 'not_informational',
-      };
-    } else {
-      retrievalMeta = { attempted: true, skipReason: null };
-      ragPrefetch = retrieveKnowledge(
-        userInput,
-        ragRetrievalService,
-        queryRewriteService,
-      ).catch((err: any) => {
-        // 预取失败不阻塞回答：本轮退回「无依据」路径，由发布门禁兜底
-        logger.warn(
-          `[orchestrator] rag prefetch failed: ${err?.message ?? err}`,
-        );
-        retrievalMeta = { attempted: false, skipReason: 'service_error' };
-        return [] as RetrievedChunk[];
-      });
-    }
+    // 知识库预取已在 2.4 启动（多意图裁决之前），这里不再重复判断。
 
     // ================================================================
     // 3. 流水线执行
@@ -865,12 +956,20 @@ export const createOrchestratorNode =
                 ? await getKbVersionNotice(state.userId ?? '').catch(() => null)
                 : null;
 
+              // 复用 2.4 的预取：本轮只检索一次。
+              const prefetchedResults = ragPrefetch
+                ? await ragPrefetch
+                : undefined;
+              // 走到 rag handler 说明本轮必然检索过；预取未启动时补正观测。
+              if (!ragPrefetch && !retrievalMeta.attempted) {
+                retrievalMeta = { attempted: true, skipReason: null };
+              }
               const result = await handleRagQuery(
                 state,
                 llmConfig,
                 ragRetrievalService,
                 versionNotice,
-                { queryRewriteService },
+                { queryRewriteService, prefetchedResults },
                 nextContextState,
               );
               ragSources = result.ragSources ?? [];
@@ -1100,10 +1199,10 @@ export const createOrchestratorNode =
       );
     }
     const forcedKnowledgeAvailable = (prefetchedRag?.length ?? 0) > 0;
+    // 拒绝话术 / Agent 报错 = 没有可用事实 → KB 替换；有工具事实 → 只追加。
+    const noUsableFacts = shouldUseKnowledgeFallback(agentOutputs);
     const legacyKnowledgeFallback =
-      !!ragRetrievalService &&
-      ragSources.length === 0 &&
-      shouldUseKnowledgeFallback(synthesizeInput, agentOutputs);
+      !!ragRetrievalService && ragSources.length === 0 && noUsableFacts;
 
     if (
       ragRetrievalService &&
@@ -1126,10 +1225,16 @@ export const createOrchestratorNode =
         const ragContent =
           typeof lastMessage?.content === 'string' ? lastMessage.content : '';
         if ((ragResult.ragSources?.length ?? 0) > 0 && ragContent) {
-          finalOutputs = forcedKnowledgeAvailable
-            ? // 工具事实 + 知识依据同时进入合成，替换会丢掉余额/订单等事实
-              [...agentOutputs, { label: 'rag', content: ragContent }]
-            : [{ label: 'rag', content: ragContent }];
+          // 工具事实 + 知识依据同时进入合成，替换会丢掉余额/订单等事实
+          const keepAgentOutputs = forcedKnowledgeAvailable && !noUsableFacts;
+          finalOutputs = keepAgentOutputs
+            ? [...agentOutputs, { label: 'rag', content: ragContent }]
+            : // 拒绝话术 / Agent 报错 → 没有可用事实，KB 答案替换
+              [{ label: 'rag', content: ragContent }];
+          // Agent 说「我做不了，转人工」只是因为它没有答案；KB 已经给出
+          // 可用回答时，这个转人工标记必须一起撤销，否则服务端会用离线
+          // 留言话术把刚生成的答案覆盖掉（r15/r67 的端到端失败就是这条）。
+          if (!keepAgentOutputs) hasTransferRequest = false;
           ragSources = ragResult.ragSources ?? [];
           logger.log(
             `[orchestrator] knowledge ${

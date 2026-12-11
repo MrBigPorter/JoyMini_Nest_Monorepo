@@ -690,6 +690,44 @@ function buildCases(config, fixtureSets = []) {
   return built;
 }
 
+/**
+ * 读取冻结语料固定文件（landing-50/corpus.json）；读不到只返回 null，
+ * 校验失败时仍能按指纹本身报错，漂移明细作为附加信息。
+ */
+function readCorpusPin(file) {
+  if (!file) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** 对比固定文件与当前语料，列出变更/新增/移除的文档。 */
+function describeCorpusDrift(pinned, current) {
+  if (!pinned?.documents || !Array.isArray(current?.docs)) return "";
+  const currentByDoc = new Map(current.docs.map((doc) => [doc.docId, doc]));
+  const lines = [];
+  for (const [docId, pin] of Object.entries(pinned.documents)) {
+    const now = currentByDoc.get(docId);
+    if (!now) {
+      lines.push(`${docId}: 已从语料移除`);
+      continue;
+    }
+    if (now.activeVersion !== pin.activeVersion) {
+      lines.push(`${docId}: v${pin.activeVersion} → v${now.activeVersion}`);
+    } else if (now.activeChunkHash !== pin.activeChunkHash) {
+      lines.push(`${docId}: 内容变更（v${now.activeVersion}）`);
+    }
+  }
+  for (const docId of currentByDoc.keys()) {
+    if (!pinned.documents[docId]) lines.push(`${docId}: 新增文档`);
+  }
+  return lines.length
+    ? `\n漂移文档：\n${lines.map((line) => `  - ${line}`).join("\n")}`
+    : "";
+}
+
 // ── 主流程 ────────────────────────────────────────────────────────────
 
 export async function main(env = process.env) {
@@ -709,6 +747,39 @@ export async function main(env = process.env) {
   });
 
   const runtime = { config, logger, transport, admin, stats, pool: null, fixtureSets: [] };
+
+  // 冻结题集先校验语料指纹：在任何建号/前置数据之前失败，避免跑一半才发现漂移。
+  // 该校验与 E2E_DISABLE_EXTERNAL_SYNC 独立。
+  const requiredCorpusFingerprint =
+    env.E2E_REQUIRE_CORPUS_FINGERPRINT?.trim() || null;
+  if (requiredCorpusFingerprint) {
+    let corpus;
+    try {
+      corpus = await admin.getCorpusFingerprint();
+    } catch (error) {
+      throw new Error(
+        `E2E_REQUIRE_CORPUS_FINGERPRINT 已设置，但读取语料指纹失败：` +
+          `${error?.message ?? error}`,
+      );
+    }
+    const actual = corpus?.fingerprint ?? null;
+    if (!actual) {
+      throw new Error(
+        "E2E_REQUIRE_CORPUS_FINGERPRINT 已设置，但接口未返回语料指纹",
+      );
+    }
+    if (actual !== requiredCorpusFingerprint) {
+      const drift = describeCorpusDrift(
+        readCorpusPin(env.E2E_CORPUS_PIN_FILE),
+        corpus,
+      );
+      throw new Error(
+        `语料指纹不匹配：期望 ${requiredCorpusFingerprint}，实际 ${actual}。` +
+          `先按 landing-50/README.md 恢复并重新固定语料。${drift}`,
+      );
+    }
+    logger.log(`语料指纹校验通过：${actual}`);
+  }
 
   logger.log(`目标：${config.apiBaseUrl}（${config.businessId} / ${config.trafficSource}）`);
 

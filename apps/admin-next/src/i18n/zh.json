@@ -11,6 +11,8 @@
     "aiOpsAudit": "治理审计",
     "aiOpsSupport": "转人工队列",
     "aiOpsInsights": "运营洞察",
+    "aiOpsEval": "回归测试",
+    "aiOpsKnowledgeQuality": "知识质量",
     "aiOpsContext": "会话上下文",
     "aiOpsTraces": "链路追踪",
     "aiOpsAnalysis": "问题分析",

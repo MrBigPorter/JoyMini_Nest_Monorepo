@@ -374,7 +374,6 @@ export default function AiFlowsPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="流程版本"
-        description="按会话切换流程版本；只改绑定，不影响已完成的业务结果"
       />
 
       <div className="rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm leading-6 text-blue-800 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200">

@@ -113,7 +113,6 @@ export default function AiSecurityPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="安全事件"
-        description="注入检测命中汇总与明细（不存用户原文）；生效模式与来源在下方展示"
       />
 
       {summaryError ? (

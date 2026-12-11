@@ -118,7 +118,6 @@ export default function AiConfigPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="配置中心"
-        description="开关、阈值、SLA、模型与门禁的生效值都在这里；每次写入有版本与审计，可回滚"
       />
 
       {error ? (

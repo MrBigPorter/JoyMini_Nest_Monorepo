@@ -35,15 +35,19 @@ function makeService(configValues: Record<string, string> = {}) {
     $executeRaw: jest.fn(async () => 1),
     conversation: {
       findFirst: jest.fn(async (_args: any) => null),
-      findUnique: jest.fn(async (_args: any): Promise<any> => ({
-        aiMetadata: null,
-      })),
+      findUnique: jest.fn(
+        async (_args: any): Promise<any> => ({
+          aiMetadata: null,
+        }),
+      ),
       update: jest.fn(async (_args: any) => ({ id: 'conv-1' })),
     },
   };
   const gateway = { dispatchToConversation: jest.fn() };
   const eventEmitter = { emit: jest.fn() };
-  const feedback = { recordImplicit: jest.fn(async (_input: any) => undefined) };
+  const feedback = {
+    recordImplicit: jest.fn(async (_input: any) => undefined),
+  };
   const presence = {
     isAnyAgentOnline: jest.fn(async () => ({
       online: true,
@@ -150,6 +154,36 @@ describe('routeTransfer · 在线检查与离线留言（Task 3）', () => {
     );
   });
 
+  it('离线转人工但本轮有知识来源：保留 AI 答案并补留言提示', async () => {
+    // r67：Agent 已按知识库给出密码重置步骤，却仍带转人工标记。
+    // 离线出口不能只用一句静态留言把答案覆盖掉。
+    const { service, prisma, presence } = makeService();
+    presence.isAnyAgentOnline.mockResolvedValue({
+      online: false,
+      degraded: false,
+      count: 0,
+    });
+    prisma.conversation.findUnique.mockResolvedValue({ aiMetadata: {} });
+
+    await (service as any).routeTransfer(
+      'user-1',
+      'conv-1',
+      'agent_request',
+      {},
+      ['user-1'],
+      [{ type: 'ai', content: 'Forgot Password → 手机号 → OTP → 新密码' }],
+      'msg-1',
+      '密码忘了怎么改',
+      3,
+    );
+
+    expect(publishAiReply).toHaveBeenCalledTimes(1);
+    const publishArgs = (publishAiReply as jest.Mock).mock.calls[0];
+    const content = publishArgs[4][0].content as string;
+    expect(content).toContain('Forgot Password');
+    expect(content).toContain(OFFLINE_HANDOFF_REPLY);
+  });
+
   it('有客服在线：保持现有 awaiting_human 与 SUPPORT_QUEUE_CHANGED', async () => {
     const { service, prisma, gateway, eventEmitter, feedback, presence } =
       makeService();
@@ -224,9 +258,11 @@ describe('degradeToHuman · 在线检查与离线留言（Task 3）', () => {
   function makeDeps(online: boolean) {
     const prisma = {
       conversation: {
-        findUnique: jest.fn(async (_args: any): Promise<any> => ({
-          aiMetadata: { trafficSource: 'simulation_support_v1' },
-        })),
+        findUnique: jest.fn(
+          async (_args: any): Promise<any> => ({
+            aiMetadata: { trafficSource: 'simulation_support_v1' },
+          }),
+        ),
         update: jest.fn(async (_args: any) => ({ id: 'conv-1' })),
       },
     };

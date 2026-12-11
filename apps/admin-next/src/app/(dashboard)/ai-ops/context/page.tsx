@@ -340,7 +340,6 @@ export default function AiContextPage() {
       <div className="space-y-5 p-4">
         <PageHeader
           title="会话上下文"
-          description="查看这个会话在办什么、卡在哪、AI 理解了什么、有没有待确认操作"
         />
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
           当前角色为 {role || 'viewer'}，无权查看会话上下文。请联系管理员开通
@@ -354,7 +353,6 @@ export default function AiContextPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="会话上下文"
-        description="查看这个会话在办什么、卡在哪、AI 理解了什么、有没有待确认操作"
       />
 
       <div className="flex flex-wrap items-center gap-2">

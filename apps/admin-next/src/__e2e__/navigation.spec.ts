@@ -29,7 +29,9 @@ test.describe('Sidebar — 侧边栏导航', () => {
       timeout: 15_000,
     });
     await expect(sidebar.getByText('Customer Service')).toBeVisible();
-    await expect(sidebar.getByText('AI Operations')).toBeVisible();
+    await expect(
+      sidebar.getByText('质量工作台 · 从这里开始'),
+    ).toBeVisible();
     await expect(sidebar.getByText('Analytics')).toBeVisible();
     await expect(sidebar.getByText('System')).toBeVisible();
   });
@@ -65,6 +67,8 @@ test.describe('Sidebar — 侧边栏导航', () => {
     { name: 'AI Insights', path: '/ai-ops/insights/' },
     { name: 'AI Reports', path: '/ai-ops/reports/' },
     { name: 'Context Debug', path: '/ai-ops/context/' },
+    { name: 'AI Eval', path: '/ai-ops/eval/' },
+    { name: 'AI Knowledge Quality', path: '/ai-ops/knowledge-quality/' },
   ];
 
   for (const route of routes) {

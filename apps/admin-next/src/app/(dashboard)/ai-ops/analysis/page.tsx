@@ -224,7 +224,6 @@ export default function AiAnalysisPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="问题分析"
-        description="按 UTC 日窗口把反馈、链路、评测与安全事件标准化为问题事件和指标"
       />
 
       <section className={`${card} flex flex-wrap items-end gap-3`}>

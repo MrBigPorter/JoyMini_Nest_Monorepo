@@ -194,7 +194,6 @@ export default function AiTracesPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="链路追踪"
-        description="一次 AI 回复的意图识别、RAG 检索与模型响应链路（只读）"
       />
 
       <div className="flex flex-wrap items-end gap-3 text-sm">

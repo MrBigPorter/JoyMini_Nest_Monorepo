@@ -149,7 +149,6 @@ export default function AiSupportPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="转人工队列"
-        description="转人工排队与 SLA 历史快照；只展示聚合值，不含用户信息"
       />
 
       {error ? (

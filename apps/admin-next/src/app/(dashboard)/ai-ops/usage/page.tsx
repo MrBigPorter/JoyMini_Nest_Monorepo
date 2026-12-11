@@ -46,7 +46,6 @@ export default function AiUsagePage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="用量与成本"
-        description="AI 客服主链路 token 与预估成本（UTC；仅成功流，不含 blog-ai / embedding / eval）"
       />
 
       <div className="flex flex-wrap items-center gap-2 text-sm">

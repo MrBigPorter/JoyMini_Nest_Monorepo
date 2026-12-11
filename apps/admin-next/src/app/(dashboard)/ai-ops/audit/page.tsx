@@ -218,7 +218,6 @@ export default function AiGovernanceAuditPage() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="治理审计"
-        description="查看 AI 治理与流程绑定的写操作留痕；按来源分开浏览，点击任意记录查看完整变更。此页面只读，不会修改配置。"
       />
 
       <div

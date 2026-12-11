@@ -15,6 +15,7 @@ const mockGetUsageSummary = vi.hoisted(() => vi.fn());
 const mockGetFeedbackSummary = vi.hoisted(() => vi.fn());
 const mockSecuritySummary = vi.hoisted(() => vi.fn());
 const mockSlaQueue = vi.hoisted(() => vi.fn());
+const mockInsightsOverview = vi.hoisted(() => vi.fn());
 const mockRole = vi.hoisted(() => ({ current: 'ADMIN' }));
 const today = new Date().toISOString().slice(0, 10);
 
@@ -35,6 +36,7 @@ vi.mock('@/api', () => ({
   aiQualityApi: {
     securitySummary: (...args: unknown[]) => mockSecuritySummary(...args),
     slaQueue: (...args: unknown[]) => mockSlaQueue(...args),
+    insightsOverview: (...args: unknown[]) => mockInsightsOverview(...args),
   },
 }));
 
@@ -101,6 +103,26 @@ interface RequestOverrides {
   sla?: any;
 }
 
+function insightsOverview(
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    range: { from: '', to: '', timezone: 'UTC' },
+    conversations: 40,
+    messages: { ai: 0, user: 0, human: 0 },
+    feedback: { repeatedQuestion: 0, abandoned: 0, transferred: 0, byReviewStatus: [] },
+    transfers: { total: 4, byReason: [], rate: 0.1, numerator: 4, denominator: 40 },
+    rates: {
+      modelError: { numerator: 2, denominator: 30, rate: 0.0667 },
+      serviceError: { numerator: 3, denominator: 30, rate: 0.1 },
+      misTransfer: { numerator: 1, denominator: 30, rate: 0.0333 },
+    },
+    usage: { totalTokens: 0, requests: 0 },
+    notes: [],
+    ...overrides,
+  };
+}
+
 function setupRequests(overrides: RequestOverrides = {}) {
   const results = [
     overrides.queues ??
@@ -123,6 +145,11 @@ function setupRequests(overrides: RequestOverrides = {}) {
     overrides.feedback ?? makeUseRequest(feedbackSummary()),
     overrides.security ?? makeUseRequest(securitySummary()),
     overrides.sla ?? makeUseRequest(slaQueue()),
+    // 第 8 个 hook 属于首页「整体效果」条：本期与对比期各取一次。
+    makeUseRequest({
+      current: insightsOverview(),
+      previous: insightsOverview(),
+    }),
   ];
   let index = 0;
   // The page re-renders after data timestamps are captured, so return the
@@ -156,7 +183,19 @@ describe('AiOpsOverviewPage', () => {
     mockGetFeedbackSummary.mockResolvedValue(feedbackSummary());
     mockSecuritySummary.mockResolvedValue(securitySummary());
     mockSlaQueue.mockResolvedValue(slaQueue());
+    mockInsightsOverview.mockResolvedValue(insightsOverview());
     setupRequests();
+  });
+
+  it('renders the overall effect strip with today vs yesterday comparison', () => {
+    render(<AiOpsOverviewPage />);
+
+    const strip = screen.getByTestId('effect-strip');
+    expect(within(strip).getByText('整体效果')).toBeTruthy();
+    // 转人工率与服务故障率在这组样本里都是 10.0%。
+    expect(within(strip).getAllByText('10.0%').length).toBe(2);
+    expect(within(strip).getAllByText(/昨日同期/).length).toBe(4);
+    expect(mockInsightsOverview).toHaveBeenCalledTimes(2);
   });
 
   it('requests today usage and renders real counts', () => {

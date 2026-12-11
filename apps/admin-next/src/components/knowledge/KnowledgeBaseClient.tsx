@@ -33,6 +33,7 @@ import {
 import { ModalManager } from '@repo/ui';
 import { kbCandidatesApi, knowledgeApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
+import { FlowStepBar } from '@/components/ai-ops/flow-step-bar';
 import { Pagination } from '@/components/scaffold/Pagination';
 import { ServiceStatusBar } from './ServiceStatusBar';
 import { QualityBadge } from './QualityBadge';
@@ -1076,7 +1077,6 @@ export function KnowledgeBaseClient() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title={t('knowledgeBase.pageTitle')}
-        description={t('knowledgeBase.pageDescription')}
         buttonText={canWrite ? t('knowledgeBase.uploadMd') : undefined}
         buttonOnClick={canWrite ? handleUpload : undefined}
         buttonPrefixIcon={<Upload size={16} />}
@@ -1108,6 +1108,8 @@ export function KnowledgeBaseClient() {
           </Link>
         }
       />
+
+      <FlowStepBar path="/knowledge" />
 
       <ServiceStatusBar />
 

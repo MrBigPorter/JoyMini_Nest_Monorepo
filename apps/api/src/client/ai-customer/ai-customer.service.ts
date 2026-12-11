@@ -743,10 +743,7 @@ export class AiCustomerService implements OnModuleDestroy {
       let threadId: string;
       let lastMsgSeqId = 0;
       try {
-        const preparedThread = await this.prepareThread(
-          userId,
-          conversationId,
-        );
+        const preparedThread = await this.prepareThread(userId, conversationId);
         threadId = preparedThread.threadId;
         lastMsgSeqId = preparedThread.lastMsgSeqId;
       } catch (err) {
@@ -1519,6 +1516,7 @@ export class AiCustomerService implements OnModuleDestroy {
         newMessages,
         triggerMessageId,
         userText,
+        ragSources.length,
       );
     } else if (confirmCard) {
       // 路由 B — 确认卡片（只发提问者本人的私有房间，见 routeConfirm 注释）
@@ -1935,6 +1933,11 @@ export class AiCustomerService implements OnModuleDestroy {
     triggerMessageId?: string,
     /** 用户本轮提问原文：兜底/离线话术跟随它的语言 */
     userText?: string,
+    /**
+     * 本轮知识库命中数。离线转人工时，有知识来源说明 AI 已经能作答，
+     * 不能再用一句静态留言把答案覆盖掉（r67：密码重置路径整轮丢失）。
+     */
+    ragSourceCount = 0,
   ): Promise<void> {
     let targetConvId = conversationId;
 
@@ -1980,6 +1983,8 @@ export class AiCustomerService implements OnModuleDestroy {
           memberIds,
           triggerMessageId,
           userText,
+          newMessages,
+          ragSourceCount,
         );
       } else {
         await this.prismaService.conversation.update({
@@ -2102,6 +2107,9 @@ export class AiCustomerService implements OnModuleDestroy {
     triggerMessageId?: string,
     /** 用户本轮提问原文：离线留言提示要跟随它的语言 */
     userText?: string,
+    /** 本轮 AI 回复：有知识库依据时要保留，不能被留言话术覆盖 */
+    newMessages: any[] = [],
+    ragSourceCount = 0,
   ): Promise<void> {
     const requestedAt = new Date();
 
@@ -2120,13 +2128,31 @@ export class AiCustomerService implements OnModuleDestroy {
       );
     }
 
+    const notice = handoffReply('offline_handoff', userText);
+    // 有知识来源说明 AI 已经能回答，只是这条出口要求转人工。
+    // 直接发静态留言会把整条答案吞掉，所以先保留答案、再补一句留言提示。
+    // 显式转人工（无知识来源）仍是原来的纯留言话术。
+    const answer =
+      ragSourceCount > 0
+        ? (newMessages
+            .filter(
+              (m: any) =>
+                m?.type === 'ai' &&
+                typeof m.content === 'string' &&
+                m.content.trim().length > 0,
+            )
+            .map((m: any) => m.content.trim())
+            .pop() ?? '')
+        : '';
+    const offlineContent = answer ? `${answer}\n\n${notice}` : notice;
+
     try {
       await publishAiReply(
         this.prismaService,
         this.eventsGateway,
         this.eventEmitter,
         targetConvId,
-        [{ type: 'ai', content: handoffReply('offline_handoff', userText) }],
+        [{ type: 'ai', content: offlineContent }],
         userId,
         memberIds,
         undefined,

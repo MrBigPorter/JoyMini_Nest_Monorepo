@@ -361,7 +361,6 @@ export function KbCandidatesClient() {
     <div className="space-y-5 p-4">
       <PageHeader
         title="候选审核台"
-        description="知识库发布后自动生成的关键词、意图示例与评测问句；关键词默认自动生效且可回滚，示例与评测问句必须人工批准"
         showBackButton
         backButtonLabel="返回知识库"
         action={
