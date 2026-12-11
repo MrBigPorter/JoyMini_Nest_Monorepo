@@ -1,0 +1,28 @@
+{
+  "name": "loan-calc",
+  "version": "1.0.0",
+  "description": "Precise loan calculator: amortization schedule, effective interest rate (IRR), early payoff and fees, built on arbitrary-precision decimal arithmetic",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "loan",
+    "amortization",
+    "effective-interest-rate",
+    "irr",
+    "finance",
+    "decimal"
+  ],
+  "license": "MIT"
+}
