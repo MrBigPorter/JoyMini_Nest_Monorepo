@@ -170,6 +170,9 @@ function makeService() {
     listByRun: jest.fn().mockResolvedValue([]),
     write: jest.fn(),
   };
+  const datasetVersions = {
+    publish: jest.fn().mockResolvedValue({ version: { id: 'dv-test' } }),
+  };
   const service = new AiEvalDatasetService(
     prisma,
     judge as any,
@@ -181,8 +184,8 @@ function makeService() {
     { resolve: jest.fn().mockResolvedValue([]) } as any,
     { run: jest.fn() } as any,
     scores as any,
-      { publish: jest.fn().mockResolvedValue({ version: { id: 'dv-test' } }) } as any,
-);
+    datasetVersions as any,
+  );
   return {
     service,
     prisma,
@@ -191,6 +194,7 @@ function makeService() {
     releaseManifest,
     audit,
     scores,
+    datasetVersions,
   };
 }
 
@@ -343,26 +347,53 @@ describe('AiEvalDatasetService external runs', () => {
     expect(prisma.aiEvalRun.create).not.toHaveBeenCalled();
   });
 
-  it('数据集版本不属于该数据集时拒绝启动运行', async () => {
-    const { service, prisma } = makeService();
+  it('上送版本不属于物化数据集时，为数据集发布版本并钉住', async () => {
+    const { service, prisma, datasetVersions } = makeService();
     prisma.aiEvalDataset.findUnique.mockResolvedValue(
       makeExternalRun().dataset,
     );
     prisma.evalDatasetVersion.findFirst.mockResolvedValue(null);
+    prisma.aiEvalRun.create.mockResolvedValue({ id: 'run-ext-1' });
 
-    await expect(
-      service.createExternalRun({
-        datasetFingerprint: 'fp1234',
-        cases: snapshotCases(),
-        codeVersion: 'sha-abc',
-        gateMode: 'shadow',
-        judgeSpecVersion: 'v1',
-        metricSpecVersion: '2',
-        datasetVersionId: 'dsv-other',
-        variableMappingVersionId: 'mapv-1',
-      }),
-    ).rejects.toThrow(/does not belong to dataset/);
-    expect(prisma.aiEvalRun.create).not.toHaveBeenCalled();
+    await service.createExternalRun({
+      datasetFingerprint: 'fp1234',
+      cases: snapshotCases(),
+      codeVersion: 'sha-abc',
+      gateMode: 'shadow',
+      judgeSpecVersion: 'v1',
+      metricSpecVersion: '2',
+      datasetVersionId: 'dsv-other',
+      variableMappingVersionId: 'mapv-1',
+    });
+
+    expect(datasetVersions.publish).toHaveBeenCalledWith('ds-e2e', undefined);
+    expect(prisma.aiEvalRun.create.mock.calls[0][0].data.datasetVersionId).toBe(
+      'dv-test',
+    );
+  });
+
+  it('上送版本已属于物化数据集时直接钉住，不重复发布', async () => {
+    const { service, prisma, datasetVersions } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue(
+      makeExternalRun().dataset,
+    );
+    prisma.aiEvalRun.create.mockResolvedValue({ id: 'run-ext-1' });
+
+    await service.createExternalRun({
+      datasetFingerprint: 'fp1234',
+      cases: snapshotCases(),
+      codeVersion: 'sha-abc',
+      gateMode: 'shadow',
+      judgeSpecVersion: 'v1',
+      metricSpecVersion: '2',
+      datasetVersionId: 'dsv-1',
+      variableMappingVersionId: 'mapv-1',
+    });
+
+    expect(datasetVersions.publish).not.toHaveBeenCalled();
+    expect(prisma.aiEvalRun.create.mock.calls[0][0].data.datasetVersionId).toBe(
+      'dsv-1',
+    );
   });
 
   it('映射版本不存在时拒绝启动运行', async () => {

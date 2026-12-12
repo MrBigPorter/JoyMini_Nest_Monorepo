@@ -3337,7 +3337,7 @@ export class AiEvalDatasetService {
       createdBy,
     );
 
-    const [datasetVersion, mappingVersion] = await Promise.all([
+    const [providedVersion, mappingVersion] = await Promise.all([
       this.prisma.evalDatasetVersion.findFirst({
         where: { id: input.datasetVersionId, datasetId: dataset.id },
         select: { id: true },
@@ -3347,16 +3347,19 @@ export class AiEvalDatasetService {
         select: { id: true },
       }),
     ]);
-    if (!datasetVersion) {
-      throw new BadRequestException(
-        `datasetVersionId ${input.datasetVersionId} does not belong to dataset ${dataset.id}`,
-      );
-    }
     if (!mappingVersion) {
       throw new BadRequestException(
         `variableMappingVersionId ${input.variableMappingVersionId} does not exist`,
       );
     }
+
+    // 外部运行的题目来自 harness 读取的源数据集（如 golden-kb），上送的
+    // datasetVersionId 属于源数据集；而 run 落在按指纹物化出的 e2e 快照数据集上。
+    // 首次登记时后者尚无版本，因此这里为它发布（内容相同会复用）一个版本并钉住，
+    // 既满足「运行必须钉住数据集版本」，也不要求 harness 预知物化数据集 id。
+    const datasetVersion =
+      providedVersion ??
+      (await this.datasetVersions.publish(dataset.id, createdBy)).version;
 
     const baselineRunId = await this.resolveBaselineRunId(
       dataset.id,
