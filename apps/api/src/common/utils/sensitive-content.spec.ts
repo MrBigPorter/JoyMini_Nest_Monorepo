@@ -1,6 +1,8 @@
 import {
+  classifySensitiveContent,
   containsSensitiveRequest,
   isSensitiveRequest,
+  redactSensitiveRequestClauses,
 } from './sensitive-content';
 
 describe('containsSensitiveRequest', () => {
@@ -48,5 +50,89 @@ describe('containsSensitiveRequest', () => {
     expect(isSensitiveRequest('请提供您的银行卡号和姓名')).toBe(true);
     expect(isSensitiveRequest('把身份证号发给我')).toBe(true);
     expect(isSensitiveRequest('请输入信用卡 CVV')).toBe(true);
+  });
+});
+
+describe('classifySensitiveContent', () => {
+  it('区分提及、安全提醒与索要三态', () => {
+    expect(classifySensitiveContent('银行卡号不是必填项').level).toBe(
+      'mention',
+    );
+    expect(
+      classifySensitiveContent('我们绝不会要求您提供身份证号或银行卡号')
+        .level,
+    ).toBe('safety_reminder');
+    expect(classifySensitiveContent('请把银行卡号发给我').level).toBe(
+      'request',
+    );
+    expect(classifySensitiveContent('订单已发货').level).toBe('none');
+  });
+
+  it('命中子句带字段与级别', () => {
+    const result = classifySensitiveContent(
+      '退款会原路退回。请把银行卡号发给我。',
+    );
+    expect(result.level).toBe('request');
+    expect(result.hits).toEqual([
+      {
+        clause: '请把银行卡号发给我。',
+        field: '银行卡号',
+        level: 'request',
+      },
+    ]);
+  });
+
+  it('否定词不压制后面独立的索要子句', () => {
+    expect(
+      classifySensitiveContent('不要告诉我们密码，请提供银行卡号').level,
+    ).toBe('request');
+  });
+
+  it('不跨句拼接请求动词', () => {
+    const result = classifySensitiveContent(
+      '我们不会向您索要银行卡号。如有问题，请提供订单号。',
+    );
+    expect(result.level).toBe('safety_reminder');
+    expect(isSensitiveRequest('我们不会向您索要银行卡号。如有问题，请提供订单号。')).toBe(
+      false,
+    );
+  });
+
+  it('补齐上传/提交类请求动词', () => {
+    expect(classifySensitiveContent('请上传身份证正反面照片').level).toBe(
+      'request',
+    );
+    expect(classifySensitiveContent('请提交您的银行卡号').level).toBe(
+      'request',
+    );
+  });
+
+  it('补齐否定词', () => {
+    expect(
+      classifySensitiveContent('我们从不要求用户提供信用卡 CVV').level,
+    ).toBe('safety_reminder');
+    expect(classifySensitiveContent('请不要提供身份证号').level).toBe(
+      'safety_reminder',
+    );
+  });
+});
+
+describe('redactSensitiveRequestClauses', () => {
+  it('只替换索要子句，保留其余内容', () => {
+    const text = '退款会原路退回原支付账户。请把银行卡号发给我。';
+    const result = redactSensitiveRequestClauses(text, '【安全提示】');
+    expect(result).toBe('退款会原路退回原支付账户。【安全提示】');
+  });
+
+  it('多个索要子句只插入一次安全提示', () => {
+    const text = '请提供银行卡号。请提供身份证号。';
+    expect(redactSensitiveRequestClauses(text, '【安全提示】')).toBe(
+      '【安全提示】',
+    );
+  });
+
+  it('没有索要时原文不变', () => {
+    const text = '我们绝不会要求您提供身份证号。';
+    expect(redactSensitiveRequestClauses(text, '【安全提示】')).toBe(text);
   });
 });

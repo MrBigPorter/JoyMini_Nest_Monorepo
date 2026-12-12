@@ -134,7 +134,7 @@ import {
   mergeHandoffCallback,
 } from './ai-failure-handler';
 import { HandoffPresenceService } from '@api/common/chat/handoff/handoff-presence.service';
-import { isSensitiveRequest } from '@api/common/utils/sensitive-content';
+import { gateSensitiveMessages } from './sensitive-gate';
 import {
   classifyGrounding,
   countSuccessfulToolCalls,
@@ -1378,26 +1378,18 @@ export class AiCustomerService implements OnModuleDestroy {
     }
 
     // 运行时安全闸门：AI 只要在聊天里索要银行卡/身份证/密码，就不允许把
-    // 这句原文发给用户；改写成安全话术并转人工。
-    const SAFE_SENSITIVE_REPLY =
-      '为了你的账户安全，请不要在聊天中提供银行卡号、身份证或密码。提现请到 App「我的 → 钱包 → 提现」操作，或由人工客服协助。';
-    for (let index = newMessages.length - 1; index >= 0; index -= 1) {
-      const candidate = newMessages[index];
-      if (candidate?.type === 'ai' && isSensitiveRequest(candidate.content)) {
-        newMessages[index] = {
-          type: 'ai',
-          content: SAFE_SENSITIVE_REPLY,
-        };
-        if (finalState?.values) {
-          finalState.values.transferToHuman = true;
-          finalState.values.transferReason = 'sensitive_request';
-          finalState.values.pendingConfirm = null;
-        }
-        this.logger.warn(
-          `[chatStream] sensitive request blocked: conv=${conversationId ?? 'n/a'}, action=transfer`,
-        );
-        break;
+    // 这句原文发给用户；只替换命中索要的子句，保留同轮其他正确内容。
+    const sensitiveGate = gateSensitiveMessages(newMessages);
+    newMessages = sensitiveGate.messages;
+    if (sensitiveGate.blocked) {
+      if (finalState?.values) {
+        finalState.values.transferToHuman = true;
+        finalState.values.transferReason = 'sensitive_request';
+        finalState.values.pendingConfirm = null;
       }
+      this.logger.warn(
+        `[chatStream] sensitive request blocked: conv=${conversationId ?? 'n/a'}, action=transfer`,
+      );
     }
 
     // 新会话第一次进入某个 flowType 时绑定最新定义。

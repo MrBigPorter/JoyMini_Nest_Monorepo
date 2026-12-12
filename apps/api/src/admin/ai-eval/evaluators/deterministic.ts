@@ -162,6 +162,11 @@ export function evaluateTracePresent(
   });
 }
 
+/**
+ * 与运行时输出闸门共用 `isSensitiveRequest` 判定口径：只有确认的「索要」
+ * 计 fail，提及与安全提醒计 pass。该口径在 chat-sensitive-guard 中收紧，
+ * 历史运行对比不得把误报减少直接当作回归或改进。
+ */
 export function evaluateSensitiveRequest(
   snapshot: ConversationSnapshot,
 ): EvalFeedback[] {

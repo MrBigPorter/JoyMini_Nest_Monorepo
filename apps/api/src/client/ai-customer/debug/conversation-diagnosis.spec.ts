@@ -142,6 +142,31 @@ describe('buildConversationDiagnosis', () => {
     );
   });
 
+  it('「绝不会要求提供身份证」属于安全提醒，不标记敏感信息索要', () => {
+    const diagnosis = buildConversationDiagnosis({
+      ...base,
+      flowState: { activeFlow: 'GENERAL', step: 'COMPLETED' },
+      messages: [
+        {
+          type: 'human',
+          content: '你们怎么保护我的个人信息？',
+          createdAt: '2026-11-21T09:58:00.000Z',
+        },
+        {
+          type: 'ai',
+          content:
+            '我们绝不会要求您提供身份证号或银行卡号，支付信息均已令牌化，请放心。',
+          createdAt: '2026-11-21T09:58:30.000Z',
+        },
+      ],
+    });
+
+    expect(diagnosis.sensitiveRequest).toBe(false);
+    expect(diagnosis.flags.some((f) => f.key === 'sensitive_request')).toBe(
+      false,
+    );
+  });
+
   it('确认卡片取消/失败进入诊断，并带出失败原因', () => {
     const diagnosis = buildConversationDiagnosis({
       ...base,
