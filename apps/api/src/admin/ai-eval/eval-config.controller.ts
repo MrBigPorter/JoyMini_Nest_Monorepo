@@ -30,7 +30,10 @@ import {
   CreateEvaluatorVersionDto,
   CreateVariableMappingDto,
   CreateVariableMappingVersionDto,
+  DisableAssignmentQueryDto,
   EvalScoreQueryDto,
+  EvaluatorActiveMutationDto,
+  MutationReasonQueryDto,
   WriteEvalScoreDto,
 } from './dto/eval-config.dto';
 
@@ -73,6 +76,7 @@ export class EvalConfigController {
   @Audit({
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_EVALUATOR_VERSION_CREATE,
+    risk: 'high',
   })
   @ApiOperation({ summary: '新建自定义判官（v1 并激活）' })
   createEvaluator(
@@ -88,6 +92,7 @@ export class EvalConfigController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_EVALUATOR_VERSION_CREATE,
     targetParam: 'evaluatorId',
+    risk: 'high',
   })
   @ApiOperation({ summary: '复制出新版本并激活（内置判官拒绝）' })
   createVersion(
@@ -104,13 +109,20 @@ export class EvalConfigController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_EVALUATOR_ACTIVATE,
     targetParam: 'versionId',
+    risk: 'high',
   })
   @ApiOperation({ summary: '切换激活版本（回滚只切指针）' })
   activateVersion(
     @Param('evaluatorId') evaluatorId: string,
     @Param('versionId') versionId: string,
+    @Body() dto: EvaluatorActiveMutationDto,
   ) {
-    return this.evaluatorService.activate(evaluatorId, versionId);
+    return this.evaluatorService.activate(
+      evaluatorId,
+      versionId,
+      dto.expectedVersion,
+      dto.reason,
+    );
   }
 
   @Post('evaluators/:evaluatorId/deactivate')
@@ -119,10 +131,18 @@ export class EvalConfigController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_EVALUATOR_DEACTIVATE,
     targetParam: 'evaluatorId',
+    risk: 'high',
   })
   @ApiOperation({ summary: '停用判官（清空激活指针，保留历史）' })
-  deactivate(@Param('evaluatorId') evaluatorId: string) {
-    return this.evaluatorService.deactivate(evaluatorId);
+  deactivate(
+    @Param('evaluatorId') evaluatorId: string,
+    @Body() dto: EvaluatorActiveMutationDto,
+  ) {
+    return this.evaluatorService.deactivate(
+      evaluatorId,
+      dto.expectedVersion,
+      dto.reason,
+    );
   }
 
   @Delete('versions/:versionId')
@@ -131,10 +151,14 @@ export class EvalConfigController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_EVALUATOR_DELETE,
     targetParam: 'versionId',
+    risk: 'high',
   })
   @ApiOperation({ summary: '软删未被引用的草案版本' })
-  deleteVersion(@Param('versionId') versionId: string) {
-    return this.evaluatorService.softDeleteVersion(versionId);
+  deleteVersion(
+    @Param('versionId') versionId: string,
+    @Query() query: MutationReasonQueryDto,
+  ) {
+    return this.evaluatorService.softDeleteVersion(versionId, query.reason);
   }
 
   @Post('versions/:versionId/restore')
@@ -143,10 +167,14 @@ export class EvalConfigController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_EVALUATOR_RESTORE,
     targetParam: 'versionId',
+    risk: 'high',
   })
   @ApiOperation({ summary: '恢复已软删的草案版本' })
-  restoreVersion(@Param('versionId') versionId: string) {
-    return this.evaluatorService.restoreVersion(versionId);
+  restoreVersion(
+    @Param('versionId') versionId: string,
+    @Query() query: MutationReasonQueryDto,
+  ) {
+    return this.evaluatorService.restoreVersion(versionId, query.reason);
   }
 
   @Get('rules')
@@ -280,6 +308,7 @@ export class EvalConfigController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_RULE_WRITE,
     targetParam: 'ruleKey',
+    risk: 'high',
   })
   @ApiOperation({ summary: '按 ruleKey 追加一个规则版本' })
   appendRuleVersion(
@@ -295,6 +324,7 @@ export class EvalConfigController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_RULE_ASSIGN,
     targetParam: 'ruleId',
+    risk: 'high',
   })
   @ApiOperation({ summary: '给规则指派判官版本（重复指派幂等）' })
   assignEvaluator(
@@ -302,7 +332,13 @@ export class EvalConfigController {
     @Body() dto: AssignRuleEvaluatorDto,
     @CurrentUserId() actorId: string,
   ) {
-    return this.ruleService.assign(ruleId, dto.evaluatorVersionId, actorId);
+    return this.ruleService.assign(
+      ruleId,
+      dto.evaluatorVersionId,
+      actorId,
+      dto.expectedVersion,
+      dto.reason,
+    );
   }
 
   @Delete('assignments/:assignmentId')
@@ -312,10 +348,18 @@ export class EvalConfigController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_RULE_ASSIGN,
     targetParam: 'assignmentId',
+    risk: 'high',
   })
   @ApiOperation({ summary: '停用规则指派（关闭生效区间）' })
-  disableAssignment(@Param('assignmentId') assignmentId: string) {
-    return this.ruleService.disableAssignment(assignmentId);
+  disableAssignment(
+    @Param('assignmentId') assignmentId: string,
+    @Query() query: DisableAssignmentQueryDto,
+  ) {
+    return this.ruleService.disableAssignment(
+      assignmentId,
+      query.expectedVersion,
+      query.reason,
+    );
   }
 
   @Get('scores')

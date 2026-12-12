@@ -30,6 +30,8 @@ import { AiEvalDatasetService } from './ai-eval-dataset.service';
 import {
   AddEvalCasesDto,
   CreateEvalDatasetDto,
+  EvalCaseMutationQueryDto,
+  EvalDatasetQueryDto,
   StartEvalRunDto,
   UpdateEvalCaseDto,
   UpdateEvalDatasetDto,
@@ -141,10 +143,14 @@ export class AiEvalController {
   @ApiOperation({ summary: '评测集详情' })
   async getDataset(
     @Param('id') id: string,
-    @Query() query: EvalPageQueryDto,
+    @Query() query: EvalDatasetQueryDto,
     @CurrentRole() role: string | null,
   ) {
-    const dataset = await this.datasetService.getDataset(id, query);
+    const dataset = await this.datasetService.getDataset(id, {
+      page: query.page,
+      pageSize: query.pageSize,
+      includeDeleted: query.includeDeleted === 'true',
+    });
     return redactSensitiveFields(dataset, role, [
       'cases.question',
       'cases.answer',
@@ -202,6 +208,7 @@ export class AiEvalController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
     targetParam: 'caseId',
+    risk: 'high',
   })
   @ApiOperation({ summary: '编辑评测用例（期望答案/要点等）' })
   async updateCase(
@@ -219,11 +226,16 @@ export class AiEvalController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
     targetParam: 'caseId',
+    risk: 'high',
   })
   @ApiOperation({ summary: '删除评测用例' })
-  async deleteCase(@Param('id') id: string, @Param('caseId') caseId: string) {
+  async deleteCase(
+    @Param('id') id: string,
+    @Param('caseId') caseId: string,
+    @Query() query: EvalCaseMutationQueryDto,
+  ) {
     this.assertEnabled();
-    return this.datasetService.deleteCase(id, caseId);
+    return this.datasetService.deleteCase(id, caseId, query.reason);
   }
 
   @Post('datasets/:id/cases/:caseId/restore')
@@ -232,11 +244,16 @@ export class AiEvalController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
     targetParam: 'caseId',
+    risk: 'high',
   })
   @ApiOperation({ summary: '恢复软删评测用例' })
-  async restoreCase(@Param('id') id: string, @Param('caseId') caseId: string) {
+  async restoreCase(
+    @Param('id') id: string,
+    @Param('caseId') caseId: string,
+    @Query() query: EvalCaseMutationQueryDto,
+  ) {
     this.assertEnabled();
-    return this.datasetService.restoreCase(id, caseId);
+    return this.datasetService.restoreCase(id, caseId, query.reason);
   }
 
   @Get('datasets/:id/cases/:caseId/versions')

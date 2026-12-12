@@ -2751,11 +2751,136 @@ export interface EvalCase {
   answer: string;
   expect: Record<string, any>;
   expected?: string | Record<string, any> | null;
+  /** 预期答案一等字段（correctness 判官的参考） */
+  expectedAnswer?: string | null;
   metadata?: Record<string, any> | null;
   sourceFeedbackId?: string | null;
   source?: string | null;
   tags: string[] | null;
+  /** 行级版本号：编辑产生新版本，冲突时回传 expectedCaseVersion */
+  version?: number;
+  isDeleted?: boolean;
   createdAt: string;
+}
+
+/** 用例不可变历史行（AiEvalCaseVersion）。 */
+export interface EvalCaseVersion {
+  id: string;
+  caseId: string;
+  version: number;
+  question: string;
+  answer: string;
+  expect: Record<string, any>;
+  tags: string[] | null;
+  expected: string | Record<string, any> | null;
+  expectedAnswer: string | null;
+  metadata: Record<string, any> | null;
+  validFrom: string;
+  validTo: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface EvalCaseVersionsResponse {
+  caseId: string;
+  /** 当前行版本，UI 用它标「当前」 */
+  currentVersion: number;
+  isDeleted: boolean;
+  versions: EvalCaseVersion[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface EvalEvaluatorVersion {
+  id: string;
+  evaluatorId: string;
+  version: number;
+  promptTemplate: string;
+  promptHash: string;
+  model: string;
+  vendor: string;
+  modelParams: Record<string, any> | null;
+  outputDefinition: Record<string, any> | null;
+  variableMapping: Record<string, any> | null;
+  isDeleted: boolean;
+  deletedAt: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface EvalEvaluator {
+  id: string;
+  key: string;
+  name: string;
+  description: string | null;
+  /** BUILTIN | CUSTOM */
+  source: string;
+  activeVersionId: string | null;
+  activeVersion?: EvalEvaluatorVersion | null;
+  /** 全部历史版本（含软删，按版本倒序） */
+  versions?: EvalEvaluatorVersion[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EvalRuleAssignment {
+  id: string;
+  ruleId: string;
+  evaluatorVersionId: string;
+  enabledAt: string;
+  disabledAt: string | null;
+  /** disabledAt === null */
+  active: boolean;
+  evaluatorVersion?: EvalEvaluatorVersion & {
+    evaluator?: { key: string; name: string } | null;
+  };
+}
+
+export interface EvalRule {
+  id: string;
+  ruleKey: string;
+  version: number;
+  name: string;
+  /** EXTERNAL_RUN | INTERNAL_RUN | DATASET_ITEM */
+  targetObject: string;
+  filter: Record<string, any> | null;
+  sampling: number;
+  delayMs: number;
+  isDeleted: boolean;
+  deletedAt: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  /** 同 ruleKey 下未删除的最大 version */
+  isCurrent?: boolean;
+  assignments?: EvalRuleAssignment[];
+}
+
+/** 运行钉住的配置快照；历史运行缺字段时为 null。 */
+export interface EvalRunPinnedVersions {
+  datasetVersion: {
+    id: string;
+    version: number;
+    contentHash: string;
+    datasetId: string;
+    datasetName: string | null;
+  } | null;
+  variableMappingVersion: {
+    id: string;
+    version: number;
+    mappingHash: string;
+    key: string | null;
+    name: string | null;
+  } | null;
+  evaluators: Array<{
+    evaluatorVersionId: string;
+    evaluatorKey: string | null;
+    evaluatorName: string | null;
+    version: number | null;
+    model: string | null;
+    vendor: string | null;
+    scoreType: string | null;
+  }>;
 }
 
 /** 知识库回归状态：当前语料 vs 上次全量运行快照（服务端实时计算） */
@@ -3023,6 +3148,8 @@ export interface EvalRun {
   summary: Record<string, any> | null;
   startedAt: string;
   finishedAt: string | null;
+  /** 运行钉住的数据集/映射/判官版本与模型；历史运行可能为 null */
+  pinnedVersions?: EvalRunPinnedVersions | null;
   /** 运行结果分页：results 只承载当前页 */
   resultsTotal?: number;
   page?: number;

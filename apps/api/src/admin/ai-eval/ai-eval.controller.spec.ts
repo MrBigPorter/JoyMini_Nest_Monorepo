@@ -882,11 +882,12 @@ describe('AiEvalController 数据集 schema 与用例版本', () => {
   it('恢复用例把数据集与用例 id 透传给服务', async () => {
     const { controller, datasetService } = createController();
 
-    await controller.restoreCase('dataset-1', 'case-1');
+    await controller.restoreCase('dataset-1', 'case-1', {});
 
     expect(datasetService.restoreCase).toHaveBeenCalledWith(
       'dataset-1',
       'case-1',
+      undefined,
     );
   });
 

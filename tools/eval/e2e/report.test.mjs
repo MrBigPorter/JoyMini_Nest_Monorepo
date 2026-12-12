@@ -360,6 +360,89 @@ test("renderSummary：模型间一致率按 measured / not_computable / 缺字�
   );
 });
 
+test("renderSummary：库内段展示钉住的数据集/映射/判官版本与模型，缺字段显示 —", () => {
+  const baseMeta = {
+    startedAt: "2026-12-12T10:00:00Z",
+    finishedAt: "2026-12-12T10:30:00Z",
+    apiBaseUrl: "http://localhost:3000/api",
+    businessId: "simulation_support_v1",
+    trafficSource: "e2e_acceptance_v1",
+    gitSha: "abc1234",
+    branch: "feat/x",
+    accountCount: 12,
+    concurrency: 4,
+    datasetFingerprint: "deadbeef1234",
+    chatModel: "deepseek-chat",
+    judgeModel: "deepseek-chat",
+  };
+  const render = (pinnedVersions) =>
+    renderSummary({
+      meta: {
+        ...baseMeta,
+        externalRun: {
+          id: "run-1",
+          summary: { total: 1 },
+          consistency: null,
+          pinnedVersions,
+        },
+      },
+      fixtures: { log: [], blockers: [] },
+      stats: { requests: 10, throttled: 0, retries: 0 },
+      cases: [knowledgeCase()],
+    });
+
+  const withPins = render({
+    datasetVersion: {
+      id: "dsv-1",
+      version: 3,
+      datasetId: "ds-1",
+      datasetName: "sim",
+    },
+    variableMappingVersion: {
+      id: "vmv-1",
+      version: 2,
+      key: "builtin-v5",
+      name: "内置 v5",
+    },
+    evaluators: [
+      {
+        evaluatorVersionId: "evv-1",
+        evaluatorKey: "correctness",
+        evaluatorName: "答案正确性",
+        version: 3,
+        model: "deepseek-chat",
+        vendor: "deepseek",
+        scoreType: "BOOLEAN",
+      },
+    ],
+  });
+  assert.ok(withPins.includes("| 钉住数据集版本 | sim v3 |"));
+  assert.ok(withPins.includes("| 钉住变量映射版本 | 内置 v5 v2 |"));
+  assert.ok(
+    withPins.includes(
+      "| 钉住判官版本（模型 / 供应商 · 分数类型） | 答案正确性 v3（deepseek-chat / deepseek · BOOLEAN） |",
+    ),
+  );
+
+  const partial = render({
+    datasetVersion: { id: "dsv-9", version: 1, datasetId: "ds-9" },
+    variableMappingVersion: null,
+    evaluators: [],
+  });
+  assert.ok(partial.includes("| 钉住数据集版本 | ds-9 v1 |"));
+  assert.ok(partial.includes("| 钉住变量映射版本 | — |"));
+  assert.ok(
+    partial.includes("| 钉住判官版本（模型 / 供应商 · 分数类型） | — |"),
+  );
+
+  const missing = render(null);
+  assert.ok(missing.includes("| 钉住数据集版本 | — |"));
+  assert.ok(missing.includes("| 钉住变量映射版本 | — |"));
+  assert.ok(
+    missing.includes("| 钉住判官版本（模型 / 供应商 · 分数类型） | — |"),
+  );
+});
+
 test("renderSummary：输出结论表、动作明细与判定口径", () => {
   const text = renderSummary({
     meta: {

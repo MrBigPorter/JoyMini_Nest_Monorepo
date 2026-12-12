@@ -1202,6 +1202,8 @@ export async function main(env = process.env) {
         externalRun.baselineRunId = record?.baselineRunId ?? null;
         externalRun.isBaseline = Boolean(record?.isBaseline);
         externalRun.summary = summary;
+        // 运行钉住的配置快照（库内回读），报告按它渲染，不跟随当前激活版本。
+        externalRun.pinnedVersions = record?.pinnedVersions ?? null;
         externalRun.consistency = compareSummaryWithRecord(
           summarizeExternalResults(payload, {
             scope: config.scope,

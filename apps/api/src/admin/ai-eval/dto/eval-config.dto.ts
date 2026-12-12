@@ -1,3 +1,4 @@
+import { Type } from 'class-transformer';
 import {
   IsBoolean,
   IsIn,
@@ -19,6 +20,12 @@ export const EVAL_RULE_TARGETS = [
 ] as const;
 
 export class CreateEvalEvaluatorDto {
+  /** 变更原因，写入同事务审计。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
   @IsString()
   @MaxLength(100)
   key!: string;
@@ -58,6 +65,26 @@ export class CreateEvalEvaluatorDto {
 }
 
 export class CreateEvaluatorVersionDto {
+  /** 变更原因，写入同事务审计。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
+  /**
+   * 期望的当前激活版本号。携带时做乐观并发校验：
+   * 激活指针已变化则返回 409，不产生新版本。
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  expectedVersion?: number;
+
+  /** 内容指纹相同也强制新建（用于有意重复的复制）。 */
+  @IsOptional()
+  @IsBoolean()
+  force?: boolean;
+
   @IsString()
   @MaxLength(20000)
   promptTemplate!: string;
@@ -84,6 +111,18 @@ export class CreateEvaluatorVersionDto {
 }
 
 export class CreateEvalRuleVersionDto {
+  /** 变更原因，写入同事务审计。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
+  /** 期望的当前规则版本号；不匹配返回 409，不追加新版本。 */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  expectedVersion?: number;
+
   @IsString()
   @MaxLength(100)
   ruleKey!: string;
@@ -111,9 +150,57 @@ export class CreateEvalRuleVersionDto {
 }
 
 export class AssignRuleEvaluatorDto {
+  /** 变更原因，写入同事务审计。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
+  /** 期望的规则当前版本号；不匹配返回 409，不修改指派。 */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  expectedVersion?: number;
+
   @IsString()
   @MaxLength(32)
   evaluatorVersionId!: string;
+}
+
+/** 激活/停用判官的请求体：可选期望版本用于乐观并发。 */
+export class EvaluatorActiveMutationDto {
+  /** 变更原因，写入同事务审计。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  expectedVersion?: number;
+}
+
+/** 版本删除/恢复等无请求体的写操作：可选变更原因。 */
+export class MutationReasonQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+/** 停用指派（DELETE）的查询参数：可选期望规则版本与原因。 */
+export class DisableAssignmentQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  expectedVersion?: number;
 }
 
 export class WriteEvalScoreDto {

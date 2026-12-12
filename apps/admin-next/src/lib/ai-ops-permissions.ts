@@ -71,6 +71,11 @@ export function canManageSupportChannels(role: string): boolean {
   return role === 'SUPER_ADMIN' || role === 'ADMIN';
 }
 
+/** 评测配置写入口（evaluator/规则/用例）：VIEWER 只读，后端最终判定。 */
+export function canManageEvalConfig(role: string): boolean {
+  return role === 'SUPER_ADMIN' || role === 'ADMIN';
+}
+
 /** 发布门禁切换：后端仅 ADMIN/SUPER_ADMIN。 */
 export function canSwitchReleaseGate(role: string): boolean {
   return role === 'SUPER_ADMIN' || role === 'ADMIN';

@@ -25,6 +25,8 @@ const mockBatchExcludeFeedback = vi.hoisted(() => vi.fn());
 const mockListDatasets = vi.hoisted(() => vi.fn());
 const mockAddCases = vi.hoisted(() => vi.fn());
 const mockUpdateCase = vi.hoisted(() => vi.fn());
+const mockListCaseVersions = vi.hoisted(() => vi.fn());
+const mockRestoreCase = vi.hoisted(() => vi.fn());
 const mockGetDataset = vi.hoisted(() => vi.fn());
 const mockGetRun = vi.hoisted(() => vi.fn());
 const mockGetRunDiff = vi.hoisted(() => vi.fn());
@@ -71,6 +73,8 @@ vi.mock('@/api', () => ({
     createDataset: vi.fn(),
     addCases: (...args: unknown[]) => mockAddCases(...args),
     updateCase: (...args: unknown[]) => mockUpdateCase(...args),
+    listCaseVersions: (...args: unknown[]) => mockListCaseVersions(...args),
+    restoreCase: (...args: unknown[]) => mockRestoreCase(...args),
     startRun: (...args: unknown[]) => mockStartRun(...args),
     getRun: (...args: unknown[]) => mockGetRun(...args),
     getRunDiff: (...args: unknown[]) => mockGetRunDiff(...args),
@@ -1793,6 +1797,16 @@ describe('AiQualityPage', () => {
 
   it('保存判分条件只提交 expect，并保留非文本条件', async () => {
     mockUpdateCase.mockResolvedValue({});
+    mockRestoreCase.mockResolvedValue({});
+    mockListCaseVersions.mockResolvedValue({
+      caseId: 'case-1',
+      currentVersion: 2,
+      isDeleted: false,
+      versions: [],
+      total: 0,
+      page: 1,
+      pageSize: 50,
+    });
     const detail = {
       ...evalDatasetDetail,
       cases: [
@@ -1860,6 +1874,202 @@ describe('AiQualityPage', () => {
 
     expect(screen.getByText('最多 20 条必含关键词')).toBeTruthy();
     expect(mockUpdateCase).not.toHaveBeenCalled();
+  });
+
+  it('用例编辑保存题干/预期答案/标签并携带 expectedCaseVersion', async () => {
+    const detail = {
+      ...evalDatasetDetail,
+      cases: [
+        {
+          ...evalDatasetDetail.cases[0],
+          id: 'case-full',
+          version: 2,
+          expectedAnswer: '7 天内原路退回',
+          tags: ['refund'],
+          expect: { mustMention: ['3 个工作日'], confirmAction: 'order.refund' },
+        },
+      ],
+    };
+    const enterEval = wireEvalTab(detail);
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑用例' }));
+    fireEvent.change(screen.getByLabelText('用例题干'), {
+      target: { value: '退款多久到账' },
+    });
+    fireEvent.change(screen.getByLabelText('预期答案'), {
+      target: { value: '7 天内原路退回' },
+    });
+    fireEvent.change(screen.getByLabelText('用例标签'), {
+      target: { value: 'refund, 售后' },
+    });
+    fireEvent.change(screen.getByLabelText('用例必含关键词'), {
+      target: { value: '3 个工作日\n原路退回' },
+    });
+    fireEvent.change(screen.getByLabelText('用例变更原因'), {
+      target: { value: '补充预期答案' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存用例' }));
+
+    await waitFor(() => expect(mockUpdateCase).toHaveBeenCalled());
+    expect(mockUpdateCase).toHaveBeenCalledWith('ds-1', 'case-full', {
+      question: '退款多久到账',
+      expectedAnswer: '7 天内原路退回',
+      tags: ['refund', '售后'],
+      expect: {
+        mustMention: ['3 个工作日', '原路退回'],
+        confirmAction: 'order.refund',
+      },
+      expectedCaseVersion: 2,
+      reason: '补充预期答案',
+    });
+    await waitFor(() =>
+      expect(screen.getByText('用例已更新，已生成新版本')).toBeTruthy(),
+    );
+  });
+
+  it('题干重复被拒绝时展示后端原因且保留编辑表单', async () => {
+    mockUpdateCase.mockRejectedValueOnce(
+      new Error('题干与数据集内已有用例重复：怎么退款'),
+    );
+    const enterEval = wireEvalTab({
+      ...evalDatasetDetail,
+      cases: [{ ...evalDatasetDetail.cases[0], id: 'case-dup', version: 1 }],
+    });
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑用例' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存用例' }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('题干与数据集内已有用例重复：怎么退款'),
+      ).toBeTruthy(),
+    );
+    expect(screen.getByLabelText('用例题干')).toBeTruthy();
+  });
+
+  it('版本历史按需加载并展示行级快照', async () => {
+    mockListCaseVersions.mockResolvedValueOnce({
+      caseId: 'case-ver',
+      currentVersion: 2,
+      isDeleted: false,
+      versions: [
+        {
+          id: 'cv-2',
+          caseId: 'case-ver',
+          version: 2,
+          question: '退款多久到账',
+          answer: '7 天',
+          expect: {},
+          tags: null,
+          expected: null,
+          expectedAnswer: '7 天',
+          metadata: null,
+          validFrom: '2026-01-02T00:00:00.000Z',
+          validTo: null,
+          createdBy: null,
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+        {
+          id: 'cv-1',
+          caseId: 'case-ver',
+          version: 1,
+          question: '怎么退款',
+          answer: '旧回答',
+          expect: {},
+          tags: null,
+          expected: null,
+          expectedAnswer: null,
+          metadata: null,
+          validFrom: '2026-01-01T00:00:00.000Z',
+          validTo: '2026-01-02T00:00:00.000Z',
+          createdBy: null,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 50,
+    });
+    const enterEval = wireEvalTab({
+      ...evalDatasetDetail,
+      cases: [{ ...evalDatasetDetail.cases[0], id: 'case-ver', version: 2 }],
+    });
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }));
+
+    await waitFor(() =>
+      expect(mockListCaseVersions).toHaveBeenCalledWith('ds-1', 'case-ver'),
+    );
+    expect(await screen.findByText('版本历史（当前 v2）')).toBeTruthy();
+    expect(screen.getByText(/v1 · 怎么退款/)).toBeTruthy();
+  });
+
+  it('软删用例显示删除标记，只提供恢复入口', async () => {
+    const enterEval = wireEvalTab({
+      ...evalDatasetDetail,
+      casesTotal: 1,
+      cases: [
+        {
+          ...evalDatasetDetail.cases[0],
+          id: 'case-del',
+          version: 3,
+          isDeleted: true,
+        },
+      ],
+    });
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+
+    expect(screen.getByText('已删除')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '编辑用例' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '恢复' }));
+    await waitFor(() =>
+      expect(mockRestoreCase).toHaveBeenCalledWith('ds-1', 'case-del'),
+    );
+    await waitFor(() => expect(screen.getByText('用例已恢复')).toBeTruthy());
+  });
+
+  it('开启「显示已删除」后按 includeDeleted 重新读取', async () => {
+    const enterEval = wireEvalTab(evalDatasetDetail);
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+
+    fireEvent.click(screen.getByLabelText('显示已删除'));
+
+    await waitFor(() =>
+      expect(mockGetDataset).toHaveBeenLastCalledWith(
+        'ds-1',
+        expect.objectContaining({ includeDeleted: true }),
+      ),
+    );
   });
 
   it('用例列表分页：下一页请求第 2 页', () => {
@@ -3626,6 +3836,121 @@ describe('AiQualityPage', () => {
       await waitFor(() => expect(mockGetRun).toHaveBeenCalled());
       expect(
         screen.getByText(/执行错误：实时调用失败（live_call）/),
+      ).toBeTruthy();
+    });
+  });
+
+  describe('运行钉住版本与模型一致率', () => {
+    function openRun(run: unknown) {
+      const enterEval = wireEvalTab(evalDatasetDetail, run);
+      render(<AiQualityPage />);
+      enterEval();
+      openTab('回归测试');
+      fireEvent.change(screen.getByLabelText('选择评测集'), {
+        target: { value: 'ds-1' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
+    }
+
+    it('展示数据集/映射/判官版本、模型、分数类型与一致率', async () => {
+      openRun({
+        id: 'base-run-1',
+        datasetId: 'ds-1',
+        status: 'COMPLETED',
+        mode: 'LIVE',
+        createdBy: 'admin',
+        summary: {
+          total: 2,
+          processed: 2,
+          judged: 2,
+          judgeModelAgreement: {
+            status: 'measured',
+            value: 0.75,
+            sampleSize: 4,
+            evaluators: ['ev-v1', 'ev-v2'],
+          },
+        },
+        startedAt: '2026-01-02T00:00:00.000Z',
+        finishedAt: '2026-01-02T00:10:00.000Z',
+        pinnedVersions: {
+          datasetVersion: {
+            id: 'dv-1',
+            version: 3,
+            contentHash: 'a'.repeat(64),
+            datasetId: 'ds-1',
+            datasetName: '售后退款回归集',
+          },
+          variableMappingVersion: {
+            id: 'mv-2',
+            version: 2,
+            mappingHash: 'b'.repeat(64),
+            key: 'judge-input-v5',
+            name: '判官输入 v5',
+          },
+          evaluators: [
+            {
+              evaluatorVersionId: 'ev-v1',
+              evaluatorKey: 'correctness',
+              evaluatorName: '答案准确性',
+              version: 3,
+              model: 'deepseek-chat',
+              vendor: 'deepseek',
+              scoreType: 'BOOLEAN',
+            },
+            {
+              evaluatorVersionId: 'ev-v2',
+              evaluatorKey: 'faithfulness',
+              evaluatorName: '忠实度',
+              version: 1,
+              model: 'qwen-plus',
+              vendor: 'qwen',
+              scoreType: 'NUMERIC',
+            },
+          ],
+        },
+      });
+
+      await waitFor(() => expect(mockGetRun).toHaveBeenCalled());
+      expect(screen.getByText(/数据集 v3/)).toBeTruthy();
+      expect(screen.getByText(/映射 v2/)).toBeTruthy();
+      expect(
+        screen.getByText(/答案准确性 v3（deepseek-chat\/deepseek · BOOLEAN）/),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(/忠实度 v1（qwen-plus\/qwen · NUMERIC）/),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(/模型间一致率 75.0%（4 条可计算，2 个判官版本）/),
+      ).toBeTruthy();
+    });
+
+    it('缺钉住版本或参与判官不足 2 路时显示未记录/不可计算', async () => {
+      openRun({
+        id: 'base-run-1',
+        datasetId: 'ds-1',
+        status: 'COMPLETED',
+        mode: 'LIVE',
+        createdBy: 'admin',
+        summary: {
+          total: 1,
+          processed: 1,
+          judged: 1,
+          judgeModelAgreement: {
+            status: 'not_computable',
+            value: null,
+            sampleSize: 0,
+            evaluators: [],
+          },
+        },
+        startedAt: '2026-01-02T00:00:00.000Z',
+        finishedAt: '2026-01-02T00:10:00.000Z',
+        pinnedVersions: null,
+      });
+
+      await waitFor(() => expect(mockGetRun).toHaveBeenCalled());
+      expect(screen.getByText(/钉住版本：未记录/)).toBeTruthy();
+      expect(
+        screen.getByText(/模型间一致率 不可计算（参与判官不足 2 路或缺分数）/),
       ).toBeTruthy();
     });
   });

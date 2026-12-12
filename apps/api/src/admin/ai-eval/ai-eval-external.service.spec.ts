@@ -124,6 +124,7 @@ function makeService() {
       createMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     aiScore: { create: jest.fn() },
+    evalScore: { findMany: jest.fn().mockResolvedValue([]) },
     evalDatasetVersion: {
       findFirst: jest.fn().mockResolvedValue({ id: 'dsv-1' }),
     },

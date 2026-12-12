@@ -3,13 +3,23 @@ import {
   ArrayMaxSize,
   IsArray,
   IsIn,
+  IsInt,
   IsObject,
   IsOptional,
   IsString,
   MaxLength,
+  Min,
   ValidateNested,
 } from 'class-validator';
 import { EVAL_CASE_LIMITS, IsEvalExpectation } from './eval-input.validators';
+import { EvalPageQueryDto } from './eval-run.dto';
+
+/** 数据集详情：includeDeleted=true 时附带软删用例，供恢复入口使用。 */
+export class EvalDatasetQueryDto extends EvalPageQueryDto {
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  includeDeleted?: 'true' | 'false';
+}
 
 export class CreateEvalDatasetDto {
   @IsString()
@@ -96,6 +106,18 @@ export class EvalCaseDto {
 }
 
 export class UpdateEvalCaseDto {
+  /** 变更原因，写入同事务审计。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
+  /** 期望的用例当前版本号；不匹配返回 409，不产生新版本。 */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  expectedCaseVersion?: number;
+
   @IsOptional()
   @IsString()
   @MaxLength(EVAL_CASE_LIMITS.question)
@@ -128,6 +150,14 @@ export class UpdateEvalCaseDto {
   @IsString({ each: true })
   @MaxLength(EVAL_CASE_LIMITS.tagLength, { each: true })
   tags?: string[];
+}
+
+/** 用例软删/恢复：可选变更原因，写入同事务审计。 */
+export class EvalCaseMutationQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }
 
 export class AddEvalCasesDto {

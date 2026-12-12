@@ -5,9 +5,12 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
 import { hashPrompt } from '@api/admin/rag/judge-prompts';
+import { hashCanonical } from './eval-canonical-json';
 import {
   CreateEvalEvaluatorDto,
   CreateEvaluatorVersionDto,
@@ -23,15 +26,18 @@ import {
  */
 @Injectable()
 export class EvalEvaluatorService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditLogService,
+  ) {}
 
   async list() {
     return this.prisma.evalEvaluator.findMany({
       orderBy: { key: 'asc' },
       include: {
         activeVersion: true,
+        // 含软删版本：UI 的历史区需要展示并允许恢复，由 isDeleted 区分。
         versions: {
-          where: { isDeleted: false },
           orderBy: { version: 'desc' },
         },
       },
@@ -81,11 +87,21 @@ export class EvalEvaluatorService {
             createdBy: actorId,
           },
         });
-        return tx.evalEvaluator.update({
+        const created = await tx.evalEvaluator.update({
           where: { id: evaluator.id },
           data: { activeVersionId: version.id },
           include: { activeVersion: true },
         });
+        await this.audit.recordTx(tx, {
+          module: AUDIT_MODULE.EVAL,
+          action: AUDIT_ACTION.EVAL_EVALUATOR_VERSION_CREATE,
+          target: dto.key,
+          from: null,
+          to: 1,
+          reason: dto.reason ?? null,
+          actorId,
+        });
+        return created;
       });
     } catch (error) {
       if (isPrismaUniqueConstraintError(error)) {
@@ -109,12 +125,52 @@ export class EvalEvaluatorService {
       await this.lockKey(tx, evaluatorId);
       const evaluator = await tx.evalEvaluator.findUnique({
         where: { id: evaluatorId },
+        include: { activeVersion: { select: { id: true, version: true } } },
       });
       if (!evaluator) throw new NotFoundException('评测判官不存在');
       if (evaluator.source === 'BUILTIN') {
         throw new BadRequestException(
           '内置判官版本不可修改；请新建 CUSTOM 判官再编辑',
         );
+      }
+      this.assertExpectedVersion(
+        evaluator.activeVersion?.version ?? null,
+        dto.expectedVersion,
+      );
+
+      const promptHash = hashPrompt(dto.promptTemplate);
+      const fingerprint = this.versionFingerprint({
+        evaluatorId,
+        promptHash,
+        model: dto.model,
+        vendor: dto.vendor,
+        modelParams: dto.modelParams ?? {},
+        outputDefinition: dto.outputDefinition ?? {},
+        variableMapping: dto.variableMapping ?? {},
+      });
+
+      // 复制幂等：与最新未删除版本内容完全相同则不产生新版本。
+      // `force: true` 用于有意保留重复内容的场景（例如重跑历史口径）。
+      const latest = await tx.evalEvaluatorVersion.findFirst({
+        where: { evaluatorId, isDeleted: false },
+        orderBy: { version: 'desc' },
+      });
+      if (
+        !dto.force &&
+        latest &&
+        this.versionFingerprint(latest) === fingerprint
+      ) {
+        // 幂等命中：没有新内容，但仍记录一次「复制请求」审计。
+        await this.audit.recordTx(tx, {
+          module: AUDIT_MODULE.EVAL,
+          action: AUDIT_ACTION.EVAL_EVALUATOR_VERSION_CREATE,
+          target: evaluator.key,
+          from: latest.version,
+          to: latest.version,
+          reason: dto.reason ?? null,
+          actorId,
+        });
+        return { ...latest, created: false };
       }
 
       const aggregate = await tx.evalEvaluatorVersion.aggregate({
@@ -127,7 +183,7 @@ export class EvalEvaluatorService {
           evaluatorId,
           version: nextVersion,
           promptTemplate: dto.promptTemplate,
-          promptHash: hashPrompt(dto.promptTemplate),
+          promptHash,
           model: dto.model,
           vendor: dto.vendor,
           modelParams: (dto.modelParams ?? {}) as Prisma.InputJsonValue,
@@ -141,38 +197,139 @@ export class EvalEvaluatorService {
         where: { id: evaluatorId },
         data: { activeVersionId: version.id },
       });
-      return version;
+      await this.audit.recordTx(tx, {
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_EVALUATOR_VERSION_CREATE,
+        target: evaluator.key,
+        from: evaluator.activeVersion?.version ?? null,
+        to: nextVersion,
+        reason: dto.reason ?? null,
+        actorId,
+      });
+      return { ...version, created: true };
     });
   }
 
-  /** 回滚：只切换激活指针，历史版本内容与历史运行不动。 */
-  async activate(evaluatorId: string, versionId: string) {
-    const version = await this.prisma.evalEvaluatorVersion.findFirst({
-      where: { id: versionId, evaluatorId, isDeleted: false },
-    });
-    if (!version) throw new NotFoundException('判官版本不存在或已删除');
-    return this.prisma.evalEvaluator.update({
-      where: { id: evaluatorId },
-      data: { activeVersionId: version.id },
-      include: { activeVersion: true },
+  /**
+   * 回滚：只切换激活指针，历史版本内容与历史运行不动。
+   * 携带 expectedVersion 时，指针已被别人改过就返回 409。
+   */
+  async activate(
+    evaluatorId: string,
+    versionId: string,
+    expectedVersion?: number,
+    reason?: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockKey(tx, evaluatorId);
+      const evaluator = await tx.evalEvaluator.findUnique({
+        where: { id: evaluatorId },
+        include: { activeVersion: { select: { id: true, version: true } } },
+      });
+      if (!evaluator) throw new NotFoundException('评测判官不存在');
+      this.assertExpectedVersion(
+        evaluator.activeVersion?.version ?? null,
+        expectedVersion,
+      );
+
+      const version = await tx.evalEvaluatorVersion.findFirst({
+        where: { id: versionId, evaluatorId, isDeleted: false },
+      });
+      if (!version) throw new NotFoundException('判官版本不存在或已删除');
+
+      // 重复激活同一版本是幂等操作，直接返回当前状态。
+      if (evaluator.activeVersionId === version.id) {
+        await this.audit.recordTx(tx, {
+          module: AUDIT_MODULE.EVAL,
+          action: AUDIT_ACTION.EVAL_EVALUATOR_ACTIVATE,
+          target: evaluator.key,
+          from: version.version,
+          to: version.version,
+          reason: reason ?? null,
+        });
+        return tx.evalEvaluator.findUniqueOrThrow({
+          where: { id: evaluatorId },
+          include: { activeVersion: true },
+        });
+      }
+
+      const updated = await tx.evalEvaluator.updateMany({
+        where: { id: evaluatorId, activeVersionId: evaluator.activeVersionId },
+        data: { activeVersionId: version.id },
+      });
+      if (updated.count === 0) {
+        throw new ConflictException('判官激活版本已被其他请求修改，请刷新后重试');
+      }
+      await this.audit.recordTx(tx, {
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_EVALUATOR_ACTIVATE,
+        target: evaluator.key,
+        from: evaluator.activeVersion?.version ?? null,
+        to: version.version,
+        reason: reason ?? null,
+      });
+      return tx.evalEvaluator.findUniqueOrThrow({
+        where: { id: evaluatorId },
+        include: { activeVersion: true },
+      });
     });
   }
 
-  /** 停用：清空激活指针；历史与版本内容保留。 */
-  async deactivate(evaluatorId: string) {
-    const evaluator = await this.prisma.evalEvaluator.findUnique({
-      where: { id: evaluatorId },
-      select: { id: true },
-    });
-    if (!evaluator) throw new NotFoundException('评测判官不存在');
-    return this.prisma.evalEvaluator.update({
-      where: { id: evaluatorId },
-      data: { activeVersionId: null },
-      include: { activeVersion: true },
+  /** 停用：清空激活指针；历史与版本内容保留。重复停用保持幂等。 */
+  async deactivate(
+    evaluatorId: string,
+    expectedVersion?: number,
+    reason?: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockKey(tx, evaluatorId);
+      const evaluator = await tx.evalEvaluator.findUnique({
+        where: { id: evaluatorId },
+        include: { activeVersion: { select: { id: true, version: true } } },
+      });
+      if (!evaluator) throw new NotFoundException('评测判官不存在');
+      this.assertExpectedVersion(
+        evaluator.activeVersion?.version ?? null,
+        expectedVersion,
+      );
+
+      if (evaluator.activeVersionId === null) {
+        await this.audit.recordTx(tx, {
+          module: AUDIT_MODULE.EVAL,
+          action: AUDIT_ACTION.EVAL_EVALUATOR_DEACTIVATE,
+          target: evaluator.key,
+          from: null,
+          to: null,
+          reason: reason ?? null,
+        });
+        return tx.evalEvaluator.findUniqueOrThrow({
+          where: { id: evaluatorId },
+          include: { activeVersion: true },
+        });
+      }
+      const updated = await tx.evalEvaluator.updateMany({
+        where: { id: evaluatorId, activeVersionId: evaluator.activeVersionId },
+        data: { activeVersionId: null },
+      });
+      if (updated.count === 0) {
+        throw new ConflictException('判官激活版本已被其他请求修改，请刷新后重试');
+      }
+      await this.audit.recordTx(tx, {
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_EVALUATOR_DEACTIVATE,
+        target: evaluator.key,
+        from: evaluator.activeVersion?.version ?? null,
+        to: null,
+        reason: reason ?? null,
+      });
+      return tx.evalEvaluator.findUniqueOrThrow({
+        where: { id: evaluatorId },
+        include: { activeVersion: true },
+      });
     });
   }
 
-  async softDeleteVersion(versionId: string) {
+  async softDeleteVersion(versionId: string, reason?: string) {
     return this.prisma.$transaction(async (tx) => {
       const version = await tx.evalEvaluatorVersion.findUnique({
         where: { id: versionId },
@@ -204,24 +361,84 @@ export class EvalEvaluatorService {
         );
       }
 
-      return tx.evalEvaluatorVersion.update({
+      const deleted = await tx.evalEvaluatorVersion.update({
         where: { id: versionId },
         data: { isDeleted: true, deletedAt: new Date() },
       });
+      await this.audit.recordTx(tx, {
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_EVALUATOR_DELETE,
+        target: versionId,
+        from: version.version,
+        to: 'deleted',
+        reason: reason ?? null,
+      });
+      return deleted;
     });
   }
 
-  async restoreVersion(versionId: string) {
-    const version = await this.prisma.evalEvaluatorVersion.findUnique({
-      where: { id: versionId },
-      select: { id: true, isDeleted: true },
+  async restoreVersion(versionId: string, reason?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const version = await tx.evalEvaluatorVersion.findUnique({
+        where: { id: versionId },
+      });
+      if (!version) throw new NotFoundException('判官版本不存在');
+      let restored = version;
+      if (version.isDeleted) {
+        restored = await tx.evalEvaluatorVersion.update({
+          where: { id: versionId },
+          data: { isDeleted: false, deletedAt: null },
+        });
+      }
+      await this.audit.recordTx(tx, {
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_EVALUATOR_RESTORE,
+        target: versionId,
+        from: version.isDeleted ? 'deleted' : version.version,
+        to: version.version,
+        reason: reason ?? null,
+      });
+      return restored;
     });
-    if (!version) throw new NotFoundException('判官版本不存在');
-    if (!version.isDeleted) return version;
-    return this.prisma.evalEvaluatorVersion.update({
-      where: { id: versionId },
-      data: { isDeleted: false, deletedAt: null },
+  }
+
+  /**
+   * 判官版本内容指纹：prompt hash、模型、供应商、模型参数、
+   * 输出定义与变量映射共同决定。用于「复制为新版本」的幂等判定。
+   */
+  private versionFingerprint(version: {
+    evaluatorId: string;
+    promptHash: string;
+    model: string;
+    vendor: string;
+    modelParams: unknown;
+    outputDefinition: unknown;
+    variableMapping: unknown;
+  }): string {
+    return hashCanonical({
+      evaluatorId: version.evaluatorId,
+      promptHash: version.promptHash,
+      model: version.model,
+      vendor: version.vendor,
+      modelParams: version.modelParams ?? {},
+      outputDefinition: version.outputDefinition ?? {},
+      variableMapping: version.variableMapping ?? {},
     });
+  }
+
+  /**
+   * 乐观并发校验：期望版本与当前激活版本不一致时返回 409。
+   * 缺省 expectedVersion 时保持旧客户端行为。
+   */
+  private assertExpectedVersion(
+    current: number | null,
+    expected: number | undefined,
+  ): void {
+    if (expected === undefined) return;
+    if (current === expected) return;
+    throw new ConflictException(
+      `判官激活版本已变化（当前 ${current ?? '未激活'}，期望 ${expected}），请刷新后重试`,
+    );
   }
 
   /** 同一 key 的版本号分配串行化，避免并发创建拿到同一版本号。 */

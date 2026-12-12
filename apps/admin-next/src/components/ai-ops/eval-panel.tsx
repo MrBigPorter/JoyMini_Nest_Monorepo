@@ -49,6 +49,7 @@ import type {
   DocumentChunkDiff,
   DocumentChunkDiffEntry,
   EvalCaseHistory,
+  EvalCaseVersionsResponse,
   EvalDataset,
   EvalRun,
   KbRegressionStatus,
@@ -595,6 +596,26 @@ export function EvalPanel() {
     caseId: string;
     text: string;
   } | null>(null);
+  // 用例完整编辑：题干/预期答案/标签/判分条件；保存产生行级新版本。
+  const [caseEdit, setCaseEdit] = useState<{
+    caseId: string;
+    version: number;
+    question: string;
+    expectedAnswer: string;
+    tags: string;
+    mustMention: string;
+    expect: Record<string, any>;
+    reason: string;
+  } | null>(null);
+  // 版本历史按需加载，不额外占用 useRequest 槽位。
+  const [caseVersions, setCaseVersions] = useState<{
+    caseId: string;
+    data: EvalCaseVersionsResponse;
+  } | null>(null);
+  const [caseVersionsLoading, setCaseVersionsLoading] = useState(false);
+  const [caseVersionsError, setCaseVersionsError] = useState('');
+  // 恢复入口需要看到软删行；默认列表仍只显示在用用例。
+  const [showDeleted, setShowDeleted] = useState(false);
   const [runId, setRunId] = useState('');
   const [mode, setMode] = useState<'STORED' | 'LIVE'>('STORED');
   const [baselineRunId, setBaselineRunId] = useState('');
@@ -634,9 +655,12 @@ export function EvalPanel() {
   const { data: dataset, refresh: refreshDataset } = useRequest(
     () =>
       selectedId
-        ? aiQualityApi.getDataset(selectedId, { page: casesPage })
+        ? aiQualityApi.getDataset(selectedId, {
+            page: casesPage,
+            includeDeleted: showDeleted || undefined,
+          })
         : Promise.resolve(null),
-    { refreshDeps: [selectedId, casesPage] },
+    { refreshDeps: [selectedId, casesPage, showDeleted] },
   );
   // 运行中只轮询第一页：倒序后第一页就是最新结果，翻页留给终态运行。
   // 以服务端返回的状态为准，避免「刚启动、状态未回」时把用户翻页带进轮询。
@@ -831,14 +855,117 @@ export function EvalPanel() {
     }
   };
 
+  const openCaseEditor = (item: any) => {
+    const mustMention = caseExpectation(item).mustMention;
+    setCaseEdit({
+      caseId: item.id,
+      version: typeof item.version === 'number' ? item.version : 1,
+      question: item.question ?? '',
+      expectedAnswer: item.expectedAnswer ?? '',
+      tags: Array.isArray(item.tags) ? item.tags.join(', ') : '',
+      mustMention: Array.isArray(mustMention) ? mustMention.join('\n') : '',
+      expect: caseExpectation(item),
+      reason: '',
+    });
+    setMessage('');
+  };
+
+  const saveCase = async () => {
+    if (!selectedId || !caseEdit) return;
+    if (!caseEdit.question.trim()) {
+      setMessage('题干不能为空');
+      return;
+    }
+    const tags = caseEdit.tags
+      .split(/[,，\n]/)
+      .map((tag) => tag.trim())
+      .filter(Boolean);
+    if (tags.length > 20) {
+      setMessage('标签最多 20 个');
+      return;
+    }
+    if (tags.some((tag) => tag.length > 32)) {
+      setMessage('每个标签最多 32 字符');
+      return;
+    }
+    const lines = caseEdit.mustMention
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (lines.length > EVAL_INPUT_LIMITS.mustMention) {
+      setMessage(`最多 ${EVAL_INPUT_LIMITS.mustMention} 条必含关键词`);
+      return;
+    }
+    if (
+      lines.some((line) => line.length > EVAL_INPUT_LIMITS.mustMentionLength)
+    ) {
+      setMessage(
+        `每条必含关键词最多 ${EVAL_INPUT_LIMITS.mustMentionLength} 字符`,
+      );
+      return;
+    }
+    try {
+      await aiQualityApi.updateCase(selectedId, caseEdit.caseId, {
+        question: caseEdit.question.trim(),
+        // 空字符串表示清空预期答案；后端按提交值覆盖。
+        expectedAnswer: caseEdit.expectedAnswer.trim(),
+        tags,
+        // 非文本判分条件（动作/意图）原样保留，只覆盖必含关键词。
+        expect: { ...caseEdit.expect, mustMention: lines },
+        expectedCaseVersion: caseEdit.version,
+        reason: caseEdit.reason || undefined,
+      });
+      await refreshDataset();
+      setCaseEdit(null);
+      setMessage('用例已更新，已生成新版本');
+    } catch (err: any) {
+      // 题干重复 / 版本冲突等后端拒绝原因直接展示，失败不产生新版本。
+      setMessage(err?.message ?? '更新失败');
+    }
+  };
+
+  const toggleCaseVersions = async (item: any) => {
+    if (caseVersions?.caseId === item.id) {
+      setCaseVersions(null);
+      return;
+    }
+    if (!selectedId) return;
+    setCaseVersionsError('');
+    setCaseVersionsLoading(true);
+    try {
+      const data = await aiQualityApi.listCaseVersions(selectedId, item.id);
+      setCaseVersions({ caseId: item.id, data });
+    } catch (err: any) {
+      setCaseVersionsError(err?.message ?? '版本历史加载失败');
+    } finally {
+      setCaseVersionsLoading(false);
+    }
+  };
+
+  const restoreCase = async (item: any) => {
+    if (!selectedId) return;
+    try {
+      await aiQualityApi.restoreCase(selectedId, item.id);
+      await refreshDataset();
+      setMessage('用例已恢复');
+    } catch (err: any) {
+      setMessage(err?.message ?? '恢复失败');
+    }
+  };
+
   const removeCase = async (item: any) => {
     if (!selectedId) return;
-    if (!window.confirm('删除这条用例？此操作不可撤销。')) return;
+    if (
+      !window.confirm(
+        '删除这条用例？（软删，可在「显示已删除」中恢复；历史运行不受影响）',
+      )
+    ) {
+      return;
+    }
     try {
       await aiQualityApi.deleteCase(selectedId, item.id);
       await refreshDataset();
-      await refreshDatasets();
-      setMessage('用例已删除');
+      setMessage('用例已删除，可恢复');
     } catch (err: any) {
       setMessage(err?.message ?? '删除失败');
     }
@@ -1111,9 +1238,21 @@ export function EvalPanel() {
 
       {selectedId && ds ? (
         <div className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
-          <h3 className="mb-2 text-sm font-semibold">
-            用例（{knownCasesTotal(ds) ?? '未知'}）
-          </h3>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">
+              用例（{knownCasesTotal(ds) ?? '未知'}）
+            </h3>
+            {canWriteEval && !harnessDataset ? (
+              <label className="flex items-center gap-1 text-xs text-gray-500">
+                <input
+                  type="checkbox"
+                  checked={showDeleted}
+                  onChange={(e) => setShowDeleted(e.target.checked)}
+                />
+                显示已删除
+              </label>
+            ) : null}
+          </div>
           <div className="max-h-52 space-y-2 overflow-y-auto text-xs">
             {knownCasesTotal(ds) === 0 ? (
               <div className="text-gray-400">
@@ -1125,8 +1264,30 @@ export function EvalPanel() {
                   key={c.id}
                   className="rounded-lg border p-2 dark:border-white/10"
                 >
-                  <div className="font-medium">{c.question}</div>
+                  <div className="font-medium">
+                    {c.question}
+                    {c.isDeleted ? (
+                      <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[11px] text-red-700 dark:bg-red-500/10 dark:text-red-300">
+                        已删除
+                      </span>
+                    ) : null}
+                    {typeof c.version === 'number' ? (
+                      <span className="ml-2 text-[11px] text-gray-400">
+                        v{c.version}
+                      </span>
+                    ) : null}
+                  </div>
                   <div className="text-gray-500">{c.answer}</div>
+                  {c.expectedAnswer ? (
+                    <div className="mt-1 text-gray-500">
+                      预期答案：{c.expectedAnswer}
+                    </div>
+                  ) : null}
+                  {Array.isArray(c.tags) && c.tags.length > 0 ? (
+                    <div className="mt-1 text-gray-400">
+                      标签：{c.tags.join('、')}
+                    </div>
+                  ) : null}
                   <div className="mt-1 text-gray-500">
                     判分条件（expect）：
                     {expectationText(c) || '未填写'}
@@ -1177,24 +1338,163 @@ export function EvalPanel() {
                       </div>
                     </div>
                   ) : null}
-                  {canWriteEval && !harnessDataset ? (
-                    <div className="mt-1 flex gap-2">
-                      <button
-                        type="button"
-                        className="text-primary-600 hover:underline"
-                        onClick={() => openExpectEditor(c)}
-                      >
-                        编辑期望
-                      </button>
-                      <button
-                        type="button"
-                        className="text-red-600 hover:underline"
-                        onClick={() => void removeCase(c)}
-                      >
-                        删除
-                      </button>
+                  {caseEdit && caseEdit.caseId === c.id ? (
+                    <div className="mt-2 space-y-2 rounded-lg border border-blue-200 p-2 dark:border-blue-500/30">
+                      <label className="block text-gray-600 dark:text-gray-300">
+                        题干
+                        <input
+                          aria-label="用例题干"
+                          className="mt-1 w-full rounded border px-2 py-1 dark:bg-gray-800"
+                          value={caseEdit.question}
+                          onChange={(e) =>
+                            setCaseEdit((prev) =>
+                              prev
+                                ? { ...prev, question: e.target.value }
+                                : prev,
+                            )
+                          }
+                        />
+                      </label>
+                      <label className="block text-gray-600 dark:text-gray-300">
+                        预期答案
+                        <textarea
+                          aria-label="预期答案"
+                          className="mt-1 h-20 w-full rounded border p-2 dark:bg-gray-800"
+                          maxLength={4000}
+                          value={caseEdit.expectedAnswer}
+                          onChange={(e) =>
+                            setCaseEdit((prev) =>
+                              prev
+                                ? { ...prev, expectedAnswer: e.target.value }
+                                : prev,
+                            )
+                          }
+                        />
+                      </label>
+                      <label className="block text-gray-600 dark:text-gray-300">
+                        标签（逗号或换行分隔）
+                        <input
+                          aria-label="用例标签"
+                          className="mt-1 w-full rounded border px-2 py-1 dark:bg-gray-800"
+                          value={caseEdit.tags}
+                          onChange={(e) =>
+                            setCaseEdit((prev) =>
+                              prev ? { ...prev, tags: e.target.value } : prev,
+                            )
+                          }
+                        />
+                      </label>
+                      <label className="block text-gray-600 dark:text-gray-300">
+                        判分条件（每行一条必含关键词）
+                        <textarea
+                          aria-label="用例必含关键词"
+                          className="mt-1 h-20 w-full rounded border p-2 dark:bg-gray-800"
+                          value={caseEdit.mustMention}
+                          onChange={(e) =>
+                            setCaseEdit((prev) =>
+                              prev
+                                ? { ...prev, mustMention: e.target.value }
+                                : prev,
+                            )
+                          }
+                        />
+                      </label>
+                      <label className="block text-gray-600 dark:text-gray-300">
+                        变更原因（写入审计）
+                        <input
+                          aria-label="用例变更原因"
+                          className="mt-1 w-full rounded border px-2 py-1 dark:bg-gray-800"
+                          value={caseEdit.reason}
+                          onChange={(e) =>
+                            setCaseEdit((prev) =>
+                              prev ? { ...prev, reason: e.target.value } : prev,
+                            )
+                          }
+                        />
+                      </label>
+                      <div className="flex gap-2">
+                        <Button size="sm" onClick={() => void saveCase()}>
+                          保存用例
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setCaseEdit(null)}
+                        >
+                          取消
+                        </Button>
+                      </div>
                     </div>
                   ) : null}
+                  {caseVersions?.caseId === c.id ? (
+                    <div className="mt-2 space-y-1 rounded-lg border p-2 dark:border-white/10">
+                      <div className="font-medium">
+                        版本历史（当前 v{caseVersions!.data.currentVersion}）
+                      </div>
+                      {caseVersions!.data.versions.map((version) => (
+                        <div key={version.id} className="text-gray-500">
+                          v{version.version} · {version.question}
+                          <span className="ml-2 text-gray-400">
+                            {new Date(version.validFrom).toLocaleString()} –{' '}
+                            {version.validTo
+                              ? new Date(version.validTo).toLocaleString()
+                              : '至今'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}                  {caseVersionsLoading && !caseVersions ? (
+                    <div className="mt-1 text-gray-400">版本历史加载中…</div>
+                  ) : null}
+                  {caseVersionsError ? (
+                    <div className="mt-1 text-red-600 dark:text-red-300">
+                      {caseVersionsError}
+                    </div>
+                  ) : null}
+                  <div className="mt-1 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="text-primary-600 hover:underline"
+                      onClick={() => void toggleCaseVersions(c)}
+                    >
+                      {caseVersions?.caseId === c.id ? '收起版本' : '版本历史'}
+                    </button>
+                    {canWriteEval && !harnessDataset ? (
+                      c.isDeleted ? (
+                        <button
+                          type="button"
+                          className="text-primary-600 hover:underline"
+                          onClick={() => void restoreCase(c)}
+                        >
+                          恢复
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="text-primary-600 hover:underline"
+                            onClick={() => openCaseEditor(c)}
+                          >
+                            编辑用例
+                          </button>
+                          <button
+                            type="button"
+                            className="text-primary-600 hover:underline"
+                            onClick={() => openExpectEditor(c)}
+                          >
+                            编辑期望
+                          </button>
+                          <button
+                            type="button"
+                            className="text-red-600 hover:underline"
+                            onClick={() => void removeCase(c)}
+                          >
+                            删除
+                          </button>
+                        </>
+                      )
+                    ) : null}
+                  </div>
                 </div>
               ))
             )}
@@ -1274,6 +1574,41 @@ export function EvalPanel() {
               </span>
             ) : null}
             <span className="text-xs text-gray-500">运行 ID：{runData.id}</span>
+            {/* 钉住版本以运行时快照为准：回滚激活指针不会改写历史运行。 */}
+            <span className="text-xs text-gray-500">
+              钉住版本：
+              {runData.pinnedVersions
+                ? [
+                    runData.pinnedVersions.datasetVersion
+                      ? `数据集 v${runData.pinnedVersions.datasetVersion.version}`
+                      : '数据集 未记录',
+                    runData.pinnedVersions.variableMappingVersion
+                      ? `映射 v${runData.pinnedVersions.variableMappingVersion.version}`
+                      : '映射 未记录',
+                    runData.pinnedVersions.evaluators.length > 0
+                      ? `判官 ${runData.pinnedVersions.evaluators
+                          .map(
+                            (item) =>
+                              `${item.evaluatorName ?? item.evaluatorKey ?? item.evaluatorVersionId} v${item.version ?? '—'}（${item.model ?? '—'}/${item.vendor ?? '—'} · ${item.scoreType ?? '—'}）`,
+                          )
+                          .join(' · ')}`
+                      : '判官 未记录',
+                  ].join('；')
+                : '未记录'}
+            </span>
+            {(() => {
+              const agreement = runData.summary?.judgeModelAgreement;
+              if (!agreement) return null;
+              return (
+                <span className="text-xs text-gray-500">
+                  模型间一致率{' '}
+                  {agreement.status === 'measured' &&
+                  typeof agreement.value === 'number'
+                    ? `${(agreement.value * 100).toFixed(1)}%（${agreement.sampleSize} 条可计算，${agreement.evaluators?.length ?? 0} 个判官版本）`
+                    : '不可计算（参与判官不足 2 路或缺分数）'}
+                </span>
+              );
+            })()}
             <span className="text-xs text-gray-500">
               运行范围：
               {runData.scope === 'full'

@@ -2134,7 +2134,10 @@ export const aiQualityApi = {
       '/v1/admin/ai-eval/datasets',
       data,
     ),
-  getDataset: (id: string, params?: { page?: number; pageSize?: number }) =>
+  getDataset: (
+    id: string,
+    params?: { page?: number; pageSize?: number; includeDeleted?: boolean },
+  ) =>
     http.get<
       import('@/type/types').EvalDataset & {
         cases: import('@/type/types').EvalCase[];
@@ -2172,12 +2175,152 @@ export const aiQualityApi = {
       answer?: string;
       expect?: Record<string, any>;
       expected?: string | Record<string, any>;
+      expectedAnswer?: string | null;
       metadata?: Record<string, any>;
       tags?: string[];
+      /** 前端读到的用例版本；不一致服务端返回 409 */
+      expectedCaseVersion?: number;
+      /** 审计原因 */
+      reason?: string;
     },
   ) => http.patch(`/v1/admin/ai-eval/datasets/${id}/cases/${caseId}`, data),
-  deleteCase: (id: string, caseId: string) =>
-    http.delete(`/v1/admin/ai-eval/datasets/${id}/cases/${caseId}`),
+  deleteCase: (id: string, caseId: string, params?: { reason?: string }) =>
+    http.delete(
+      `/v1/admin/ai-eval/datasets/${id}/cases/${caseId}`,
+      params ? { params } : undefined,
+    ),
+  restoreCase: (id: string, caseId: string, params?: { reason?: string }) =>
+    http.post(
+      `/v1/admin/ai-eval/datasets/${id}/cases/${caseId}/restore`,
+      {},
+      params ? { params } : undefined,
+    ),
+  listCaseVersions: (
+    datasetId: string,
+    caseId: string,
+    params?: { page?: number; pageSize?: number },
+  ) =>
+    http.get<import('@/type/types').EvalCaseVersionsResponse>(
+      `/v1/admin/ai-eval/datasets/${datasetId}/cases/${caseId}/versions`,
+      params,
+    ),
+
+  // ===== 评测配置面（evaluator / rule / assignment） =====
+  listEvaluators: () =>
+    http.get<import('@/type/types').EvalEvaluator[]>(
+      '/v1/admin/ai-eval/config/evaluators',
+    ),
+  listEvaluatorVersions: (evaluatorId: string) =>
+    http.get<import('@/type/types').EvalEvaluatorVersion[]>(
+      `/v1/admin/ai-eval/config/evaluators/${evaluatorId}/versions`,
+    ),
+  createEvaluator: (data: {
+    key: string;
+    name: string;
+    description?: string;
+    promptTemplate: string;
+    model: string;
+    vendor: string;
+    modelParams?: Record<string, any>;
+    outputDefinition?: Record<string, any>;
+    variableMapping?: Record<string, any>;
+  }) =>
+    http.post<import('@/type/types').EvalEvaluator>(
+      '/v1/admin/ai-eval/config/evaluators',
+      data,
+    ),
+  createEvaluatorVersion: (
+    evaluatorId: string,
+    data: {
+      promptTemplate: string;
+      model: string;
+      vendor: string;
+      modelParams?: Record<string, any>;
+      outputDefinition?: Record<string, any>;
+      variableMapping?: Record<string, any>;
+      reason?: string;
+      /** 前端读到的激活版本号；不一致服务端返回 409 */
+      expectedVersion?: number;
+      /** 内容指纹相同时显式强制新建 */
+      force?: boolean;
+    },
+  ) =>
+    http.post<
+      import('@/type/types').EvalEvaluatorVersion & { created?: boolean }
+    >(`/v1/admin/ai-eval/config/evaluators/${evaluatorId}/versions`, data),
+  activateEvaluatorVersion: (
+    evaluatorId: string,
+    versionId: string,
+    data?: { expectedVersion?: number; reason?: string },
+  ) =>
+    http.post<import('@/type/types').EvalEvaluator>(
+      `/v1/admin/ai-eval/config/evaluators/${evaluatorId}/versions/${versionId}/activate`,
+      data ?? {},
+    ),
+  deactivateEvaluator: (
+    evaluatorId: string,
+    data?: { expectedVersion?: number; reason?: string },
+  ) =>
+    http.post<import('@/type/types').EvalEvaluator>(
+      `/v1/admin/ai-eval/config/evaluators/${evaluatorId}/deactivate`,
+      data ?? {},
+    ),
+  deleteEvaluatorVersion: (
+    versionId: string,
+    params?: { reason?: string },
+  ) =>
+    http.delete(
+      `/v1/admin/ai-eval/config/versions/${versionId}`,
+      params ? { params } : undefined,
+    ),
+  restoreEvaluatorVersion: (
+    versionId: string,
+    params?: { reason?: string },
+  ) =>
+    http.post(
+      `/v1/admin/ai-eval/config/versions/${versionId}/restore`,
+      {},
+      params ? { params } : undefined,
+    ),
+
+  listRules: () =>
+    http.get<import('@/type/types').EvalRule[]>(
+      '/v1/admin/ai-eval/config/rules',
+    ),
+  appendRuleVersion: (data: {
+    ruleKey: string;
+    name: string;
+    targetObject: 'EXTERNAL_RUN' | 'INTERNAL_RUN' | 'DATASET_ITEM';
+    filter?: Record<string, any>;
+    sampling?: number;
+    delayMs?: number;
+    expectedVersion?: number;
+    reason?: string;
+  }) =>
+    http.post<import('@/type/types').EvalRule>(
+      '/v1/admin/ai-eval/config/rules',
+      data,
+    ),
+  assignRuleEvaluator: (
+    ruleId: string,
+    data: {
+      evaluatorVersionId: string;
+      expectedVersion?: number;
+      reason?: string;
+    },
+  ) =>
+    http.post<import('@/type/types').EvalRuleAssignment>(
+      `/v1/admin/ai-eval/config/rules/${ruleId}/assignments`,
+      data,
+    ),
+  disableRuleAssignment: (
+    assignmentId: string,
+    params?: { expectedVersion?: number; reason?: string },
+  ) =>
+    http.delete(
+      `/v1/admin/ai-eval/config/assignments/${assignmentId}`,
+      params ? { params } : undefined,
+    ),
   startRun: (
     id: string,
     data?: { mode?: 'STORED' | 'LIVE'; baselineRunId?: string },

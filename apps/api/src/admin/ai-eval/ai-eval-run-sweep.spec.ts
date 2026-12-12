@@ -36,12 +36,16 @@ function matchesWhere(row: FakeRun, where: any): boolean {
   if (where.status && row.status !== where.status) return false;
   if (where.mode?.not && row.mode === where.mode.not) return false;
   if (typeof where.mode === 'string' && row.mode !== where.mode) return false;
-  if (where.startedAt?.lt && row.startedAt.getTime() >= where.startedAt.lt.getTime()) {
+  if (
+    where.startedAt?.lt &&
+    row.startedAt.getTime() >= where.startedAt.lt.getTime()
+  ) {
     return false;
   }
   if (where.heartbeatAt?.lt) {
     if (!row.heartbeatAt) return false;
-    if (row.heartbeatAt.getTime() >= where.heartbeatAt.lt.getTime()) return false;
+    if (row.heartbeatAt.getTime() >= where.heartbeatAt.lt.getTime())
+      return false;
   }
   if (Array.isArray(where.OR)) {
     const hit = where.OR.some((clause: any) => {
@@ -85,6 +89,7 @@ function makeService(rows: FakeRun[]) {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
     },
+    evalScore: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const service = new AiEvalDatasetService(
     prisma,

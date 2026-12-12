@@ -667,7 +667,12 @@ export class AiEvalDatasetService {
    */
   async getDataset(
     id: string,
-    options: { page?: number; pageSize?: number } = {},
+    options: {
+      page?: number;
+      pageSize?: number;
+      /** 恢复入口需要看到软删行；默认仍只读在用用例。 */
+      includeDeleted?: boolean;
+    } = {},
   ) {
     const { page, pageSize, skip, take } = this.resolvePage(options);
     const dataset = await this.prisma.aiEvalDataset.findUnique({
@@ -685,16 +690,24 @@ export class AiEvalDatasetService {
     if (!dataset) throw new NotFoundException('Eval dataset not found');
 
     const cases = await this.prisma.aiEvalCase.findMany({
-      where: { datasetId: id, isDeleted: false },
+      where: {
+        datasetId: id,
+        ...(options.includeDeleted ? {} : { isDeleted: false }),
+      },
       orderBy: { createdAt: 'asc' },
       skip,
       take,
     });
 
+    // 含软删行时分页总数必须跟着变，否则翻页数字与列表不一致。
+    const casesTotal = options.includeDeleted
+      ? await this.prisma.aiEvalCase.count({ where: { datasetId: id } })
+      : dataset._count.cases;
+
     return {
       ...dataset,
       cases,
-      casesTotal: dataset._count.cases,
+      casesTotal,
       page,
       pageSize,
     };
@@ -1019,6 +1032,8 @@ export class AiEvalDatasetService {
     datasetId: string,
     caseId: string,
     dto: {
+      expectedCaseVersion?: number;
+      reason?: string;
       question?: string;
       answer?: string;
       expect?: Record<string, any>;
@@ -1050,6 +1065,15 @@ export class AiEvalDatasetService {
       if (existing.isDeleted) {
         throw new BadRequestException('用例已删除，请先恢复再编辑');
       }
+      // 乐观并发：用例行版本已被别人推进时返回 409，不产生新版本。
+      if (
+        dto.expectedCaseVersion !== undefined &&
+        existing.version !== dto.expectedCaseVersion
+      ) {
+        throw new ConflictException(
+          `用例版本已变化（当前 ${existing.version}，期望 ${dto.expectedCaseVersion}），请刷新后重试`,
+        );
+      }
 
       // expect 是唯一判分来源；编辑只覆盖提交的文本字段，
       // confirmAction/forbidExecution/intent 等非文本条件必须保留。
@@ -1073,6 +1097,25 @@ export class AiEvalDatasetService {
         tags: dto.tags !== undefined ? dto.tags : existing.tags,
       };
       this.assertCasesValid([merged], this.inputSchemaOf(dataset));
+
+      // 同数据集内规范化题干唯一：改题干时不能与其它在用用例撞车。
+      // 冲突在写版本前抛出，保证失败不产生新版本。
+      const nextQuestionKey = normalizeEvalQuestion(merged.question);
+      if (nextQuestionKey !== normalizeEvalQuestion(existing.question)) {
+        const others = await tx.aiEvalCase.findMany({
+          where: { datasetId, isDeleted: false, id: { not: caseId } },
+          select: { question: true },
+        });
+        const duplicate = others.find(
+          (row: { question: string }) =>
+            normalizeEvalQuestion(row.question) === nextQuestionKey,
+        );
+        if (duplicate) {
+          throw new ConflictException(
+            `题干与数据集内已有用例重复：${duplicate.question}`,
+          );
+        }
+      }
 
       const nextVersion = existing.version + 1;
       const now = new Date();
@@ -1110,6 +1153,14 @@ export class AiEvalDatasetService {
           validTo: null,
         },
       });
+      await this.audit.recordTx(tx, {
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+        target: caseId,
+        from: existing.version,
+        to: nextVersion,
+        reason: dto.reason ?? null,
+      });
     });
     return this.getDataset(datasetId);
   }
@@ -1118,10 +1169,10 @@ export class AiEvalDatasetService {
    * 删除 = 软删：后续运行不再读取，历史运行与历史版本仍可读。
    * 用例不提供硬删入口；被运行引用过的行永远保留。
    */
-  async deleteCase(datasetId: string, caseId: string) {
+  async deleteCase(datasetId: string, caseId: string, reason?: string) {
     const existing = await this.prisma.aiEvalCase.findUnique({
       where: { id: caseId },
-      select: { id: true, datasetId: true, isDeleted: true },
+      select: { id: true, datasetId: true, isDeleted: true, version: true },
     });
     if (!existing || existing.datasetId !== datasetId) {
       throw new NotFoundException('Eval case not found');
@@ -1144,15 +1195,23 @@ export class AiEvalDatasetService {
         where: { caseId, validTo: null },
         data: { validTo: now },
       });
+      await this.audit.recordTx(tx, {
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+        target: caseId,
+        from: existing.version,
+        to: 'deleted',
+        reason: reason ?? null,
+      });
     });
     return this.getDataset(datasetId);
   }
 
   /** 恢复软删用例：重开最近一条历史版本区间。 */
-  async restoreCase(datasetId: string, caseId: string) {
+  async restoreCase(datasetId: string, caseId: string, reason?: string) {
     const existing = await this.prisma.aiEvalCase.findUnique({
       where: { id: caseId },
-      select: { id: true, datasetId: true, isDeleted: true },
+      select: { id: true, datasetId: true, isDeleted: true, version: true },
     });
     if (!existing || existing.datasetId !== datasetId) {
       throw new NotFoundException('Eval case not found');
@@ -1187,6 +1246,14 @@ export class AiEvalDatasetService {
           data: { validTo: null },
         });
       }
+      await this.audit.recordTx(tx, {
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+        target: caseId,
+        from: 'deleted',
+        to: existing.version,
+        reason: reason ?? null,
+      });
     });
     return this.getDataset(datasetId);
   }
@@ -1199,7 +1266,7 @@ export class AiEvalDatasetService {
   ) {
     const existing = await this.prisma.aiEvalCase.findUnique({
       where: { id: caseId },
-      select: { id: true, datasetId: true },
+      select: { id: true, datasetId: true, version: true, isDeleted: true },
     });
     if (!existing || existing.datasetId !== datasetId) {
       throw new NotFoundException('Eval case not found');
@@ -1214,7 +1281,16 @@ export class AiEvalDatasetService {
       }),
       this.prisma.aiEvalCaseVersion.count({ where: { caseId } }),
     ]);
-    return { caseId, versions, total, page, pageSize };
+    return {
+      caseId,
+      // 当前行版本：UI 用它标出「当前」并判断可恢复/可编辑。
+      currentVersion: existing.version,
+      isDeleted: existing.isDeleted,
+      versions,
+      total,
+      page,
+      pageSize,
+    };
   }
 
   /**
@@ -1968,7 +2044,28 @@ export class AiEvalDatasetService {
   async getRun(id: string, options: { page?: number; pageSize?: number } = {}) {
     const { page, pageSize, skip, take } = this.resolvePage(options);
 
-    const run = await this.prisma.aiEvalRun.findUnique({ where: { id } });
+    const run = await this.prisma.aiEvalRun.findUnique({
+      where: { id },
+      include: {
+        datasetVersion: {
+          select: {
+            id: true,
+            version: true,
+            contentHash: true,
+            datasetId: true,
+            dataset: { select: { name: true } },
+          },
+        },
+        variableMappingVersion: {
+          select: {
+            id: true,
+            version: true,
+            mappingHash: true,
+            mappingRef: { select: { key: true, name: true } },
+          },
+        },
+      },
+    });
     if (!run) throw new NotFoundException('Eval run not found');
 
     const where = { runId: id };
@@ -1983,7 +2080,89 @@ export class AiEvalDatasetService {
       }),
     ]);
 
-    return { ...run, results, resultsTotal, page, pageSize };
+    const pinnedVersions = await this.buildPinnedVersions(id, run);
+    return { ...run, results, resultsTotal, page, pageSize, pinnedVersions };
+  }
+
+  /**
+   * 运行钉住的配置快照：数据集版本、变量映射版本，以及本次运行
+   * 实际出过分数的判官版本。历史运行缺版本列时返回 null，不推断当前激活版本。
+   */
+  private async buildPinnedVersions(
+    runId: string,
+    run: {
+      datasetVersion?: {
+        id: string;
+        version: number;
+        contentHash: string;
+        datasetId: string;
+        dataset?: { name: string } | null;
+      } | null;
+      variableMappingVersion?: {
+        id: string;
+        version: number;
+        mappingHash: string;
+        mappingRef?: { key: string; name: string } | null;
+      } | null;
+    },
+  ) {
+    const scores = await this.prisma.evalScore.findMany({
+      where: { runId },
+      select: { evaluatorVersionId: true, scoreType: true },
+      distinct: ['evaluatorVersionId'],
+    });
+    // DB 侧已 distinct，这里再兜一次，避免驱动差异导致重复行。
+    const versionIds = [...new Set(scores.map((score) => score.evaluatorVersionId))];
+    const versions =
+      versionIds.length > 0
+        ? await this.prisma.evalEvaluatorVersion.findMany({
+            where: { id: { in: versionIds } },
+            select: {
+              id: true,
+              version: true,
+              model: true,
+              vendor: true,
+              evaluator: { select: { key: true, name: true } },
+            },
+          })
+        : [];
+    const byId = new Map(versions.map((version) => [version.id, version]));
+    const scoreTypeById = new Map(
+      scores.map((score) => [score.evaluatorVersionId, score.scoreType]),
+    );
+
+    return {
+      datasetVersion: run.datasetVersion
+        ? {
+            id: run.datasetVersion.id,
+            version: run.datasetVersion.version,
+            contentHash: run.datasetVersion.contentHash,
+            datasetId: run.datasetVersion.datasetId,
+            datasetName: run.datasetVersion.dataset?.name ?? null,
+          }
+        : null,
+      variableMappingVersion: run.variableMappingVersion
+        ? {
+            id: run.variableMappingVersion.id,
+            version: run.variableMappingVersion.version,
+            mappingHash: run.variableMappingVersion.mappingHash,
+            key: run.variableMappingVersion.mappingRef?.key ?? null,
+            name: run.variableMappingVersion.mappingRef?.name ?? null,
+          }
+        : null,
+      evaluators: versionIds.map((versionId) => {
+        const version = byId.get(versionId);
+        return {
+          evaluatorVersionId: versionId,
+          evaluatorKey: version?.evaluator.key ?? null,
+          evaluatorName: version?.evaluator.name ?? null,
+          version: version?.version ?? null,
+          model: version?.model ?? null,
+          vendor: version?.vendor ?? null,
+          scoreType: scoreTypeById.get(versionId) ?? null,
+        };
+      }),
+    };
   }
 
   /**

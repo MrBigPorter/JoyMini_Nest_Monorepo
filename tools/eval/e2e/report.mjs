@@ -658,6 +658,26 @@ export function renderSummary(result) {
     push(
       `| 版本 | 指标 \`${record.metricSpecVersion ?? "—"}\`、判官 \`${record.judgeSpecVersion ?? "—"}\`、代码 \`${record.codeVersion ?? "—"}\`、门禁 \`${record.gateMode ?? "—"}\` |`,
     );
+    // 钉住的配置快照：历史运行缺字段时显示 —，不回退到当前激活版本。
+    const pinned = meta.externalRun?.pinnedVersions ?? null;
+    const pinnedDataset = pinned?.datasetVersion
+      ? `${pinned.datasetVersion.datasetName ?? pinned.datasetVersion.datasetId ?? "—"} v${pinned.datasetVersion.version ?? "—"}`
+      : "—";
+    const pinnedMapping = pinned?.variableMappingVersion
+      ? `${pinned.variableMappingVersion.name ?? pinned.variableMappingVersion.key ?? "—"} v${pinned.variableMappingVersion.version ?? "—"}`
+      : "—";
+    const pinnedEvaluators =
+      Array.isArray(pinned?.evaluators) && pinned.evaluators.length > 0
+        ? pinned.evaluators
+            .map(
+              (item) =>
+                `${item.evaluatorName ?? item.evaluatorKey ?? item.evaluatorVersionId ?? "—"} v${item.version ?? "—"}（${item.model ?? "—"} / ${item.vendor ?? "—"} · ${item.scoreType ?? "—"}）`,
+            )
+            .join("、")
+        : "—";
+    push(`| 钉住数据集版本 | ${pinnedDataset} |`);
+    push(`| 钉住变量映射版本 | ${pinnedMapping} |`);
+    push(`| 钉住判官版本（模型 / 供应商 · 分数类型） | ${pinnedEvaluators} |`);
     push(
       `| 用例 / 正确 / 错误 / 判官失败 | ${record.total ?? "—"} / ${record.correct ?? 0} / ${record.incorrect ?? 0} / ${record.judgeError ?? 0} |`,
     );
