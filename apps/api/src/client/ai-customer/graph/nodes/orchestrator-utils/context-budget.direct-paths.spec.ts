@@ -180,13 +180,57 @@ describe('handleRagQuery · chunk 截断', () => {
     );
 
     expect(prepared.report.path).toBe('rag');
+    // turn 不再是固定 2,500：memory 用不满时余量并入文档段，
+    // 但合计仍不得超过「输入预算 - 安全余量」。
     expect(prepared.report.segments.turn).toBeLessThanOrEqual(
-      CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.turn,
+      CONTEXT_BUDGET_PROFILES.rag.inputTokenBudget -
+        CONTEXT_BUDGET_PROFILES.rag.safetyMargin,
     );
     expect(prepared.report.segments.memory).toBeLessThanOrEqual(
       CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.memory,
     );
     expect(prepared.documents).toContain('## Shipping Policy');
+  });
+
+  it('memory/summary 为空时，闲置预算让给文档段而不是固定 2,500', () => {
+    // 文本约 4,000 token：超过固定 2,500，但装得进动态放大的预算。
+    const paragraphs = Array.from(
+      { length: 30 },
+      (_, i) => `Paragraph ${i} ${'word '.repeat(60)}`,
+    ).join('\n\n');
+
+    const prepared = prepareRagContext(
+      state([human('多久发货')], ''),
+      [{ ...chunk, content: paragraphs } as any],
+    );
+
+    expect(prepared.report.segments.turn).toBeGreaterThan(
+      CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.turn,
+    );
+    expect(prepared.documents).toContain('Paragraph 29');
+    expect(prepared.documents).not.toContain('…[truncated]');
+  });
+
+  it('短结果不吃满份额，余量分给长结果', () => {
+    const paragraphs = Array.from(
+      { length: 60 },
+      (_, i) => `Paragraph ${i} ${'word '.repeat(50)}`,
+    ).join('\n\n');
+
+    const documents = buildRagDocuments(
+      [
+        { ...chunk, chunkId: 'short', content: 'Refunds arrive in 7 days.' },
+        { ...chunk, chunkId: 'long', content: paragraphs },
+      ] as any,
+      null,
+      800,
+    );
+
+    expect(documents).toContain('Refunds arrive in 7 days.');
+    // 若按条数均分，长文档只有约 400 token（截到 Paragraph 3 左右）；
+    // 余量滚给长文档后能保留到 Paragraph 6。
+    expect(documents).toContain('Paragraph 5');
+    expect(documents).not.toContain('Paragraph 12');
   });
 
   it('空结果不填充占位内容，回答继续走 fallback', async () => {

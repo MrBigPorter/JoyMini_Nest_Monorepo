@@ -114,7 +114,11 @@ import type {
   ReviewStatus,
   Tab,
 } from './quality-shared';
-export 
+
+/** 小样本门槛：低于它不构成发版证据（与判官校准最小样本一致）。 */
+export const EVAL_SMALL_SAMPLE_THRESHOLD = 20;
+
+export
 function kbTriggerErrorMessage(err: any): string {
   // 后端全局异常过滤器只透传 message；409 的在途运行链接已内联在 message 里。
   const body = err?.response?.data ?? err?.data;
@@ -748,7 +752,11 @@ export function EvalPanel() {
     setHistoryCaseId(caseId);
     void loadCaseHistory(caseId);
   };
-  const runStatus = (run as EvalRun | null | undefined)?.status;
+  // 切换 runId 后、首次请求返回前，ahooks 会保留上一条运行的 data；
+  // 状态必须归属当前 runId，否则会拿旧运行的状态驱动轮询。
+  const runDetail = run as EvalRun | null | undefined;
+  const runStatus =
+    runDetail && runDetail.id === runId ? runDetail.status : null;
   // 运行结束（含取消）后，数据集卡片与“基线”下拉各刷新一次。
   // 用 runId+状态去重：取消路径会先显式刷新，随后的状态变更不能重复刷。
   const lastRunRefreshRef = useRef('');
@@ -774,7 +782,10 @@ export function EvalPanel() {
     if (sameRun && prev.status === 'RUNNING' && isTerminalRunStatus(status)) {
       refreshRunDependents(status);
     }
+    // 轮询由状态驱动，而不是「谁启动的」：从「最近运行」点进正在跑的运行、
+    // 409 自动切入已有 RUNNING，都要能自动开始轮询。
     if (isTerminalRunStatus(status)) setPollRun(false);
+    else if (status === 'RUNNING') setPollRun(true);
   }, [runId, runStatus]);
   useEffect(() => {
     setShowEvidence(false);
@@ -916,11 +927,23 @@ export function EvalPanel() {
         reason: caseEdit.reason || undefined,
       });
       await refreshDataset();
+      await refreshCaseVersionsIfOpen(caseEdit.caseId);
       setCaseEdit(null);
       setMessage('用例已更新，已生成新版本');
     } catch (err: any) {
       // 题干重复 / 版本冲突等后端拒绝原因直接展示，失败不产生新版本。
       setMessage(err?.message ?? '更新失败');
+    }
+  };
+
+  // 用例写操作改变行级版本区间；展开中的版本历史必须重读，否则显示过期区间。
+  const refreshCaseVersionsIfOpen = async (caseId: string) => {
+    if (!selectedId || caseVersions?.caseId !== caseId) return;
+    try {
+      const data = await aiQualityApi.listCaseVersions(selectedId, caseId);
+      setCaseVersions({ caseId, data });
+    } catch {
+      setCaseVersions(null);
     }
   };
 
@@ -947,6 +970,7 @@ export function EvalPanel() {
     try {
       await aiQualityApi.restoreCase(selectedId, item.id);
       await refreshDataset();
+      await refreshCaseVersionsIfOpen(item.id);
       setMessage('用例已恢复');
     } catch (err: any) {
       setMessage(err?.message ?? '恢复失败');
@@ -965,6 +989,7 @@ export function EvalPanel() {
     try {
       await aiQualityApi.deleteCase(selectedId, item.id);
       await refreshDataset();
+      await refreshCaseVersionsIfOpen(item.id);
       setMessage('用例已删除，可恢复');
     } catch (err: any) {
       setMessage(err?.message ?? '删除失败');
@@ -1171,7 +1196,7 @@ export function EvalPanel() {
               生成，只读。回归验证请在仓库根目录执行子集命令，或走 CI。
             </div>
           ) : (
-            <div className="mt-3 flex flex-wrap items-end gap-2">
+            <div id="eval-start-controls" className="mt-3 flex flex-wrap items-end gap-2">
               <label className="flex flex-col gap-1 text-xs text-gray-500">
                 评测模式
                 <select
@@ -1592,7 +1617,9 @@ export function EvalPanel() {
                               `${item.evaluatorName ?? item.evaluatorKey ?? item.evaluatorVersionId} v${item.version ?? '—'}（${item.model ?? '—'}/${item.vendor ?? '—'} · ${item.scoreType ?? '—'}）`,
                           )
                           .join(' · ')}`
-                      : '判官 未记录',
+                      : runData.pinnedVersions.taskJudge
+                        ? `判官 ${runData.pinnedVersions.taskJudge.specVersion}（${runData.pinnedVersions.taskJudge.model ?? '—'}/${runData.pinnedVersions.taskJudge.vendor ?? '—'}）`
+                        : '判官 未记录',
                   ].join('；')
                 : '未记录'}
             </span>
@@ -1684,6 +1711,40 @@ export function EvalPanel() {
                   {runData.summary.unsolved ?? '未记录'}
                 </span>
               )
+            ) : null}
+            {typeof runData.summary?.judged === 'number' ? (
+              <span className="text-xs text-gray-500">
+                完成判定 {runData.summary.judged} 条
+                {typeof runData.summary.judgeErrorRate === 'number'
+                  ? ` · 判官失败率 ${(runData.summary.judgeErrorRate * 100).toFixed(1)}%`
+                  : ''}
+              </span>
+            ) : null}
+            {runData.status === 'COMPLETED' &&
+            typeof runData.summary?.judged === 'number' &&
+            runData.summary.judged < EVAL_SMALL_SAMPLE_THRESHOLD ? (
+              // 小样本的百分比看起来精确，其实只是噪声：先标注再谈分数。
+              <span
+                role="status"
+                className="text-xs text-amber-700 dark:text-amber-300"
+              >
+                样本不足（{runData.summary.judged} 条 &lt;{' '}
+                {EVAL_SMALL_SAMPLE_THRESHOLD}），仅供参考，不构成发版证据
+              </span>
+            ) : null}
+            {!runData.baselineRunId && !harnessDataset && canWriteEval ? (
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label="选择对比基线"
+                onClick={() =>
+                  document
+                    .getElementById('eval-start-controls')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                }
+              >
+                选择对比基线
+              </Button>
             ) : null}
             {typeof runData.summary?.baselinePassRate === 'number' ? (
               <span className="text-xs text-gray-500">
@@ -1805,9 +1866,17 @@ export function EvalPanel() {
                 <span className="font-semibold">判官校准</span>
                 <span className="text-xs text-gray-500">
                   可比对人工标注 {calibrationCard.n} 条
-                  {calibrationCard.status === 'ok'
-                    ? ` · 一致率 ${calibrationCard.agreementRate}%`
-                    : ''}
+                  {calibrationCard.status === 'ok' ? (
+                    <>
+                      {calibrationCard.humanPassRate != null
+                        ? ` · 人工通过率 ${calibrationCard.humanPassRate}%`
+                        : ''}
+                      {calibrationCard.judgePassRate != null
+                        ? ` · 判官通过率 ${calibrationCard.judgePassRate}%`
+                        : ''}
+                      {` · 一致率 ${calibrationCard.agreementRate}%`}
+                    </>
+                  ) : null}
                 </span>
                 {calibrationCard.status === 'insufficientSample' ? (
                   <span className="rounded border border-amber-300 px-2 py-0.5 text-xs text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
@@ -1841,8 +1910,9 @@ export function EvalPanel() {
                   ))}
                 </ul>
               ) : null}
-              <div className="mt-1 text-xs text-gray-400">
-                {calibrationCard.note}
+              <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-gray-400">
+                <span>判官结论来源：本次运行结果</span>
+                <span>{calibrationCard.note}</span>
               </div>
             </div>
           ) : null}
@@ -1946,6 +2016,11 @@ export function EvalPanel() {
                   | string
                   | undefined;
                 const grounding = (r as any).grounding as string | undefined;
+                // 低分结果需要能直接追到原始回答与预期答案，再决定是否重跑。
+                const isLowScore =
+                  verdict === 'unsolved' ||
+                  verdict === 'partial' ||
+                  r.answerVerdict === 'incorrect';
                 return (
                   <div
                     key={r.id}
@@ -1967,7 +2042,53 @@ export function EvalPanel() {
                     ) : runData.mode === 'EXTERNAL' ? (
                       <div className="text-gray-500">依据分型：未检查</div>
                     ) : null}
+                    {r.retrievalEvidence ? (
+                      <details className="text-gray-500">
+                        <summary className="cursor-pointer">
+                          检索依据：命中 {r.retrievalEvidence.hitCount} 条
+                          {r.retrievalEvidence.attempted
+                            ? ''
+                            : '（本轮未检索）'}
+                          {r.retrievalEvidence.timedOut
+                            ? ' · 检索超时，结果未采纳'
+                            : ''}
+                        </summary>
+                        {!r.retrievalEvidence.attempted &&
+                        r.retrievalEvidence.skipReason ? (
+                          <div>未检索原因：{r.retrievalEvidence.skipReason}</div>
+                        ) : null}
+                        {r.retrievalEvidence.attempted &&
+                        r.retrievalEvidence.hitCount === 0 ? (
+                          <div>检索已执行，但 0 命中</div>
+                        ) : null}
+                        {r.retrievalEvidence.chunks.map((chunk) => (
+                          <div key={chunk.chunkId} className="truncate">
+                            {chunk.title || chunk.documentId} ·{' '}
+                            {chunk.score} · {chunk.chunkId}
+                          </div>
+                        ))}
+                      </details>
+                    ) : null}
                     <div className="text-gray-500">{r.reason}</div>
+                    {isLowScore && r.case?.expectedAnswer ? (
+                      <div className="text-gray-500">
+                        预期答案：{r.case.expectedAnswer}
+                      </div>
+                    ) : null}
+                    {isLowScore &&
+                    runData.status !== 'RUNNING' &&
+                    canWriteEval ? (
+                      <div className="mt-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={starting}
+                          onClick={() => void start()}
+                        >
+                          发起新运行
+                        </Button>
+                      </div>
+                    ) : null}
                     {r.case?.id && runData.status !== 'RUNNING' ? (
                       <div className="mt-1">
                         <Button

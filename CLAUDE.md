@@ -97,3 +97,10 @@ yarn workspace @lucky/api tsc --noEmit --pretty
 3. Check `docs/AI-joymini/` for relevant specs — don't implement without a spec
 4. Read 2 existing files in the same area to match style and patterns
 5. Run type check before marking done (`yarn workspace @lucky/api tsc --noEmit --pretty` for Nest, `dart analyze` for Flutter)
+
+## 排查与运行环境规矩
+
+- **入口固定**：admin 验收固定 `http://admin-dev.joyminis.com`（nginx → backend:3000 / admin 4001）。排障时不得把「直连 4001 / 改端口 / 改 `NEXT_PUBLIC_API_BASE_URL` / 动 nginx」当第一反应或建议动作；只有日志证明链路断了才提，且先给文件清单等点头。
+- **先证据后结论**：前端报错先定位文案来源（`file:line`），再查 nginx access log + 后端日志找对应请求；找不到请求就写「未找到证据」，不输出推测性根因，更不据此建议改环境。
+- **不改既定用法**：长期稳定使用的命令、端口、域名、启动方式视为正确；要用户换用法必须给证据、影响范围、是否可逆，并等一句明确同意。
+- **提问只问无法自证的那一个**：一次一个问题，同时说明正在看哪些日志，不把「你去复现一下」当主要手段。

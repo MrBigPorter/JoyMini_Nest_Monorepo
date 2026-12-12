@@ -16,20 +16,17 @@ import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUserId } from '@api/common/decorators/user.decorator';
 import { AnnotationQueueService } from './annotation-queue.service';
-import type {
-  AnnotationSourceMode,
-  AnnotationTraffic,
-} from './annotation-queue.service';
+import type { AnnotationTraffic } from './annotation-queue.service';
 import { UpdateAnnotationDto } from './dto/update-annotation.dto';
 
-function sourceMode(value?: string): AnnotationSourceMode {
-  return value === 'production' || value === 'worksheet' ? value : 'auto';
-}
-
-function trafficMode(value?: string): AnnotationTraffic {
-  return value === 'real' || value === 'sim' || value === 'acceptance'
+/** 未传或非法值时返回 undefined，由服务按环境取默认口径。 */
+function trafficMode(value?: string): AnnotationTraffic | undefined {
+  return value === 'all' ||
+    value === 'real' ||
+    value === 'sim' ||
+    value === 'acceptance'
     ? value
-    : 'all';
+    : undefined;
 }
 
 @ApiTags('Admin - AI Annotation Queue')
@@ -44,40 +41,20 @@ export class AnnotationQueueController {
   queue(
     @CurrentUserId() adminId: string,
     @Query('status') status?: string,
-    @Query('worksheet') worksheet?: string,
-    @Query('source') source?: string,
     @Query('traffic') traffic?: string,
   ) {
     const normalized =
       status === 'pending' || status === 'done' ? status : 'all';
-    return this.service.queue(adminId, normalized, worksheet, {
-      source: sourceMode(source),
+    return this.service.queue(adminId, normalized, {
       traffic: trafficMode(traffic),
     });
-  }
-
-  @Get('worksheets')
-  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
-  @ApiOperation({ summary: '可选的标注工作表列表' })
-  async worksheets() {
-    return { worksheets: await this.service.listWorksheets() };
   }
 
   @Get('export')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @ApiOperation({ summary: '导出当前管理员的已标注 JSONL（兼容离线脚本）' })
-  async export(
-    @CurrentUserId() adminId: string,
-    @Query('worksheet') worksheet?: string,
-    @Query('source') source?: string,
-    @Query('traffic') traffic?: string,
-  ) {
-    return {
-      jsonl: await this.service.exportJsonl(adminId, worksheet, {
-        source: sourceMode(source),
-        traffic: trafficMode(traffic),
-      }),
-    };
+  async export(@CurrentUserId() adminId: string) {
+    return { jsonl: await this.service.exportJsonl(adminId) };
   }
 
   @Patch(':caseId/:turn')
@@ -93,9 +70,6 @@ export class AnnotationQueueController {
     @Param('caseId') caseId: string,
     @Param('turn', ParseIntPipe) turn: number,
     @Body() dto: UpdateAnnotationDto,
-    @Query('worksheet') worksheet?: string,
-    @Query('source') source?: string,
-    @Query('traffic') traffic?: string,
   ) {
     return this.service.save(
       adminId,
@@ -105,12 +79,7 @@ export class AnnotationQueueController {
         correctness: dto.correctness ?? null,
         comment: dto.comment ?? '',
       },
-      {
-        worksheet,
-        guidelineVersion: dto.guidelineVersion,
-        source: sourceMode(source),
-        traffic: trafficMode(traffic),
-      },
+      { guidelineVersion: dto.guidelineVersion },
     );
   }
 }

@@ -211,8 +211,10 @@ mem:
 # ──────────────────────────────────────────
 
 ## [API] Start NestJS backend locally (需要 make up-db 先跑)
+## 不消费 AI_EVAL_QUEUE：避免与容器 lucky-backend-dev 抢同一个评测队列。
 dev-api:
-	yarn workspace @lucky/api start:dev
+	AI_EVAL_CONSUMER_ENABLED=false EXECUTOR_ENV_SOURCE=host/apps-api/.env \
+		yarn workspace @lucky/api start:dev
 
 ## [DB] Run Prisma migration locally
 migrate-local:

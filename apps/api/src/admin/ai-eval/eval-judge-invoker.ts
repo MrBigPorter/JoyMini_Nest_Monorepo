@@ -9,7 +9,7 @@
  * `JudgeUnavailableError`（kind=`judge_unavailable`）。调用方据此记
  * 不可用，绝不写 0 分。
  */
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
 import { SystemMessage } from '@langchain/core/messages';
@@ -54,6 +54,13 @@ export type EvalJudgeModelFactory = (
   options: { temperature?: number; maxTokens?: number },
 ) => Runnable;
 
+/**
+ * 模型工厂的注入 token。
+ * 函数类型别名无法作为 Nest 的 design:paramtypes，必须用显式 token，
+ * 否则运行时会被解析成 `Function` 并启动失败。
+ */
+export const EVAL_JUDGE_MODEL_FACTORY = Symbol('EVAL_JUDGE_MODEL_FACTORY');
+
 interface VendorPreset {
   apiKeyEnv: string;
   baseURL: string;
@@ -83,6 +90,7 @@ const VENDOR_PRESETS: Record<string, VendorPreset> = {
 export class EvalJudgeInvoker {
   constructor(
     private readonly configService: ConfigService,
+    @Inject(EVAL_JUDGE_MODEL_FACTORY)
     private readonly modelFactory: EvalJudgeModelFactory = createLLM,
   ) {}
 

@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { JudgeFailureError } from './ai-eval-judge.service';
+import { setAiConfigRuntime } from '@api/admin/ai-config/ai-config.runtime';
 import {
   AiEvalDatasetService,
   DEFAULT_EVAL_RUN_TOKEN_BUDGET,
@@ -107,6 +108,10 @@ function makeService() {
     aiEvalAnnotation: {
       findMany: jest.fn().mockResolvedValue([]),
     },
+    // 会话集口径校准：读会话上的运行/用例关联。
+    conversation: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     aiEvalJudgeAttempt: {
       createMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
@@ -164,6 +169,9 @@ function makeService() {
     listByRun: jest.fn().mockResolvedValue([]),
     write: jest.fn(),
   };
+  const datasetVersions = {
+    publish: jest.fn().mockResolvedValue({ version: { id: 'dv-test' } }),
+  };
   const service = new AiEvalDatasetService(
     prisma as any,
     judge as any,
@@ -175,10 +183,12 @@ function makeService() {
     dispatch as any,
     assignments as any,
     scores as any,
+    datasetVersions as any,
   );
   return {
     service,
     prisma,
+    datasetVersions,
     judge,
     aiCustomer,
     queue,
@@ -412,6 +422,51 @@ describe('AiEvalDatasetService', () => {
       total: 1,
       solved: 1,
     });
+  });
+
+  it('LIVE 把检索证据写入结果，只留 chunk 元数据不留正文', async () => {
+    const { service, prisma, judge, aiCustomer } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      makeRun('LIVE', [makeCase('c1', '怎么退款', '旧的历史回答')]),
+    );
+    aiCustomer.testChat.mockResolvedValue({
+      agentOutput: '实时回答：请点申请退款',
+      sources: [
+        {
+          chunkId: 'chk-1',
+          documentId: 'doc-1',
+          docId: 'doc-1',
+          title: '退款政策',
+          domain: 'refund',
+          score: 0.81234,
+          content: '正文预览不应落进证据',
+        },
+      ],
+      retrievalMeta: { attempted: true, skipReason: null },
+    });
+    judge.judge.mockResolvedValue(verdictOf('solved'));
+
+    await (service as any).executeRun('run-1');
+
+    const result = prisma.aiEvalResult.create.mock.calls[0][0].data;
+    expect(result.retrievalEvidence).toEqual({
+      attempted: true,
+      skipReason: null,
+      timedOut: false,
+      hitCount: 1,
+      chunks: [
+        {
+          chunkId: 'chk-1',
+          documentId: 'doc-1',
+          title: '退款政策',
+          domain: 'refund',
+          score: 0.8123,
+        },
+      ],
+    });
+    expect(JSON.stringify(result.retrievalEvidence)).not.toContain(
+      '正文预览不应落进证据',
+    );
   });
 
   it('LIVE 单条执行失败单独记账，不污染回答准确性', async () => {
@@ -863,6 +918,37 @@ describe('AiEvalDatasetService', () => {
     );
     // 第一条用例前写一次；取消被读到后不再写。
     expect(beats).toHaveLength(1);
+  });
+
+  it('executeRun 记录执行者指纹，区分同机多后端', async () => {
+    const { service, prisma, judge } = makeService();
+    prisma.aiEvalRun.findUnique.mockImplementation((args: any) =>
+      Promise.resolve(
+        args?.select?.status
+          ? { status: 'RUNNING' }
+          : makeRun('STORED', [makeCase('c1', 'q1', 'a1')]),
+      ),
+    );
+    judge.judge.mockResolvedValue(verdictOf('solved'));
+    process.env.EXECUTOR_ENV_SOURCE = 'host/apps-api/.env';
+
+    try {
+      await service.executeRun('run-1');
+    } finally {
+      delete process.env.EXECUTOR_ENV_SOURCE;
+    }
+
+    const call = prisma.aiEvalRun.update.mock.calls.find(
+      ([arg]) => arg?.data && 'executor' in arg.data,
+    );
+    expect(call).toBeTruthy();
+    expect(call![0].data.executor).toMatchObject({
+      host: expect.any(String),
+      pid: process.pid,
+      container: expect.any(Boolean),
+      envSource: 'host/apps-api/.env',
+      codeVersion: expect.any(String),
+    });
   });
 
   it('executeRun 在判分后发现 CANCELLED 时丢弃结果并停止', async () => {
@@ -1971,6 +2057,24 @@ describe('AiEvalDatasetService', () => {
     });
   });
 
+  it('startRun 发布并钉住数据集版本', async () => {
+    const { service, prisma, datasetVersions } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      cases: [makeCase('c1', 'q1', 'a1')],
+    });
+    prisma.aiEvalRun.create.mockResolvedValue({ id: 'run-new' });
+    prisma.aiEvalRun.findUnique.mockResolvedValue(null); // executeRun 提前结束
+
+    await service.startRun('ds-1', 'admin-1', { mode: 'STORED' });
+
+    // 内部运行也要能回答「这批判分用的是哪版题」。
+    expect(datasetVersions.publish).toHaveBeenCalledWith('ds-1', 'admin-1');
+    expect(prisma.aiEvalRun.create.mock.calls[0][0].data).toMatchObject({
+      datasetVersionId: 'dv-test',
+    });
+  });
+
   it('内部运行 COMPLETED 时写入用例快照与代码版本', async () => {
     process.env.APP_VERSION = 'sha-abc123';
     try {
@@ -2354,6 +2458,7 @@ describe('AiEvalDatasetService', () => {
       const run = await service.getRun('run-1');
 
       expect(run.pinnedVersions).toEqual({
+        taskJudge: null,
         datasetVersion: null,
         variableMappingVersion: null,
         evaluators: [],
@@ -2884,6 +2989,165 @@ describe('AiEvalDatasetService', () => {
 
       await expect(service.getRunCalibration('missing')).rejects.toThrow(
         'Eval run not found',
+      );
+    });
+  });
+
+  describe('getConversationCalibration 会话集口径校准', () => {
+    function conversationAnnotation(
+      conversationId: string,
+      correctness: string,
+      turn = 0,
+      labelerId = 'admin-1',
+      source = 'human',
+    ) {
+      return {
+        conversationId,
+        turn,
+        labelerId,
+        source,
+        correctness,
+        comment: `备注-${conversationId}`,
+      };
+    }
+
+    function linkedConversation(nextId: string) {
+      return {
+        id: nextId,
+        evalRunId: 'run-conv',
+        evalCaseId: `case-${nextId}`,
+      };
+    }
+
+    function linkedResult(
+      nextId: string,
+      verdict: string,
+      judgeErrorKind: string | null = null,
+    ) {
+      return {
+        runId: 'run-conv',
+        caseId: `case-${nextId}`,
+        verdict,
+        judgeErrorKind,
+        reason: `judge:${verdict}`,
+        case: { question: `问题-${nextId}` },
+      };
+    }
+
+    it('样本充足：与运行口径共用门槛，返回样本量、通过率、一致率与分歧', async () => {
+      const { service, prisma } = makeService();
+      const ids = Array.from({ length: 22 }, (_, i) => `conv-${i}`);
+      prisma.aiEvalAnnotation.findMany.mockResolvedValueOnce(
+        ids.map((id, i) =>
+          conversationAnnotation(id, i < 17 ? 'solved' : 'unsolved'),
+        ),
+      );
+      prisma.conversation.findMany.mockResolvedValueOnce(
+        ids.map((id) => linkedConversation(id)),
+      );
+      prisma.aiEvalResult.findMany.mockResolvedValueOnce(
+        ids.map((id) => linkedResult(id, 'solved')),
+      );
+
+      const calibration = await service.getConversationCalibration();
+
+      expect(calibration.status).toBe('ok');
+      expect(calibration.scope).toBe('conversation_set');
+      expect(calibration.n).toBe(22);
+      expect(calibration.threshold).toBe(20);
+      expect(calibration.conversations).toBe(22);
+      // 人工 17/22 解决、判官 22/22 解决、一致 17/22。
+      expect(calibration.humanPassRate).toBe(77.3);
+      expect(calibration.judgePassRate).toBe(100);
+      expect(calibration).toMatchObject({
+        agreements: 17,
+        agreementRate: 77.3,
+      });
+      expect(calibration.disagreements).toHaveLength(5);
+      expect(calibration.disagreements[0]).toMatchObject({
+        caseId: 'conv-17',
+        conversationId: 'conv-17',
+        judgeVerdict: 'solved',
+        humanCorrectness: 'unsolved',
+        judgeReason: 'judge:solved',
+        humanComment: '备注-conv-17',
+        labelerId: 'admin-1',
+      });
+      // 只读会话目标；历史 worksheet 行（target_type 为空）被查询条件排除。
+      expect(prisma.aiEvalAnnotation.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { targetType: 'conversation' } }),
+      );
+    });
+
+    it('样本不足 20 条：不给一致率与通过率百分比', async () => {
+      const { service, prisma } = makeService();
+      const ids = Array.from({ length: 10 }, (_, i) => `conv-${i}`);
+      prisma.aiEvalAnnotation.findMany.mockResolvedValueOnce(
+        ids.map((id) => conversationAnnotation(id, 'solved')),
+      );
+      prisma.conversation.findMany.mockResolvedValueOnce(
+        ids.map((id) => linkedConversation(id)),
+      );
+      prisma.aiEvalResult.findMany.mockResolvedValueOnce(
+        ids.map((id) => linkedResult(id, 'solved')),
+      );
+
+      const calibration = await service.getConversationCalibration();
+
+      expect(calibration.status).toBe('insufficientSample');
+      expect(calibration.n).toBe(10);
+      expect(calibration.threshold).toBe(20);
+      expect(calibration.humanPassRate).toBeNull();
+      expect(calibration.judgePassRate).toBeNull();
+      expect(calibration).not.toHaveProperty('agreementRate');
+      expect(calibration.note).toContain('样本不足');
+    });
+
+    it('排除 worksheet 行、预标注与不可配对会话，并在 note 明示不可用', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalAnnotation.findMany.mockResolvedValueOnce([
+        conversationAnnotation('conv-ok', 'solved'),
+        // 无运行关联：conversation 查不到或 evalRunId 为空。
+        conversationAnnotation('conv-unlinked', 'solved'),
+        // 有运行关联但判官失败，同样不能计入分母。
+        conversationAnnotation('conv-judge-error', 'solved'),
+        // 判官结论只配首轮，后续轮次明示不可用。
+        conversationAnnotation('conv-ok', 'solved', 1),
+        // 非三分类与预标注记入 excluded。
+        conversationAnnotation('conv-ok', 'unsafe'),
+        conversationAnnotation('conv-ok', 'solved', 0, 'prelabel', 'prelabel'),
+      ]);
+      prisma.conversation.findMany.mockResolvedValueOnce([
+        {
+          id: 'conv-ok',
+          evalRunId: 'run-conv',
+          evalCaseId: 'case-conv-ok',
+        },
+        {
+          id: 'conv-unlinked',
+          evalRunId: null,
+          evalCaseId: null,
+        },
+        {
+          id: 'conv-judge-error',
+          evalRunId: 'run-conv',
+          evalCaseId: 'case-conv-judge-error',
+        },
+      ]);
+      prisma.aiEvalResult.findMany.mockResolvedValueOnce([
+        linkedResult('conv-ok', 'solved'),
+        linkedResult('conv-judge-error', 'solved', 'timeout'),
+      ]);
+
+      const calibration = await service.getConversationCalibration();
+
+      expect(calibration.status).toBe('insufficientSample');
+      expect(calibration.n).toBe(1);
+      expect(calibration.excluded).toBe(2);
+      // 无运行关联、判官失败、非首轮各一条。
+      expect(calibration.unavailable).toBe(3);
+      expect(calibration.note).toContain(
+        '另有 3 条标注缺少可配对的判官结论',
       );
     });
   });
@@ -3924,5 +4188,64 @@ describe('getRunEvidence 版本清单接线', () => {
       .map((call: any) => call[0]?.data?.status)
       .filter(Boolean);
     expect(statuses).toContain('COMPLETED');
+  });
+});
+
+describe('AiEvalDatasetService · LIVE 评测用户来源', () => {
+  afterEach(() => {
+    delete process.env.AI_EVAL_LIVE_USER_ID;
+    setAiConfigRuntime(null);
+  });
+
+  it('环境变量缺失时从配置中心读取并用于真实调用', async () => {
+    delete process.env.AI_EVAL_LIVE_USER_ID;
+    setAiConfigRuntime({
+      getEntrySync: (key: string) =>
+        key === 'eval.liveUserId'
+          ? {
+              key,
+              value: 'cfg-live-user',
+              version: 3,
+              source: 'db' as const,
+              stale: false,
+              highRisk: false,
+              appliesAt: 'runtime' as const,
+              fetchedAt: 1,
+            }
+          : undefined,
+    });
+
+    const { service, prisma, judge, aiCustomer } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      makeRun('LIVE', [makeCase('c1', '怎么退款', '旧的历史回答')]),
+    );
+    aiCustomer.testChat.mockResolvedValue({
+      agentOutput: '实时回答：请点申请退款',
+    });
+    judge.judge.mockResolvedValue(verdictOf('solved'));
+
+    await (service as any).executeRun('run-1');
+
+    expect(aiCustomer.testChat).toHaveBeenCalledWith(
+      '怎么退款',
+      'cfg-live-user',
+      false,
+      expect.stringContaining('eval-run-1-c1'),
+      expect.any(Object),
+    );
+  });
+
+  it('配置中心与环境变量都为空时拒绝启动 LIVE，并提示配置位置', async () => {
+    delete process.env.AI_EVAL_LIVE_USER_ID;
+    const { service, prisma } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      cases: [makeCase('c1', 'q1', 'a1')],
+    });
+
+    await expect(
+      service.startRun('ds-1', 'admin-1', { mode: 'LIVE' }),
+    ).rejects.toThrow(/eval\.liveUserId/);
+    expect(prisma.aiEvalRun.create).not.toHaveBeenCalled();
   });
 });

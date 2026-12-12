@@ -131,6 +131,9 @@ function makeService() {
     evalVariableMappingVersion: {
       findUnique: jest.fn().mockResolvedValue({ id: 'mapv-1' }),
     },
+    conversation: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     $queryRawUnsafe: jest.fn().mockResolvedValue([{}]),
   };
   prisma.$transaction = jest.fn(async (cb: (tx: any) => unknown) => cb(prisma));
@@ -178,7 +181,8 @@ function makeService() {
     { resolve: jest.fn().mockResolvedValue([]) } as any,
     { run: jest.fn() } as any,
     scores as any,
-  );
+      { publish: jest.fn().mockResolvedValue({ version: { id: 'dv-test' } }) } as any,
+);
   return {
     service,
     prisma,
@@ -452,6 +456,45 @@ describe('AiEvalDatasetService external runs', () => {
     const data = prisma.aiEvalRun.update.mock.calls[0][0].data;
     expect(data.knowledgeSnapshot.stable).toBe(false);
     expect(data.knowledgeSnapshot.stableReason).toBe('harness_corpus_changed');
+  });
+
+  it('外部结果带 conversationId 时把运行/用例回写到会话', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeExternalRun());
+
+    await service.ingestExternalResults('run-ext-1', {
+      cases: [
+        {
+          caseId: 'q1',
+          answerVerdict: 'correct',
+          reason: 'ok',
+          conversationId: 'conv-1',
+        },
+        { caseId: 'q2', answerVerdict: 'correct', reason: 'ok' },
+        { caseId: 'q3', answerVerdict: 'correct', reason: 'ok' },
+      ],
+    });
+
+    expect(prisma.conversation.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.conversation.updateMany).toHaveBeenCalledWith({
+      where: { id: 'conv-1' },
+      data: { evalRunId: 'run-ext-1', evalCaseId: 'case-db-1' },
+    });
+  });
+
+  it('外部结果不带 conversationId 时不写会话关联', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeExternalRun());
+
+    await service.ingestExternalResults('run-ext-1', {
+      cases: [
+        { caseId: 'q1', answerVerdict: 'correct', reason: 'ok' },
+        { caseId: 'q2', answerVerdict: 'correct', reason: 'ok' },
+        { caseId: 'q3', answerVerdict: 'correct', reason: 'ok' },
+      ],
+    });
+
+    expect(prisma.conversation.updateMany).not.toHaveBeenCalled();
   });
 
   it('写入三态结果：verdict/score 留空，judge_error 不进准确率分母', async () => {

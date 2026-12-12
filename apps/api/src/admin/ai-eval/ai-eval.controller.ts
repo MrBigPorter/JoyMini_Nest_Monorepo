@@ -453,6 +453,22 @@ export class AiEvalController {
     ]);
   }
 
+  /**
+   * 会话集口径校准：只采用有运行/用例关联的会话标注。
+   * 无运行关联的标注不计入分母，由 `unavailable` 与 note 明示。
+   */
+  @Get('annotations/calibration')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: '判官校准（会话集口径）' })
+  async getConversationCalibration(@CurrentRole() role: string | null) {
+    const calibration = await this.datasetService.getConversationCalibration();
+    return redactSensitiveFields(calibration, role, [
+      'disagreements.question',
+      'disagreements.judgeReason',
+      'disagreements.humanComment',
+    ]);
+  }
+
   /** 判官尝试留痕：原始输出已脱敏，但仍可能含用户原文，不对 VIEWER 开放。 */
   @Get('runs/:id/judge-attempts')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)

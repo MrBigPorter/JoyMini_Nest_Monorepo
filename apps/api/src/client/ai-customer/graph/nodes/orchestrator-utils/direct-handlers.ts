@@ -30,6 +30,7 @@ import {
   truncateRagTextToTokenBudget,
 } from '@api/client/ai-customer/graph/utils/context-budget';
 import { CONTEXT_BUDGET_PROFILES } from '@api/client/ai-customer/graph/constants';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 import { Logger } from '@nestjs/common';
 
 const GENERAL_CHAT_HISTORY_TOKEN_BUDGET = 3_000;
@@ -141,16 +142,21 @@ export interface RagQueryOptions {
 }
 
 /**
- * 把检索结果按 topK 均分 RAG 段预算后逐条截断。
+ * 把检索结果装进 RAG 段预算后逐条截断。
  * 标题/来源行始终保留；正文按句子或字符边界截断并带标记。
+ *
+ * 预算分配是「先给短结果它需要的，剩下的再分给长结果」，不是按条数一刀切：
+ * 否则一篇 2,000 token 的文档和一篇 200 token 的文档各拿同样份额，短的那份
+ * 会白白浪费，长的那份继续被切。
  */
 export function buildRagDocuments(
   results: RetrievedChunk[],
   versionNotice?: string | null,
+  tokenBudget: number = CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.turn,
 ): string {
   if (results.length === 0) return '';
 
-  const turnBudget = CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.turn;
+  const turnBudget = tokenBudget;
   const separator = '\n\n---\n\n';
   const headers = results.map(
     (r: any) => `## ${r.title} (domain: ${r.domain}, priority: ${r.priority})\n`,
@@ -166,8 +172,7 @@ export function buildRagDocuments(
     0,
   );
 
-  // 先扣固定开销（版本提示 + 分隔符 + 来源行），剩余预算按结果条数公平分配。
-  // 短结果只拿自己需要的，长结果也不会再按条数被切成固定等分。
+  // 先扣固定开销（版本提示 + 分隔符 + 来源行），剩余预算分给 specific 片段。
   const fixedTokens =
     headers.reduce((sum, header) => sum + safeEstimateText(header).tokens, 0) +
     Math.max(0, results.length - 1) *
@@ -176,14 +181,9 @@ export function buildRagDocuments(
       ? safeEstimateText(`${versionNotice}${separator}`).tokens
       : 0);
   const available = Math.max(1, turnBudget - fixedTokens);
-  // 文档结果已占用自己的预算，specific 片段只在剩余空间里均分。
+  // 文档结果已占用自己的预算，specific 片段只在剩余空间里分配。
   const chunkAvailable = Math.max(0, available - documentTokens);
-  const fairShare = Math.max(
-    1,
-    chunkResults.length > 0
-      ? Math.floor(chunkAvailable / chunkResults.length)
-      : chunkAvailable,
-  );
+  const chunkBudgets = distributeChunkBudget(chunkResults, chunkAvailable);
 
   const blocks = results.map((r: any, index: number) => {
     const content = r.content ?? '';
@@ -193,7 +193,7 @@ export function buildRagDocuments(
     }
     const bodyBudget = Math.max(
       1,
-      Math.min(safeEstimateText(content).tokens, fairShare),
+      Math.min(safeEstimateText(content).tokens, chunkBudgets.get(r) ?? 1),
     );
     const body = truncateRagTextToTokenBudget(content, bodyBudget).text;
     return `${headers[index]}${body}`;
@@ -205,8 +205,41 @@ export function buildRagDocuments(
 }
 
 /**
+ * 按内容长度从小到大分配预算：短结果只拿自己需要的，余量滚给后面的长结果。
+ * 同一篇文档（已合并后的结果）拿到的是**上限**，下游再从头部截断。
+ */
+function distributeChunkBudget(
+  chunks: RetrievedChunk[],
+  available: number,
+): Map<RetrievedChunk, number> {
+  const budgets = new Map<RetrievedChunk, number>();
+  if (chunks.length === 0) return budgets;
+
+  const sized = chunks.map((chunk) => ({
+    chunk,
+    tokens: safeEstimateText(chunk.content ?? '').tokens,
+  }));
+  sized.sort((a, b) => a.tokens - b.tokens);
+
+  let remaining = Math.max(0, available);
+  let left = sized.length;
+  for (const item of sized) {
+    const share = Math.floor(remaining / left);
+    const budget = Math.max(1, Math.min(item.tokens, share));
+    budgets.set(item.chunk, budget);
+    remaining = Math.max(0, remaining - budget);
+    left -= 1;
+  }
+
+  return budgets;
+}
+
+/**
  * RAG 文本段组装：文档块和记忆分别受各自分段预算约束。
  * 空检索结果不做任何占位填充，由调用方走既有 fallback。
+ *
+ * 文档预算不是固定 2,500：memory/summary 用不完的额度会让给文档段，
+ * 否则多轮对话为空时 2,100 token 预算闲置，文档却仍被切。
  */
 export function prepareRagContext(
   state: typeof AgentState.State,
@@ -219,16 +252,43 @@ export function prepareRagContext(
   summary: string;
   report: ContextBudgetReport;
 } {
+  const profile = CONTEXT_BUDGET_PROFILES.rag;
+  const taskContent = formatContextSummary(
+    contextState,
+    state.pendingConfirm,
+  );
+  const memoryContent = state.userMemory ?? '';
+  const summaryContent = state.rollingSummary ?? '';
+  // 按「截断后」占用估算：memory/summary 超过各自上限时只占上限。
+  const nonTurnTokens =
+    safeEstimateText(taskContent).tokens +
+    Math.min(
+      safeEstimateText(memoryContent).tokens,
+      profile.segmentBudgets.memory,
+    ) +
+    Math.min(
+      safeEstimateText(summaryContent).tokens,
+      profile.segmentBudgets.summary,
+    );
+  const effectiveBudget = profile.inputTokenBudget - profile.safetyMargin;
+  const turnBudget = Math.max(
+    profile.segmentBudgets.turn,
+    effectiveBudget - nonTurnTokens,
+  );
   const fitted = fitTextSegments({
     path: 'rag',
+    profile: {
+      ...profile,
+      segmentBudgets: { ...profile.segmentBudgets, turn: turnBudget },
+    },
     segments: [
+      { kind: 'task', content: taskContent },
+      { kind: 'memory', content: memoryContent },
+      { kind: 'summary', content: summaryContent },
       {
-        kind: 'task',
-        content: formatContextSummary(contextState, state.pendingConfirm),
+        kind: 'turn',
+        content: buildRagDocuments(results, versionNotice, turnBudget),
       },
-      { kind: 'memory', content: state.userMemory ?? '' },
-      { kind: 'summary', content: state.rollingSummary ?? '' },
-      { kind: 'turn', content: buildRagDocuments(results, versionNotice) },
     ],
   });
   return {
@@ -253,6 +313,19 @@ function joinContextSegments(
 }
 
 /**
+ * 回答阶段交给模型的知识片段数。
+ *
+ * 候选池通常 30–65 条，固定 3 条会漏掉文档中段的事实（退货损坏、退券、
+ * COD 拒收都吃过这个亏）。默认 5，配置中心可调，回滚只需改回 3。
+ */
+function answerTopK(): number {
+  const configured = getAiConfig('retrieval.answerTopK');
+  return typeof configured === 'number' && Number.isFinite(configured)
+    ? Math.max(1, Math.floor(configured))
+    : 5;
+}
+
+/**
  * 检索知识库：原问句 + 英文改写变体。
  *
  * 单独抽出来是为了让「预取」和「真正生成回答」共用同一次检索，
@@ -267,7 +340,7 @@ export async function retrieveKnowledge(
     ? await queryRewriteService.rewrite(userInput).catch(() => null)
     : null;
   return ragRetrievalService.retrieve(userInput, {
-    topK: 3,
+    topK: answerTopK(),
     queryVariants: rewritten ? [rewritten] : undefined,
   });
 }

@@ -91,9 +91,12 @@ function EvaluatorCard({
           </Button>
           {canWrite ? (
             <>
-              <Button size="sm" onClick={onCopy}>
-                复制为新版本
-              </Button>
+              {/* 内置判官内容必须与代码常量一致，服务端会拒绝复制；入口也不渲染。 */}
+              {evaluator.source !== 'BUILTIN' ? (
+                <Button size="sm" onClick={onCopy}>
+                  复制为新版本
+                </Button>
+              ) : null}
               <Button
                 size="sm"
                 variant="outline"
@@ -211,6 +214,18 @@ function EvaluatorTab({
     variableMapping: '{}',
     reason: '',
   });
+  const [creating, setCreating] = useState(false);
+  const [createForm, setCreateForm] = useState({
+    key: '',
+    name: '',
+    description: '',
+    promptTemplate: '',
+    model: '',
+    vendor: '',
+    modelParams: '{}',
+    outputDefinition: '{}',
+    variableMapping: '{}',
+  });
 
   const {
     data: versions,
@@ -275,6 +290,60 @@ function EvaluatorTab({
       setCopyingId('');
       onRefresh();
       refreshVersions();
+    } catch (err) {
+      setMessage(mutationErrorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function submitCreate() {
+    if (!createForm.key.trim() || !createForm.name.trim()) {
+      setMessage('请填写判官 key 与名称');
+      return;
+    }
+    if (!createForm.promptTemplate.trim()) {
+      setMessage('请填写 Prompt 模板');
+      return;
+    }
+    if (!createForm.model.trim() || !createForm.vendor.trim()) {
+      setMessage('请填写模型与供应商');
+      return;
+    }
+    setBusy('create');
+    setMessage('');
+    try {
+      const created = await aiQualityApi.createEvaluator({
+        key: createForm.key.trim(),
+        name: createForm.name.trim(),
+        description: createForm.description.trim() || undefined,
+        promptTemplate: createForm.promptTemplate,
+        model: createForm.model.trim(),
+        vendor: createForm.vendor.trim(),
+        modelParams: parseJsonObject('模型参数', createForm.modelParams),
+        outputDefinition: parseJsonObject(
+          '输出定义',
+          createForm.outputDefinition,
+        ),
+        variableMapping: parseJsonObject(
+          '变量映射',
+          createForm.variableMapping,
+        ),
+      });
+      setMessage(`已新建判官 ${created.name}（v1 已激活）`);
+      setCreating(false);
+      setCreateForm({
+        key: '',
+        name: '',
+        description: '',
+        promptTemplate: '',
+        model: '',
+        vendor: '',
+        modelParams: '{}',
+        outputDefinition: '{}',
+        variableMapping: '{}',
+      });
+      onRefresh();
     } catch (err) {
       setMessage(mutationErrorMessage(err));
     } finally {
@@ -353,12 +422,141 @@ function EvaluatorTab({
 
   return (
     <div className="space-y-3">
+      {canWrite ? (
+        <div className="flex justify-end">
+          <Button
+            size="sm"
+            variant={creating ? 'outline' : 'primary'}
+            onClick={() => {
+              setCreating((value) => !value);
+              setMessage('');
+            }}
+          >
+            {creating ? '收起新建表单' : '新建判官'}
+          </Button>
+        </div>
+      ) : null}
       {message ? (
         <div
           role="status"
           className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
         >
           {message}
+        </div>
+      ) : null}
+      {creating ? (
+        <div className="space-y-2 rounded-xl border border-blue-200 p-4 dark:border-blue-500/30">
+          <div className="font-semibold">新建自定义判官</div>
+          <div className="flex flex-wrap gap-3">
+            <label className="text-sm">
+              Key
+              <input
+                aria-label="判官 Key"
+                className="ml-2 rounded border px-2 py-1 dark:bg-gray-900"
+                value={createForm.key}
+                onChange={(e) =>
+                  setCreateForm((f) => ({ ...f, key: e.target.value }))
+                }
+              />
+            </label>
+            <label className="text-sm">
+              名称
+              <input
+                aria-label="判官名称"
+                className="ml-2 rounded border px-2 py-1 dark:bg-gray-900"
+                value={createForm.name}
+                onChange={(e) =>
+                  setCreateForm((f) => ({ ...f, name: e.target.value }))
+                }
+              />
+            </label>
+          </div>
+          <label className="block text-sm">
+            描述（可选）
+            <input
+              aria-label="判官描述"
+              className="mt-1 w-full rounded border px-2 py-1 dark:bg-gray-900"
+              value={createForm.description}
+              onChange={(e) =>
+                setCreateForm((f) => ({ ...f, description: e.target.value }))
+              }
+            />
+          </label>
+          <label className="block text-sm">
+            Prompt 模板
+            <textarea
+              aria-label="判官 Prompt 模板"
+              className="mt-1 w-full rounded border p-2 font-mono text-xs dark:bg-gray-900"
+              rows={5}
+              value={createForm.promptTemplate}
+              onChange={(e) =>
+                setCreateForm((f) => ({
+                  ...f,
+                  promptTemplate: e.target.value,
+                }))
+              }
+            />
+          </label>
+          <div className="flex flex-wrap gap-3">
+            <label className="text-sm">
+              模型
+              <input
+                aria-label="判官模型"
+                className="ml-2 rounded border px-2 py-1 dark:bg-gray-900"
+                value={createForm.model}
+                onChange={(e) =>
+                  setCreateForm((f) => ({ ...f, model: e.target.value }))
+                }
+              />
+            </label>
+            <label className="text-sm">
+              供应商
+              <input
+                aria-label="判官供应商"
+                className="ml-2 rounded border px-2 py-1 dark:bg-gray-900"
+                value={createForm.vendor}
+                onChange={(e) =>
+                  setCreateForm((f) => ({ ...f, vendor: e.target.value }))
+                }
+              />
+            </label>
+          </div>
+          {(
+            [
+              ['模型参数', 'modelParams'],
+              ['输出定义', 'outputDefinition'],
+              ['变量映射', 'variableMapping'],
+            ] as const
+          ).map(([label, key]) => (
+            <label key={key} className="block text-sm">
+              {label}
+              <textarea
+                aria-label={`判官${label}`}
+                className="mt-1 w-full rounded border p-2 font-mono text-xs dark:bg-gray-900"
+                rows={3}
+                value={createForm[key]}
+                onChange={(e) =>
+                  setCreateForm((f) => ({ ...f, [key]: e.target.value }))
+                }
+              />
+            </label>
+          ))}
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              disabled={busy === 'create'}
+              onClick={submitCreate}
+            >
+              创建判官
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setCreating(false)}
+            >
+              取消
+            </Button>
+          </div>
         </div>
       ) : null}
       {evaluatorsLoading ? (
@@ -685,6 +883,18 @@ function RulesTab({
   const [selectedId, setSelectedId] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState('');
+  const [creatingRule, setCreatingRule] = useState(false);
+  const [ruleForm, setRuleForm] = useState<{
+    ruleKey: string;
+    name: string;
+    targetObject: 'EXTERNAL_RUN' | 'INTERNAL_RUN' | 'DATASET_ITEM';
+    sampling: number;
+  }>({
+    ruleKey: '',
+    name: '',
+    targetObject: 'INTERNAL_RUN',
+    sampling: 1,
+  });
 
   const list = rules ?? [];
   const current = list.filter((rule) => rule.isCurrent);
@@ -718,6 +928,39 @@ function RulesTab({
         expectedVersion: rule.version,
       });
       setMessage(`已追加 v${created.version}`);
+      refresh();
+    } catch (err) {
+      setMessage(mutationErrorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function createRule() {
+    if (!ruleForm.ruleKey.trim() || !ruleForm.name.trim()) {
+      setMessage('请填写规则 key 与名称');
+      return;
+    }
+    setBusy('create-rule');
+    setMessage('');
+    try {
+      const created = await aiQualityApi.appendRuleVersion({
+        ruleKey: ruleForm.ruleKey.trim(),
+        name: ruleForm.name.trim(),
+        targetObject: ruleForm.targetObject,
+        sampling: ruleForm.sampling,
+        delayMs: 0,
+        // 首次创建从 0 开始；同 key 已存在时服务端按当前版本校验并返回 409。
+        expectedVersion: 0,
+      });
+      setMessage(`已新建规则 v${created.version}`);
+      setCreatingRule(false);
+      setRuleForm({
+        ruleKey: '',
+        name: '',
+        targetObject: 'INTERNAL_RUN',
+        sampling: 1,
+      });
       refresh();
     } catch (err) {
       setMessage(mutationErrorMessage(err));
@@ -767,13 +1010,123 @@ function RulesTab({
   if (loading) {
     return <div className="py-6 text-center text-sm text-gray-400">加载规则…</div>;
   }
-  if (list.length === 0) {
-    return <div className="py-6 text-center text-sm text-gray-400">暂无评测规则</div>;
-  }
 
   return (
     <div className="space-y-3">
-      {current.map((rule) => (
+      {canWrite ? (
+        <div className="flex justify-end">
+          <Button
+            size="sm"
+            variant={creatingRule ? 'outline' : 'primary'}
+            onClick={() => {
+              setCreatingRule((value) => !value);
+              setMessage('');
+            }}
+          >
+            {creatingRule ? '收起新建表单' : '新建规则'}
+          </Button>
+        </div>
+      ) : null}
+      {message ? (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+        >
+          {message}
+        </div>
+      ) : null}
+      {creatingRule ? (
+        <div className="space-y-2 rounded-xl border border-blue-200 p-4 dark:border-blue-500/30">
+          <div className="font-semibold">新建评测规则</div>
+          <div className="flex flex-wrap gap-3">
+            <label className="text-sm">
+              规则 Key
+              <input
+                aria-label="规则 Key"
+                className="ml-2 rounded border px-2 py-1 dark:bg-gray-900"
+                value={ruleForm.ruleKey}
+                onChange={(e) =>
+                  setRuleForm((f) => ({ ...f, ruleKey: e.target.value }))
+                }
+              />
+            </label>
+            <label className="text-sm">
+              名称
+              <input
+                aria-label="规则名称"
+                className="ml-2 rounded border px-2 py-1 dark:bg-gray-900"
+                value={ruleForm.name}
+                onChange={(e) =>
+                  setRuleForm((f) => ({ ...f, name: e.target.value }))
+                }
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="text-sm">
+              目标对象
+              <select
+                aria-label="规则目标对象"
+                className="ml-2 rounded border px-2 py-1 dark:bg-gray-900"
+                value={ruleForm.targetObject}
+                onChange={(e) =>
+                  setRuleForm((f) => ({
+                    ...f,
+                    targetObject: e.target.value as
+                      | 'EXTERNAL_RUN'
+                      | 'INTERNAL_RUN'
+                      | 'DATASET_ITEM',
+                  }))
+                }
+              >
+                <option value="INTERNAL_RUN">内部运行</option>
+                <option value="EXTERNAL_RUN">外部运行</option>
+                <option value="DATASET_ITEM">数据集条目</option>
+              </select>
+            </label>
+            <label className="text-sm">
+              采样比例
+              <input
+                aria-label="规则采样比例"
+                type="number"
+                min={0}
+                max={1}
+                step={0.1}
+                className="ml-2 w-24 rounded border px-2 py-1 dark:bg-gray-900"
+                value={ruleForm.sampling}
+                onChange={(e) =>
+                  setRuleForm((f) => ({
+                    ...f,
+                    sampling: Number(e.target.value),
+                  }))
+                }
+              />
+            </label>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              disabled={busy === 'create-rule'}
+              onClick={createRule}
+            >
+              创建规则
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setCreatingRule(false)}
+            >
+              取消
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      {current.length === 0 ? (
+        <div className="py-6 text-center text-sm text-gray-400">
+          暂无评测规则{canWrite ? '，点击「新建规则」开始配置' : ''}
+        </div>
+      ) : (
+        current.map((rule) => (
         <RuleCard
           key={rule.id}
           rule={rule}
@@ -790,7 +1143,8 @@ function RulesTab({
           onAssign={assign}
           onDisable={disable}
         />
-      ))}
+        ))
+      )}
       {history.length > 0 ? (
         <details className="rounded-xl border border-gray-200 p-4 dark:border-gray-700">
           <summary className="cursor-pointer text-sm font-medium">

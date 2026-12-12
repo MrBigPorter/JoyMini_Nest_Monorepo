@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
+import { Prisma } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { createHash } from 'crypto';
 import { PrismaService } from '@api/common/prisma/prisma.service';
@@ -31,6 +32,10 @@ import { CorpusFingerprintService } from '@api/common/knowledge/corpus-fingerpri
 import { evaluateKnowledgeStability } from '@api/common/knowledge/corpus-fingerprint';
 import type { AiCustomerService } from '@api/client/ai-customer/ai-customer.service';
 import { runWithContext } from '@api/common/logger/trace-context';
+import type {
+  RagCitation,
+  RetrievalMeta,
+} from '@api/client/ai-customer/graph/state';
 import {
   buildJudgeInputFromMapping,
   classifyJudgeError,
@@ -39,6 +44,7 @@ import { BUILTIN_JUDGE_INPUT_MAPPING } from '@api/admin/rag/variable-mapping.def
 import { EvalAssignmentJudgeService } from './eval-assignment-judge.service';
 import { EvalRuleDispatchService } from './eval-rule-dispatch.service';
 import { EvalScoreService } from './eval-score.service';
+import { EvalDatasetVersionService } from './eval-dataset-version.service';
 import {
   computeModelAgreement,
   JudgeModelAgreement,
@@ -76,6 +82,7 @@ import {
   JudgeErrorKind,
 } from './dto/external-eval.dto';
 import { AI_EVAL_QUEUE, AI_EVAL_RUN_JOB, AiEvalJobData } from './ai-eval.queue';
+import { buildExecutorFingerprint } from './ai-eval-executor';
 import { computeKbRegressionStatus } from './kb-regression.util';
 import {
   CaseDiffClass,
@@ -88,6 +95,7 @@ import {
   evaluateRunEvidence,
   maxHarnessFailureRate,
 } from './run-evidence.util';
+import { buildRetrievalEvidence } from './eval-retrieval-evidence';
 import {
   getAiConfig,
   getAiConfigEntry,
@@ -117,6 +125,18 @@ import {
 } from './release-gate-mode';
 
 export type EvalMode = 'STORED' | 'LIVE' | 'EXTERNAL';
+
+/**
+ * LIVE 评测用户：配置中心（DB）优先，未覆盖时回退环境变量。
+ *
+ * 不要直接读 process.env：compose 用 `${AI_EVAL_LIVE_USER_ID:-}` 在容器创建时
+ * 注入，从没 export 的 shell 重建容器就会变成空值，之后每次 LIVE 运行都报
+ * not configured。配置中心存在 DB 里，跨容器重建不丢。
+ */
+function resolveLiveEvalUserId(): string | null {
+  const value = getAiConfig('eval.liveUserId');
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
 
 /** run 内单个 evaluator 的尝试计数；无生效指派时不会出现。 */
 interface EvaluatorAttemptStats {
@@ -152,8 +172,12 @@ const JUDGE_VERDICT_VALUES = new Set(['solved', 'partial', 'unsolved']);
 /** 校准最小样本量：低于它只报「样本不足」，不给百分比结论。 */
 export const CALIBRATION_MIN_SAMPLE = 20;
 
-export interface RunCalibrationDisagreement {
+/** 标注与判官结论对不上的一条记录；两种口径共用同一结构。 */
+export interface CalibrationDisagreement {
+  /** 运行口径为 caseId；会话集口径为 conversationId。 */
   caseId: string;
+  /** 会话集口径下指向会话；运行口径为 null。 */
+  conversationId?: string | null;
   question: string | null;
   judgeVerdict: string;
   humanCorrectness: string;
@@ -162,16 +186,23 @@ export interface RunCalibrationDisagreement {
   labelerId: string;
 }
 
-interface RunCalibrationBase {
-  runId: string;
-  datasetId: string;
-  metricFamily: string;
+/** 兼容旧命名：运行口径的分歧明细。 */
+export type RunCalibrationDisagreement = CalibrationDisagreement;
+
+interface CalibrationBase {
+  /** 校准口径：按一次运行，或按会话集。 */
+  scope: 'run' | 'conversation_set';
   threshold: number;
   /** 可比对的标注数（人工标注 × 判官有结论） */
   n: number;
   /** 未纳入比对：预标注、判官失败、unsafe/abstain 等 */
   excluded: number;
-  disagreements: RunCalibrationDisagreement[];
+  /** 有标注但无法与判官结论配对：无运行关联、判官失败、非首轮等。 */
+  unavailable: number;
+  /** 人/判官通过率（solved 占比，百分比保留一位）；样本不足时为 null。 */
+  humanPassRate: number | null;
+  judgePassRate: number | null;
+  disagreements: CalibrationDisagreement[];
   note: string;
 }
 
@@ -179,14 +210,72 @@ interface RunCalibrationBase {
  * 判官校准结果。样本充足时带一致率；样本不足时类型上就没有
  * agreementRate 字段，避免消费方把不存在的结论读成 0%。
  */
-export type RunCalibration =
-  | (RunCalibrationBase & {
+export type RunCalibration = CalibrationBase & {
+  scope: 'run';
+  runId: string;
+  datasetId: string;
+  metricFamily: string;
+} & (
+    | {
+        status: 'ok';
+        agreements: number;
+        /** 一致率百分比（保留一位小数） */
+        agreementRate: number;
+      }
+    | { status: 'insufficientSample' }
+  );
+
+/**
+ * 会话集口径校准：只采用有运行/用例关联的会话标注，按运行结果配对。
+ * 无运行关联的标注不计入分母，只在 `unavailable` 与 `note` 明示。
+ */
+export type ConversationCalibration = CalibrationBase & {
+  scope: 'conversation_set';
+  /** 有配对结论的会话数 */
+  conversations: number;
+} & ({ status: 'ok'; agreements: number; agreementRate: number } | { status: 'insufficientSample' });
+
+/** 配对后的一条校准样本；两种口径都先归一到这个形状再汇总。 */
+interface CalibrationPair {
+  caseId: string;
+  conversationId: string | null;
+  question: string | null;
+  judgeVerdict: string;
+  humanCorrectness: string;
+  judgeReason: string | null;
+  humanComment: string;
+  labelerId: string;
+}
+
+/** 两种口径共用的汇总结果。样本不足时结构上没有 agreementRate。 */
+type CalibrationSummary =
+  | {
       status: 'ok';
+      n: number;
+      excluded: number;
+      unavailable: number;
+      humanPassRate: number;
+      judgePassRate: number;
       agreements: number;
-      /** 一致率百分比（保留一位小数） */
       agreementRate: number;
-    })
-  | (RunCalibrationBase & { status: 'insufficientSample' });
+      disagreements: CalibrationDisagreement[];
+      note: string;
+    }
+  | {
+      status: 'insufficientSample';
+      n: number;
+      excluded: number;
+      unavailable: number;
+      humanPassRate: null;
+      judgePassRate: null;
+      disagreements: CalibrationDisagreement[];
+      note: string;
+    };
+
+/** 百分比保留一位小数；只用于展示，不参与判定。 */
+function percentOf(numerator: number, denominator: number): number {
+  return Math.round((numerator / denominator) * 1000) / 10;
+}
 
 export type EvalFailureCategory =
   | 'enqueue'
@@ -420,6 +509,10 @@ export interface LiveAiRunner {
   ): Promise<{
     agentOutput: string;
     pendingConfirm?: Record<string, any> | null;
+    /** 本轮 RAG 引用；老实现可能不返回，按空数组处理 */
+    sources?: RagCitation[];
+    /** 本轮检索元信息；老实现可能不返回，按 null 处理 */
+    retrievalMeta?: RetrievalMeta | null;
   }>;
 }
 
@@ -478,6 +571,7 @@ export class AiEvalDatasetService {
     private readonly dispatch: EvalRuleDispatchService,
     private readonly assignments: EvalAssignmentJudgeService,
     private readonly scores: EvalScoreService,
+    private readonly datasetVersions: EvalDatasetVersionService,
   ) {}
 
   /** 审计 best-effort：写失败不能回滚已经提交的业务状态。 */
@@ -1400,9 +1494,9 @@ export class AiEvalDatasetService {
     }
 
     const mode: EvalMode = options.mode === 'LIVE' ? 'LIVE' : 'STORED';
-    if (mode === 'LIVE' && !process.env.AI_EVAL_LIVE_USER_ID?.trim()) {
+    if (mode === 'LIVE' && !resolveLiveEvalUserId()) {
       throw new BadRequestException(
-        'AI_EVAL_LIVE_USER_ID must be configured for live eval',
+        'LIVE 评测需要执行用户：请在 AI 配置中心设置 eval.liveUserId（或环境变量 AI_EVAL_LIVE_USER_ID）',
       );
     }
     const baselineRunId = await this.resolveBaselineRunId(
@@ -1413,6 +1507,13 @@ export class AiEvalDatasetService {
     // 预检查之上还有数据库部分唯一索引兜底：两个请求同时读到「无 RUNNING」时，
     // 只有一个能 create 成功，另一个撞 P2002。这里把冲突翻译成 409，
     // 而不是让 500 冒到前端；冲突请求也不再投递 job。
+    // 内部运行也钉住数据集版本：发布按内容 hash 幂等（同内容复用旧版本），
+    // 历史运行据此还原用例，运维后续改题不会改变旧运行的题面解释。
+    const pinnedDatasetVersion = await this.datasetVersions.publish(
+      datasetId,
+      createdBy,
+    );
+
     // 判官身份在启动时快照：之后改 prompt/换模型，也要能区分旧 run 的口径。
     const judgeSpec = this.judge.spec();
     let run: { id: string };
@@ -1423,6 +1524,7 @@ export class AiEvalDatasetService {
           createdBy,
           mode,
           baselineRunId,
+          datasetVersionId: pinnedDatasetVersion.version.id,
           judgeSpecVersion: judgeSpec.version,
           judgePromptHash: judgeSpec.promptHash,
           judgeModel: judgeSpec.model,
@@ -2091,6 +2193,9 @@ export class AiEvalDatasetService {
   private async buildPinnedVersions(
     runId: string,
     run: {
+      judgeSpecVersion?: string | null;
+      judgeModel?: string | null;
+      judgeVendor?: string | null;
       datasetVersion?: {
         id: string;
         version: number;
@@ -2112,7 +2217,9 @@ export class AiEvalDatasetService {
       distinct: ['evaluatorVersionId'],
     });
     // DB 侧已 distinct，这里再兜一次，避免驱动差异导致重复行。
-    const versionIds = [...new Set(scores.map((score) => score.evaluatorVersionId))];
+    const versionIds = [
+      ...new Set(scores.map((score) => score.evaluatorVersionId)),
+    ];
     const versions =
       versionIds.length > 0
         ? await this.prisma.evalEvaluatorVersion.findMany({
@@ -2132,6 +2239,15 @@ export class AiEvalDatasetService {
     );
 
     return {
+      // 任务判官（内部运行 / EXTERNAL 提交）自带 spec 版本与模型，随 run 行留存；
+      // 旧的内部运行没有 datasetVersion 时，这一项仍能回答「用的哪版判官」。
+      taskJudge: run.judgeSpecVersion
+        ? {
+            specVersion: run.judgeSpecVersion,
+            model: run.judgeModel ?? null,
+            vendor: run.judgeVendor ?? null,
+          }
+        : null,
       datasetVersion: run.datasetVersion
         ? {
             id: run.datasetVersion.id,
@@ -2559,12 +2675,11 @@ export class AiEvalDatasetService {
     });
 
     const base = {
+      scope: 'run' as const,
       runId: run.id,
       datasetId: run.datasetId,
       metricFamily: family,
       threshold: CALIBRATION_MIN_SAMPLE,
-      excluded: 0,
-      disagreements: [] as RunCalibrationDisagreement[],
     };
 
     // 外部运行判的是答案正确性（correct/incorrect），与人工解决度不是同一维度，
@@ -2575,6 +2690,10 @@ export class AiEvalDatasetService {
         status: 'insufficientSample',
         n: 0,
         excluded: annotations.length,
+        unavailable: 0,
+        humanPassRate: null,
+        judgePassRate: null,
+        disagreements: [],
         note: '外部运行按答案正确性判分，与人工解决度不同口径，不参与判官校准。',
       };
     }
@@ -2582,9 +2701,7 @@ export class AiEvalDatasetService {
     const resultByCase = new Map(
       run.results.map((item) => [item.caseId, item]),
     );
-    const disagreements: RunCalibrationDisagreement[] = [];
-    let agreements = 0;
-    let comparable = 0;
+    const pairs: CalibrationPair[] = [];
     let excluded = 0;
 
     for (const annotation of annotations) {
@@ -2600,6 +2717,11 @@ export class AiEvalDatasetService {
         excluded += 1;
         continue;
       }
+      // 会话标注没有 caseId，不参与运行口径校准。
+      if (!annotation.caseId) {
+        excluded += 1;
+        continue;
+      }
       const result = resultByCase.get(annotation.caseId);
       // 判官失败没有结论的，不能算分歧。
       const judgeVerdict =
@@ -2609,13 +2731,9 @@ export class AiEvalDatasetService {
         continue;
       }
 
-      comparable += 1;
-      if (judgeVerdict === annotation.correctness) {
-        agreements += 1;
-        continue;
-      }
-      disagreements.push({
+      pairs.push({
         caseId: annotation.caseId,
+        conversationId: null,
         question: result?.case.question ?? null,
         judgeVerdict,
         humanCorrectness: annotation.correctness as string,
@@ -2625,25 +2743,197 @@ export class AiEvalDatasetService {
       });
     }
 
-    if (comparable < CALIBRATION_MIN_SAMPLE) {
+    return {
+      ...base,
+      ...this.summarizeCalibration(pairs, { excluded, unavailable: 0 }),
+    };
+  }
+
+  /**
+   * 会话集口径校准：只查会话目标的人工标注，按会话上的运行/用例关联
+   * 与 `AiEvalResult` 配对。无运行关联、判官失败或非首轮的标注只计入
+   * `unavailable` 并在 note 明示，不静默进入一致率分母。
+   */
+  async getConversationCalibration(): Promise<ConversationCalibration> {
+    // targetType 过滤天然排除历史 worksheet 行（target_type 为空）。
+    const annotations = await this.prisma.aiEvalAnnotation.findMany({
+      where: { targetType: 'conversation' },
+      orderBy: [{ conversationId: 'asc' }, { turn: 'asc' }, { labelerId: 'asc' }],
+      select: {
+        conversationId: true,
+        turn: true,
+        labelerId: true,
+        source: true,
+        correctness: true,
+        comment: true,
+      },
+    });
+
+    const candidates: Array<{
+      conversationId: string;
+      labelerId: string;
+      correctness: string;
+      comment: string;
+    }> = [];
+    let excluded = 0;
+    let unavailable = 0;
+
+    for (const annotation of annotations) {
+      if (
+        annotation.source !== 'human' ||
+        annotation.labelerId === PRELABEL_LABELER ||
+        !annotation.conversationId
+      ) {
+        excluded += 1;
+        continue;
+      }
+      // 人工只标 solved/partial/unsolved 才与判官三分类可比。
+      if (!JUDGE_VERDICT_VALUES.has(annotation.correctness ?? '')) {
+        excluded += 1;
+        continue;
+      }
+      // 判官结论对应用例首轮；后续轮次没有可直接配对的结论。
+      if (annotation.turn !== 0) {
+        unavailable += 1;
+        continue;
+      }
+      candidates.push({
+        conversationId: annotation.conversationId,
+        labelerId: annotation.labelerId,
+        correctness: annotation.correctness as string,
+        comment: annotation.comment ?? '',
+      });
+    }
+
+    const conversationIds = [
+      ...new Set(candidates.map((item) => item.conversationId)),
+    ];
+    const conversations =
+      conversationIds.length === 0
+        ? []
+        : await this.prisma.conversation.findMany({
+            where: { id: { in: conversationIds } },
+            select: { id: true, evalRunId: true, evalCaseId: true },
+          });
+    const conversationById = new Map(
+      conversations.map((row) => [row.id, row]),
+    );
+
+    const linked = conversations.filter(
+      (row): row is { id: string; evalRunId: string; evalCaseId: string } =>
+        Boolean(row.evalRunId && row.evalCaseId),
+    );
+    const results =
+      linked.length === 0
+        ? []
+        : await this.prisma.aiEvalResult.findMany({
+            where: {
+              OR: linked.map((row) => ({
+                runId: row.evalRunId,
+                caseId: row.evalCaseId,
+              })),
+            },
+            select: {
+              runId: true,
+              caseId: true,
+              verdict: true,
+              judgeErrorKind: true,
+              reason: true,
+              case: { select: { question: true } },
+            },
+          });
+    const resultByKey = new Map(
+      results.map((item) => [`${item.runId}#${item.caseId}`, item]),
+    );
+
+    const pairs: CalibrationPair[] = [];
+    for (const annotation of candidates) {
+      const conversation = conversationById.get(annotation.conversationId);
+      const result =
+        conversation?.evalRunId && conversation?.evalCaseId
+          ? resultByKey.get(
+              `${conversation.evalRunId}#${conversation.evalCaseId}`,
+            )
+          : undefined;
+      const judgeVerdict =
+        result && !result.judgeErrorKind ? result.verdict : null;
+      if (!judgeVerdict || !JUDGE_VERDICT_VALUES.has(judgeVerdict)) {
+        // 无运行关联、运行结果缺失或判官失败：明示不可校准，不计入分母。
+        unavailable += 1;
+        continue;
+      }
+      pairs.push({
+        caseId: annotation.conversationId,
+        conversationId: annotation.conversationId,
+        question: result?.case.question ?? null,
+        judgeVerdict,
+        humanCorrectness: annotation.correctness,
+        judgeReason: result?.reason ?? null,
+        humanComment: annotation.comment,
+        labelerId: annotation.labelerId,
+      });
+    }
+
+    const summary = this.summarizeCalibration(pairs, {
+      excluded,
+      unavailable,
+    });
+    const note =
+      summary.unavailable > 0
+        ? `${summary.note} 另有 ${summary.unavailable} 条标注缺少可配对的判官结论（无运行关联或判官失败），未计入校准。`
+        : summary.note;
+    return {
+      scope: 'conversation_set',
+      conversations: new Set(pairs.map((pair) => pair.conversationId)).size,
+      threshold: CALIBRATION_MIN_SAMPLE,
+      ...summary,
+      note,
+    };
+  }
+
+  /**
+   * 两种口径共用的汇总：样本量门槛、一致率、通过率与分歧明细都在这里
+   * 计算，避免运行口径与会话集口径出现两套门槛。
+   */
+  private summarizeCalibration(
+    pairs: CalibrationPair[],
+    counts: { excluded: number; unavailable: number },
+  ): CalibrationSummary {
+    const n = pairs.length;
+    const disagreements: CalibrationDisagreement[] = pairs
+      .filter((pair) => pair.judgeVerdict !== pair.humanCorrectness)
+      .map((pair) => ({ ...pair }));
+
+    if (n < CALIBRATION_MIN_SAMPLE) {
       return {
-        ...base,
         status: 'insufficientSample',
-        n: comparable,
-        excluded,
+        n,
+        excluded: counts.excluded,
+        unavailable: counts.unavailable,
+        humanPassRate: null,
+        judgePassRate: null,
         disagreements,
-        note: `样本不足（${comparable}/${CALIBRATION_MIN_SAMPLE}）：不下结论，仅列出分歧明细供人工判断。`,
+        note: `样本不足（${n}/${CALIBRATION_MIN_SAMPLE}）：不下结论，仅列出分歧明细供人工判断。`,
       };
     }
 
+    const agreements = n - disagreements.length;
+    const humanSolved = pairs.filter(
+      (pair) => pair.humanCorrectness === 'solved',
+    ).length;
+    const judgeSolved = pairs.filter(
+      (pair) => pair.judgeVerdict === 'solved',
+    ).length;
     return {
-      ...base,
       status: 'ok',
-      n: comparable,
-      excluded,
-      disagreements,
+      n,
+      excluded: counts.excluded,
+      unavailable: counts.unavailable,
+      humanPassRate: percentOf(humanSolved, n),
+      judgePassRate: percentOf(judgeSolved, n),
       agreements,
-      agreementRate: Math.round((agreements / comparable) * 1000) / 10,
+      agreementRate: percentOf(agreements, n),
+      disagreements,
       note: '一致率只用于评估判官口径，不进入任何指标或发布证据。',
     };
   }
@@ -3262,6 +3552,15 @@ export class AiEvalDatasetService {
       );
     });
 
+    // 会话关联：harness 上报了结果的 conversationId 时，把运行/用例
+    // 回写到会话。缺会话（已清理）不阻塞结果落库，标注侧会因无关联而明示不可校准。
+    const conversationLinks = rows.flatMap((row, index) => {
+      const conversationId = results[index]?.conversationId;
+      return conversationId
+        ? [{ conversationId, caseId: row.caseId }]
+        : [];
+    });
+
     await this.writeWithAttempts(
       `external run ${runId}`,
       attemptRows,
@@ -3278,6 +3577,12 @@ export class AiEvalDatasetService {
         await tx.aiEvalResult.createMany({ data: rows });
         if (includeAttempts && attemptRows.length > 0) {
           await tx.aiEvalJudgeAttempt.createMany({ data: attemptRows });
+        }
+        for (const link of conversationLinks) {
+          await tx.conversation.updateMany({
+            where: { id: link.conversationId },
+            data: { evalRunId: runId, evalCaseId: link.caseId },
+          });
         }
         await tx.aiEvalRun.update({
           where: { id: runId },
@@ -3614,6 +3919,19 @@ export class AiEvalDatasetService {
     if (run.mode === 'EXTERNAL') return;
     if (run.status !== 'RUNNING') return;
 
+    // 执行者指纹由消费 job 的进程写入：创建 run 和执行 run 可能是两个进程，
+    // 只有这里记的才是「谁真正跑的」。历史 run 该列为 NULL。
+    const executor = buildExecutorFingerprint({
+      codeVersion: resolveEvalCodeVersion(),
+    });
+    await this.prisma.aiEvalRun.update({
+      where: { id: runId },
+      data: { executor: executor as unknown as Prisma.InputJsonValue },
+    });
+    this.logger.log(
+      `[eval] run ${runId} executor host=${executor.host} pid=${executor.pid} container=${executor.container} env=${executor.envSource}`,
+    );
+
     const mode: EvalMode = run.mode === 'LIVE' ? 'LIVE' : 'STORED';
     // 对比对象在 startRun 时就写进了 run（含显式 null = 不对比）；
     // 执行期不得回退到后来 promote 的基线，否则同一 run 的 delta 不可复现。
@@ -3673,6 +3991,9 @@ export class AiEvalDatasetService {
         let actualAnswer: string | null = null;
         let pendingConfirm: Record<string, any> | null = null;
         let traceId: string | null = null;
+        // 检索证据只对 LIVE 有：STORED 复用的是历史回答，当时的检索现场已不可得。
+        // undefined 表示不写该列（SQL NULL），保留历史行「未记录」的语义。
+        let retrievalEvidence: Prisma.InputJsonValue | undefined;
         let liveError: string | null = null;
 
         // 采集器按用例创建：本条实测值要作为下一条预算预测的样本。
@@ -3691,6 +4012,10 @@ export class AiEvalDatasetService {
             answer = live.answer;
             actualAnswer = live.answer;
             pendingConfirm = live.pendingConfirm;
+            retrievalEvidence = buildRetrievalEvidence(
+              live.sources,
+              live.retrievalMeta,
+            ) as unknown as Prisma.InputJsonValue;
             // eval 不再伪造 traceId：testChat 不写 trace，留 null 比悬空 id 诚实。
             traceId = null;
           } catch (err: any) {
@@ -3797,6 +4122,7 @@ export class AiEvalDatasetService {
               vendorIndependent: null,
               traceId,
               latencyMs: Date.now() - started,
+              retrievalEvidence,
             },
           });
           continue;
@@ -3823,6 +4149,7 @@ export class AiEvalDatasetService {
               vendorIndependent: null,
               traceId,
               latencyMs: Date.now() - started,
+              retrievalEvidence,
             },
             [
               this.judgeAttemptRow({
@@ -3875,6 +4202,7 @@ export class AiEvalDatasetService {
             vendorIndependent: verdict.vendorIndependent ?? null,
             traceId,
             latencyMs: Date.now() - started,
+            retrievalEvidence,
           },
           [
             this.judgeAttemptRow({
@@ -4070,7 +4398,9 @@ export class AiEvalDatasetService {
     source?: string | null;
   }): Record<string, unknown> {
     const metadata =
-      item.metadata && typeof item.metadata === 'object' && !Array.isArray(item.metadata)
+      item.metadata &&
+      typeof item.metadata === 'object' &&
+      !Array.isArray(item.metadata)
         ? (item.metadata as Record<string, unknown>)
         : {};
     return {
@@ -4568,10 +4898,14 @@ export class AiEvalDatasetService {
   ): Promise<{
     answer: string;
     pendingConfirm: Record<string, any> | null;
+    sources: RagCitation[];
+    retrievalMeta: RetrievalMeta | null;
   }> {
-    const userId = process.env.AI_EVAL_LIVE_USER_ID?.trim();
+    const userId = resolveLiveEvalUserId();
     if (!userId) {
-      throw new Error('AI_EVAL_LIVE_USER_ID is not configured');
+      throw new Error(
+        'LIVE 评测用户未配置：请在 AI 配置中心设置 eval.liveUserId（或环境变量 AI_EVAL_LIVE_USER_ID）',
+      );
     }
     const sessionId = `eval-${runId}-${caseId}`;
     const result = await runWithContext({ userId }, () =>
@@ -4587,6 +4921,9 @@ export class AiEvalDatasetService {
     return {
       answer,
       pendingConfirm: result?.pendingConfirm ?? null,
+      // 检索证据随回答一起带出：失败归因需要知道「有没有查库、命中几条」。
+      sources: result?.sources ?? [],
+      retrievalMeta: result?.retrievalMeta ?? null,
     };
   }
 

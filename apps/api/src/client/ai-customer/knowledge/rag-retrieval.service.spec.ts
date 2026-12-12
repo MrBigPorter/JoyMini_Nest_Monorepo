@@ -645,6 +645,33 @@ describe('RagRetrievalService 文档归并', () => {
     expect(results[0].content).toBe('first\n\n…\n\nsecond');
   });
 
+  it('同一文档按命中分数排序：后段高分节排到最前，避免被预算截掉', async () => {
+    const service: any = build();
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      chunk({
+        id: 'c1',
+        documentId: 'doc-1',
+        content: 'early low relevance',
+        score: 0.2,
+        chunkIndex: 0,
+      }),
+      chunk({
+        id: 'c2',
+        documentId: 'doc-1',
+        content: 'late high relevance',
+        score: 0.9,
+        chunkIndex: 1,
+      }),
+    ]);
+
+    const { results } = await service.retrieveDetailed('退款', { topK: 3 });
+
+    expect(results).toHaveLength(1);
+    expect(results[0].content).toBe(
+      'late high relevance\n\n…\n\nearly low relevance',
+    );
+  });
+
   it('两文档五命中 + topK=3 → 返回 2 条且同文档不重复', async () => {
     const service: any = build();
     const mk = (doc: string, i: number, score: number) =>

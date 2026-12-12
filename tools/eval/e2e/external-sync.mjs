@@ -228,6 +228,7 @@ export function toExternalResult(item) {
   const base = {
     caseId: item.id,
     grounding,
+    ...(item.conversationId ? { conversationId: item.conversationId } : {}),
     ...attemptsOf(item),
     ...(Number.isFinite(last?.latencyMs)
       ? { latencyMs: Math.max(0, Math.round(last.latencyMs)) }

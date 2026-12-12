@@ -234,6 +234,14 @@ export interface DebugInfo {
 }
 
 /** RAG 引用：本轮回答可追溯到的知识片段。 */
+/** 本轮检索元信息：区分「未检索」与「检索了但 0 命中」。 */
+export interface RetrievalMeta {
+  attempted: boolean;
+  skipReason: string | null;
+  /** 预取超时被丢弃：检索发出去了，但收尾没等到结果 */
+  timedOut?: boolean;
+}
+
 export interface RagCitation {
   chunkId: string;
   documentId: string;
@@ -554,12 +562,7 @@ export const AgentState = Annotation.Root({
    * 意图/问句判定没触发或服务不可用，后者是知识库覆盖问题。只看
    * ragSources 为空无法区分，所以单独记一层。
    */
-  retrievalMeta: Annotation<{
-    attempted: boolean;
-    skipReason: string | null;
-    /** 预取超时被丢弃：检索发出去了，但收尾没等到结果 */
-    timedOut?: boolean;
-  }>({
+  retrievalMeta: Annotation<RetrievalMeta>({
     reducer: (_a, b) => b,
     default: () => ({ attempted: false, skipReason: null }),
   }),

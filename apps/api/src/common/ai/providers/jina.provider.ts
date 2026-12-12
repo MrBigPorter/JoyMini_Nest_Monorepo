@@ -188,16 +188,16 @@ export class JinaProvider implements AiProviderInstance {
         };
         if (options?.task) body.task = options.task;
 
-        const response = await axios.post(
-          `${this.apiBase}/embeddings`,
-          body,
-          {
+        // 网络层抖动（fetch failed / socket hang up）比 5xx 更常见：
+        // 15 分钟真实评测里出现过 6 次，直接放弃会让向量层整题缺失。
+        const response = await this.withTransientRetry(() =>
+          axios.post(`${this.apiBase}/embeddings`, body, {
             headers: {
               Authorization: `Bearer ${currentKey.apiKey}`,
               'Content-Type': 'application/json',
             },
             timeout: 30000,
-          },
+          }),
         );
 
         const embedding = response.data?.data?.[0]?.embedding;
@@ -226,9 +226,10 @@ export class JinaProvider implements AiProviderInstance {
           continue;
         }
 
-        // 非 429 错误（网络错误、超时等），记录但不切换 Key
+        // 非 429 错误（网络错误、超时、4xx），记录但不切换 Key。
+        // 必须带上 status/code：之前只打 e.message，网络错误时是空串，无法归因。
         this.logger.error(
-          `Jina embedding error (key ...${currentKey.keySuffix}): ${e.message}`,
+          `Jina embedding error (key ...${currentKey.keySuffix}): ${this.describeError(e)}`,
         );
         return null;
       }
@@ -274,20 +275,24 @@ export class JinaProvider implements AiProviderInstance {
       }
 
       try {
-        const response = await axios.post(
-          `${this.apiBase}/rerank`,
-          {
-            model: 'jina-reranker-v3',
-            query,
-            documents,
-          },
-          {
-            headers: {
-              Authorization: `Bearer ${currentKey.apiKey}`,
-              'Content-Type': 'application/json',
+        // 与 embedding 同理：重排失败会直接跳过相关性门卫，
+        // 一次网络抖动就足以让整题退化成 RRF 顺序。
+        const response = await this.withTransientRetry(() =>
+          axios.post(
+            `${this.apiBase}/rerank`,
+            {
+              model: 'jina-reranker-v3',
+              query,
+              documents,
             },
-            timeout: 30000,
-          },
+            {
+              headers: {
+                Authorization: `Bearer ${currentKey.apiKey}`,
+                'Content-Type': 'application/json',
+              },
+              timeout: 30000,
+            },
+          ),
         );
 
         const results = response.data?.results;
@@ -319,7 +324,7 @@ export class JinaProvider implements AiProviderInstance {
         }
 
         this.logger.error(
-          `Jina rerank error (key ...${currentKey.keySuffix}): ${e.message}`,
+          `Jina rerank error (key ...${currentKey.keySuffix}): ${this.describeError(e)}`,
         );
         return null;
       }
@@ -332,6 +337,47 @@ export class JinaProvider implements AiProviderInstance {
   // ===========================================================================
   // AiProviderInstance 接口实现
   // ===========================================================================
+
+  /**
+   * 网络抖动重试一次。
+   *
+   * 为什么只重试「瞬时错误」：
+   *   - 429 有响应状态，交给外层切 Key 处理，这里不碰；
+   *   - 4xx 是请求本身的问题，重试也不会成功；
+   *   - 无 response（fetch failed / socket hang up / 超时）或 5xx 属于上游抖动，
+   *     间隔 300ms 再试一次即可覆盖绝大多数失败。
+   */
+  private async withTransientRetry<T>(call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (e: any) {
+      if (!this.isTransientError(e)) throw e;
+      this.logger.warn(
+        `Jina transient error, retrying once: ${this.describeError(e)}`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return call();
+    }
+  }
+
+  private isTransientError(e: any): boolean {
+    const status = e?.response?.status;
+    if (typeof status === 'number') return status >= 500;
+    return true;
+  }
+
+  /** 错误摘要：e.message 在网络错误时可能是空串，必须带上 status/code。 */
+  private describeError(e: any): string {
+    const status = e?.response?.status;
+    const code = e?.code;
+    const message = e?.message || 'empty message';
+    const parts = [
+      typeof status === 'number' ? `status=${status}` : null,
+      code ? `code=${code}` : null,
+      `message=${message}`,
+    ].filter(Boolean);
+    return parts.join(' ');
+  }
 
   /** 记账 + 80% 预警；到顶由 isAvailable() 统一停用。 */
   private trackTokens(

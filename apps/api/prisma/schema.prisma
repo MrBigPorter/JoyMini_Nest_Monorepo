@@ -1235,12 +1235,19 @@ model Conversation {
   firstResponseAt   DateTime?          @map("first_response_at")
   joinRequests      GroupJoinRequest[]
 
+  /// 评测运行与用例关联：由评测链路写入，历史会话为空。
+  /// 标注据此与判官结论配对，不再依赖本地运行报告文件。
+  evalRunId  String? @map("eval_run_id") @db.VarChar(32)
+  evalCaseId String? @map("eval_case_id") @db.VarChar(64)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([type, handlerId, handlerAssignedAt], map: "idx_conv_support_queue")
   @@index([createdAt], map: "idx_conv_created")
   @@index([transferredAt], map: "idx_conv_transferred")
+  @@index([evalRunId], map: "idx_conv_eval_run")
+  @@index([evalCaseId], map: "idx_conv_eval_case")
 }
 
 enum ConversationType {
@@ -2725,6 +2732,9 @@ model AiEvalRun {
   datasetVersionId         String?   @map("dataset_version_id") @db.VarChar(32)
   /// 本次运行钉住的变量映射版本；历史运行可为空（只读、不可 promote）
   variableMappingVersionId String?   @map("variable_mapping_version_id") @db.VarChar(32)
+  /// 执行者指纹：{ host, pid, container, envSource, codeVersion, recordedAt }
+  /// 由真正消费队列 job 的进程在 executeRun 开始时写入；历史行为 NULL
+  executor                 Json?
   /// 运行开始时的知识库语料指纹（只覆盖 activeVersion 正在服务的内容）
   knowledgeFingerprint     String?   @map("knowledge_fingerprint") @db.VarChar(64)
   /// 语料快照：{ fingerprint, docs, pendingActivation, before, after, stable, stableReason }
@@ -2887,6 +2897,9 @@ model AiEvalResult {
   vendorIndependent Boolean? @map("vendor_independent")
   traceId           String?  @map("trace_id") @db.VarChar(32)
   latencyMs         Int?     @map("latency_ms")
+  /// 本轮检索证据：是否检索、命中 chunk 的 id/标题/分数、跳过原因。
+  /// 只存归因所需字段，不存正文；历史行与 STORED 模式为 null。
+  retrievalEvidence Json?    @map("retrieval_evidence")
   createdAt         DateTime @default(now()) @map("created_at")
 
   run  AiEvalRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
@@ -2900,8 +2913,14 @@ model AiEvalResult {
 /// `runId` 是作用域：评测运行写真实 run id，离线工作表写 `worksheet:<文件名>`。
 model AiEvalAnnotation {
   id               String   @id @default(cuid()) @db.VarChar(32)
-  runId            String   @map("run_id") @db.VarChar(128)
-  caseId           String   @map("case_id") @db.VarChar(64)
+  /// 运行用例标注的运行 id；会话标注为 NULL（历史 worksheet 行也为 NULL）。
+  runId            String?  @map("run_id") @db.VarChar(128)
+  /// 运行用例标注的 caseId；会话标注为 NULL。
+  caseId           String?  @map("case_id") @db.VarChar(64)
+  /// 标注目标类型：run_case | conversation；历史 worksheet 行为 NULL。
+  targetType       String?  @map("target_type") @db.VarChar(16)
+  /// 会话标注的会话 id；运行用例标注为 NULL。
+  conversationId   String?  @map("conversation_id") @db.VarChar(32)
   /// 工作表按轮标注；运行级标注固定 0
   turn             Int      @default(0)
   /// 管理员 id；预标注固定为 "prelabel"
@@ -2917,7 +2936,10 @@ model AiEvalAnnotation {
   updatedAt        DateTime @updatedAt @map("updated_at")
 
   @@unique([runId, caseId, turn, labelerId], map: "uniq_ai_eval_annotation_scope_case_turn_labeler")
+  /// 会话标注唯一键；run_case 行 conversationId 为 NULL，不参与该约束。
+  @@unique([targetType, conversationId, turn, labelerId], map: "uniq_ai_eval_annotation_target_conversation")
   @@index([runId, caseId])
+  @@index([conversationId, turn], map: "idx_annotation_conversation")
   @@map("ai_eval_annotations")
 }
 

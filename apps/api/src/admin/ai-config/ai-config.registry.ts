@@ -411,6 +411,22 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     appliesAt: 'runtime',
   }),
   define({
+    key: 'retrieval.answerTopK',
+    group: 'retrieval',
+    label: '回答检索条数',
+    description:
+      '最终交给回答模型的知识片段数。候选池通常 30–65 条，条数太少会漏掉文档中段的事实。',
+    type: 'number',
+    defaultValue: 5,
+    min: 1,
+    max: 10,
+    unit: '条',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
     key: 'retrieval.rerankTimeoutMs',
     group: 'retrieval',
     label: '重排超时',
@@ -722,6 +738,20 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     minRole: ADMIN,
     requiresConfirm: false,
     highRisk: true,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'eval.liveUserId',
+    group: 'eval',
+    label: 'LIVE 评测用户',
+    description:
+      'LIVE 评测把问题交给真实 AI 链路时使用的测试用户 ID。存放在配置中心（DB）而不是只依赖容器环境变量，避免重建容器后丢失。未覆盖时回退环境变量 AI_EVAL_LIVE_USER_ID。',
+    type: 'string',
+    defaultValue: '',
+    env: 'AI_EVAL_LIVE_USER_ID',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
     appliesAt: 'runtime',
   }),
   define({

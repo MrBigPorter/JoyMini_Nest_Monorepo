@@ -1721,38 +1721,41 @@ export const aiOpsApi = {
   /** GET /v1/admin/ai-eval/annotations/queue — 当前管理员标注队列 */
   getAnnotationQueue: (
     status: 'pending' | 'done' | 'all' = 'all',
-    worksheet?: string,
+    options: {
+      traffic?: import('@/type/types').AiAnnotationTraffic;
+    } = {},
   ) =>
     http.get<{
       rows: import('@/type/types').AiAnnotationRow[];
       total: number;
       done: number;
+      meta?: {
+        source: 'production';
+        traffic?: import('@/type/types').AiAnnotationTraffic;
+        reason?: string;
+      };
     }>('/v1/admin/ai-eval/annotations/queue', {
       status,
-      ...(worksheet ? { worksheet } : {}),
+      ...(options.traffic ? { traffic: options.traffic } : {}),
     }),
-  /** GET /v1/admin/ai-eval/annotations/worksheets — 可选工作表 */
-  getAnnotationWorksheets: () =>
-    http.get<{ worksheets: string[] }>(
-      '/v1/admin/ai-eval/annotations/worksheets',
-    ),
   /** PATCH /v1/admin/ai-eval/annotations/:caseId/:turn — 保存标注 */
   saveAnnotation: (
     caseId: string,
     turn: number,
     labels: import('@/type/types').AiAnnotationLabels,
-    worksheet?: string,
   ) =>
     http.patch<import('@/type/types').AiAnnotationRow>(
       `/v1/admin/ai-eval/annotations/${encodeURIComponent(caseId)}/${turn}`,
       labels,
-      worksheet ? { params: { worksheet } } : undefined,
     ),
   /** GET /v1/admin/ai-eval/annotations/export — 导出 JSONL（兼容离线脚本） */
-  exportAnnotations: (worksheet?: string) =>
-    http.get<{ jsonl: string }>('/v1/admin/ai-eval/annotations/export', {
-      ...(worksheet ? { worksheet } : {}),
-    }),
+  exportAnnotations: () =>
+    http.get<{ jsonl: string }>('/v1/admin/ai-eval/annotations/export'),
+  /** GET /v1/admin/ai-eval/annotations/calibration — 会话集口径判官校准 */
+  getConversationCalibration: () =>
+    http.get<import('@/type/types').ConversationCalibration>(
+      '/v1/admin/ai-eval/annotations/calibration',
+    ),
   /** GET /v1/admin/ai-eval/reports — 定时评测报告 */
   getEvalReports: (limit = 20) =>
     http.get<import('@/type/types').AiEvalReportSummary[]>(

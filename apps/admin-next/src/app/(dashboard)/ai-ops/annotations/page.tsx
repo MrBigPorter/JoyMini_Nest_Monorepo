@@ -9,7 +9,11 @@ import { FlowStepBar } from '@/components/ai-ops/flow-step-bar';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { TargetHistoryDrawer } from '@/components/ai-ops/TargetHistoryDrawer';
 import { canAnnotate, useAiOpsRole } from '@/lib/ai-ops-permissions';
-import type { AiAnnotationLabels, AiAnnotationRow } from '@/type/types';
+import type {
+  AiAnnotationLabels,
+  AiAnnotationRow,
+  AiAnnotationTraffic,
+} from '@/type/types';
 
 const cardClass =
   'rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900';
@@ -26,6 +30,34 @@ const EMPTY_LABELS: AiAnnotationLabels = {
   correctness: null,
   comment: '',
 };
+
+const TRAFFIC_OPTIONS: Array<{
+  value: '' | AiAnnotationTraffic;
+  label: string;
+}> = [
+  { value: '', label: '默认（生产=真实，本地=全部）' },
+  { value: 'all', label: '全部流量' },
+  { value: 'real', label: '真实流量' },
+  { value: 'sim', label: '模拟流量' },
+  { value: 'acceptance', label: '验收流量' },
+];
+
+const TRAFFIC_LABELS: Record<AiAnnotationTraffic, string> = {
+  all: '全部流量',
+  real: '真实流量',
+  sim: '模拟流量',
+  acceptance: '验收流量',
+};
+
+function trafficBadgeClass(source?: string): string {
+  if (source === 'acceptance') {
+    return 'bg-purple-100 text-purple-700 dark:bg-purple-500/20 dark:text-purple-300';
+  }
+  if (source === 'sim') {
+    return 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300';
+  }
+  return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300';
+}
 
 function keyOf(row: AiAnnotationRow): string {
   return `${row.caseId}#${row.turn}`;
@@ -47,21 +79,26 @@ export default function AiAnnotationsPage() {
   const role = useAiOpsRole();
   const allowed = canAnnotate(role);
   const [filter, setFilter] = useState<'pending' | 'done' | 'all'>('pending');
-  const [worksheet, setWorksheet] = useState('');
+  const [traffic, setTraffic] = useState<'' | AiAnnotationTraffic>('');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [form, setForm] = useState<AiAnnotationLabels>(EMPTY_LABELS);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
 
-  const { data: worksheetData } = useRequest(
-    () => aiOpsApi.getAnnotationWorksheets(),
-    { ready: allowed },
+  const { data, loading, error, refresh } = useRequest(
+    () =>
+      aiOpsApi.getAnnotationQueue(
+        filter,
+        traffic ? { traffic } : undefined,
+      ),
+    { ready: allowed, refreshDeps: [filter, traffic, allowed] },
   );
 
-  const { data, loading, error, refresh } = useRequest(
-    () => aiOpsApi.getAnnotationQueue(filter, worksheet || undefined),
-    { ready: allowed, refreshDeps: [filter, worksheet, allowed] },
+  // 会话集口径校准：只采用有运行关联的会话标注；保存后随完成数刷新。
+  const { data: calibration } = useRequest(
+    () => aiOpsApi.getConversationCalibration(),
+    { ready: allowed, refreshDeps: [allowed, data?.done] },
   );
 
   const rows = data?.rows ?? [];
@@ -92,12 +129,7 @@ export default function AiAnnotationsPage() {
     setSaving(true);
     setSaveError(null);
     try {
-      await aiOpsApi.saveAnnotation(
-        selected.caseId,
-        selected.turn,
-        form,
-        worksheet || undefined,
-      );
+      await aiOpsApi.saveAnnotation(selected.caseId, selected.turn, form);
       await refresh();
       selectNext();
     } catch (err: any) {
@@ -132,6 +164,68 @@ export default function AiAnnotationsPage() {
         />
       ) : null}
 
+      {calibration ? (
+        <section
+          data-testid="conversation-calibration"
+          className={cardClass}
+        >
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="font-semibold">判官校准（会话集）</span>
+            <span className="text-xs text-gray-500">
+              可比对人工标注 {calibration.n} 条
+              {calibration.status === 'ok' ? (
+                <>
+                  {calibration.humanPassRate != null
+                    ? ` · 人工通过率 ${calibration.humanPassRate}%`
+                    : ''}
+                  {calibration.judgePassRate != null
+                    ? ` · 判官通过率 ${calibration.judgePassRate}%`
+                    : ''}
+                  {` · 一致率 ${calibration.agreementRate}%`}
+                </>
+              ) : null}
+            </span>
+            {calibration.status === 'insufficientSample' ? (
+              <span className="rounded border border-amber-300 px-2 py-0.5 text-xs text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
+                样本不足（需 ≥{calibration.threshold} 条），不下结论
+              </span>
+            ) : null}
+            {calibration.excluded > 0 ? (
+              <span className="text-xs text-gray-500">
+                未纳入比对 {calibration.excluded} 条
+              </span>
+            ) : null}
+            {calibration.unavailable > 0 ? (
+              <span className="rounded border border-amber-300 px-2 py-0.5 text-xs text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
+                不可校准 {calibration.unavailable} 条
+              </span>
+            ) : null}
+          </div>
+          <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-gray-400">
+            <span>判官结论来源：测评运行结果</span>
+            <span>覆盖会话 {calibration.conversations} 个</span>
+          </div>
+          {calibration.disagreements.length > 0 ? (
+            <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs text-gray-600 dark:text-gray-300">
+              {calibration.disagreements.map((item) => (
+                <li
+                  key={`${item.conversationId ?? item.caseId}-${item.labelerId}`}
+                >
+                  会话{' '}
+                  <span className="font-mono">
+                    {item.conversationId ?? item.caseId}
+                  </span>
+                  ：判官 {item.judgeVerdict} / 人工 {item.humanCorrectness}
+                  {item.judgeReason ? ` · 判官理由：${item.judgeReason}` : ''}
+                  {item.humanComment ? ` · 人工备注：${item.humanComment}` : ''}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="mt-1 text-xs text-gray-400">{calibration.note}</div>
+        </section>
+      ) : null}
+
       <div className="flex flex-wrap items-center gap-2">
         {(
           [
@@ -153,25 +247,28 @@ export default function AiAnnotationsPage() {
           </Button>
         ))}
         <label className="ml-2 flex items-center gap-2 text-sm text-gray-500">
-          工作表
+          流量来源
           <select
             className="rounded-lg border px-2 py-1.5 text-sm dark:border-white/10 dark:bg-gray-800"
-            value={worksheet}
+            value={traffic}
             onChange={(event) => {
-              setWorksheet(event.target.value);
+              setTraffic(event.target.value as '' | AiAnnotationTraffic);
               setSelectedKey(null);
             }}
           >
-            <option value="">默认（最新日期表）</option>
-            {(worksheetData?.worksheets ?? []).map((name) => (
-              <option key={name} value={name}>
-                {name}
+            {TRAFFIC_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
               </option>
             ))}
           </select>
         </label>
         <span className="ml-auto text-sm text-gray-500">
-          已完成 {data?.done ?? 0} / {data?.total ?? 0}
+          当前口径：
+          {data?.meta?.traffic
+            ? TRAFFIC_LABELS[data.meta.traffic]
+            : '环境默认'}{' '}
+          · 已完成 {data?.done ?? 0} / {data?.total ?? 0}
         </span>
       </div>
 
@@ -180,6 +277,7 @@ export default function AiAnnotationsPage() {
       ) : rows.length === 0 ? (
         <div className="rounded-xl border border-gray-100 bg-white px-4 py-6 text-center text-sm text-gray-500 dark:border-white/10 dark:bg-gray-900">
           当前筛选下没有样本。
+          {data?.meta?.reason ? `（${data.meta.reason}）` : ''}
         </div>
       ) : (
         <div className="grid gap-4 lg:grid-cols-[1.1fr_1fr]">
@@ -205,6 +303,13 @@ export default function AiAnnotationsPage() {
                       </span>
                       <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] dark:bg-white/10">
                         {row.intent ?? 'unknown'}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] ${trafficBadgeClass(row.source)}`}
+                      >
+                        {TRAFFIC_LABELS[
+                          (row.source as AiAnnotationTraffic) ?? 'real'
+                        ] ?? row.source}
                       </span>
                       {row.labelSource === 'prelabel' ? (
                         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">

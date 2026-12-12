@@ -1,7 +1,11 @@
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
-import { AiEvalDatasetService } from './ai-eval-dataset.service';
+import {
+  AiEvalDatasetService,
+  resolveEvalCodeVersion,
+} from './ai-eval-dataset.service';
+import { buildExecutorFingerprint } from './ai-eval-executor';
 import { AI_EVAL_QUEUE, AI_EVAL_RUN_JOB, AiEvalJobData } from './ai-eval.queue';
 
 /**
@@ -20,6 +24,13 @@ export class AiEvalProcessor extends WorkerHost {
 
   async process(job: Job<AiEvalJobData>): Promise<void> {
     if (job.name !== AI_EVAL_RUN_JOB) return;
+    const fp = buildExecutorFingerprint({
+      codeVersion: resolveEvalCodeVersion(),
+    });
+    // 谁能消费 job 必须留痕：同机多后端共用一个队列时，这是唯一的事后依据。
+    this.logger.log(
+      `[AiEval] consume job=${job.id} run=${job.data.runId} executor=${fp.host}/${fp.pid} container=${fp.container} env=${fp.envSource}`,
+    );
     await this.datasetService.executeRun(job.data.runId);
   }
 

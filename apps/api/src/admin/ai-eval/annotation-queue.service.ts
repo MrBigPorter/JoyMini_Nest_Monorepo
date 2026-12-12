@@ -4,21 +4,18 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { readdir, readFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '@api/common/prisma/prisma.service';
-import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
+import {
+  isPrismaNotFoundError,
+  isPrismaUniqueConstraintError,
+} from '@api/common/prisma/prisma-error';
 import { AuditLogService } from '@api/common/audit/audit-log.service';
 import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
-import {
-  trafficFilterFor,
-  trafficKindOfLabel,
-} from '@api/common/ai/traffic-source';
+import { trafficFilterFor } from '@api/common/ai/traffic-source';
 import {
   ANNOTATION_GUIDELINE_VERSION,
   PRELABEL_LABELER,
-  conversationScope,
-  worksheetScope,
   type AnnotationCorrectness,
   type AnnotationLabels,
   type PrelabelSuggestion,
@@ -65,14 +62,21 @@ export interface AnnotationRow {
   updatedAt: string | null;
 }
 
-/** 队列来源：auto 先找工作表，找不到才回退生产会话。 */
-export type AnnotationSourceMode = 'auto' | 'worksheet' | 'production';
-/** 生产样本纳入哪些流量；默认 all（模拟流量也视为真实业务流量）。 */
+/** 生产样本纳入哪些流量；默认值由环境决定（生产 real，其余 all）。 */
 export type AnnotationTraffic = 'all' | 'real' | 'sim' | 'acceptance';
 
+/**
+ * 未显式选择流量时的默认口径：生产只看真实流量，本地/验收环境看全部。
+ * 环境判断沿用仓库既有约定（`NODE_ENV === 'production'`）。
+ */
+export function defaultAnnotationTraffic(
+  env: NodeJS.ProcessEnv = process.env,
+): AnnotationTraffic {
+  return env.NODE_ENV === 'production' ? 'real' : 'all';
+}
+
 export interface AnnotationQueueMeta {
-  source: 'worksheet' | 'production';
-  worksheet?: string;
+  source: 'production';
   /** 生产窗口结束日（UTC，exclusive），也是抽样 seed 来源。 */
   date?: string;
   windowStart?: string;
@@ -102,7 +106,8 @@ interface QueueSample {
 }
 
 interface SavedAnnotation {
-  caseId: string;
+  caseId: string | null;
+  conversationId?: string | null;
   turn: number;
   labelerId: string;
   correctness: string | null;
@@ -117,6 +122,19 @@ const EMPTY_LABELS: AnnotationLabels = {
   correctness: null,
   comment: '',
 };
+
+/** 标注目标：会话级或运行用例级；历史 worksheet 行不属于任何目标。 */
+type AnnotationTarget =
+  | { targetType: 'conversation'; conversationId: string }
+  | { targetType: 'run_case'; runId: string; caseId: string };
+
+interface AnnotationWriteData {
+  correctness: AnnotationCorrectness;
+  comment: string;
+  guidelineVersion: string;
+  source: 'human' | 'prelabel';
+  confidence: number | null;
+}
 
 /** 演练会话标记，与离线抽样口径一致。 */
 const DRILL_MARKERS = ['死信演练', '__CHAOS__'];
@@ -135,7 +153,7 @@ function labelsOf(row: {
 /**
  * 样本行 + 已保存标注 → 队列行。
  *
- * 工作表与生产两条数据源共用这一份合并逻辑，避免状态/预标注口径漂移。
+ * 队列样本与数据库标注共用这一份合并逻辑，避免状态/预标注口径漂移。
  */
 function mergeAnnotationRows(
   samples: QueueSample[],
@@ -145,7 +163,7 @@ function mergeAnnotationRows(
   const humanByKey = new Map<string, SavedAnnotation>();
   const prelabelByKey = new Map<string, SavedAnnotation>();
   for (const row of saved) {
-    const key = `${row.caseId}#${row.turn}`;
+    const key = `${row.caseId ?? row.conversationId ?? ''}#${row.turn}`;
     if (row.labelerId === PRELABEL_LABELER || row.source === 'prelabel') {
       prelabelByKey.set(key, row);
     } else if (row.labelerId === adminId) {
@@ -188,156 +206,34 @@ function mergeAnnotationRows(
 }
 
 /**
- * 标注队列：样本默认来自本地工作表；生产镜像没有 `tools/` 时回退到
- * 从生产会话派生的确定样本。标签落 `ai_eval_annotations`。
+ * 标注队列：样本一律从数据库生产会话派生，不读取本地工作表。
+ * 标签落 `ai_eval_annotations`。
  *
- * 作用域写进 `runId`：工作表标注用 `worksheet:<文件名>`，生产会话标注用
- * `conversation:<会话id>`，都不属于任何评测运行。唯一键
- * `(run_id, case_id, turn, labeler_id)` 保证同一人同一用例只有一条。
- * JSONL 只作导出给离线 `annotate.py` 使用，不再作为写入源。
+ * 标注目标写成 `targetType`：会话标注记 `conversation` + `conversationId`，
+ * 运行用例标注记 `run_case` + `runId/caseId`。唯一键保证同一目标、轮次与
+ * 标注者只有一条。历史 worksheet 行 `targetType` 为空，不写也不读；
+ * JSONL 只作为导出视图给离线 `annotate.py` 使用。
  */
 @Injectable()
 export class AnnotationQueueService {
   private readonly logger = new Logger(AnnotationQueueService.name);
-  private readonly dir = resolve(
-    process.cwd(),
-    process.env.EVAL_ANNOTATION_DIR ??
-      '../../tools/eval/conversation/annotations',
-  );
-
-  private readonly worksheetNamePattern = /^worksheet-[A-Za-z0-9._-]+\.jsonl$/;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditLog: AuditLogService,
   ) {}
 
-  async listWorksheets(): Promise<string[]> {
-    try {
-      const names = await readdir(this.dir);
-      return names
-        .filter((name) => this.worksheetNamePattern.test(name))
-        .sort();
-    } catch (error: any) {
-      // 生产镜像不打包 tools/，目录不存在是正常状态而不是故障。
-      if (error?.code === 'ENOENT') return [];
-      throw error;
-    }
-  }
-
-  /** 工作表文件名只允许简单名字，避免通过查询参数读到目录外文件。 */
-  private async resolveWorksheet(
-    name?: string,
-  ): Promise<{ name: string; path: string } | null> {
-    if (name) {
-      if (!this.worksheetNamePattern.test(name)) {
-        throw new NotFoundException('Invalid annotation worksheet name');
-      }
-      return { name, path: join(this.dir, name) };
-    }
-
-    const configured = process.env.EVAL_ANNOTATION_WORKSHEET;
-    if (configured) {
-      return {
-        name: basename(configured),
-        path: resolve(this.dir, configured),
-      };
-    }
-
-    // 默认只认「日期型」工作表，smoke/实验工作表必须显式选择，
-    // 否则新建一个 worksheet-smoke-* 就会把运营队列顶掉。
-    const names = (await this.listWorksheets()).filter((n) =>
-      /^worksheet-\d{4}-\d{2}-\d{2}\.jsonl$/.test(n),
-    );
-    if (names.length === 0) return null;
-    const last = names[names.length - 1];
-    return { name: last, path: join(this.dir, last) };
-  }
-
-  private scopeOf(worksheetName: string): string {
-    return worksheetScope(worksheetName);
-  }
-
-  private async readJsonl<T>(file: string): Promise<T[]> {
-    try {
-      const text = await readFile(file, 'utf8');
-      return text
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line && !line.startsWith('#'))
-        .map((line) => JSON.parse(line) as T);
-    } catch (error: any) {
-      if (error?.code === 'ENOENT') return [];
-      throw error;
-    }
-  }
-
-  private async readAnnotations(scope: string, adminId: string) {
-    return this.prisma.aiEvalAnnotation.findMany({
-      where: { runId: scope, labelerId: { in: [adminId, PRELABEL_LABELER] } },
-      orderBy: [{ caseId: 'asc' }, { turn: 'asc' }],
-    });
-  }
-
+  /**
+   * 队列只从数据库派生。`traffic` 缺省时按环境取默认值：
+   * 生产 `real`，本地/验收 `all`；显式传入则严格按传入值过滤。
+   */
   async queue(
     adminId: string,
     status: 'pending' | 'done' | 'all' = 'all',
-    worksheetName?: string,
-    options: {
-      source?: AnnotationSourceMode;
-      traffic?: AnnotationTraffic;
-    } = {},
+    options: { traffic?: AnnotationTraffic } = {},
   ): Promise<AnnotationQueueResult> {
-    const mode = options.source ?? 'auto';
-    const traffic = options.traffic ?? 'all';
-    const worksheet = await this.resolveWorksheetOrNull(mode, worksheetName);
-    if (worksheet) {
-      return this.queueFromWorksheet(adminId, status, worksheet, traffic);
-    }
+    const traffic = options.traffic ?? defaultAnnotationTraffic();
     return this.queueFromProduction(adminId, status, traffic);
-  }
-
-  /**
-   * `auto` 下解析不到工作表返回 null（生产镜像没有 `tools/`）；
-   * 显式指定工作表或缺省模式为 worksheet 时仍然抛 404。
-   */
-  private async resolveWorksheetOrNull(
-    mode: AnnotationSourceMode,
-    worksheetName?: string,
-  ): Promise<{ name: string; path: string } | null> {
-    if (mode === 'production') return null;
-    if (worksheetName) return this.resolveWorksheet(worksheetName);
-    try {
-      return await this.resolveWorksheet();
-    } catch (error) {
-      if (mode === 'auto' && error instanceof NotFoundException) return null;
-      throw error;
-    }
-  }
-
-  private async queueFromWorksheet(
-    adminId: string,
-    status: 'pending' | 'done' | 'all',
-    worksheet: { name: string; path: string },
-    traffic: AnnotationTraffic,
-  ): Promise<AnnotationQueueResult> {
-    const samples = await this.readJsonl<QueueSample>(worksheet.path);
-    const filtered =
-      traffic === 'all'
-        ? samples
-        : samples.filter(
-            (sample) => trafficKindOfLabel(sample.source) === traffic,
-          );
-    const saved = await this.readAnnotations(
-      this.scopeOf(worksheet.name),
-      adminId,
-    );
-    const rows = mergeAnnotationRows(filtered, saved, adminId);
-    return this.withStatus(rows, status, {
-      source: 'worksheet',
-      worksheet: worksheet.name,
-      traffic,
-    });
   }
 
   /**
@@ -490,16 +386,16 @@ export class AnnotationQueueService {
         })),
       );
 
+      // 只读会话目标；历史 worksheet 行（target_type 为空）自然排除。
       const saved = await this.prisma.aiEvalAnnotation.findMany({
         where: {
-          runId: {
-            in: selected.map((candidate) =>
-              conversationScope(candidate.conversationId),
-            ),
+          targetType: 'conversation',
+          conversationId: {
+            in: selected.map((candidate) => candidate.conversationId),
           },
           labelerId: { in: [adminId, PRELABEL_LABELER] },
         },
-        orderBy: [{ caseId: 'asc' }, { turn: 'asc' }],
+        orderBy: [{ conversationId: 'asc' }, { turn: 'asc' }],
       });
 
       const rows = mergeAnnotationRows(samples, saved, adminId);
@@ -536,43 +432,96 @@ export class AnnotationQueueService {
     };
   }
 
+  /** 标注目标：会话或运行用例；历史 worksheet 行两种都不是，不再参与读写。 */
+  private whereOf(
+    target: AnnotationTarget,
+    turn: number,
+    labelerId: string,
+  ): Prisma.AiEvalAnnotationWhereUniqueInput {
+    return target.targetType === 'conversation'
+      ? {
+          targetType_conversationId_turn_labelerId: {
+            targetType: 'conversation',
+            conversationId: target.conversationId,
+            turn,
+            labelerId,
+          },
+        }
+      : {
+          runId_caseId_turn_labelerId: {
+            runId: target.runId,
+            caseId: target.caseId,
+            turn,
+            labelerId,
+          },
+        };
+  }
+
+  private createOf(
+    target: AnnotationTarget,
+    turn: number,
+    labelerId: string,
+    data: AnnotationWriteData,
+  ): Prisma.AiEvalAnnotationUncheckedCreateInput {
+    return target.targetType === 'conversation'
+      ? {
+          targetType: 'conversation',
+          conversationId: target.conversationId,
+          runId: null,
+          caseId: null,
+          turn,
+          labelerId,
+          ...data,
+        }
+      : {
+          targetType: 'run_case',
+          runId: target.runId,
+          caseId: target.caseId,
+          conversationId: null,
+          turn,
+          labelerId,
+          ...data,
+        };
+  }
+
+  private targetLabel(target: AnnotationTarget, turn: number): string {
+    return target.targetType === 'conversation'
+      ? `${target.conversationId}#${turn}`
+      : `${target.caseId}#${turn}`;
+  }
+
   /** 并发写同一行时 upsert 可能报唯一键冲突，退回 update，不把 500 抛给标注者。 */
   private async writeAnnotation(
     params: {
-      runId: string;
-      caseId: string;
+      target: AnnotationTarget;
       turn: number;
       labelerId: string;
-      data: {
-        correctness: AnnotationCorrectness;
-        comment: string;
-        guidelineVersion: string;
-        source: 'human' | 'prelabel';
-        confidence: number | null;
-      };
+      data: AnnotationWriteData;
     },
     audit?: { actorId: string },
   ) {
-    const where = {
-      runId_caseId_turn_labelerId: {
-        runId: params.runId,
-        caseId: params.caseId,
-        turn: params.turn,
-        labelerId: params.labelerId,
-      },
-    };
+    const where = this.whereOf(params.target, params.turn, params.labelerId);
     // 审计要能回答「这次改了哪条、从什么改成什么」，先取旧值。
     const previous = audit
       ? await this.prisma.aiEvalAnnotation.findUnique({ where })
       : null;
 
-    const saved = await this.writeAnnotationRow(where, params);
+    const saved = await this.writeAnnotationRow(
+      where,
+      this.createOf(
+        params.target,
+        params.turn,
+        params.labelerId,
+        params.data,
+      ),
+      params.data,
+    );
 
     if (audit) {
       await this.auditLog.record({
         module: AUDIT_MODULE.EVAL,
         action: AUDIT_ACTION.ANNOTATION_SAVE,
-        target: `${params.caseId}#${params.turn}`,
+        target: this.targetLabel(params.target, params.turn),
         from: previous
           ? `correctness=${previous.correctness ?? '-'}`
           : 'unannotated',
@@ -585,79 +534,71 @@ export class AnnotationQueueService {
   }
 
   private async writeAnnotationRow(
-    where: {
-      runId_caseId_turn_labelerId: {
-        runId: string;
-        caseId: string;
-        turn: number;
-        labelerId: string;
-      };
-    },
-    params: {
-      runId: string;
-      caseId: string;
-      turn: number;
-      labelerId: string;
-      data: {
-        correctness: AnnotationCorrectness;
-        comment: string;
-        guidelineVersion: string;
-        source: 'human' | 'prelabel';
-        confidence: number | null;
-      };
-    },
+    where: Prisma.AiEvalAnnotationWhereUniqueInput,
+    create: Prisma.AiEvalAnnotationUncheckedCreateInput,
+    data: AnnotationWriteData,
   ) {
     try {
       return await this.prisma.aiEvalAnnotation.upsert({
         where,
-        create: {
-          runId: params.runId,
-          caseId: params.caseId,
-          turn: params.turn,
-          labelerId: params.labelerId,
-          ...params.data,
-        },
-        update: params.data,
+        create,
+        update: data,
       });
     } catch (error) {
       if (!isPrismaUniqueConstraintError(error)) throw error;
       this.logger.warn(
-        `[annotation-queue] unique conflict on ${params.runId}/${params.caseId}#${params.turn}, retrying as update`,
+        `[annotation-queue] unique conflict on ${JSON.stringify(where)}, retrying as update`,
       );
       return this.prisma.aiEvalAnnotation.update({
         where,
-        data: params.data,
+        data,
       });
     }
   }
 
+  /**
+   * 清空标签 = 撤销标注：删除该标注者的行，不保留空行。
+   * 并发下另一请求已删除时按成功处理；返回删除前的行用于回显。
+   */
+  private async revokeAnnotation(
+    target: AnnotationTarget,
+    turn: number,
+    labelerId: string,
+    audit: { actorId: string },
+  ) {
+    const where = this.whereOf(target, turn, labelerId);
+    const previous = await this.prisma.aiEvalAnnotation.findUnique({
+      where,
+    });
+    try {
+      await this.prisma.aiEvalAnnotation.delete({ where });
+    } catch (error) {
+      if (!isPrismaNotFoundError(error)) throw error;
+    }
+    if (previous) {
+      await this.auditLog.record({
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.ANNOTATION_SAVE,
+        target: this.targetLabel(target, turn),
+        from: `correctness=${previous.correctness ?? '-'}`,
+        to: 'correctness=-',
+        actorId: audit.actorId,
+      });
+    }
+    // 返回撤销后的视图（pending），而不是删除前的 done。
+    return previous
+      ? { ...previous, correctness: null, comment: '', updatedAt: new Date() }
+      : null;
+  }
+
+  /** 保存一律写会话作用域；工作表不再参与写入。 */
   async save(
     adminId: string,
     caseId: string,
     turn: number,
     labels: AnnotationLabels,
-    options: {
-      worksheet?: string;
-      guidelineVersion?: string;
-      source?: AnnotationSourceMode;
-      traffic?: AnnotationTraffic;
-    } = {},
+    options: { guidelineVersion?: string } = {},
   ): Promise<AnnotationRow> {
-    const mode = options.source ?? 'auto';
-    const worksheet = await this.resolveWorksheetOrNull(
-      mode,
-      options.worksheet,
-    );
-    if (worksheet) {
-      return this.saveToWorksheet(
-        adminId,
-        caseId,
-        turn,
-        labels,
-        worksheet,
-        options.guidelineVersion,
-      );
-    }
     return this.saveToProduction(
       adminId,
       caseId,
@@ -665,40 +606,6 @@ export class AnnotationQueueService {
       labels,
       options.guidelineVersion,
     );
-  }
-
-  private async saveToWorksheet(
-    adminId: string,
-    caseId: string,
-    turn: number,
-    labels: AnnotationLabels,
-    worksheet: { name: string; path: string },
-    guidelineVersion?: string,
-  ): Promise<AnnotationRow> {
-    const samples = await this.readJsonl<QueueSample>(worksheet.path);
-    const sample = samples.find(
-      (row) => row.caseId === caseId && row.turn === turn,
-    );
-    if (!sample) throw new NotFoundException('Annotation row not found');
-
-    const saved = await this.writeAnnotation(
-      {
-        runId: this.scopeOf(worksheet.name),
-        caseId,
-        turn,
-        labelerId: adminId,
-        data: {
-          correctness: labels.correctness ?? null,
-          comment: labels.comment ?? '',
-          guidelineVersion: guidelineVersion ?? ANNOTATION_GUIDELINE_VERSION,
-          source: 'human',
-          confidence: null,
-        },
-      },
-      { actorId: adminId },
-    );
-
-    return this.rowFromSave(adminId, sample, saved);
   }
 
   /**
@@ -716,22 +623,33 @@ export class AnnotationQueueService {
     const sample = await this.findProductionTurn(conversationId, turn);
     if (!sample) throw new NotFoundException('Annotation row not found');
 
-    const saved = await this.writeAnnotation(
-      {
-        runId: conversationScope(conversationId),
-        caseId: conversationId,
-        turn,
-        labelerId: adminId,
-        data: {
-          correctness: labels.correctness ?? null,
-          comment: labels.comment ?? '',
-          guidelineVersion: guidelineVersion ?? ANNOTATION_GUIDELINE_VERSION,
-          source: 'human',
+    const target: AnnotationTarget = {
+      targetType: 'conversation',
+      conversationId,
+    };
+    const data: AnnotationWriteData = {
+      correctness: labels.correctness ?? null,
+      comment: labels.comment ?? '',
+      guidelineVersion: guidelineVersion ?? ANNOTATION_GUIDELINE_VERSION,
+      source: 'human',
+      confidence: null,
+    };
+
+    // 清空标签即撤销：删掉该标注者的行，不保留空行。
+    const saved = labels.correctness
+      ? await this.writeAnnotation(
+          { target, turn, labelerId: adminId, data },
+          { actorId: adminId },
+        )
+      : (await this.revokeAnnotation(target, turn, adminId, {
+          actorId: adminId,
+        })) ?? {
+          correctness: null,
+          comment: '',
           confidence: null,
-        },
-      },
-      { actorId: adminId },
-    );
+          guidelineVersion: data.guidelineVersion,
+          updatedAt: new Date(),
+        };
 
     return this.rowFromSave(adminId, sample, saved);
   }
@@ -838,8 +756,11 @@ export class AnnotationQueueService {
     guidelineVersion?: string;
   }): Promise<void> {
     await this.writeAnnotation({
-      runId: input.runId,
-      caseId: input.caseId,
+      target: {
+        targetType: 'run_case',
+        runId: input.runId,
+        caseId: input.caseId,
+      },
       turn: input.turn,
       labelerId: PRELABEL_LABELER,
       data: {
@@ -853,45 +774,34 @@ export class AnnotationQueueService {
     });
   }
 
-  /** JSONL 仅导出，字段与离线 `annotate.py` 保持兼容（旧字段留空）。 */
-  async exportJsonl(
-    adminId: string,
-    worksheetName?: string,
-    options: {
-      source?: AnnotationSourceMode;
-      traffic?: AnnotationTraffic;
-    } = {},
-  ): Promise<string> {
-    const mode = options.source ?? 'auto';
-    const worksheet = await this.resolveWorksheetOrNull(mode, worksheetName);
-    if (!worksheet) {
-      return this.exportProductionJsonl(adminId);
-    }
-
-    const { rows } = await this.queue(adminId, 'done', worksheetName, {
-      ...options,
-      source: 'worksheet',
-    });
-    return this.serializeRows(rows, adminId);
+  /** JSONL 仅导出数据库已标注集，字段与离线 `annotate.py` 保持兼容。 */
+  async exportJsonl(adminId: string): Promise<string> {
+    return this.exportProductionJsonl(adminId);
   }
 
   /**
-   * 生产导出读全部 `conversation:` 已标注行，再按会话重派生问答；
+   * 生产导出读全部会话目标已标注行，再按会话重派生问答；
    * 不受当前 7 天窗口限制，旧标注不会因窗口滑动从导出里消失。
    */
   private async exportProductionJsonl(adminId: string): Promise<string> {
     const annotations = await this.prisma.aiEvalAnnotation.findMany({
       where: {
-        // 只导出会话级作用域；运行级标注仍走各自运行导出。
-        runId: { startsWith: 'conversation:' },
+        // 只导出会话目标；运行级标注仍走各自运行导出，历史 worksheet 行排除。
+        targetType: 'conversation',
         labelerId: adminId,
         correctness: { not: null },
       },
-      orderBy: [{ caseId: 'asc' }, { turn: 'asc' }],
+      orderBy: [{ conversationId: 'asc' }, { turn: 'asc' }],
     });
     if (annotations.length === 0) return '';
 
-    const conversationIds = [...new Set(annotations.map((row) => row.caseId))];
+    const conversationIds = [
+      ...new Set(
+        annotations
+          .map((row) => row.conversationId ?? row.caseId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
     const conversations = await this.prisma.conversation.findMany({
       where: { id: { in: conversationIds } },
       select: { id: true, aiMetadata: true },
@@ -931,19 +841,21 @@ export class AnnotationQueueService {
 
     const rows: AnnotationRow[] = [];
     for (const annotation of annotations) {
-      const conversation = conversationById.get(annotation.caseId);
+      const conversationId = annotation.conversationId ?? annotation.caseId;
+      if (!conversationId) continue;
+      const conversation = conversationById.get(conversationId);
       if (!conversation) continue;
       const conversationMessages =
-        messagesByConversation.get(annotation.caseId) ?? [];
+        messagesByConversation.get(conversationId) ?? [];
       const firstUser =
         conversationMessages.find((message) => message.source === 'user')
           ?.content ?? '';
       const samples = toTurnSamples(
         {
-          conversationId: annotation.caseId,
+          conversationId,
           source: trafficOf(conversation.aiMetadata),
           language: languageOf(firstUser),
-          intent: normalizeIntent(intentByConversation.get(annotation.caseId)),
+          intent: normalizeIntent(intentByConversation.get(conversationId)),
         },
         conversationMessages,
         { maxTurns: Number.MAX_SAFE_INTEGER },
@@ -951,9 +863,9 @@ export class AnnotationQueueService {
       const sample = samples.find((item) => item.turn === annotation.turn);
       if (!sample) continue;
       rows.push({
-        caseId: annotation.caseId,
+        caseId: conversationId,
         turn: annotation.turn,
-        conversationId: annotation.caseId,
+        conversationId,
         source: sample.source,
         language: sample.language,
         intent: sample.intent,

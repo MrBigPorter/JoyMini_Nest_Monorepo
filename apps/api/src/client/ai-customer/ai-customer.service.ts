@@ -3564,6 +3564,7 @@ export class AiCustomerService implements OnModuleDestroy {
       intent: result.intent ?? '',
       agentOutput,
       sources: result.ragSources ?? [],
+      retrievalMeta: result.retrievalMeta ?? undefined,
       pendingConfirm: result.pendingConfirm ?? null,
     };
     if (debug) {

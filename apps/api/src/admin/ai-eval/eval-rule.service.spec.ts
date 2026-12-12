@@ -214,6 +214,56 @@ describe('EvalRuleService', () => {
     expect(v2.version).toBe(2);
   });
 
+  it('同一 ruleKey 并发新建只产生一条 v1，后手返回 409', async () => {
+    const rules = new Map<string, any>();
+    let seq = 0;
+    let queue: Promise<void> = Promise.resolve();
+    const fake: any = {
+      evalRule: {
+        aggregate: jest.fn(async ({ where }: any) => {
+          const rows = [...rules.values()].filter(
+            (r) => r.ruleKey === where.ruleKey,
+          );
+          return {
+            _max: {
+              version: rows.reduce((m, r) => Math.max(m, r.version), 0),
+            },
+          };
+        }),
+        create: jest.fn(async ({ data }: any) => {
+          const row = { id: `rule-${++seq}`, isDeleted: false, ...data };
+          rules.set(row.id, row);
+          return row;
+        }),
+      },
+      // 串行化事务，等价于 pg_advisory_xact_lock('eval-rule:<key>')。
+      $transaction: jest.fn((cb: (tx: any) => Promise<unknown>) => {
+        const previous = queue;
+        const run = previous.then(() => cb(fake));
+        queue = run.then(
+          () => undefined,
+          () => undefined,
+        );
+        return run;
+      }),
+      $queryRawUnsafe: jest.fn(async () => [{ lock: '' }]),
+    };
+    const service = makeService(fake);
+
+    const results = await Promise.allSettled([
+      service.appendVersion({ ...ruleDto, expectedVersion: 0 }),
+      service.appendVersion({ ...ruleDto, expectedVersion: 0 }),
+    ]);
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.find((r) => r.status === 'rejected') as
+      | PromiseRejectedResult
+      | undefined;
+    expect(rejected?.reason).toBeInstanceOf(ConflictException);
+    expect([...rules.values()]).toHaveLength(1);
+    expect([...rules.values()][0].version).toBe(1);
+  });
+
   it('指派时 expectedVersion 与当前规则版本不一致返回 409', async () => {
     const { fake, rules, assignments } = makeFakePrisma();
     const service = makeService(fake);

@@ -12,6 +12,7 @@ import { ClientModule } from '@api/client/client.module';
 import { AdminModule } from '@api/admin/admin.module';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { OtpThrottlerGuard } from '@api/common/guards/otp-throttler.guard';
+import { resolveThrottleLimitPerMin } from '@api/common/throttle/throttle-limit';
 import { AuditContextInterceptor } from '@api/common/audit/audit-context.interceptor';
 import { UploadModule } from '@api/common/upload/upload.module';
 import { PaymentModule } from '@api/common/payment/payment.module';
@@ -178,7 +179,14 @@ const cacheRedisLogger = new Logger('CacheRedis');
       },
     }),
     //全局默认 ttl: 60,     // 60s 窗口
-    ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 60 }]),
+    // 每分钟上限默认 60；仅 dev 可用 THROTTLE_LIMIT_PER_MIN 放大（AI 验收节流）
+    ThrottlerModule.forRoot([
+      {
+        name: 'default',
+        ttl: 60_000,
+        limit: resolveThrottleLimitPerMin(),
+      },
+    ]),
     //根模块，把业务模块“挂进来”。Nest 会读这些元数据，生成依赖图。
     RedisLockModule,
     MetricsModule,

@@ -92,7 +92,7 @@ node tools/eval/e2e/rejudge.mjs tools/eval/e2e/reports/<run>/detail.json --with-
 | `E2E_FIXTURE_ACCOUNTS` | `3` | 前置业务数据建在几个账号上（动作/读类/边界用例在它们之间轮转） |
 | `E2E_FIXTURE_ACCOUNT_OFFSET` | `0` | 从账号池第几个开始挑 fixture 账号；当日配额被知识题烧完时换一批 |
 | `E2E_CONCURRENCY` | `4` | 并发用例数（1–8） |
-| `E2E_HTTP_PER_MINUTE` | `50` | 客户端 + admin + judge 合计上限（≤55） |
+| `E2E_HTTP_PER_MINUTE` | `50` | 客户端 + admin + judge 合计上限（5–240；dev 全局限流已放宽到 600/分时可提速） |
 | `E2E_LIMIT` | `0` | 知识题条数（0 = 全部 195） |
 | `E2E_MULTI_LIMIT` | `20` | 多轮配对数 |
 | `E2E_KINDS` | 全部 | `knowledge,multi,action,read,boundary` 子集 |

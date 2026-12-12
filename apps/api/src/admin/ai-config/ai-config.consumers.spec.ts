@@ -270,7 +270,8 @@ describe('配置中心消费方', () => {
         {} as never,
         {} as never,
         {} as never,
-      ) as unknown as {
+          { publish: jest.fn().mockResolvedValue({ version: { id: 'dv-test' } }) } as any,
+) as unknown as {
         maxJudgeErrorRate(): number;
         minJudgeAgreement(): number;
         resolveTokenBudget(): number;
@@ -323,7 +324,8 @@ describe('配置中心消费方', () => {
         {} as never,
         {} as never,
         {} as never,
-      );
+          { publish: jest.fn().mockResolvedValue({ version: { id: 'dv-test' } }) } as any,
+);
       await expect(service.getReleaseGateMode()).resolves.toEqual({
         mode: 'enforce',
         source: 'db',

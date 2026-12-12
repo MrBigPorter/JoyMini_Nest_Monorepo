@@ -845,21 +845,32 @@ export class RagRetrievalService {
     }
   }
 
-  /** 组内按章节序号、分块序号、字符起点排序。 */
+  /**
+   * 组内按**命中分数**降序拼装，命中节永远排在最前。
+   *
+   * 下游 `buildRagDocuments` 按每文档预算从头部截断：如果这里按文档顺序拼，
+   * 低分的前文先把预算吃掉，真正命中的后段小节会被切掉（退货损坏、退券、
+   * COD 拒收都因此丢过答案）。组内排序仍用 `compareRetrievalOrder` 保证
+   * 同分时稳定，章节内的分块顺序不受影响。
+   */
   private assembleGroupContent(
     ordered: RetrievedChunk[],
     sections: Map<string, { content: string }>,
   ): string {
     const parts: string[] = [];
     const emittedSections = new Set<string>();
+    const byRelevance = [...ordered].sort(
+      (a, b) => b.score - a.score || compareRetrievalOrder(a, b),
+    );
 
-    for (const chunk of ordered) {
+    for (const chunk of byRelevance) {
       const section = chunk.sectionId
         ? sections.get(chunk.sectionId)
         : undefined;
       if (chunk.sectionId && section) {
         if (emittedSections.has(chunk.sectionId)) continue;
         emittedSections.add(chunk.sectionId);
+        // 章节内仍按文档顺序还原，避免同一节里的分块乱序。
         const sectionChunks = ordered.filter(
           (c) => c.sectionId === chunk.sectionId,
         );

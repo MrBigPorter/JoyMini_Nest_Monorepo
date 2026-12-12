@@ -3051,7 +3051,10 @@ describe('AiQualityPage', () => {
     expect(screen.getByText(/有效通过率 75\.0%/)).toBeTruthy();
     expect(screen.getByText(/已处理 10 \/ 共 10/)).toBeTruthy();
     expect(screen.getByText(/已判定 8/)).toBeTruthy();
-    expect(screen.getByText(/判官失败率 20\.0%/)).toBeTruthy();
+    // 「判官失败率」在运行头和汇总各出现一次，两处都算展示。
+    expect(
+      screen.getAllByText(/判官失败率 20\.0%/).length,
+    ).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/判官失败类型 timeout 2/)).toBeTruthy();
     expect(screen.getByText(/运行范围：全量/)).toBeTruthy();
     expect(screen.getByText(/运行 ID：run-judge-1/)).toBeTruthy();
@@ -3748,10 +3751,14 @@ describe('AiQualityPage', () => {
         runId: 'run-cal-1',
         datasetId: 'ds-1',
         metricFamily: 'verdict3',
+        scope: 'run',
         status: 'insufficientSample',
         threshold: 20,
         n: 10,
         excluded: 0,
+        unavailable: 0,
+        humanPassRate: null,
+        judgePassRate: null,
         disagreements: [
           {
             caseId: 'case-1',
@@ -3779,10 +3786,14 @@ describe('AiQualityPage', () => {
         runId: 'run-cal-1',
         datasetId: 'ds-1',
         metricFamily: 'verdict3',
+        scope: 'run',
         status: 'ok',
         threshold: 20,
         n: 22,
         excluded: 2,
+        unavailable: 0,
+        humanPassRate: 77.3,
+        judgePassRate: 90.9,
         agreements: 17,
         agreementRate: 77.3,
         disagreements: [],
@@ -3791,6 +3802,9 @@ describe('AiQualityPage', () => {
 
       const card = await screen.findByTestId('run-calibration');
       expect(within(card).getByText(/一致率 77.3%/)).toBeTruthy();
+      expect(within(card).getByText(/人工通过率 77.3%/)).toBeTruthy();
+      expect(within(card).getByText(/判官通过率 90.9%/)).toBeTruthy();
+      expect(within(card).getByText(/本次运行结果/)).toBeTruthy();
       expect(within(card).getByText(/未纳入比对 2 条/)).toBeTruthy();
     });
   });

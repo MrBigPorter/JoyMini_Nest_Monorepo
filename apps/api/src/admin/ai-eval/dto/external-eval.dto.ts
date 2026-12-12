@@ -299,6 +299,15 @@ export class ExternalEvalResultDto {
   @MaxLength(32)
   traceId?: string;
 
+  /**
+   * 本条用例实际产生的会话 id（harness 走客户端链路时已知）。
+   * 用于把评测运行/用例回写到会话，供人工标注与判官校准配对。
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  conversationId?: string;
+
   @IsOptional()
   @IsInt()
   @Min(0)

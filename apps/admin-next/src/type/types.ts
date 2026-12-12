@@ -2858,6 +2858,12 @@ export interface EvalRule {
 
 /** 运行钉住的配置快照；历史运行缺字段时为 null。 */
 export interface EvalRunPinnedVersions {
+  /** 任务判官（内部运行 / 外部提交）的 spec 版本与模型，随 run 行留存 */
+  taskJudge?: {
+    specVersion: string;
+    model: string | null;
+    vendor: string | null;
+  } | null;
   datasetVersion: {
     id: string;
     version: number;
@@ -3089,7 +3095,9 @@ export interface EvalRunDiff {
 }
 
 export interface RunCalibrationDisagreement {
+  /** 运行口径为 caseId；会话集口径为 conversationId。 */
   caseId: string;
+  conversationId?: string | null;
   question: string | null;
   judgeVerdict: string;
   humanCorrectness: string;
@@ -3098,15 +3106,19 @@ export interface RunCalibrationDisagreement {
   labelerId: string;
 }
 
-interface RunCalibrationBase {
-  runId: string;
-  datasetId: string;
-  metricFamily: string;
+interface CalibrationBase {
+  /** 校准口径：按一次运行，或按会话集。 */
+  scope: 'run' | 'conversation_set';
   threshold: number;
   /** 可比对的人工标注数（判官有结论） */
   n: number;
   /** 未纳入比对：预标注、判官失败、unsafe/abstain 等 */
   excluded: number;
+  /** 有标注但无法与判官结论配对：无运行关联、判官失败、非首轮等 */
+  unavailable: number;
+  /** 人/判官通过率（solved 占比）；样本不足时为 null，页面不得显示 */
+  humanPassRate: number | null;
+  judgePassRate: number | null;
   disagreements: RunCalibrationDisagreement[];
   note: string;
 }
@@ -3115,13 +3127,26 @@ interface RunCalibrationBase {
  * 判官校准结果。样本不足时没有 agreementRate 字段——
  * 页面不能把「样本不足」渲染成 0% 或任何百分比。
  */
-export type RunCalibration =
-  | (RunCalibrationBase & {
-      status: 'ok';
-      agreements: number;
-      agreementRate: number;
-    })
-  | (RunCalibrationBase & { status: 'insufficientSample' });
+export type RunCalibration = CalibrationBase & {
+  scope: 'run';
+  runId: string;
+  datasetId: string;
+  metricFamily: string;
+} & (
+    | {
+        status: 'ok';
+        agreements: number;
+        agreementRate: number;
+      }
+    | { status: 'insufficientSample' }
+  );
+
+/** 会话集口径校准：只采用有运行/用例关联的会话标注。 */
+export type ConversationCalibration = CalibrationBase & {
+  scope: 'conversation_set';
+  /** 有配对结论的会话数 */
+  conversations: number;
+} & ({ status: 'ok'; agreements: number; agreementRate: number } | { status: 'insufficientSample' });
 
 export interface EvalRun {
   id: string;
@@ -3173,6 +3198,20 @@ export interface EvalRun {
     judgeVendor?: string | null;
     vendorIndependent?: boolean | null;
     latencyMs: number | null;
+    /** 本轮检索证据（LIVE 运行才有）；历史行与 STORED 为 null */
+    retrievalEvidence?: {
+      attempted: boolean;
+      skipReason: string | null;
+      timedOut: boolean;
+      hitCount: number;
+      chunks: Array<{
+        chunkId: string;
+        documentId: string;
+        title: string;
+        domain: string;
+        score: number;
+      }>;
+    } | null;
     case: EvalCase;
   }>;
 }
@@ -3432,6 +3471,9 @@ export interface AiEvalReportTrendPoint {
   comparable: boolean;
   incomparableReasons: string[];
 }
+
+/** 标注样本流量来源；未选择时由后端按环境取默认值。 */
+export type AiAnnotationTraffic = 'all' | 'real' | 'sim' | 'acceptance';
 
 export interface AiAnnotationLabels {
   correctness: 'solved' | 'partial' | 'unsolved' | 'unsafe' | 'abstain' | null;

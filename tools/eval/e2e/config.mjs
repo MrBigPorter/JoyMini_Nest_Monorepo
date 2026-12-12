@@ -149,9 +149,11 @@ export function loadConfig(env = process.env) {
       min: 1,
       max: MAX_CONCURRENCY,
     }),
+    // 上限 240：dev 后端已把全局限流放宽到 600/分（THROTTLE_LIMIT_PER_MIN），
+    // 默认仍 50。生产/共享环境仍应保持低速，是否提速由运行者显式传 E2E_HTTP_PER_MINUTE。
     httpPerMinute: parseInteger(env, "E2E_HTTP_PER_MINUTE", DEFAULTS.httpPerMinute, {
       min: 5,
-      max: 55,
+      max: 240,
     }),
     otpCode,
     replyTimeoutMs: parseInteger(env, "E2E_REPLY_TIMEOUT_MS", DEFAULTS.replyTimeoutMs, {

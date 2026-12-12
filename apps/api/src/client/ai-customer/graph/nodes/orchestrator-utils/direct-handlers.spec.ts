@@ -17,6 +17,12 @@ jest.mock('@api/client/ai-customer/graph/llm-factory', () => {
   return { createLLM: createModel, createLlmFromConfig: createModel };
 });
 
+jest.mock('@api/admin/ai-config/ai-config.runtime', () => ({
+  getAiConfig: jest.fn(),
+}));
+
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
+
 describe('toRagCitations', () => {
   it('保留引用元数据，并截断内容预览', () => {
     const longContent = 'x'.repeat(1800);
@@ -65,7 +71,10 @@ const chunk = {
 };
 
 describe('retrieveKnowledge · 双语检索', () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (getAiConfig as jest.Mock).mockReset();
+  });
 
   it('改写成功 → 原问句 + 英文变体一起检索', async () => {
     const ragService = { retrieve: jest.fn(async () => [chunk]) };
@@ -78,7 +87,7 @@ describe('retrieveKnowledge · 双语检索', () => {
     );
 
     expect(ragService.retrieve).toHaveBeenCalledWith('多久发货', {
-      topK: 3,
+      topK: 5,
       queryVariants: ['shipping time'],
     });
     expect(results).toEqual([chunk]);
@@ -99,7 +108,7 @@ describe('retrieveKnowledge · 双语检索', () => {
     );
 
     expect(ragService.retrieve).toHaveBeenCalledWith('多久发货', {
-      topK: 3,
+      topK: 5,
       queryVariants: undefined,
     });
   });
@@ -110,7 +119,19 @@ describe('retrieveKnowledge · 双语检索', () => {
     await retrieveKnowledge('多久发货', ragService as any);
 
     expect(ragService.retrieve).toHaveBeenCalledWith('多久发货', {
-      topK: 3,
+      topK: 5,
+      queryVariants: undefined,
+    });
+  });
+
+  it('配置中心改 answerTopK → 检索条数跟随配置', async () => {
+    (getAiConfig as jest.Mock).mockReturnValue(8);
+    const ragService = { retrieve: jest.fn(async () => [chunk]) };
+
+    await retrieveKnowledge('多久发货', ragService as any);
+
+    expect(ragService.retrieve).toHaveBeenCalledWith('多久发货', {
+      topK: 8,
       queryVariants: undefined,
     });
   });
