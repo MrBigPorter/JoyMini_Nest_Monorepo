@@ -438,6 +438,126 @@ describe('orchestrator · 转人工前的知识作答（Cycle 2）', () => {
 });
 
 /**
+ * 咨询客服渠道：先检索，命中作答；未命中或检索异常给固定站内指引。
+ *
+ * 端到端失败样本（run cmxknagyh004drr3zrfziu716 · …880i）：
+ * 「客服电话是多少」里的「客服」命中显式转人工关键词，在检索前短路，
+ * 用户只拿到离线留言。这里锁住新出口：咨询式不转人工，且必须尝试检索。
+ */
+describe('orchestrator · 咨询客服渠道（先检索再作答）', () => {
+  const ragService = { retrieve: jest.fn() };
+  const node = createOrchestratorNode({} as any, {} as any, ragService as any);
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { handleRagQuery } = require('./orchestrator-utils/direct-handlers');
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    (handleRagQuery as jest.Mock).mockReset();
+  });
+
+  it('知识库命中：返回带来源的答案，不转人工', async () => {
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '客服电话：400-000-0000（工作日 9:00-18:00）' }],
+      ragSources: [{ chunkId: 'support-channel#1' }],
+    });
+
+    // intent 为空：咨询式要绕过意图门控强制检索（force）
+    const result = await node(makeState('客服电话是多少', [], { intent: '' }));
+
+    expect(result.transferToHuman).toBeFalsy();
+    expect(result.ragSources).toHaveLength(1);
+    expect(result.retrievalMeta).toMatchObject({ attempted: true });
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('400-000-0000');
+  });
+
+  it('上一轮转人工的标记不会残留到知识作答', async () => {
+    // LangGraph 对缺失键不调 reducer：上一轮 transferToHuman=true 会保留下来，
+    // 若本轮作答不显式清掉，服务端会把知识答案又推进离线留言。
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '客服入口：我的 → 客服中心' }],
+      ragSources: [{ chunkId: 'support-channel#1' }],
+    });
+
+    const result = await node(
+      makeState('怎么联系人工客服', [], {
+        intent: '',
+        transferToHuman: true,
+        transferReason: 'explicit_request',
+      }),
+    );
+
+    expect(result.transferToHuman).toBe(false);
+    expect(result.transferReason).toBe('');
+    expect(result.ragSources).toHaveLength(1);
+  });
+
+  it('知识库未命中：返回固定站内渠道指引，不转人工', async () => {
+    handleRagQuery.mockResolvedValue({ messages: [], ragSources: [] });
+
+    const writes: string[] = [];
+    const spy = jest
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: any) => {
+        writes.push(String(chunk));
+        return true;
+      });
+
+    let result: any;
+    try {
+      result = await node(
+        makeState('怎么联系人工客服', [], { intent: 'general' }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(result.transferToHuman).toBe(false);
+    expect(result.retrievalMeta).toMatchObject({ attempted: true });
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('客服中心');
+
+    // intent 事件要能区分「给了渠道指引」与「正常知识作答」
+    const events = writes
+      .filter((line) => line.trim().startsWith('{'))
+      .map((line) => JSON.parse(line));
+    const intent = events.find((e) => e.stage === 'intent');
+    expect(intent).toMatchObject({ fallback: 'support_channel_guide' });
+  });
+
+  it('检索异常：仍给渠道指引并标记 service_error，不静默转人工', async () => {
+    handleRagQuery.mockRejectedValue(new Error('infinity timeout'));
+
+    const result = await node(
+      makeState('客服的联系方式是什么', [], { intent: '' }),
+    );
+
+    expect(result.transferToHuman).toBe(false);
+    expect(result.messages.length).toBeGreaterThan(0);
+    expect(result.retrievalMeta).toMatchObject({
+      attempted: false,
+      skipReason: 'service_error',
+    });
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('客服中心');
+  });
+
+  it('咨询 + 明确负面情绪 + 未命中：按情绪兜底转人工', async () => {
+    handleRagQuery.mockResolvedValue({ messages: [], ragSources: [] });
+
+    const result = await node(
+      makeState('气死了，客服电话到底是多少', [], { intent: '' }),
+    );
+
+    expect(result.transferToHuman).toBe(true);
+    expect(result.transferReason).toBe('negative_sentiment');
+  });
+});
+
+/**
  * 强制检索：业务意图 + 信息类问题，回答前必须先问知识库。
  * 这里只验证「有没有发起检索、跳过原因是什么」；生成质量由端到端验收覆盖。
  */

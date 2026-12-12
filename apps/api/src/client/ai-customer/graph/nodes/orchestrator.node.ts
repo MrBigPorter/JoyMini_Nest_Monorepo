@@ -103,6 +103,7 @@ import {
   nextRepeatCount,
 } from './orchestrator-utils/turn-failure';
 import { detectTransferRequest } from './orchestrator-utils/transfer-detector';
+import { supportChannelGuide } from './orchestrator-utils/support-channel-guide';
 import { updateContextState } from '@api/client/ai-customer/graph/utils/context-state-utils';
 import { resolveSessionAttributes } from '@api/client/ai-customer/graph/utils/session-attribute-extractor';
 import { collectToolFacts } from '@api/client/ai-customer/graph/utils/tool-facts';
@@ -320,12 +321,18 @@ export const createOrchestratorNode =
      * `retrievalMeta` 记为「检索了、0 候选」，与「没检索」可区分。
      */
     const consultKnowledgeBeforeGeneralChat =
-      async (): Promise<OrchestratorStateUpdate | null> => {
+      async (opts?: {
+        force?: boolean;
+      }): Promise<OrchestratorStateUpdate | null> => {
         if (!ragRetrievalService) return null;
-        if (!state.intent || !KNOWLEDGE_CONSULT_INTENTS.has(state.intent)) {
-          return null;
+        // force：咨询客服渠道类问句无论意图标签和信息题判定如何都要检索一次。
+        // 它们常被分类成 general（分数低/无业务意图），普通兜底不会触发检索。
+        if (!opts?.force) {
+          if (!state.intent || !KNOWLEDGE_CONSULT_INTENTS.has(state.intent)) {
+            return null;
+          }
+          if (!isInformationalQuestion(userInput)) return null;
         }
-        if (!isInformationalQuestion(userInput)) return null;
         try {
           const result = await handleRagQuery(
             state,
@@ -361,29 +368,81 @@ export const createOrchestratorNode =
     );
     const contextUpdate = updateContextState(state.contextState, userInput);
     let nextContextState = contextUpdate.state;
-    const transfer = detectTransferRequest(userInput, state);
-    if (transfer.shouldTransfer) {
-      // 情绪词命中 ≠ 用户想找人工。
-      //
-      // 「遇到骗子卖家怎么投诉」这类政策问句只是恰好带了强负面词，
-      // 旧逻辑在检索之前就把它推进离线留言，正确答案（举报路径）整轮缺席。
-      // 这里只对 negative_sentiment 放宽：先按信息题查一次库，有命中就
-      // 正常作答；没命中或不是信息题，仍按原逻辑转人工。
-      // explicit_request / repeated_attempts 是用户的明确意图，不在此列。
-      if (transfer.reason === 'negative_sentiment') {
-        const kbAnswer = await consultKnowledgeBeforeGeneralChat();
-        if (kbAnswer) {
+    let transfer = detectTransferRequest(userInput, state);
+
+    // ── 咨询式 / 负面情绪：先给知识库一次机会（统一出口）──
+    //
+    // 两类输入都可能带着「人工客服」「投诉」这类词，但用户要的是答案：
+    //   - 咨询式（怎么联系人工客服/客服电话多少）：要渠道信息，不是要接管
+    //   - 负面情绪（遇到骗子卖家怎么投诉）：要举报/处理路径，不是要换人
+    // 旧逻辑在检索之前直接转人工，正确答案整轮缺席。这里统一改成
+    // 「先检索，命中就作答」；未命中时再按各自语义决定是否转人工。
+    if (
+      transfer.reason === 'support_consultation' ||
+      (transfer.shouldTransfer && transfer.reason === 'negative_sentiment')
+    ) {
+      const kbAnswer = await consultKnowledgeBeforeGeneralChat({
+        force: transfer.reason === 'support_consultation',
+      });
+      if (kbAnswer) {
+        emitStage('intent', {
+          intent: state.intent,
+          labels: top3(labels),
+          fallback: 'knowledge_before_transfer',
+          executionOrder: ['rag'],
+          latencyMs: Date.now() - nodeStartedAt,
+        });
+        // 必须显式清掉转人工标记：LangGraph 对返回值里缺失的键不调 reducer，
+        // 上一轮转人工留下的 transferToHuman=true 会原样残留到这一轮，
+        // 服务端据此走 routeTransfer，把刚拿到的知识答案又推进离线留言。
+        return { ...kbAnswer, transferToHuman: false, transferReason: '' };
+      }
+
+      if (transfer.reason === 'support_consultation') {
+        if (transfer.negativeSentiment) {
+          // 咨询 + 明确情绪 + 未命中：情绪兜底优先，按负面情绪转人工
+          transfer = { shouldTransfer: true, reason: 'negative_sentiment' };
+        } else {
+          // 咨询未命中或检索服务异常：固定站内指引，不转人工。
+          // retrievalMeta 已由 helper / 初始化按「检索过 / 服务不可用 / 异常」
+          // 写好了，这里原样带走（D4：attempted 与 skipReason 保持可区分）。
           emitStage('intent', {
             intent: state.intent,
             labels: top3(labels),
-            fallback: 'knowledge_before_transfer',
-            executionOrder: ['rag'],
+            fallback: 'support_channel_guide',
+            executionOrder: [],
             latencyMs: Date.now() - nodeStartedAt,
           });
-          return kbAnswer;
+          nextContextState = (await sessionAttributesPromise).update.state;
+          return {
+            messages: [
+              ...state.messages,
+              new AIMessage(supportChannelGuide(userInput)),
+            ],
+            transferToHuman: false,
+            transferReason: '',
+            previousIntent: state.intent,
+            repeatCount: 0,
+            labels: [],
+            pendingConfirm: null,
+            ragSources: [],
+            retrievalMeta,
+            flowState: preserveFlowState(state),
+            contextState: nextContextState,
+            promptBinding: {
+              name: 'support_channel_guide',
+              version: null,
+              source: 'code',
+              agent: 'transfer',
+            },
+            promptBindings: [],
+            maxIterationsReached: false,
+          };
         }
       }
+    }
 
+    if (transfer.shouldTransfer) {
       logger.log(
         `[orchestrator] transfer request detected: ${transfer.reason}`,
       );
