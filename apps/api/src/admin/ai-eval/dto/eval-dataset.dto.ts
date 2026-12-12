@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   IsArray,
   IsIn,
+  IsObject,
   IsOptional,
   IsString,
   MaxLength,
@@ -19,6 +20,32 @@ export class CreateEvalDatasetDto {
   @IsString()
   @MaxLength(500)
   description?: string;
+
+  /** 输入字段声明；缺省按内置默认 schema 解释旧用例。 */
+  @IsOptional()
+  @IsObject()
+  inputSchema?: Record<string, any>;
+
+  /** 期望输出字段声明（answer / citedDocIds 等）。 */
+  @IsOptional()
+  @IsObject()
+  expectedOutputSchema?: Record<string, any>;
+}
+
+/** schema 变更只影响后续写入；不改写历史运行。 */
+export class UpdateEvalDatasetDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string;
+
+  @IsOptional()
+  @IsObject()
+  inputSchema?: Record<string, any>;
+
+  @IsOptional()
+  @IsObject()
+  expectedOutputSchema?: Record<string, any>;
 }
 
 export class EvalCaseDto {
@@ -38,6 +65,12 @@ export class EvalCaseDto {
   @IsOptional()
   @IsEvalExpectation()
   expected?: string | Record<string, any>;
+
+  /** 一等期望答案字段：判官按它比对回答；与 expect 并存时优先。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(EVAL_CASE_LIMITS.expectedAnswer)
+  expectedAnswer?: string;
 
   @IsOptional()
   metadata?: Record<string, any>;
@@ -80,6 +113,11 @@ export class UpdateEvalCaseDto {
   @IsOptional()
   @IsEvalExpectation()
   expected?: string | Record<string, any>;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(EVAL_CASE_LIMITS.expectedAnswer)
+  expectedAnswer?: string;
 
   @IsOptional()
   metadata?: Record<string, any>;

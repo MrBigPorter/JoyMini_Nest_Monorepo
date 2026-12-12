@@ -31,7 +31,19 @@ import { CorpusFingerprintService } from '@api/common/knowledge/corpus-fingerpri
 import { evaluateKnowledgeStability } from '@api/common/knowledge/corpus-fingerprint';
 import type { AiCustomerService } from '@api/client/ai-customer/ai-customer.service';
 import { runWithContext } from '@api/common/logger/trace-context';
-import { classifyJudgeError } from '@api/admin/rag/judge-input-spec';
+import {
+  buildJudgeInputFromMapping,
+  classifyJudgeError,
+} from '@api/admin/rag/judge-input-spec';
+import { BUILTIN_JUDGE_INPUT_MAPPING } from '@api/admin/rag/variable-mapping.definitions';
+import { EvalAssignmentJudgeService } from './eval-assignment-judge.service';
+import { EvalRuleDispatchService } from './eval-rule-dispatch.service';
+import { EvalScoreService } from './eval-score.service';
+import {
+  computeModelAgreement,
+  JudgeModelAgreement,
+  notComputableAgreement,
+} from './eval-model-agreement';
 import { EVAL_RUN_RESULTS_LIMITS } from './dto/eval-input.validators';
 import {
   AiEvalJudgeService,
@@ -45,6 +57,15 @@ import {
 } from './judge-spec';
 import { PRELABEL_LABELER } from './annotation-labels';
 import { AddEvalCasesDto } from './dto/eval-dataset.dto';
+import { ImportEvalCasesDto, ImportEvalCaseDto } from './dto/eval-import.dto';
+import {
+  DEFAULT_EVAL_EXPECTED_OUTPUT_SCHEMA,
+  DEFAULT_EVAL_INPUT_SCHEMA,
+  EvalObjectSchema,
+  SchemaIssue,
+  validateEvalCaseInput,
+  validateEvalSchema,
+} from './eval-schema';
 import {
   CreateExternalRunDto,
   ExternalEvalCaseSnapshotDto,
@@ -96,6 +117,22 @@ import {
 } from './release-gate-mode';
 
 export type EvalMode = 'STORED' | 'LIVE' | 'EXTERNAL';
+
+/** run 内单个 evaluator 的尝试计数；无生效指派时不会出现。 */
+interface EvaluatorAttemptStats {
+  attempts: number;
+  success: number;
+  failed: number;
+}
+
+export interface EvaluatorStatSummary {
+  evaluatorVersionId: string;
+  attempts: number;
+  success: number;
+  failed: number;
+  /** 本次运行有成功判分 → available；全部失败 → unavailable。 */
+  status: 'available' | 'unavailable';
+}
 
 /**
  * run 级失败类别（见需求总纲 §4.2）：入队、预算、未捕获异常、心跳超时、判官整体不可用。
@@ -245,10 +282,11 @@ export function resolveEvalCodeVersion(
 export const AI_EVAL_LIVE_AI = 'AI_EVAL_LIVE_AI';
 
 /**
- * 指标定义版本（与 tools/eval/e2e/metrics-spec.mjs 的 METRIC_SPEC_VERSION 同步）。
+ * 指标定义版本。真源是 tools/eval/e2e/metrics-spec.mjs 的 METRIC_SPEC_VERSION
+ * 与同目录 METRICS.md；本常量只是服务端镜像，新增 harness 测试锁死两者一致。
  * 只有同一版本下的运行才能登记为基线，否则数字不可直接比较。
  */
-export const CURRENT_METRIC_SPEC_VERSION = '3';
+export const CURRENT_METRIC_SPEC_VERSION = '4';
 
 /** 基线准入的判官失败率上限；可用 EVAL_MAX_JUDGE_ERROR_RATE 覆盖。 */
 export const DEFAULT_MAX_JUDGE_ERROR_RATE = 0.02;
@@ -308,6 +346,8 @@ interface RunMetaSnapshot {
   metricSpecVersion: string | null;
   judgeSpecVersion: string | null;
   datasetHash: string | null;
+  datasetVersionId: string | null;
+  variableMappingVersionId: string | null;
   startedAt: Date | null;
 }
 
@@ -435,6 +475,9 @@ export class AiEvalDatasetService {
     private readonly corpusFingerprint: CorpusFingerprintService,
     private readonly releaseManifest: ReleaseManifestService,
     private readonly audit: AuditLogService,
+    private readonly dispatch: EvalRuleDispatchService,
+    private readonly assignments: EvalAssignmentJudgeService,
+    private readonly scores: EvalScoreService,
   ) {}
 
   /** 审计 best-effort：写失败不能回滚已经提交的业务状态。 */
@@ -445,7 +488,11 @@ export class AiEvalDatasetService {
   async listDatasets() {
     return this.prisma.aiEvalDataset.findMany({
       orderBy: { updatedAt: 'desc' },
-      include: { _count: { select: { cases: true, runs: true } } },
+      include: {
+        _count: {
+          select: { cases: { where: { isDeleted: false } }, runs: true },
+        },
+      },
     });
   }
 
@@ -467,6 +514,8 @@ export class AiEvalDatasetService {
   async createDataset(input: {
     name: string;
     description?: string;
+    inputSchema?: Record<string, unknown>;
+    expectedOutputSchema?: Record<string, unknown>;
     createdBy?: string;
   }) {
     if (input.name.trim().toLowerCase().startsWith(EXTERNAL_DATASET_PREFIX)) {
@@ -474,13 +523,122 @@ export class AiEvalDatasetService {
         'Dataset name prefix "e2e:" is reserved for harness snapshots',
       );
     }
+    const inputSchema = this.resolveSchema(
+      input.inputSchema,
+      DEFAULT_EVAL_INPUT_SCHEMA,
+      'inputSchema',
+    );
+    const expectedOutputSchema = this.resolveSchema(
+      input.expectedOutputSchema,
+      DEFAULT_EVAL_EXPECTED_OUTPUT_SCHEMA,
+      'expectedOutputSchema',
+    );
     return this.prisma.aiEvalDataset.create({
       data: {
         name: input.name,
         description: input.description,
+        inputSchema: inputSchema as any,
+        expectedOutputSchema: expectedOutputSchema as any,
         createdBy: input.createdBy,
       },
     });
+  }
+
+  /**
+   * 更新数据集的 schema。已有 schema 未提交时保持不变；
+   * schema 变更只影响后续写入，历史运行仍按快照解释。
+   */
+  async updateDataset(
+    id: string,
+    input: {
+      name?: string;
+      description?: string;
+      inputSchema?: Record<string, unknown>;
+      expectedOutputSchema?: Record<string, unknown>;
+    },
+  ) {
+    const dataset = await this.prisma.aiEvalDataset.findUnique({
+      where: { id },
+      select: { id: true, name: true },
+    });
+    if (!dataset) throw new NotFoundException('Eval dataset not found');
+    this.assertDatasetWritable(dataset.name, 'update dataset');
+
+    return this.prisma.aiEvalDataset.update({
+      where: { id },
+      data: {
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.description !== undefined
+          ? { description: input.description }
+          : {}),
+        ...(input.inputSchema !== undefined
+          ? {
+              inputSchema: this.resolveSchema(
+                input.inputSchema,
+                DEFAULT_EVAL_INPUT_SCHEMA,
+                'inputSchema',
+              ) as any,
+            }
+          : {}),
+        ...(input.expectedOutputSchema !== undefined
+          ? {
+              expectedOutputSchema: this.resolveSchema(
+                input.expectedOutputSchema,
+                DEFAULT_EVAL_EXPECTED_OUTPUT_SCHEMA,
+                'expectedOutputSchema',
+              ) as any,
+            }
+          : {}),
+      },
+    });
+  }
+
+  /** schema 缺省用默认值；显式传入则必须是合法结构。 */
+  private resolveSchema(
+    raw: Record<string, unknown> | undefined,
+    fallback: EvalObjectSchema,
+    label: string,
+  ): EvalObjectSchema {
+    if (raw === undefined) return fallback;
+    const { schema, issues } = validateEvalSchema(raw);
+    if (!schema) {
+      throw new BadRequestException(
+        `${label} 非法：${issues.map((i) => `${i.field}: ${i.reason}`).join('; ')}`,
+      );
+    }
+    return schema;
+  }
+
+  /** 读取数据集当前生效的输入 schema；历史数据集无 schema 时按默认解释。 */
+  private inputSchemaOf(dataset: { inputSchema?: unknown }): EvalObjectSchema {
+    if (!dataset.inputSchema) return DEFAULT_EVAL_INPUT_SCHEMA;
+    const { schema } = validateEvalSchema(dataset.inputSchema);
+    return schema ?? DEFAULT_EVAL_INPUT_SCHEMA;
+  }
+
+  /** 用例写入统一校验；非法时整批拒绝并给出字段级原因。 */
+  private assertCasesValid(
+    items: Array<{
+      question?: string;
+      answer?: string;
+      expectedAnswer?: string | null;
+    }>,
+    schema: EvalObjectSchema,
+  ): void {
+    const issues: Array<SchemaIssue & { index: number }> = [];
+    items.forEach((item, index) => {
+      for (const issue of validateEvalCaseInput(item, schema)) {
+        issues.push({ index, ...issue });
+      }
+    });
+    if (issues.length > 0) {
+      throw new BadRequestException(
+        `用例不符合数据集 schema：${issues
+          .slice(0, 20)
+          .map((i) => `[${i.index}] ${i.field}: ${i.reason}`)
+          .join('; ')}`,
+      );
+    }
   }
 
   /** 分页参数统一入口：页大小上限由 spec 固定为 200。 */
@@ -519,13 +677,15 @@ export class AiEvalDatasetService {
           orderBy: { startedAt: 'desc' },
           take: 20,
         },
-        _count: { select: { runs: true, cases: true } },
+        _count: {
+          select: { runs: true, cases: { where: { isDeleted: false } } },
+        },
       },
     });
     if (!dataset) throw new NotFoundException('Eval dataset not found');
 
     const cases = await this.prisma.aiEvalCase.findMany({
-      where: { datasetId: id },
+      where: { datasetId: id, isDeleted: false },
       orderBy: { createdAt: 'asc' },
       skip,
       take,
@@ -543,13 +703,16 @@ export class AiEvalDatasetService {
   async addCases(datasetId: string, dto: AddEvalCasesDto) {
     const dataset = await this.prisma.aiEvalDataset.findUnique({
       where: { id: datasetId },
-      select: { id: true, name: true },
+      select: { id: true, name: true, inputSchema: true },
     });
     if (!dataset) throw new NotFoundException('Eval dataset not found');
     this.assertDatasetWritable(dataset.name, 'add cases');
 
+    // schema 校验先于任何写入：批次中任一条非法，整批不落库。
+    this.assertCasesValid(dto.cases, this.inputSchemaOf(dataset));
+
     const existing = await this.prisma.aiEvalCase.findMany({
-      where: { datasetId },
+      where: { datasetId, isDeleted: false },
       select: { question: true },
     });
     const datasetKeys = new Set(
@@ -586,6 +749,7 @@ export class AiEvalDatasetService {
           answer: item.answer,
           expect: (item.expect ?? {}) as any,
           expected: (item.expected ?? null) as any,
+          expectedAnswer: item.expectedAnswer ?? null,
           metadata: (item.metadata ?? null) as any,
           sourceFeedbackId: item.sourceFeedbackId ?? null,
           source: item.source ?? null,
@@ -595,18 +759,260 @@ export class AiEvalDatasetService {
     }
     // createMany 不回传 id；分页后不能再靠「最后一页最后一条」定位新建项，
     // 所以按本次要创建的题干回查，供反馈「加入回归」直接关联。
+    // 回查结果同时用来补写不可变的 v1 历史行。
     const createdCases =
       toCreate.length > 0
         ? await this.prisma.aiEvalCase.findMany({
             where: {
               datasetId,
+              isDeleted: false,
               question: { in: toCreate.map((item) => item.question) },
             },
-            select: { id: true, question: true },
+            select: {
+              id: true,
+              question: true,
+              answer: true,
+              expect: true,
+              tags: true,
+              expected: true,
+              expectedAnswer: true,
+              metadata: true,
+              version: true,
+              createdAt: true,
+            },
           })
         : [];
+    if (createdCases.length > 0) {
+      await this.prisma.aiEvalCaseVersion.createMany({
+        data: createdCases.map((row) => ({
+          caseId: row.id,
+          version: row.version,
+          question: row.question,
+          answer: row.answer,
+          expect: row.expect as any,
+          tags: (row.tags ?? null) as any,
+          expected: (row.expected ?? null) as any,
+          expectedAnswer: row.expectedAnswer ?? null,
+          metadata: (row.metadata ?? null) as any,
+          validFrom: row.createdAt,
+        })),
+      });
+    }
     const result = await this.getDataset(datasetId);
-    return { ...result, created: toCreate.length, skipped, createdCases };
+    return {
+      ...result,
+      created: toCreate.length,
+      skipped,
+      createdCases: createdCases.map((row) => ({
+        id: row.id,
+        question: row.question,
+      })),
+    };
+  }
+
+  /**
+   * 幂等导入：以 `(datasetId, externalKey)` 为稳定标识。
+   *
+   * - 首导：新建用例 + v1 历史行；
+   * - 重导：内容 hash 相同则跳过，内容变化则生成新版本（不覆盖历史行）；
+   * - 单条非法：该条记失败原因，其余继续；
+   * - 数据集级 advisory lock：两个实例同时导入不会产生重复。
+   */
+  async importCases(datasetId: string, dto: ImportEvalCasesDto) {
+    const dataset = await this.prisma.aiEvalDataset.findUnique({
+      where: { id: datasetId },
+      select: { id: true, name: true, inputSchema: true },
+    });
+    if (!dataset) throw new NotFoundException('Eval dataset not found');
+    this.assertDatasetWritable(dataset.name, 'import cases');
+
+    const schema = this.inputSchemaOf(dataset);
+    const failed: Array<{
+      index: number;
+      externalKey: string | null;
+      reason: string;
+    }> = [];
+    const accepted: Array<{ index: number; row: ImportEvalCaseDto }> = [];
+    dto.cases.forEach((row, index) => {
+      const externalKey = row.externalKey?.trim() ?? '';
+      if (!externalKey) {
+        failed.push({ index, externalKey: null, reason: 'externalKey 必填' });
+        return;
+      }
+      const issues = validateEvalCaseInput(row, schema);
+      if (issues.length > 0) {
+        failed.push({
+          index,
+          externalKey,
+          reason: issues.map((i) => `${i.field}: ${i.reason}`).join('; '),
+        });
+        return;
+      }
+      accepted.push({ index, row });
+    });
+
+    const skipped: Array<{ externalKey: string; reason: string }> = [];
+    let created = 0;
+    let updated = 0;
+
+    await this.prisma.$transaction(async (tx) => {
+      // 同数据集导入串行化：唯一键之外再加一层，避免「先查后写」的竞态。
+      await tx.$queryRawUnsafe(
+        'SELECT pg_advisory_xact_lock(hashtext($1))::text',
+        `eval-import:${datasetId}`,
+      );
+
+      for (const { row } of accepted) {
+        const externalKey = row.externalKey.trim();
+        const existing = await tx.aiEvalCase.findUnique({
+          where: {
+            datasetId_externalKey: { datasetId, externalKey },
+          },
+        });
+
+        if (existing) {
+          if (existing.isDeleted) {
+            skipped.push({ externalKey, reason: 'DELETED' });
+            continue;
+          }
+          // 内容变化：沿用编辑语义，生成新版本而不是覆盖当前行。
+          const nextVersion = existing.version + 1;
+          const now = new Date();
+          const merged = {
+            question: row.question,
+            answer: row.answer ?? existing.answer,
+            expect: (row.expect !== undefined
+              ? row.expect
+              : (existing.expect ?? {})) as any,
+            expected: (row.expected !== undefined
+              ? row.expected
+              : existing.expected) as any,
+            expectedAnswer:
+              row.expectedAnswer !== undefined
+                ? row.expectedAnswer
+                : existing.expectedAnswer,
+            metadata: (row.metadata !== undefined
+              ? row.metadata
+              : existing.metadata) as any,
+            tags: (row.tags !== undefined ? row.tags : existing.tags) as any,
+          };
+          // 用合并后的内容比较：缺省字段沿用旧值，不会误判成“已变更”。
+          if (
+            this.importContentHash(merged) === this.importContentHash(existing)
+          ) {
+            skipped.push({ externalKey, reason: 'UNCHANGED' });
+            continue;
+          }
+          await tx.aiEvalCaseVersion.updateMany({
+            where: { caseId: existing.id, validTo: null },
+            data: { validTo: now },
+          });
+          await tx.aiEvalCaseVersion.create({
+            data: {
+              caseId: existing.id,
+              version: nextVersion,
+              question: merged.question,
+              answer: merged.answer,
+              expect: merged.expect,
+              tags: merged.tags,
+              expected: merged.expected,
+              expectedAnswer: merged.expectedAnswer ?? null,
+              metadata: merged.metadata,
+              validFrom: now,
+            },
+          });
+          await tx.aiEvalCase.update({
+            where: { id: existing.id },
+            data: {
+              ...merged,
+              version: nextVersion,
+              validFrom: now,
+              validTo: null,
+            },
+          });
+          updated += 1;
+          continue;
+        }
+
+        const createdCase = await tx.aiEvalCase.create({
+          data: {
+            datasetId,
+            externalKey,
+            question: row.question,
+            answer: row.answer ?? '',
+            expect: (row.expect ?? {}) as any,
+            expected: (row.expected ?? null) as any,
+            expectedAnswer: row.expectedAnswer ?? null,
+            metadata: (row.metadata ?? null) as any,
+            tags: (row.tags ?? []) as any,
+            source: 'import',
+          },
+        });
+        await tx.aiEvalCaseVersion.create({
+          data: {
+            caseId: createdCase.id,
+            version: createdCase.version,
+            question: createdCase.question,
+            answer: createdCase.answer,
+            expect: createdCase.expect as any,
+            tags: (createdCase.tags ?? null) as any,
+            expected: (createdCase.expected ?? null) as any,
+            expectedAnswer: createdCase.expectedAnswer ?? null,
+            metadata: (createdCase.metadata ?? null) as any,
+            validFrom: createdCase.createdAt,
+          },
+        });
+        created += 1;
+      }
+    });
+
+    return {
+      datasetId,
+      total: dto.cases.length,
+      created,
+      updated,
+      skipped,
+      failed,
+    };
+  }
+
+  /** 导入内容指纹：字段顺序无关，只比较业务内容；缺省值与落库默认一致。 */
+  private importContentHash(row: {
+    question?: string | null;
+    answer?: string | null;
+    expect?: unknown;
+    expected?: unknown;
+    expectedAnswer?: string | null;
+    metadata?: unknown;
+    tags?: unknown;
+  }): string {
+    const canonical = JSON.stringify(
+      this.sortJson({
+        question: row.question ?? null,
+        // 与 create 分支的默认值保持一致，否则重导会把同一条判成「已变更」。
+        answer: row.answer ?? '',
+        expect: row.expect ?? {},
+        expected: row.expected ?? null,
+        expectedAnswer: row.expectedAnswer ?? null,
+        metadata: row.metadata ?? null,
+        tags: row.tags ?? [],
+      }),
+    );
+    return createHash('sha256').update(canonical).digest('hex');
+  }
+
+  /** 递归排序对象键，保证同一内容即使键顺序不同也得到同一指纹。 */
+  private sortJson(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map((item) => this.sortJson(item));
+    if (value && typeof value === 'object') {
+      return Object.keys(value as Record<string, unknown>)
+        .sort()
+        .reduce<Record<string, unknown>>((acc, key) => {
+          acc[key] = this.sortJson((value as Record<string, unknown>)[key]);
+          return acc;
+        }, {});
+    }
+    return value;
   }
 
   async updateCase(
@@ -617,50 +1023,180 @@ export class AiEvalDatasetService {
       answer?: string;
       expect?: Record<string, any>;
       expected?: string | Record<string, any>;
+      expectedAnswer?: string;
       metadata?: Record<string, any>;
       tags?: string[];
     },
   ) {
-    const existing = await this.prisma.aiEvalCase.findUnique({
-      where: { id: caseId },
-      select: { id: true, datasetId: true, expect: true },
-    });
-    if (!existing || existing.datasetId !== datasetId) {
-      throw new NotFoundException('Eval case not found');
-    }
     const dataset = await this.prisma.aiEvalDataset.findUnique({
       where: { id: datasetId },
-      select: { name: true },
+      select: { name: true, inputSchema: true },
     });
-    this.assertDatasetWritable(dataset?.name, 'edit cases');
-    // expect 是唯一判分来源；编辑只覆盖提交的文本字段，
-    // confirmAction/forbidExecution/intent 等非文本条件必须保留。
-    const mergedExpect =
-      dto.expect !== undefined
-        ? {
-            ...((existing.expect as Record<string, any> | null) ?? {}),
-            ...dto.expect,
-          }
-        : undefined;
-    await this.prisma.aiEvalCase.update({
-      where: { id: caseId },
-      data: {
-        ...(dto.question !== undefined ? { question: dto.question } : {}),
-        ...(dto.answer !== undefined ? { answer: dto.answer } : {}),
-        ...(mergedExpect !== undefined ? { expect: mergedExpect as any } : {}),
-        ...(dto.expected !== undefined
-          ? { expected: dto.expected as any }
-          : {}),
-        ...(dto.metadata !== undefined
-          ? { metadata: dto.metadata as any }
-          : {}),
-        ...(dto.tags !== undefined ? { tags: dto.tags as any } : {}),
-      },
+    if (!dataset) throw new NotFoundException('Eval dataset not found');
+    this.assertDatasetWritable(dataset.name, 'edit cases');
+
+    await this.prisma.$transaction(async (tx) => {
+      // 同一用例的并发编辑串行化：版本号与历史区间在锁内计算。
+      await tx.$queryRawUnsafe(
+        'SELECT pg_advisory_xact_lock(hashtext($1))::text',
+        `eval-case:${caseId}`,
+      );
+      const existing = await tx.aiEvalCase.findUnique({
+        where: { id: caseId },
+      });
+      if (!existing || existing.datasetId !== datasetId) {
+        throw new NotFoundException('Eval case not found');
+      }
+      if (existing.isDeleted) {
+        throw new BadRequestException('用例已删除，请先恢复再编辑');
+      }
+
+      // expect 是唯一判分来源；编辑只覆盖提交的文本字段，
+      // confirmAction/forbidExecution/intent 等非文本条件必须保留。
+      const mergedExpect =
+        dto.expect !== undefined
+          ? {
+              ...((existing.expect as Record<string, any> | null) ?? {}),
+              ...dto.expect,
+            }
+          : existing.expect;
+      const merged = {
+        question: dto.question ?? existing.question,
+        answer: dto.answer ?? existing.answer,
+        expectedAnswer:
+          dto.expectedAnswer !== undefined
+            ? dto.expectedAnswer
+            : existing.expectedAnswer,
+        expect: mergedExpect,
+        expected: dto.expected !== undefined ? dto.expected : existing.expected,
+        metadata: dto.metadata !== undefined ? dto.metadata : existing.metadata,
+        tags: dto.tags !== undefined ? dto.tags : existing.tags,
+      };
+      this.assertCasesValid([merged], this.inputSchemaOf(dataset));
+
+      const nextVersion = existing.version + 1;
+      const now = new Date();
+      // 关闭上一历史版本区间，再写一条不可变的新版本快照。
+      await tx.aiEvalCaseVersion.updateMany({
+        where: { caseId, validTo: null },
+        data: { validTo: now },
+      });
+      await tx.aiEvalCaseVersion.create({
+        data: {
+          caseId,
+          version: nextVersion,
+          question: merged.question,
+          answer: merged.answer,
+          expect: merged.expect as any,
+          tags: (merged.tags ?? null) as any,
+          expected: (merged.expected ?? null) as any,
+          expectedAnswer: merged.expectedAnswer ?? null,
+          metadata: (merged.metadata ?? null) as any,
+          validFrom: now,
+        },
+      });
+      await tx.aiEvalCase.update({
+        where: { id: caseId },
+        data: {
+          question: merged.question,
+          answer: merged.answer,
+          expect: merged.expect as any,
+          tags: (merged.tags ?? null) as any,
+          expected: (merged.expected ?? null) as any,
+          expectedAnswer: merged.expectedAnswer ?? null,
+          metadata: (merged.metadata ?? null) as any,
+          version: nextVersion,
+          validFrom: now,
+          validTo: null,
+        },
+      });
     });
     return this.getDataset(datasetId);
   }
 
+  /**
+   * 删除 = 软删：后续运行不再读取，历史运行与历史版本仍可读。
+   * 用例不提供硬删入口；被运行引用过的行永远保留。
+   */
   async deleteCase(datasetId: string, caseId: string) {
+    const existing = await this.prisma.aiEvalCase.findUnique({
+      where: { id: caseId },
+      select: { id: true, datasetId: true, isDeleted: true },
+    });
+    if (!existing || existing.datasetId !== datasetId) {
+      throw new NotFoundException('Eval case not found');
+    }
+    if (existing.isDeleted) return this.getDataset(datasetId);
+    const dataset = await this.prisma.aiEvalDataset.findUnique({
+      where: { id: datasetId },
+      select: { name: true },
+    });
+    this.assertDatasetWritable(dataset?.name, 'delete cases');
+
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.aiEvalCase.update({
+        where: { id: caseId },
+        data: { isDeleted: true, deletedAt: now, validTo: now },
+      });
+      // 关闭当前生效的历史区间；历史版本本身不可变，只是不再“生效”。
+      await tx.aiEvalCaseVersion.updateMany({
+        where: { caseId, validTo: null },
+        data: { validTo: now },
+      });
+    });
+    return this.getDataset(datasetId);
+  }
+
+  /** 恢复软删用例：重开最近一条历史版本区间。 */
+  async restoreCase(datasetId: string, caseId: string) {
+    const existing = await this.prisma.aiEvalCase.findUnique({
+      where: { id: caseId },
+      select: { id: true, datasetId: true, isDeleted: true },
+    });
+    if (!existing || existing.datasetId !== datasetId) {
+      throw new NotFoundException('Eval case not found');
+    }
+    if (!existing.isDeleted) return this.getDataset(datasetId);
+    const dataset = await this.prisma.aiEvalDataset.findUnique({
+      where: { id: datasetId },
+      select: { name: true },
+    });
+    this.assertDatasetWritable(dataset?.name, 'restore cases');
+
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.aiEvalCase.update({
+        where: { id: caseId },
+        data: {
+          isDeleted: false,
+          deletedAt: null,
+          validFrom: now,
+          validTo: null,
+        },
+      });
+      // 重开最近一条历史版本：删除时它被一并关闭，恢复要与当前行保持一致。
+      const latest = await tx.aiEvalCaseVersion.findFirst({
+        where: { caseId },
+        orderBy: { version: 'desc' },
+        select: { id: true },
+      });
+      if (latest) {
+        await tx.aiEvalCaseVersion.update({
+          where: { id: latest.id },
+          data: { validTo: null },
+        });
+      }
+    });
+    return this.getDataset(datasetId);
+  }
+
+  /** 用例版本历史：按版本倒序分页返回不可变快照。 */
+  async listCaseVersions(
+    datasetId: string,
+    caseId: string,
+    options: { page?: number; pageSize?: number } = {},
+  ) {
     const existing = await this.prisma.aiEvalCase.findUnique({
       where: { id: caseId },
       select: { id: true, datasetId: true },
@@ -668,13 +1204,17 @@ export class AiEvalDatasetService {
     if (!existing || existing.datasetId !== datasetId) {
       throw new NotFoundException('Eval case not found');
     }
-    const dataset = await this.prisma.aiEvalDataset.findUnique({
-      where: { id: datasetId },
-      select: { name: true },
-    });
-    this.assertDatasetWritable(dataset?.name, 'delete cases');
-    await this.prisma.aiEvalCase.delete({ where: { id: caseId } });
-    return this.getDataset(datasetId);
+    const { page, pageSize, skip, take } = this.resolvePage(options);
+    const [versions, total] = await Promise.all([
+      this.prisma.aiEvalCaseVersion.findMany({
+        where: { caseId },
+        orderBy: { version: 'desc' },
+        skip,
+        take,
+      }),
+      this.prisma.aiEvalCaseVersion.count({ where: { caseId } }),
+    ]);
+    return { caseId, versions, total, page, pageSize };
   }
 
   /**
@@ -746,7 +1286,7 @@ export class AiEvalDatasetService {
   ) {
     const dataset = await this.prisma.aiEvalDataset.findUnique({
       where: { id: datasetId },
-      include: { cases: true },
+      include: { cases: { where: { isDeleted: false } } },
     });
     if (!dataset) throw new NotFoundException('Eval dataset not found');
     // harness 物化的数据集只有快照，没有可复用的历史回答/期望；只能走外部写入。
@@ -967,6 +1507,8 @@ export class AiEvalDatasetService {
         codeVersion: true,
         judgeSpecVersion: true,
         metricSpecVersion: true,
+        datasetVersionId: true,
+        variableMappingVersionId: true,
         datasetSnapshot: true,
         knowledgeSnapshot: true,
         scope: true,
@@ -1016,6 +1558,17 @@ export class AiEvalDatasetService {
     }
 
     const summary = (run.summary ?? {}) as Record<string, any>;
+    // 降级数据产出的运行不能当基线：来源本身可能缺行或过期。
+    if (summary.datasetDegraded === true) {
+      const reason =
+        typeof summary.datasetDegradedReason === 'string'
+          ? summary.datasetDegradedReason
+          : 'jsonl fallback';
+      throw new BadRequestException(
+        `Run was produced from a degraded dataset source (${reason}); ` +
+          'cannot promote as baseline',
+      );
+    }
     const judgeErrorRate =
       typeof summary.judgeErrorRate === 'number'
         ? summary.judgeErrorRate
@@ -1048,6 +1601,11 @@ export class AiEvalDatasetService {
     }
     if (!run.judgeSpecVersion?.trim()) missing.push('judgeSpecVersion');
     if (!run.metricSpecVersion?.trim()) missing.push('metricSpecVersion');
+    // I2：缺版本钉住字段的运行是历史数据，只读可见，不允许登记基线。
+    if (!run.datasetVersionId?.trim()) missing.push('datasetVersionId');
+    if (!run.variableMappingVersionId?.trim()) {
+      missing.push('variableMappingVersionId');
+    }
     if (missing.length > 0) {
       throw new BadRequestException(
         `Cannot promote: missing ${missing.join(', ')}`,
@@ -1933,6 +2491,8 @@ export class AiEvalDatasetService {
       status?: string | null;
       scope?: string | null;
       judgeSpecVersion?: string | null;
+      datasetVersionId?: string | null;
+      variableMappingVersionId?: string | null;
       datasetSnapshot?: unknown;
       summary?: unknown;
       startedAt?: Date | null;
@@ -1954,6 +2514,15 @@ export class AiEvalDatasetService {
       judgeSpecVersion:
         typeof run.judgeSpecVersion === 'string' ? run.judgeSpecVersion : null,
       datasetHash: typeof hash === 'string' && hash.trim() !== '' ? hash : null,
+      datasetVersionId:
+        typeof run.datasetVersionId === 'string' && run.datasetVersionId.trim()
+          ? run.datasetVersionId
+          : null,
+      variableMappingVersionId:
+        typeof run.variableMappingVersionId === 'string' &&
+        run.variableMappingVersionId.trim()
+          ? run.variableMappingVersionId
+          : null,
       startedAt: run.startedAt ?? null,
     };
   }
@@ -2266,6 +2835,13 @@ export class AiEvalDatasetService {
     if (input.cases.length === 0) {
       throw new BadRequestException('external run requires at least one case');
     }
+    // 降级数据集不能启动运行：JSONL 回退可能缺行/过期，跑出来的结果不可比。
+    if (input.datasetDegraded === true) {
+      throw new BadRequestException(
+        `Dataset source is degraded (${input.datasetDegradedReason ?? 'jsonl fallback'}); ` +
+          'refusing to start an external run on degraded data',
+      );
+    }
     const seen = new Set<string>();
     for (const item of input.cases) {
       if (seen.has(item.caseId)) {
@@ -2274,11 +2850,44 @@ export class AiEvalDatasetService {
       seen.add(item.caseId);
     }
 
+    // I2：运行必须钉住数据集版本与变量映射版本；缺字段不再放行。
+    if (!input.datasetVersionId?.trim()) {
+      throw new BadRequestException(
+        'external run requires datasetVersionId (publish the dataset version first)',
+      );
+    }
+    if (!input.variableMappingVersionId?.trim()) {
+      throw new BadRequestException(
+        'external run requires variableMappingVersionId (use judge-input-v5 or a custom mapping)',
+      );
+    }
+
     const dataset = await this.ensureExternalDataset(
       input.datasetFingerprint,
       input.cases,
       createdBy,
     );
+
+    const [datasetVersion, mappingVersion] = await Promise.all([
+      this.prisma.evalDatasetVersion.findFirst({
+        where: { id: input.datasetVersionId, datasetId: dataset.id },
+        select: { id: true },
+      }),
+      this.prisma.evalVariableMappingVersion.findUnique({
+        where: { id: input.variableMappingVersionId },
+        select: { id: true },
+      }),
+    ]);
+    if (!datasetVersion) {
+      throw new BadRequestException(
+        `datasetVersionId ${input.datasetVersionId} does not belong to dataset ${dataset.id}`,
+      );
+    }
+    if (!mappingVersion) {
+      throw new BadRequestException(
+        `variableMappingVersionId ${input.variableMappingVersionId} does not exist`,
+      );
+    }
 
     const baselineRunId = await this.resolveBaselineRunId(
       dataset.id,
@@ -2311,6 +2920,8 @@ export class AiEvalDatasetService {
         gateMode: input.gateMode,
         judgeSpecVersion: input.judgeSpecVersion,
         metricSpecVersion: input.metricSpecVersion,
+        datasetVersionId: datasetVersion.id,
+        variableMappingVersionId: mappingVersion.id,
         knowledgeFingerprint: corpusBefore.fingerprint,
         scope: input.scope ?? 'full',
         knowledgeSnapshot: {
@@ -2621,6 +3232,8 @@ export class AiEvalDatasetService {
       gateMode: string | null;
       judgeSpecVersion: string | null;
       metricSpecVersion: string | null;
+      datasetVersionId?: string | null;
+      variableMappingVersionId?: string | null;
       scope?: string | null;
     },
     results: ExternalEvalResultDto[],
@@ -2683,6 +3296,9 @@ export class AiEvalDatasetService {
         ? Number((judgeFailures / judgeAttempted).toFixed(4))
         : null;
     const snapshot = run.datasetSnapshot as ExternalDatasetSnapshot | null;
+    // 外部运行的判官由 harness 执行：只有上报了多路 EvalScore 才算得出一致率，
+    // 否则如实写 not_computable，不拿重复采样冒充模型间一致。
+    const judgeModelAgreement = await this.computeRunAgreement(run.id);
 
     const summary: Record<string, any> = {
       mode: 'EXTERNAL',
@@ -2702,6 +3318,8 @@ export class AiEvalDatasetService {
       judgeAgreement,
       judgeAgreementMeasured: agreementRows.length,
       judgeDisagreement,
+      // 模型间一致率：派生只读，不进 accuracy / 发布证据。
+      judgeModelAgreement,
       scope: run.scope ?? 'full',
       selectedCaseCount: snapshot?.cases?.length ?? null,
       answerVerdicts: counts,
@@ -2711,6 +3329,8 @@ export class AiEvalDatasetService {
       gateMode: run.gateMode,
       judgeSpecVersion: run.judgeSpecVersion,
       metricSpecVersion: run.metricSpecVersion,
+      datasetVersionId: run.datasetVersionId ?? null,
+      variableMappingVersionId: run.variableMappingVersionId ?? null,
       baselineRunId: run.baselineRunId,
     };
 
@@ -2806,7 +3426,9 @@ export class AiEvalDatasetService {
   async executeRun(runId: string): Promise<void> {
     const run = await this.prisma.aiEvalRun.findUnique({
       where: { id: runId },
-      include: { dataset: { include: { cases: true } } },
+      include: {
+        dataset: { include: { cases: { where: { isDeleted: false } } } },
+      },
     });
     if (!run) return;
     // EXTERNAL run 的结果由 harness 通过接口写入，队列重跑会覆盖判定口径。
@@ -2833,6 +3455,9 @@ export class AiEvalDatasetService {
     const executionErrorKinds: Record<string, number> = {};
     let consecutiveJudgeFailures = 0;
     const judgeFailureCircuit = resolveJudgeFailureCircuit();
+    // 多判官派发统计：按 evaluator version 累计尝试/成功/失败。
+    // 无生效指派时保持为空，摘要不新增任何键。
+    const evaluatorStats = new Map<string, EvaluatorAttemptStats>();
     const caseVerdicts: CaseVerdict[] = [];
     const usage = this.createUsageAccumulator(run.judgeModel);
     try {
@@ -2946,6 +3571,18 @@ export class AiEvalDatasetService {
               `[eval] judge failed for case ${item.id} in run ${runId} (${judgeError.kind}): ${judgeError.message}`,
             );
           }
+        }
+
+        // 规则派发：只有存在生效指派时才额外调用判官并写 EvalScore；
+        // 无规则/无指派时这里立即返回，既有单判官路径逐字不变。
+        if (!liveError) {
+          await this.runAssignmentJudgements({
+            runId,
+            caseId: item.id,
+            answer,
+            caseFields: this.dispatchCaseFields(item),
+            stats: evaluatorStats,
+          });
         }
 
         // 已经发生的 AI/judge 调用要计入本 run；LIVE 用实际回答修正估算。
@@ -3127,6 +3764,7 @@ export class AiEvalDatasetService {
               judgeErrorKinds,
               executionError: executionErrors,
               executionErrorKinds,
+              ...this.assignmentSummaryFields(evaluatorStats),
               usage: this.buildUsageSummary(usage),
             },
           },
@@ -3137,6 +3775,11 @@ export class AiEvalDatasetService {
 
       const total = run.dataset.cases.length;
       const passRate = total > 0 ? Number((solved / total).toFixed(3)) : 0;
+      // 一致率是派生只读指标：只在多判官路径额外查询，缺指派时不写。
+      const judgeModelAgreement =
+        evaluatorStats.size > 0
+          ? await this.computeRunAgreement(runId)
+          : undefined;
       // 连续失败熔断只覆盖「连续 N 条」；用例数少于阈值且全部失败时，
       // 这里仍可能走到完成分支。没有任何有效判定就必须 FAILED。
       const judged = solved + partial + unsolved;
@@ -3172,6 +3815,10 @@ export class AiEvalDatasetService {
             usage,
             judgeUnavailable,
             failureCategory: judgeUnavailable ? 'judge_unavailable' : undefined,
+            ...this.assignmentSummaryFields(
+              evaluatorStats,
+              judgeModelAgreement,
+            ),
           }),
         },
       });
@@ -3214,6 +3861,7 @@ export class AiEvalDatasetService {
                   err instanceof JudgeCircuitOpenError
                     ? 'judge_unavailable'
                     : 'unhandled',
+                ...this.assignmentSummaryFields(evaluatorStats),
               }),
               error: String(err?.message ?? err).slice(0, 300),
             },
@@ -3229,6 +3877,163 @@ export class AiEvalDatasetService {
       // 运行结束（完成/取消/失败）即释放节流状态，避免 Map 随 run 累积。
       this.lastHeartbeatAt.delete(runId);
     }
+  }
+
+  /**
+   * 过滤/派发使用的用例字段：metadata 摊平到顶层，再补上评测必读字段。
+   * 与变量映射的 `case.*` 取值保持同一来源，避免过滤与判官输入看到两套用例。
+   */
+  private dispatchCaseFields(item: {
+    question: string;
+    expectedAnswer?: string | null;
+    tags?: unknown;
+    metadata?: unknown;
+    source?: string | null;
+  }): Record<string, unknown> {
+    const metadata =
+      item.metadata && typeof item.metadata === 'object' && !Array.isArray(item.metadata)
+        ? (item.metadata as Record<string, unknown>)
+        : {};
+    return {
+      ...metadata,
+      question: item.question,
+      expectedAnswer: item.expectedAnswer ?? null,
+      tags: item.tags ?? null,
+      source: item.source ?? null,
+    };
+  }
+
+  /**
+   * 对一条用例执行规则派发出来的判官指派。
+   *
+   * 每个指派独立执行与留痕：某个指派失败只累计失败计数，不抛出、
+   * 不阻塞其他指派，也不改变本次运行的终态。
+   */
+  private async runAssignmentJudgements(input: {
+    runId: string;
+    caseId: string;
+    answer: string;
+    caseFields: Record<string, unknown>;
+    stats: Map<string, EvaluatorAttemptStats>;
+  }): Promise<void> {
+    let dispatches;
+    try {
+      dispatches = await this.dispatch.resolve({
+        runId: input.runId,
+        caseId: input.caseId,
+        runSource: 'INTERNAL',
+        caseMetadata: input.caseFields,
+      });
+    } catch (err: any) {
+      // 规则解析失败不影响主判官结论：记录后按无指派处理。
+      this.logger.warn(
+        `[eval] rule dispatch failed for case ${input.caseId}: ${err?.message ?? err}`,
+      );
+      return;
+    }
+
+    for (const rule of dispatches) {
+      if (rule.status !== 'dispatched') continue;
+      for (const assignment of rule.assignments) {
+        const evaluatorVersionId = assignment.evaluatorVersionId;
+        const stat = input.stats.get(evaluatorVersionId) ?? {
+          attempts: 0,
+          success: 0,
+          failed: 0,
+        };
+        stat.attempts += 1;
+        input.stats.set(evaluatorVersionId, stat);
+
+        let judgeInput: string;
+        try {
+          judgeInput = buildJudgeInputFromMapping(
+            // 未显式声明映射的版本沿用内置 v5：与现有判官输入逐字节一致。
+            assignment.evaluatorVersion.variableMapping ??
+              BUILTIN_JUDGE_INPUT_MAPPING,
+            {
+              case: input.caseFields,
+              result: { answer: input.answer },
+            },
+          ).input;
+        } catch (err: any) {
+          stat.failed += 1;
+          this.logger.warn(
+            `[eval] judge input mapping failed for case ${input.caseId} ` +
+              `assignment ${assignment.assignmentId}: ${err?.message ?? err}`,
+          );
+          continue;
+        }
+
+        const outcome = await this.assignments.run({
+          runId: input.runId,
+          caseId: input.caseId,
+          ruleId: rule.ruleId,
+          assignmentId: assignment.assignmentId,
+          evaluatorVersion: {
+            id: assignment.evaluatorVersion.id,
+            promptTemplate: assignment.evaluatorVersion.promptTemplate,
+            model: assignment.evaluatorVersion.model,
+            vendor: assignment.evaluatorVersion.vendor,
+            modelParams: assignment.evaluatorVersion.modelParams,
+            outputDefinition: assignment.evaluatorVersion.outputDefinition,
+          },
+          input: judgeInput,
+        });
+        if (outcome.status === 'scored') stat.success += 1;
+        else stat.failed += 1;
+      }
+    }
+  }
+
+  /** 按 evaluator 汇总尝试/成功/失败；无指派时返回空数组。 */
+  private buildEvaluatorStats(
+    stats: Map<string, EvaluatorAttemptStats>,
+  ): EvaluatorStatSummary[] {
+    return [...stats.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([evaluatorVersionId, stat]) => ({
+        evaluatorVersionId,
+        attempts: stat.attempts,
+        success: stat.success,
+        failed: stat.failed,
+        status: stat.success > 0 ? 'available' : 'unavailable',
+      }));
+  }
+
+  /** 由本次运行的 EvalScore 计算模型间一致率；查询失败按不可计算处理。 */
+  private async computeRunAgreement(
+    runId: string,
+  ): Promise<JudgeModelAgreement> {
+    try {
+      const rows = await this.scores.listForAgreement(runId);
+      return computeModelAgreement(
+        rows.map((row) => ({
+          ...row,
+          outputDefinition: row.evaluatorVersion?.outputDefinition,
+        })),
+      );
+    } catch (err: any) {
+      this.logger.warn(
+        `[eval] model agreement computation failed for run ${runId}: ${err?.message ?? err}`,
+      );
+      return notComputableAgreement();
+    }
+  }
+
+  /**
+   * 决定摘要里是否出现多判官字段：无生效指派时返回空对象，
+   * 保证既有单判官运行的 summary 逐字不变。
+   */
+  private assignmentSummaryFields(
+    stats: Map<string, EvaluatorAttemptStats>,
+    agreement?: JudgeModelAgreement,
+  ): Record<string, any> {
+    const evaluatorStats = this.buildEvaluatorStats(stats);
+    if (evaluatorStats.length === 0) return {};
+    return {
+      evaluatorStats,
+      judgeModelAgreement: agreement ?? notComputableAgreement(),
+    };
   }
 
   /**
@@ -3663,6 +4468,10 @@ export class AiEvalDatasetService {
     failureCategory?: EvalFailureCategory;
     /** 判官整体不可用：与外部 run 同义，页面据此不把 0% 当结论。 */
     judgeUnavailable?: boolean;
+    /** 多判官路径的按 evaluator 计数；缺省表示无生效指派。 */
+    evaluatorStats?: EvaluatorStatSummary[];
+    /** 模型间一致率（派生只读）；缺省表示无生效指派。 */
+    judgeModelAgreement?: JudgeModelAgreement;
   }): Record<string, any> {
     // 三个分母各管各的（口径见 122 需求总纲 §5）：
     // - passRate        = solved / total        （语义不变，历史可比）
@@ -3702,6 +4511,12 @@ export class AiEvalDatasetService {
       baselineRunId: input.baselineRunId,
       usage: this.buildUsageSummary(input.usage),
     };
+    // 只有存在生效指派时才新增 summary 键：无规则路径逐字不变。
+    if (input.evaluatorStats && input.evaluatorStats.length > 0) {
+      summary.evaluatorStats = input.evaluatorStats;
+      summary.judgeModelAgreement =
+        input.judgeModelAgreement ?? notComputableAgreement();
+    }
     if (!input.baselineRunId || !input.baseline) return summary;
 
     let newFailures = 0;

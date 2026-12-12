@@ -93,6 +93,8 @@ export class RagController {
       sources: dto.sources,
       expectedDocIds: dto.expectedDocIds,
       citedDocIds: dto.citedDocIds,
+      citedChunkIds: dto.citedChunkIds,
+      expectedAnswer: dto.expectedAnswer,
       repeats: dto.repeats,
     });
   }

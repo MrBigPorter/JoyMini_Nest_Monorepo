@@ -369,6 +369,26 @@ function round4(value) {
 }
 
 /**
+ * 创建外部 run 时上送的两枚版本 id（I2）。
+ * 运行必须钉住数据集版本与映射版本；缺任何一枚都直接失败，
+ * 不把「没钉版本」的运行写进库（服务端也会 400）。
+ */
+export function buildRunVersionFields({
+  datasetVersionId = null,
+  variableMappingVersionId = null,
+} = {}) {
+  const missing = [];
+  if (!datasetVersionId) missing.push("datasetVersionId");
+  if (!variableMappingVersionId) missing.push("variableMappingVersionId");
+  if (missing.length > 0) {
+    throw new Error(
+      `external run 缺少 ${missing.join(", ")}；先发布数据集版本并确保内置映射已激活`,
+    );
+  }
+  return { datasetVersionId, variableMappingVersionId };
+}
+
+/**
  * 创建外部 run 时上送的知识上下文：运行范围 + 开跑前指纹。
  * 指纹读不到（端点异常）时不写该字段，服务端会按缺失记 stable=false。
  */
@@ -425,7 +445,16 @@ export function buildExternalSnapshot(testCases, { fingerprint, goldenParts = []
   return {
     datasetFingerprint: fingerprint([
       ...goldenParts,
-      ...cases.map((item) => item.caseId),
+      // 参照物本身也进指纹：只改 expectedAnswer 而题目不变时，
+      // 两次运行不可比，不能因为 caseId 相同就复用同一数据集版本。
+      // 没有预期答案的旧用例保持原指纹片段，历史运行仍可对比。
+      ...testCases.map((item) => {
+        const answer =
+          typeof item.expectedAnswer === "string" ? item.expectedAnswer : "";
+        return answer.trim().length > 0
+          ? `${item.id}\u0000${answer}`
+          : item.id;
+      }),
     ]),
     cases,
   };

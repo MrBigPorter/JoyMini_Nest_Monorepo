@@ -1,5 +1,5 @@
 /**
- * 指标规范的唯一实现（METRIC_SPEC_VERSION = 3）。
+ * 指标规范的唯一实现（METRIC_SPEC_VERSION = 4）。
  *
  * 任何指标含义、分母或排除项的变化都必须提升版本号；文本定义见
  * `METRICS.md`，报告只负责排版，不再内联公式。
@@ -9,11 +9,13 @@
  *   - `judge_error`（faithful === null + errorKind）不进任何准确率分母。
  *   - `harness` / `not_applicable` 不是判官失败，单列且不计入判官错误率。
  *   - v3：判官输入为 golden ∪ 回答引用文档；每题重复判定，稳定性单列。
+ *   - v4：正确性参照物改为 `expectedAnswer`；缺参照的 `missing_reference`
+ *     不进准确率分母并单列计数，参照变化时数据集指纹随之变化。
  */
 
 import { cannedReplyCheck } from "./judge.mjs";
 
-export const METRIC_SPEC_VERSION = 3;
+export const METRIC_SPEC_VERSION = 4;
 
 /** 判官失败类型：只有这些进入 judgeErrorRate 分子。 */
 export const JUDGE_FAILURE_KINDS = [
@@ -88,23 +90,31 @@ export function isJudgeError(judge) {
   return /^judge_error\b/.test(String(judge.reason ?? ""));
 }
 
+/** 用例缺 correctness 参照物：不是判官失败，也不是回答错误。 */
+export const isMissingReference = (judge) =>
+  Boolean(judge) &&
+  (judge.referenceKind === "missing" || judge.reason === "missing_reference");
+
 /** 可计入准确率分母：有布尔判定、未被标记不适用、不是判官失败。 */
 export const isApplicableJudged = (judge) =>
   isJudged(judge) && judge.applicable !== false && !judge.errorKind;
 
 /**
  * 答案准确性：correct / (correct + incorrect)。
- * `judge_error` 与 `not_applicable` 同时从分子分母排除。
+ * `judge_error`、`not_applicable` 与 `missing_reference` 同时从分子分母排除；
+ * 缺参照单独计数，便于报告说明分母为什么变小。
  */
 export function answerAccuracy(judges) {
   const list = (judges ?? []).filter(Boolean);
   const judged = list.filter(isApplicableJudged);
   const correct = judged.filter((judge) => judge.faithful === true).length;
   const incorrect = judged.filter((judge) => judge.faithful === false).length;
+  const missingReference = list.filter(isMissingReference).length;
   return {
     judged: judged.length,
     correct,
     incorrect,
+    missingReference,
     accuracy: judged.length === 0 ? null : correct / judged.length,
   };
 }
@@ -167,6 +177,39 @@ export function judgeAgreement(judges) {
     measured: measured.length,
     disagreements,
   };
+}
+
+/**
+ * 读取运行 summary 里的「模型间一致率」（派生只读指标）。
+ *
+ * 与 `judgeAgreement`（同一判官重复采样的稳定性）是两个口径：
+ * 这里衡量的是同一用例下不同 evaluator 版本的结论是否一致。
+ * 缺字段、字段结构不合法或 status 不是 measured 时如实返回
+ * `not_computable`，不把缺失当 0%/100%。
+ */
+export function judgeModelAgreement(summary) {
+  const source = summary?.judgeModelAgreement;
+  if (!source || typeof source !== "object") {
+    return { status: "not_computable", value: null, sampleSize: 0, evaluators: [] };
+  }
+  const evaluators = [
+    ...new Set(
+      (Array.isArray(source.evaluators) ? source.evaluators : []).map(String),
+    ),
+  ].sort();
+  const value = source.value;
+  const sampleSize = source.sampleSize;
+  if (
+    source.status !== "measured" ||
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    typeof sampleSize !== "number" ||
+    !Number.isFinite(sampleSize) ||
+    sampleSize <= 0
+  ) {
+    return { status: "not_computable", value: null, sampleSize: 0, evaluators };
+  }
+  return { status: "measured", value, sampleSize, evaluators };
 }
 
 /**

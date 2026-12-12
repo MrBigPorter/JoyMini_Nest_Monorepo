@@ -36,6 +36,11 @@ function makeService(): AiEvalDatasetService {
     {} as any,
     {} as any,
     {} as any,
+    {} as any,
+    {} as any,
+    {
+      listForAgreement: jest.fn().mockResolvedValue([]),
+    } as any,
   );
 }
 

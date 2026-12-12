@@ -800,6 +800,54 @@ export class RagService {
   }
 
   /**
+   * 按 chunkId 精确取判官来源。
+   *
+   * 回答 citation 里的 chunkId 就是这条回答真正看到的片段；判官只读这些片段，
+   * 不再把整篇文档展开，避免无关 chunk 挤占输入预算（v4）。
+   * 只返回文档仍激活、未删除且 chunk 版本等于 activeVersion 的行：
+   * 过期版本的内容不代表回答当时看到的依据。
+   */
+  async getChunksByIds(chunkIds: string[], locale = 'en') {
+    const ids = [
+      ...new Set(
+        chunkIds.filter(
+          (chunkId): chunkId is string =>
+            typeof chunkId === 'string' && chunkId.length > 0,
+        ),
+      ),
+    ];
+    if (ids.length === 0) return [];
+
+    const chunks = await this.prisma.documentChunk.findMany({
+      where: {
+        id: { in: ids },
+        document: { locale, isActive: true, deletedAt: null },
+      },
+      select: {
+        chunkIndex: true,
+        content: true,
+        documentVersion: true,
+        document: {
+          select: { docId: true, title: true, activeVersion: true },
+        },
+      },
+      orderBy: { chunkIndex: 'asc' },
+    });
+
+    return chunks
+      .filter(
+        (chunk) => chunk.documentVersion === chunk.document.activeVersion,
+      )
+      .map((chunk) => ({
+        docId: chunk.document.docId,
+        title: chunk.document.title,
+        content: chunk.content,
+        chunkIndex: chunk.chunkIndex,
+        documentVersion: chunk.documentVersion,
+      }));
+  }
+
+  /**
    * 为重建准备一个 staging 版本。
    *
    * - 已有 `version > activeVersion` 的暂存版本：复用，只清它自己的 section/chunk；

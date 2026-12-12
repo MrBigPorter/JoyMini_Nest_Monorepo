@@ -8,6 +8,7 @@ import {
 export const EVAL_CASE_LIMITS = {
   question: 2000,
   answer: 8000,
+  expectedAnswer: 4000,
   tags: 20,
   tagLength: 32,
   mustMention: 20,

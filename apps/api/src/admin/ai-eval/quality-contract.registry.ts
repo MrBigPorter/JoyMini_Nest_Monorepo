@@ -50,6 +50,9 @@ export const SUMMARY_KEYS = {
     'delta',
     'newFailures',
     'fixed',
+    // 仅有生效判官指派时出现：按 evaluator 计数与模型间一致率（派生只读）。
+    'evaluatorStats',
+    'judgeModelAgreement',
   ],
   'answer_accuracy-v3': [
     'mode',
@@ -68,6 +71,9 @@ export const SUMMARY_KEYS = {
     'judgeAgreement',
     'judgeAgreementMeasured',
     'judgeDisagreement',
+    // 模型间一致率（多判官）：只有上报了多路 EvalScore 才 measured，
+    // 否则 not_computable；不进 accuracy，也不冒充重复采样一致率。
+    'judgeModelAgreement',
     'scope',
     'selectedCaseCount',
     'answerVerdicts',
@@ -77,6 +83,9 @@ export const SUMMARY_KEYS = {
     'gateMode',
     'judgeSpecVersion',
     'metricSpecVersion',
+    // I2 起运行钉住的数据集版本与变量映射版本；历史运行两列为 null。
+    'datasetVersionId',
+    'variableMappingVersionId',
     'baselineRunId',
     // 仅在与同族基线对比时出现。
     'baselineAccuracy',
@@ -145,11 +154,13 @@ export const ENUM_VALUES = {
 export const PENDING_CONSUMERS = {
   'summary.usage': {
     owner: 'ai-ops-usage',
-    reason: '估算 token 与预算只写进 run.summary，用量看板尚未按 evalRunId 汇总。',
+    reason:
+      '估算 token 与预算只写进 run.summary，用量看板尚未按 evalRunId 汇总。',
   },
   'metadata.evalRunId': {
     owner: 'ai-traces',
-    reason: 'AiScore.metadata.evalRunId 已写入，但 trace 详情尚未按它反查评测结果。',
+    reason:
+      'AiScore.metadata.evalRunId 已写入，但 trace 详情尚未按它反查评测结果。',
   },
 } as const;
 
@@ -376,7 +387,8 @@ export function summaryContractViolations(
         `${String(family.summarySpecVersion)}`,
     );
   }
-  const allowed = SUMMARY_KEYS[family.summaryFamily as keyof typeof SUMMARY_KEYS];
+  const allowed =
+    SUMMARY_KEYS[family.summaryFamily as keyof typeof SUMMARY_KEYS];
   const allowedKeys = new Set<string>(allowed ?? []);
   for (const key of Object.keys(summary)) {
     if (!allowedKeys.has(key)) {

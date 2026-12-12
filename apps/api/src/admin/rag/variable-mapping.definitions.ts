@@ -1,0 +1,57 @@
+/**
+ * 变量映射定义（Variable Mapping）。
+ *
+ * 映射声明「模板变量 ← 来源对象.字段」，判官输入按声明顺序装配。
+ * 内置 `judge-input-v5` 必须与 `buildV5Input` 逐字节等价：
+ * QUESTION ← case.question、ANSWER ← result.answer、
+ * EXPECTED_ANSWER ← case.expectedAnswer。
+ *
+ * 版本内容不可变：调整映射 = 追加新版本 + 切激活指针。
+ */
+
+export const BUILTIN_JUDGE_INPUT_MAPPING_KEY = 'judge-input-v5';
+export const BUILTIN_JUDGE_INPUT_MAPPING_VERSION = 1;
+
+export type MappingSource = 'case' | 'result';
+
+export interface MappingVariable {
+  /** 拼进判官输入的块名，例如 QUESTION。 */
+  templateVariable: string;
+  /** 取值来源：数据集用例或本次回答结果。 */
+  source: MappingSource;
+  /** 来源对象上的字段名。 */
+  column: string;
+  /** 可选：对字段值再做点号路径取值（JSON 字符串会先解析）。 */
+  jsonSelector?: string;
+  /** 必填变量缺失时显式失败，不静默拼空串。 */
+  required: boolean;
+}
+
+export interface VariableMappingDefinition {
+  variables: MappingVariable[];
+}
+
+export const BUILTIN_JUDGE_INPUT_MAPPING: VariableMappingDefinition = {
+  variables: [
+    {
+      templateVariable: 'QUESTION',
+      source: 'case',
+      column: 'question',
+      required: true,
+    },
+    {
+      templateVariable: 'ANSWER',
+      source: 'result',
+      column: 'answer',
+      required: true,
+    },
+    {
+      // 负例（n01–n20、rz55–66）没有预期答案；v5 对这类用例回退到
+      // 来源判定（v2）。标成可选才能逐字复现 195 条现有输入。
+      templateVariable: 'EXPECTED_ANSWER',
+      source: 'case',
+      column: 'expectedAnswer',
+      required: false,
+    },
+  ],
+};

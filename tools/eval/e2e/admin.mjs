@@ -337,14 +337,28 @@ export function createAdminApi(
      * 判官端点：sources 与 expectedDocIds/citedDocIds 二选一。
      * v2 起来源挑选在服务端完成，harness 只传原始字段。
      */
-    judgeFaithfulness({ question, answer, sources, expectedDocIds, citedDocIds }) {
+    judgeFaithfulness({
+      question,
+      answer,
+      sources,
+      expectedDocIds,
+      citedDocIds,
+      citedChunkIds,
+      expectedAnswer,
+    }) {
       const body = { question, answer };
+      if (typeof expectedAnswer === "string" && expectedAnswer.trim().length > 0) {
+        body.expectedAnswer = expectedAnswer;
+      }
       if (Array.isArray(sources) && sources.length > 0) body.sources = sources;
       if (Array.isArray(expectedDocIds) && expectedDocIds.length > 0) {
         body.expectedDocIds = expectedDocIds;
       }
       if (Array.isArray(citedDocIds) && citedDocIds.length > 0) {
         body.citedDocIds = citedDocIds;
+      }
+      if (Array.isArray(citedChunkIds) && citedChunkIds.length > 0) {
+        body.citedChunkIds = citedChunkIds;
       }
       return request("/v1/admin/rag/documents/judge", {
         method: "POST",
@@ -366,6 +380,41 @@ export function createAdminApi(
         method: "POST",
         body: payload,
       });
+    },
+
+    // ── 数据集 / 变量映射版本（I2：运行钉版本）──────────────────
+    listEvalDatasets() {
+      return request("/v1/admin/ai-eval/datasets");
+    },
+
+    getActiveEvalDatasetVersion(datasetId) {
+      return request(
+        `/v1/admin/ai-eval/config/datasets/${encodeURIComponent(datasetId)}/versions/active`,
+      );
+    },
+
+    publishEvalDatasetVersion(datasetId) {
+      return request(
+        `/v1/admin/ai-eval/config/datasets/${encodeURIComponent(datasetId)}/versions/publish`,
+        { method: "POST", body: {} },
+      );
+    },
+
+    listEvalVariableMappings() {
+      return request("/v1/admin/ai-eval/config/variable-mappings");
+    },
+
+    listEvalVariableMappingVersions(mappingId) {
+      return request(
+        `/v1/admin/ai-eval/config/variable-mappings/${encodeURIComponent(mappingId)}/versions`,
+      );
+    },
+
+    activateEvalVariableMappingVersion(mappingId, versionId) {
+      return request(
+        `/v1/admin/ai-eval/config/variable-mappings/${encodeURIComponent(mappingId)}/versions/${encodeURIComponent(versionId)}/activate`,
+        { method: "POST", body: {} },
+      );
     },
 
     /** 写入结果并收尾；结果只能写一次。 */

@@ -1,12 +1,14 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   IsArray,
   IsIn,
   IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
+  MaxLength,
   ValidateNested,
 } from 'class-validator';
 
@@ -69,6 +71,26 @@ export class JudgeRagDto {
   @IsArray()
   @IsString({ each: true })
   citedDocIds?: string[];
+
+  @ApiPropertyOptional({
+    description:
+      '回答实际引用的 chunkId（v4）。chunk 模式精确取该条；`doc:<documentId>` 回退整篇。与 citedDocIds 同时传时 v4 优先用本字段。',
+    type: [String],
+  })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  @ArrayMaxSize(20)
+  citedChunkIds?: string[];
+
+  @ApiPropertyOptional({
+    description:
+      '预期答案（correctness 参照物，v5）。传了就只按 QUESTION/ANSWER/EXPECTED_ANSWER 判，不再取文档正文；不传且无 sources/docId 时返回 missing_reference。',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  expectedAnswer?: string;
 
   @ApiPropertyOptional({
     description:

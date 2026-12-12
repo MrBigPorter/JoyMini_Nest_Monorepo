@@ -24,6 +24,16 @@ import { GithubActionsClient } from './github-actions.client';
 import { KbRegressionTriggerService } from './kb-regression-trigger.service';
 import { KbRegressionTriggerTask } from './kb-regression-trigger.task';
 import { ReleaseManifestService } from './release-manifest.service';
+import { EvalConfigSeedService } from './eval-config-seed.service';
+import { EvalConfigController } from './eval-config.controller';
+import { EvalEvaluatorService } from './eval-evaluator.service';
+import { EvalRuleService } from './eval-rule.service';
+import { EvalScoreService } from './eval-score.service';
+import { EvalDatasetVersionService } from './eval-dataset-version.service';
+import { EvalVariableMappingService } from './eval-variable-mapping.service';
+import { EvalRuleDispatchService } from './eval-rule-dispatch.service';
+import { EvalJudgeInvoker } from './eval-judge-invoker';
+import { EvalAssignmentJudgeService } from './eval-assignment-judge.service';
 
 @Module({
   // LIVE 模式直接复用真实客服 graph；AiCustomerModule 在 AppModule 中已是单例。
@@ -38,6 +48,7 @@ import { ReleaseManifestService } from './release-manifest.service';
     AiEvalController,
     EvalReportsController,
     AnnotationQueueController,
+    EvalConfigController,
   ],
   exports: [AiEvalDatasetService],
   providers: [
@@ -53,6 +64,15 @@ import { ReleaseManifestService } from './release-manifest.service';
     KbRegressionTriggerService,
     KbRegressionTriggerTask,
     ReleaseManifestService,
+    EvalConfigSeedService,
+    EvalEvaluatorService,
+    EvalRuleService,
+    EvalScoreService,
+    EvalDatasetVersionService,
+    EvalVariableMappingService,
+    EvalRuleDispatchService,
+    EvalJudgeInvoker,
+    EvalAssignmentJudgeService,
     {
       provide: AI_EVAL_LIVE_AI,
       useFactory: (aiCustomer: AiCustomerService) => aiCustomer,

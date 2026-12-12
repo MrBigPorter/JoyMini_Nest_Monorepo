@@ -5,8 +5,9 @@
  *   node tools/eval/e2e/rejudge.mjs tools/eval/e2e/reports/<run>/detail.json \
  *     [--out reports/<run>-rejudged] [--concurrency 3] [--limit N] [--with-strict]
  *
- * v3 默认按「golden ∪ 回答本轮实际引用文档」判；服务端每题重复判定
- * （`EVAL_JUDGE_REPEATS`，默认 3）并按多数聚合。
+ * v3 默认按「golden ∪ 回答本轮实际引用文档」判；v4 起 B 口径改为用例的
+ * `expectedAnswer`（旧运行没有该字段时整批标 `missing_reference`，不请求判官）。
+ * 服务端每题重复判定（`EVAL_JUDGE_REPEATS`，默认 3）并按多数聚合。
  * `--with-strict` 额外再跑一遍只给 golden 的严格口径，存
  * `rejudge.strictAgreement`，仅作诊断，不参与基线验收。
  *
@@ -30,6 +31,7 @@ import { classifyJudgeError } from "./external-sync.mjs";
 import { createThrottle } from "./http.mjs";
 import {
   cannedReplyCheck,
+  citedChunkIdsFor,
   citedDocIdsFor,
   fingerprint,
   judgeGoldenAgreement,
@@ -43,7 +45,7 @@ import { applyGrounding, collectMessageIds, loadGrounding } from "./traces.mjs";
 
 const log = (message) => process.stderr.write(`[rejudge] ${message}\n`);
 
-export const REJUDGE_VERSION = "v3";
+export const REJUDGE_VERSION = "v4";
 
 /**
  * 单条重判记录：默认合并口径 + 可选严格诊断。
@@ -64,8 +66,13 @@ export async function judgeRejudgeCase({
       admin,
       question,
       answer,
+      expectedAnswer: item.expectedAnswer ?? null,
       expectedDocIds: item.expectedDocIds,
       citedDocIds: citedDocIdsFor(item.expectedDocIds, last?.reply?.sources ?? []),
+      citedChunkIds: citedChunkIdsFor(
+        item.expectedDocIds,
+        last?.reply?.sources ?? [],
+      ),
     }),
   );
   // 严格口径：只给 golden，仅作离线诊断，不参与基线验收。
@@ -76,6 +83,7 @@ export async function judgeRejudgeCase({
         admin,
         question,
         answer,
+        expectedAnswer: item.expectedAnswer ?? null,
         expectedDocIds: item.expectedDocIds,
         citedDocIds: [],
       }),
@@ -234,12 +242,14 @@ export async function main(env = process.env, argv = process.argv.slice(2)) {
 
   const detail = loadDetail(args.input);
   const config = loadConfig(env);
-  // 判官输入规范由后端环境决定（默认 v3）；这里只做兜底记录，
-  // 服务端每个判决都会回传实际的 judgeSpecVersion，以响应为准。
+  // 判官输入规范由后端环境决定（默认 v5：B 用 expectedAnswer）；
+  // 这里只做兜底记录，服务端每个判决都会回传实际的 judgeSpecVersion，以响应为准。
   const reportedSpec = readBackendEnv("EVAL_JUDGE_SPEC");
-  const fallbackJudgeSpecVersion = ["v1", "v2", "v3"].includes(reportedSpec)
+  const fallbackJudgeSpecVersion = ["v1", "v2", "v3", "v4", "v5"].includes(
+    reportedSpec,
+  )
     ? reportedSpec
-    : "v3";
+    : "v5";
   // 与实时运行共用同一套节流：后端全局限流是 60 次/分/IP
   const stats = { requests: 0, throttled: 0, retries: 0 };
   const admin = createAdminApi(config, {
@@ -306,7 +316,7 @@ export async function main(env = process.env, argv = process.argv.slice(2)) {
   for (const item of cases) {
     if (item.rejudge || !item.judge?.grounding) continue;
     item.rejudge = {
-      version: "v3",
+      version: REJUDGE_VERSION,
       basis: item.judge.grounding.kind,
       applicable: item.judge.grounding.kind === "kb",
       evidence: item.judge.grounding,
@@ -330,6 +340,11 @@ export async function main(env = process.env, argv = process.argv.slice(2)) {
   const result = {
     meta: {
       ...detail.meta,
+      // I2：重判沿用原运行的钉住版本，报告里显式保留 provenance。
+      datasetSource: detail.meta?.datasetSource ?? null,
+      datasetVersionId: detail.meta?.datasetVersionId ?? null,
+      variableMappingVersionId:
+        detail.meta?.variableMappingVersionId ?? null,
       rejudge: {
         at: new Date().toISOString(),
         input: args.input,

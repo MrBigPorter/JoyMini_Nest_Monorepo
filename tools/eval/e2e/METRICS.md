@@ -1,4 +1,4 @@
-# 评测指标规范（METRIC_SPEC_VERSION = 3）
+# 评测指标规范（METRIC_SPEC_VERSION = 4）
 
 > 本文件是评测口径的唯一文本来源。任何指标含义、分母或排除项的变化，都必须同时提升 `METRIC_SPEC_VERSION`，否则历史结果不得与新结果直接比较。
 >
@@ -14,27 +14,34 @@
 | 指标 | 含义 | 分母 | 排除项 | 数据来源 |
 | --- | --- | --- | --- | --- |
 | `answeredRate` | 真实回答率 | 全部评测轮次 | 命中固定兜底话术的轮次 | `ai_traces.output` + `isCannedReply()` |
-| `kbAccuracy` | 知识问答与 golden（及回答本轮实际引用文档）一致的比例 | `correct + incorrect` | `judge_error`；依据分型不是 `kb` 的用例 | `AiEvalResult.answerVerdict` + `grounding` |
-| `judgeAgreement` | 判官重复采样的一致性：全票一致用例 / 有 ≥2 次成功判定的用例 | 有 `judgeSuccessfulAttempts >= 2` 的用例 | 只成功 1 次、没有逐次记录的旧数据 | `AiEvalRun.summary.judgeAgreement` + `detail.json` 的 `judgeAttempts` |
+| `kbAccuracy` | 知识问答与每条用例的预期答案（`expectedAnswer`）一致的比例 | `correct + incorrect` | `judge_error`；`missing_reference`（用例没有预期答案）；依据分型不是 `kb` 的用例 | `AiEvalResult.answerVerdict` + `referenceKind` |
+| `judgeAgreement` | 判官重复采样的**运行汇总**一致性：全票一致用例 / 有 ≥2 次成功判定的用例（每例值见 §2.1，两层含义不同） | 有 `judgeSuccessfulAttempts >= 2` 的用例 | 只成功 1 次、没有逐次记录的旧数据 | `AiEvalRun.summary.judgeAgreement` + `detail.json` 的 `judgeAttempts` |
 | `ungroundedRisk` | 无依据且发布事实断言的条数 | 知识类用例（`knowledge` + `multi`） | 纯澄清追问；兜底话术 | `ai_traces.metadata.grounding` + 门禁的 `factualAssertion` |
 | `hitAt3` | 检索前三命中 golden 文档 | 带 golden 文档的用例 | 无 golden 文档的用例 | `ai_spans(type='rag')` |
 | `judgeErrorRate` | 判官失败占全部判定的比例 | 实际调用过判官的判定 | 没调过判官的用例；`harness` / `not_applicable`（不是判官失败） | `AiEvalResult.answerVerdict == 'judge_error'` + `judgeErrorKind` |
 | `p95Latency` | 单轮时延 95 分位 | 全部评测轮次 | 无 | `ai_traces.latency_ms` |
 
-### 1.1 `kbAccuracy` 的判官输入范围（v3）
+### 1.1 `kbAccuracy` 的判官输入与参照（v4）
 
-判官可见来源 = **golden 文档 ∪ 回答本轮实际引用的文档**：
+判官可见输入只包含三块：**问题、回答、该用例的预期答案**。不传 golden 文档正文，
+也不传回答引用的其他文档：
 
-- harness 分别传 `expectedDocIds` 与 `citedDocIds`；服务端按 golden 优先合并、去重，
-  仍限制 10 篇、单篇 2000 字符、合计 8000 字符，并对回答与来源做同一套脱敏。
-- **输入规范版本**：`judgeSpecVersion = v3`（2026-12-06 起）。docId 指向的文档只取
-  `activeVersion` 的 chunk，历史版本 chunk 不参与挑选；A（忠实度）由 harness 传
-  `citedDocIds`，服务端回库取全文，不再使用回答里 1500 字符的引用预览。
-  v2 的 run 不得与 v3 的 run 直接比较 `kbAccuracy` 或忠实度。
-- 回答引用了 golden 之外、但本轮真实检索到的文档并据此作答时，判官必须看到它，
-  不得把该事实判成「无依据」。
-- 错误归属仍然判负：把规则、路径或政策安到并不包含它的文档上，即使扩大了来源范围，
-  判决仍为 `incorrect`。
+- harness 传 `expectedAnswer`（上限 `JUDGE_MAX_EXPECTED_ANSWER_CHARS = 4000`，超出截断并在
+  `judgeInputTruncation.expectedAnswerTruncated` 标记）；服务端生成
+  `QUESTION / ANSWER / EXPECTED_ANSWER` 输入，输入规范版本 `judgeSpecVersion = v5`。
+- B 使用独立提示词 `correctness-v1`（A/忠实度仍用 `strict-v2`），要求区分
+  「与预期答案矛盾」与「预期答案未提及」；响应回传实际使用的 `judgePromptVersion`
+  与 `referenceKind`。
+- 用例没有 `expectedAnswer` 时，端点不发起模型调用，返回 `faithful: null`、
+  `reason: missing_reference`、`referenceKind: missing`、`errorKind: not_applicable`。
+  这类用例**不进准确率分母**、报告单列计数；既不是判官失败，也不是回答错误。
+- 错误归属仍然判负：回答把规则、路径或政策写成与预期答案矛盾的内容，判 `incorrect`。
+- A（忠实度）不受本节影响：仍沿用 A 的 v4 口径，只看回答本轮实际引用的 chunk，
+  与 `kbAccuracy` 是两个维度。
+- 旧口径（v3：golden 文档 ∪ 回答实际引用文档）可用 `EVAL_JUDGE_SPEC=v4` 回切做对照；
+  `judgeSpecVersion` 或 `judgePromptVersion` 不同的运行不得直接比较 `kbAccuracy`。
+- 数据集指纹包含每条用例的 `expectedAnswer`：预期答案变化即视为不同数据集，
+  不可跨快照直接比较。
 - **严格 golden-only 口径只作离线诊断**（`rejudge --with-strict`，写入
   `rejudge.strictAgreement`），报告并列展示，但不得用于基线验收或决定 6.2 收口。
 
@@ -42,8 +49,8 @@
 
 内部 run（控制台启动、服务端判官，不走 harness）用另一族指标，族名 `verdict3`，
 版本 `verdict3-1`，写在 summary 的 `metricFamily` / `metricSpecVersion` 上。
-本节只做跨族对照；外部 `answer_accuracy-v3`（第 1 节，`METRIC_SPEC_VERSION = 3`）
-的口径与版本不变。
+本节只做跨族对照；外部 `answer_accuracy-v3`（指标族名沿用，当前规范版本为 4，
+即第 1 节 `METRIC_SPEC_VERSION = 4`）的口径与版本见第 1 节。
 
 | 指标 | 分子 | 分母 | 说明 |
 | --- | --- | --- | --- |
@@ -57,7 +64,7 @@
 | `failureCategory` | —（枚举） | — | 整单失败归因：`enqueue` \| `budget` \| `unhandled` \| `heartbeat` \| `judge_unavailable` |
 
 内部单次采样：`judgeSampleCount = 1`，结论随运行留存，不做多数聚合；
-外部 v3 的重复采样与 `judgeAgreement`（第 2.1 节）只适用于 `answer_accuracy-v3`。
+外部 `answer_accuracy-v3` 的重复采样与 `judgeAgreement`（第 2.1 节）只适用于该外部指标族。
 
 **跨族禁止相减。** `delta` / `newFailures` / `fixed` 只在同一族内计算：
 外部 run 的 `accuracy` 与内部 run 的 `passRate` 不是同一个数，同名 key 不得互相顶替。
@@ -68,24 +75,31 @@ summary 显式声明了异族基线时，服务端跳过对比（不产出 delta
 
 判官对「答案是否正确」的结论存于 `answerVerdict`，与任务成功率 `verdict`（`solved / partial / unsolved`）是两个维度：
 
-- `correct`：回答与给定来源一致，或与 golden 期望一致。
-- `incorrect`：回答与来源/期望冲突，或包含来源不支持的事实断言。
+- `correct`：回答与用例的预期答案（`expectedAnswer`）一致；预期答案允许的省略不影响判定。
+- `incorrect`：回答与预期答案矛盾，或包含预期答案不支持的实质性事实断言。
 - `judge_error`：判官未给出有效判定（超时、鉴权、限流、输出格式错误、内容策略拦截，
   以及重复判定平票/成功次数不足的 `judge_disagreement`）。
 
 `judge_error` 不是回答质量信号，**不得进入任何准确率分母**。
+`missing_reference` 也不是一种判定：用例没有 `expectedAnswer` 时判官未被调用
+（`faithful: null`、`errorKind: not_applicable`），**不计入准确率分母，也不算判官失败**，
+报告单列计数（见 §1.1）。
 
-### 2.1 重复采样与聚合（v3）
+### 2.1 重复采样与聚合
 
 - 每次答案判定默认重复 3 次（`EVAL_JUDGE_REPEATS`，只接受 1/3/5；默认 3）。
 - 成功 = 返回可解析的 `faithful` 布尔值；按多数聚合，`score` / `reason` /
   `unsupportedClaims` 取多数阵营的首次结果。
 - 平票或成功次数 < 2 → 记 `judge_error`，`reason = judge_disagreement`，
   单列「判官分歧」，不得计为回答错误。
-- `judgeAgreement` = 多数阵营票数 / 成功次数（全票 1.0、2:1 为 0.67）；
-  报告只把成功 ≥2 次的用例计入稳定性分母。
-- `EVAL_JUDGE_REPEATS=1` 时行为等价单次判定，`judgeAgreement=1` 但标记
-  `judgeLowAttempts`，不计入稳定性分母。
+- `judgeAgreement`（**每例**，记录在单条判定结果上）= 多数阵营票数 / 成功次数
+  （全票 1.0、2:1 为 0.67）。
+- `judgeAgreement`（**运行汇总**，写进 `AiEvalRun.summary` 供基线门槛使用）
+  = 全票一致用例 / 有重复证据（成功 ≥2 次）的用例。2:1 与平票都计入分母，
+  但都不计为全票。例：1 条全票 + 1 条 2:1 + 1 条平票 → 汇总为 1/3。
+  基线门槛只读这一层；每例值只用于定位分歧用例。
+- `EVAL_JUDGE_REPEATS=1` 时行为等价单次判定，每例 `judgeAgreement=1` 但标记
+  `judgeLowAttempts`，不计入运行汇总的全票一致用例与分母。
 
 ## 3. 依据分型
 
@@ -137,3 +151,18 @@ summary 显式声明了异族基线时，服务端跳过对比（不产出 delta
 | --- | --- |
 | v2 | 首次成文：三态判定、判官错误不计入准确率、脱敏对称后的判官输入、基线资格条件。 |
 | v3 | 判官输入扩为 golden ∪ 回答实际引用文档；每题重复 3 次按多数聚合；新增 `judgeAgreement` 与基线稳定性门槛；严格 golden-only 降为离线诊断。v2 与 v3 的 `kbAccuracy` 不可直接比较。 |
+| v4 | `kbAccuracy` 参照物改为每条用例的 `expectedAnswer`：判官输入只含问题、回答、预期答案（`judgeSpecVersion = v5`、提示词 `correctness-v1`）；新增 `missing_reference`（不进分母、单列、不算判官失败）；数据集指纹纳入 `expectedAnswer`。v3 与 v4 的 `kbAccuracy` 不可直接比较。 |
+| v4（服务端对齐） | 服务端 `CURRENT_METRIC_SPEC_VERSION` 由 3 补齐为 4，与 `metrics-spec.mjs` 同源；本次未改任何指标口径，只修版本漂移。 |
+
+## 6. 版本一致性检查
+
+改版本号时，`metrics-spec.mjs` 的 `METRIC_SPEC_VERSION`、本文件标题、服务端
+`CURRENT_METRIC_SPEC_VERSION` 必须一起改。用下面的命令检查：
+
+```bash
+cd tools/eval/e2e && node --test version-alignment.test.mjs
+```
+
+失败时，断言消息会同时打印服务端文件（`ai-eval-dataset.service.ts`）与 harness 文件
+（`metrics-spec.mjs`）的路径及两端实际版本号；先对齐版本，再补版本历史行，
+不得只改一侧。

@@ -32,7 +32,9 @@ import {
   CreateEvalDatasetDto,
   StartEvalRunDto,
   UpdateEvalCaseDto,
+  UpdateEvalDatasetDto,
 } from './dto/eval-dataset.dto';
+import { ImportEvalCasesDto } from './dto/eval-import.dto';
 import {
   CreateExternalRunDto,
   IngestExternalResultsDto,
@@ -147,8 +149,25 @@ export class AiEvalController {
       'cases.question',
       'cases.answer',
       'cases.expected',
+      'cases.expectedAnswer',
       'cases.expect',
     ]);
+  }
+
+  @Patch('datasets/:id')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+    targetParam: 'id',
+  })
+  @ApiOperation({ summary: '更新评测集 schema/描述（只影响后续写入）' })
+  async updateDataset(
+    @Param('id') id: string,
+    @Body() dto: UpdateEvalDatasetDto,
+  ) {
+    this.assertEnabled();
+    return this.datasetService.updateDataset(id, dto);
   }
 
   @Post('datasets/:id/cases')
@@ -162,6 +181,19 @@ export class AiEvalController {
   async addCases(@Param('id') id: string, @Body() dto: AddEvalCasesDto) {
     this.assertEnabled();
     return this.datasetService.addCases(id, dto);
+  }
+
+  @Post('datasets/:id/import')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_IMPORT,
+    targetParam: 'id',
+  })
+  @ApiOperation({ summary: '幂等导入评测用例（按 externalKey 去重）' })
+  async importCases(@Param('id') id: string, @Body() dto: ImportEvalCasesDto) {
+    this.assertEnabled();
+    return this.datasetService.importCases(id, dto);
   }
 
   @Patch('datasets/:id/cases/:caseId')
@@ -192,6 +224,43 @@ export class AiEvalController {
   async deleteCase(@Param('id') id: string, @Param('caseId') caseId: string) {
     this.assertEnabled();
     return this.datasetService.deleteCase(id, caseId);
+  }
+
+  @Post('datasets/:id/cases/:caseId/restore')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+    targetParam: 'caseId',
+  })
+  @ApiOperation({ summary: '恢复软删评测用例' })
+  async restoreCase(@Param('id') id: string, @Param('caseId') caseId: string) {
+    this.assertEnabled();
+    return this.datasetService.restoreCase(id, caseId);
+  }
+
+  @Get('datasets/:id/cases/:caseId/versions')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: '评测用例版本历史（不可变快照）' })
+  async listCaseVersions(
+    @Param('id') id: string,
+    @Param('caseId') caseId: string,
+    @Query() query: EvalPageQueryDto,
+    @CurrentRole() role: string | null,
+  ) {
+    this.assertEnabled();
+    const result = await this.datasetService.listCaseVersions(
+      id,
+      caseId,
+      query,
+    );
+    return redactSensitiveFields(result, role, [
+      'versions.question',
+      'versions.answer',
+      'versions.expected',
+      'versions.expectedAnswer',
+      'versions.expect',
+    ]);
   }
 
   @Post('datasets/:id/runs')

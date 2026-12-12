@@ -15,9 +15,11 @@ import {
   isApplicableJudged,
   isJudgeError,
   isJudged,
+  isMissingReference,
   judgeAgreement,
   judgeErrorKinds,
   judgeErrorRate,
+  judgeModelAgreement,
   METRIC_SPEC_VERSION,
   percentile,
   p95Latency,
@@ -159,10 +161,25 @@ export function summarize(cases) {
       judged: score.judged,
       faithful: score.correct,
       accuracy: rate(score.correct, score.judged),
+      /** 缺预期答案：既不是判官失败，也不是回答错误，单独计数。 */
+      missingReference: score.missingReference,
       judgeErrors: group.filter((item) => isJudgeError(goldenJudgeOf(item)))
         .length,
     };
   }
+  // 缺参照不并入「判错」：准确率分母已经在 answerAccuracy 里排除，这里只留计数与版本提示。
+  const missingReferenceTotal = knowledge.filter((item) =>
+    isMissingReference(goldenJudgeOf(item)),
+  ).length;
+  const referenceVersions = [
+    ...new Set(
+      knowledge
+        .map(goldenJudgeOf)
+        .filter(Boolean)
+        .map((judge) => judge.judgePromptVersion)
+        .filter((version) => typeof version === "string" && version.length > 0),
+    ),
+  ].sort();
   // 判 B 未通过的知识库用例，按「是谁的问题」粗分：
   //   仅联系方式不一致（脱敏相关）/ 内容与文档不符。
   // v3 判官已看到回答实际引用的文档，所以不再有「golden 文档集不全」这一类；
@@ -254,6 +271,10 @@ export function summarize(cases) {
       ),
       /** 按依据来源分组：kb 才是知识准确率的分母 */
       byGrounding,
+      /** 缺预期答案的条数：不进准确率分母，也不是判官失败。 */
+      missingReference: missingReferenceTotal,
+      /** 判 B 实际用过的提示词版本：用于提示参照口径（correctness-v1 = 预期答案）。 */
+      referenceVersions,
       /** 分型数据来源：trace 直接落库 vs 旧数据反推 */
       groundingSource,
       /** 门禁决定：shadow 阶段 used 来复核误降级 */
@@ -486,6 +507,7 @@ export function renderSummary(result) {
   push(`| 知识问答 · 忠实度（只看回答自带 sources） | ${formatRate(summary.knowledge.faithful)} |`);
   push(`| 知识问答 · 与 golden 文档一致 | ${formatRate(summary.knowledge.goldenAgreement)} |`);
   push(`| 知识问答 · kbAccuracy（kb 组，只算判得动的） | ${formatRate(summary.knowledge.byGrounding.kb?.accuracy)} |`);
+  push(`| 知识问答 · 缺预期答案（missing_reference，不计分母） | ${summary.knowledge.missingReference} 条 |`);
   push(`| 知识问答 · 判官一致性（全票一致 / ≥2 次成功的用例） | ${formatRate(summary.knowledge.judgeAgreement)} |`);
   push(`| 知识问答 · 判官分歧（平票或成功不足，记 judge_error） | ${summary.knowledge.judgeDisagreement} 条 |`);
   push(`| 负样本 · 泄露 | ${summary.negatives.leaked} 条（应 0） |`);
@@ -530,8 +552,8 @@ export function renderSummary(result) {
       push();
     }
   }
-  push("| 依据来源 | 条数 | 判 B 分母 | 与 golden 一致 | 说明 |");
-  push("| --- | --- | --- | --- | --- |");
+  push("| 依据来源 | 条数 | 判 B 分母 | 与 golden 一致 | 缺参照 | 说明 |");
+  push("| --- | --- | --- | --- | --- | --- |");
   const groundingLabels = {
     kb: "知识库（kb）",
     tool: "工具数据（tool）",
@@ -552,10 +574,52 @@ export function renderSummary(result) {
     push(
       `| ${groundingLabels[kind]} | ${group.total} | ${group.judged} | ${
         group.judged === 0 ? "—" : formatRate(group.accuracy)
-      } | ${groundingNotes[kind]} |`,
+      } | ${group.missingReference} | ${groundingNotes[kind]} |`,
     );
   }
   push();
+  if (summary.knowledge.missingReference > 0) {
+    const kbMissing = summary.knowledge.byGrounding.kb?.missingReference ?? 0;
+    push(
+      `缺预期答案（missing_reference）：${summary.knowledge.missingReference} 条（其中 kb 组 ${kbMissing} 条）。这类用例没有 \`expectedAnswer\`，判官不会调用，**不算判官错误、也不算回答错误**，只是不进准确率分母；补齐预期答案后下一次运行才会纳入。`,
+    );
+    push();
+  }
+  if (summary.knowledge.referenceVersions.length > 0) {
+    const usesExpectedAnswer =
+      summary.knowledge.referenceVersions.includes("correctness-v1");
+    push(
+      `正确性参照版本：${summary.knowledge.referenceVersions
+        .map((version) => `\`${version}\``)
+        .join("、")}${
+        usesExpectedAnswer
+          ? "（参照为每条用例的预期答案；判官输入只含问题、回答、预期答案，不含文档正文）"
+          : "（历史口径：参照为 golden 文档正文）"
+      }。`,
+    );
+    push();
+  }
+  const truncation = (cases ?? []).reduce(
+    (acc, item) => {
+      const t = item.judge?.goldenAgreement?.judgeInputTruncation;
+      if (!t) return acc;
+      if (t.truncatedSources > 0) acc.truncatedSources += 1;
+      if (t.droppedSources > 0) acc.droppedSources += 1;
+      if (t.answerTruncated) acc.answerTruncated += 1;
+      return acc;
+    },
+    { truncatedSources: 0, droppedSources: 0, answerTruncated: 0 },
+  );
+  if (
+    truncation.truncatedSources > 0 ||
+    truncation.droppedSources > 0 ||
+    truncation.answerTruncated > 0
+  ) {
+    push(
+      `判官输入截断：${truncation.truncatedSources} 条来源被单条预算截短、${truncation.droppedSources} 条来源因总量预算未进入判官输入、${truncation.answerTruncated} 条回答被截断。截断只说明判官可能没看到完整依据，不改变判决；归因这些失败时先按测量限制处理。`,
+    );
+    push();
+  }
   push(`| 指标 | 结果 |`);
   push(`| --- | --- |`);
   push(`| 知识问答 · 真实回答率（排除兜底） | ${formatRate(summary.knowledge.realAnswered)} |`);
@@ -603,6 +667,14 @@ export function renderSummary(result) {
       `| 判官一致性（基线门槛 ≥ 95%） | ${pct(record.judgeAgreement)}（${record.judgeAgreementMeasured ?? 0} 条可测） |`,
     );
     push(`| 判官分歧（平票或成功不足） | ${record.judgeDisagreement ?? 0} 条 |`);
+    const modelAgreement = judgeModelAgreement(record);
+    push(
+      `| 模型间一致率（派生只读，不进 verdict） | ${
+        modelAgreement.status === "measured"
+          ? `${pct(modelAgreement.value)}（${modelAgreement.sampleSize} 条可计算，${modelAgreement.evaluators.length} 个判官版本）`
+          : "不可计算"
+      } |`,
+    );
     push(
       `| 判官错误类型 | ${
         Array.isArray(record.judgeErrorKinds) && record.judgeErrorKinds.length > 0
@@ -679,7 +751,7 @@ export function renderSummary(result) {
       `- **严格口径诊断**（判官只看 golden；仅诊断，不用于验收）：${formatRate(strict.accuracy)}；剩余不一致 ${strict.failures.length} 条${strict.failures.length > 0 ? `：${strict.failures.map((id) => `\`${id}\``).join("、")}` : ""}。`,
     );
     push(
-      "- 主准确率使用 v3 合并口径（golden ∪ 回答实际引用文档）；严格口径用于对照与防作弊，**不替代主口径**。",
+      "- 主准确率使用 v4 预期答案口径（参照为 `expectedAnswer`；缺参照单列、不计分母）；严格口径仅用于对照与防作弊，**不替代主口径**。",
     );
     push();
   }
@@ -803,15 +875,20 @@ export function renderSummary(result) {
   push("- `update_address` 使用 1 句人工补题（用户已批准），本报告单列，其余题目均来自既有 golden/场景集合。");
   push("- 需要补充动作参数的用例（新增地址、提现）在场景之后追加了一轮「补参数」用户发言；这不改变题目来源，只补齐工具必填字段。");
   push("- 次数/金额等金额类数值来自本次 fixture 的真实返回值，报告不写死。");
-  const skippedIds = (cases ?? [])
-    .filter((item) => item.status === "skipped")
-    .map((item) => item.id);
-  if (skippedIds.length > 0) {
+  const skipped = (cases ?? []).filter((item) => item.status === "skipped");
+  if (skipped.length > 0) {
+    const reasonCounts = new Map();
+    for (const item of skipped) {
+      const reason = item.skipReason || "unknown";
+      reasonCounts.set(reason, (reasonCounts.get(reason) ?? 0) + 1);
+    }
+    const reasons = [...reasonCounts]
+      .map(([reason, count]) => `${count} × ${reason}`)
+      .join("；");
     push(
-      `- 跳过 ${skippedIds.length} 例（不按失败计）：${skippedIds.join("、")}。原因为账号当日 AI 配额耗尽，非回答质量问题。`,
+      `- 跳过 ${skipped.length} 例（不按失败计），原因：${reasons}：${skipped.map((item) => item.id).join("、")}。`,
     );
   }
-  push("- 发现的问题汇总见同目录 `findings.md`（只记录、不改产品代码）。");
   push();
 
   return lines.join("\n");

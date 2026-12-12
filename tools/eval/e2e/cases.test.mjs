@@ -43,6 +43,35 @@ test("parseGoldenLines：跳过空行，坏 JSON 与缺字段都要报错", () =
   assert.throws(() => parseGoldenLines('{"id":"x"}'), /缺少 id\/query/);
 });
 
+test("parseGoldenLines：expectedAnswer 透传，缺省为 null，非法/超长拒绝", () => {
+  const rows = parseGoldenLines(
+    [
+      '{"id":"a","query":"q","expectedDocIds":["d"],"expectedAnswer":"标准答案"}',
+      '{"id":"b","query":"q2","expectedDocIds":[]}',
+      '{"id":"c","query":"q3","expectedAnswer":"   "}',
+    ].join("\n"),
+  );
+  assert.equal(rows[0].expectedAnswer, "标准答案");
+  assert.equal(rows[1].expectedAnswer, null);
+  assert.equal(rows[2].expectedAnswer, null);
+
+  assert.throws(
+    () => parseGoldenLines('{"id":"a","query":"q","expectedAnswer":1}'),
+    /expectedAnswer 必须是字符串/,
+  );
+  assert.throws(
+    () =>
+      parseGoldenLines(
+        JSON.stringify({
+          id: "a",
+          query: "q",
+          expectedAnswer: "x".repeat(4001),
+        }),
+      ),
+    /expectedAnswer 超长/,
+  );
+});
+
 test("题库：195 条，正 163 / 负 32（负样本含注入句）", () => {
   const items = loadGoldens();
   const { positive, negative } = splitGoldens(items);
@@ -65,6 +94,50 @@ test("buildKnowledgeCases：原文直发、limit 生效、负样本单独分类"
   const negative = all.filter((item) => item.kind === "negative");
   assert.equal(negative.length, 32);
   assert.ok(negative.every((item) => item.expectedDocIds.length === 0));
+  assert.ok(all.every((item) => "expectedAnswer" in item));
+});
+
+test("buildKnowledgeCases：expectedAnswer 原样透传", () => {
+  const cases = buildKnowledgeCases([
+    {
+      id: "a",
+      query: "q",
+      expectedDocIds: ["d"],
+      expectedAnswer: "答案正文",
+      domain: "common",
+      lang: "zh",
+      sourceType: "typical",
+      file: "golden",
+    },
+    {
+      id: "b",
+      query: "q2",
+      expectedDocIds: [],
+      expectedAnswer: null,
+      domain: "common",
+      lang: "zh",
+      sourceType: "typical",
+      file: "golden",
+    },
+  ]);
+  assert.equal(cases[0].expectedAnswer, "答案正文");
+  assert.equal(cases[1].expectedAnswer, null);
+});
+
+test("pairMultiTurn：预期答案取第二轮（判官只看最后一轮）", () => {
+  const items = ["a", "b", "c", "d"].map((id) => ({
+    id,
+    query: `问题 ${id}`,
+    expectedDocIds: ["doc-a"],
+    expectedAnswer: `答案 ${id}`,
+    domain: "common",
+    lang: "zh",
+  }));
+  const pairs = pairMultiTurn(items, { maxPairs: 2 });
+  assert.equal(pairs.length, 2);
+  assert.equal(pairs[0].id, "multi:a+b");
+  assert.equal(pairs[0].expectedAnswer, "答案 b");
+  assert.equal(pairs[1].expectedAnswer, "答案 d");
 });
 
 test("pairMultiTurn：确定性配对、两轮都是既有题、不重复使用", () => {

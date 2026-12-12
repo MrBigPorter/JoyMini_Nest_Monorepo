@@ -109,6 +109,8 @@ node tools/eval/e2e/rejudge.mjs tools/eval/e2e/reports/<run>/detail.json --with-
 | `E2E_ADMIN_TOKEN` | — | 管理员 access token；默认 12h 过期，长跑/CI 优先用下面两个 |
 | `E2E_ADMIN_TEST_USERNAME` / `E2E_ADMIN_TEST_CODE` | — | 测试账号凭据；设置了就每次运行现调 test-login 换 token |
 | `E2E_OTP_CODE` | 后端固定码 | 建号用固定 OTP；未设置时读容器 `OTP_FIXED_CODE` / `OTP_DEV_CODE`，再退回 `999999` |
+| `EVAL_DATASET_SOURCE` | `db` | 数据集主源：`db`（管理端数据集）或 `jsonl`（回切开关，仅导入导出/演练） |
+| `EVAL_GOLDEN_DATASET` | `golden-kb` | DB 数据集名；导入、导出、双读比对与 run 共用 |
 
 后端全局限流是 60 次/分/IP，client、admin、judge 三类请求共用同一个节流器。
 调高 `E2E_HTTP_PER_MINUTE` 只会撞 429，不会更快。
@@ -275,6 +277,172 @@ v1/v2/v3 的准确率不可混比——换口径必须同时换 `judgeSpecVersio
 
 旧实现让长文档后半段的事实永远判「无依据」；v2 由端点按相关度挑 chunk 填满预算，
 `goldenSources()` 已移除。
+
+## 数据集主源、版本与回切
+
+题集以 **DB 为准**：`golden.jsonl` + `golden.realistic.jsonl` 只用来说明来源、
+导入初始数据与导出备份，harness 默认不再直接读它们。
+
+### 版本：发布 / 激活 / 回滚
+
+数据集版本发布即快照：`contentHash` 覆盖当前有效用例（`caseId + caseVersion`），
+发布后不可修改；激活与回滚都只切 `activeVersionId`，历史运行按自己钉住的
+`datasetVersionId` 解释，不受指针变化影响。
+
+```bash
+API=http://localhost:3000/api
+H="Authorization: Bearer $E2E_ADMIN_TOKEN"
+
+# 找数据集 id（按 name 过滤）
+curl -s "$API/v1/admin/ai-eval/datasets" -H "$H" | jq '.[] | select(.name=="golden-kb")'
+
+# 发布新版本（内容未变时返回已有版本，幂等）
+curl -s -X POST "$API/v1/admin/ai-eval/config/datasets/<datasetId>/versions/publish" \
+  -H "$H" -H 'Content-Type: application/json' -d '{}'
+
+# 版本列表与当前激活版本
+curl -s "$API/v1/admin/ai-eval/config/datasets/<datasetId>/versions" -H "$H" | jq
+curl -s "$API/v1/admin/ai-eval/config/datasets/<datasetId>/versions/active" -H "$H" | jq
+
+# 回滚：把激活指针切回旧版本（只影响下一次运行）
+curl -s -X POST \
+  "$API/v1/admin/ai-eval/config/datasets/<datasetId>/versions/<versionId>/activate" \
+  -H "$H" -H 'Content-Type: application/json' -d '{}'
+
+# 按版本读取被钉住的用例（历史口径核对）
+curl -s "$API/v1/admin/ai-eval/config/datasets/<datasetId>/versions/<versionId>/cases" -H "$H" | jq 'length'
+```
+
+变量映射同理，内置 `judge-input-v5` 启动时幂等种子：
+
+```bash
+curl -s "$API/v1/admin/ai-eval/config/variable-mappings" -H "$H" | jq
+curl -s "$API/v1/admin/ai-eval/config/variable-mappings/<mappingId>/versions" -H "$H" | jq
+curl -s -X POST \
+  "$API/v1/admin/ai-eval/config/variable-mappings/<mappingId>/versions/<versionId>/activate" \
+  -H "$H" -H 'Content-Type: application/json' -d '{}'
+```
+
+`run.mjs` 开跑时自动解析两个版本 id：数据集没有激活版本就先发布（幂等），
+映射没有激活版本就激活最新版本；解析失败只跳过外部运行登记，JSON 报告照常生成。
+
+### 导入 / 导出 / 双读比对
+
+```bash
+# 导入（幂等，externalKey=knowledge:<id>；数据集不存在时按 golden schema 创建）
+node tools/eval/e2e/import-golden.mjs
+
+# 导出 DB 数据集为规范 JSONL（按 id 排序、字段顺序固定、可再导入）
+node tools/eval/e2e/export-golden.mjs --out /tmp/golden-export.jsonl
+
+# 双读比对：DB vs 仓库 JSONL，逐条比 judgeInputHash
+# 一致退出 0；有差异逐条列出 id 并以非零退出
+node tools/eval/e2e/dataset-compare.mjs --dataset golden-kb
+```
+
+比对用固定假答案 `answer-<id>` 计算 hash，只证明两侧数据集内容一致，不是某次
+真实运行的 hash。切默认主源前必须先跑通 195/195 一致。
+
+### 回切与降级
+
+```bash
+# 显式回切 JSONL（不改 DB 数据，也不写入 DB）
+EVAL_DATASET_SOURCE=jsonl node tools/eval/e2e/run.mjs
+
+# 再切回 DB：什么都不用做，默认就是 db
+node tools/eval/e2e/run.mjs
+```
+
+`db` 读取失败（API 不可用、数据集缺失）时会自动回退 JSONL，报告 meta 记
+`datasetSource: "jsonl"` + `datasetDegraded: true` 与原因；这类运行**不登记
+外部评测运行**（服务端同样拒绝），也不能 promote 为基线。主源故障时用它保证
+报告还能产出，但结果不能当发布证据。
+
+单测里固化了一次回切演练：显式 jsonl 读 195 条 → 切回 db 逐条一致 → 再切回
+jsonl 仍一致，且全程没有写请求。
+
+## 多判官、分数类型与规则
+
+一条规则可以同时挂多个 evaluator 版本，每个版本各自调用、各自落一条
+`EvalScore`；同一用例的多个判官结论**不会**被合成为一个 verdict。
+
+启用步骤（全部走配置 API，缺省开启零个规则，行为与单判官完全一致）：
+
+```bash
+API=http://localhost:3000/api
+H="Authorization: Bearer $E2E_ADMIN_TOKEN"
+
+# 1) 建 evaluator（首个版本固化 prompt / 模型 / 参数 / 输出定义 / 变量映射）
+curl -s -X POST "$API/v1/admin/ai-eval/config/evaluators" -H "$H" \
+  -H 'Content-Type: application/json' -d '{
+    "key": "kb-correctness-deepseek",
+    "name": "知识正确性 · DeepSeek",
+    "promptTemplate": "<与内置 correctness-v1 等价的模板>",
+    "model": "deepseek-chat",
+    "vendor": "deepseek",
+    "outputDefinition": { "type": "BOOLEAN" }
+  }'
+
+# 2) 需要第二个模型时追加一个 evaluator + 版本，再分别指派
+curl -s -X POST "$API/v1/admin/ai-eval/config/evaluators/<evaluatorId>/versions" -H "$H" \
+  -H 'Content-Type: application/json' -d '{
+    "promptTemplate": "<同一模板>",
+    "model": "llama-3.3-70b-versatile",
+    "vendor": "groq",
+    "outputDefinition": { "type": "BOOLEAN" }
+  }'
+
+# 3) 建规则版本（target EXTERNAL_RUN；sampling=1 全量；delayMs=0 不延迟）
+curl -s -X POST "$API/v1/admin/ai-eval/config/rules" -H "$H" \
+  -H 'Content-Type: application/json' -d '{
+    "ruleKey": "kb-multi-judge",
+    "name": "知识题双判官",
+    "targetObject": "EXTERNAL_RUN",
+    "filter": { "kind": "knowledge" },
+    "sampling": 1,
+    "delayMs": 0
+  }'
+
+# 4) 给规则指派多个 evaluator 版本（重复指派幂等）
+curl -s -X POST "$API/v1/admin/ai-eval/config/rules/<ruleId>/assignments" -H "$H" \
+  -H 'Content-Type: application/json' -d '{"evaluatorVersionId":"<versionIdA>"}'
+curl -s -X POST "$API/v1/admin/ai-eval/config/rules/<ruleId>/assignments" -H "$H" \
+  -H 'Content-Type: application/json' -d '{"evaluatorVersionId":"<versionIdB>"}'
+
+# 5) 运行后按 runId 读分（每个 assignment 一条）
+curl -s "$API/v1/admin/ai-eval/config/scores?runId=<runId>" -H "$H" | jq
+```
+
+字段口径：
+
+- **分数类型**由 `outputDefinition` 决定：`BOOLEAN`、`NUMERIC`（可带
+  `min`/`max`/`precision`，越界夹取）、`CATEGORICAL`（`categories` 枚举）。
+  也接受旧的 `{ fields: [{ name, type }] }` 写法。输出解析失败记
+  `judge_error / output_format`，原始输出截断并脱敏后留痕，**不写分、不记 0**。
+- **唯一键**是「运行 + 用例 + 判官版本 + 规则指派」（`assignmentKey`，
+  无指派时为 `''`），重复派发幂等，历史分数永不改写。
+- **filter** 按用例元数据做等值或数组成员匹配；不命中记 `excluded` 与原因，
+  不进任何分母。**sampling** 对 `runId:caseId:ruleKey:ruleVersion` 做 sha256
+  映射到 `[0,1)`，同输入跨实例稳定；`sampling=1` 即全量。**delay** 只推迟派发，
+  超出运行剩余预算时跳过并留原因。
+- **停用**用 `DELETE /config/assignments/<assignmentId>` 关闭生效区间；新运行
+  不再派发，旧运行的分数保持不变。
+
+### 模型间一致率
+
+运行 `summary` 里新增 `judgeModelAgreement`（派生只读，**不进** verdict、
+accuracy 或发布证据）：
+
+```json
+{ "status": "measured", "value": 0.5, "sampleSize": 2,
+  "evaluators": ["<versionIdA>", "<versionIdB>"] }
+```
+
+同一用例下参与判官版本 ≥2 才算可计算；结论（按 `outputDefinition` 精度归一）
+全部相同记为一致。没有规则、只有一个判官版本或样本不足时输出
+`{"status":"not_computable","value":null,"sampleSize":0,...}`，报告里显示
+「不可计算」——缺证据时不冒充 0% 或 100%。该指标与「判官一致性」
+（`judgeAgreement`，同一判官重复采样的稳定性）是两个口径，不要混用。
 
 ## 运行记录与基线
 

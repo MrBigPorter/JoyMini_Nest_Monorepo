@@ -1,0 +1,179 @@
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '@api/common/prisma/prisma.service';
+import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
+import {
+  BUILTIN_EVALUATORS,
+  type BuiltinEvaluatorDefinition,
+} from '@api/admin/rag/judge-prompts';
+import {
+  BUILTIN_JUDGE_INPUT_MAPPING,
+  BUILTIN_JUDGE_INPUT_MAPPING_KEY,
+} from '@api/admin/rag/variable-mapping.definitions';
+import { EvalVariableMappingService } from './eval-variable-mapping.service';
+
+export interface SeedReport {
+  evaluators: number;
+  createdVersions: number;
+  reusedVersions: number;
+}
+
+/**
+ * 内置判官种子。
+ *
+ * 设计要点：
+ * - 按 `(key, version)` 幂等：重复执行、多实例并发都不产生重复实体或版本。
+ * - 版本内容不可变：已存在的版本不覆盖；若库中 prompt hash 与当前常量不一致，
+ *   只记 WARN（说明有人改过文本却没升版本）。
+ * - 启动时执行，失败只记 ERROR，不阻塞应用；管理端修复入口可手动重试。
+ */
+@Injectable()
+export class EvalConfigSeedService implements OnApplicationBootstrap {
+  private readonly logger = new Logger(EvalConfigSeedService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly variableMappingService: EvalVariableMappingService,
+  ) {}
+
+  async onApplicationBootstrap(): Promise<void> {
+    try {
+      const report = await this.seedBuiltinEvaluators();
+      if (report.createdVersions > 0) {
+        this.logger.log(
+          `内置判官种子完成：${report.evaluators} 个 evaluator，新建 ${report.createdVersions} 个版本`,
+        );
+      }
+      await this.seedBuiltinVariableMapping();
+    } catch (error) {
+      // DB 未就绪或并发冲突时不能拖垮启动；下次启动/修复入口会重试。
+      this.logger.error(
+        `内置判官种子失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  /** 幂等写入内置判官输入变量映射 `judge-input-v5`。 */
+  async seedBuiltinVariableMapping(
+    options: { activate?: boolean } = {},
+  ): Promise<{ created: boolean }> {
+    return this.variableMappingService.ensureBuiltin(
+      BUILTIN_JUDGE_INPUT_MAPPING_KEY,
+      BUILTIN_JUDGE_INPUT_MAPPING,
+      options,
+    );
+  }
+
+  /** 幂等写入全部内置判官，返回本次实际新建的版本数。 */
+  async seedBuiltinEvaluators(
+    options: { activate?: boolean } = {},
+  ): Promise<SeedReport> {
+    let createdVersions = 0;
+    let reusedVersions = 0;
+
+    for (const definition of BUILTIN_EVALUATORS) {
+      const { evaluator, created: createdEvaluator } =
+        await this.ensureEvaluator(definition);
+      const { version, created } = await this.ensureVersion(
+        evaluator.id,
+        definition,
+      );
+      createdVersions += created ? 1 : 0;
+      reusedVersions += created ? 0 : 1;
+
+      // 新建的判官必须激活（否则空库首次种子后没有可用版本）；
+      // 已存在但被停用的判官只在修复入口显式 activate 时恢复——
+      // 停用是运营动作，不能让每次重启把它悄悄改回来。
+      const shouldActivate =
+        evaluator.activeVersionId !== version.id &&
+        (createdEvaluator || options.activate === true);
+      if (shouldActivate) {
+        await this.prisma.evalEvaluator.update({
+          where: { id: evaluator.id },
+          data: { activeVersionId: version.id },
+        });
+      }
+    }
+
+    return {
+      evaluators: BUILTIN_EVALUATORS.length,
+      createdVersions,
+      reusedVersions,
+    };
+  }
+
+  private async ensureEvaluator(definition: BuiltinEvaluatorDefinition) {
+    const existing = await this.prisma.evalEvaluator.findUnique({
+      where: { key: definition.key },
+    });
+    if (existing) return { evaluator: existing, created: false };
+
+    try {
+      const evaluator = await this.prisma.evalEvaluator.create({
+        data: {
+          key: definition.key,
+          name: definition.name,
+          description: definition.description,
+          source: 'BUILTIN',
+        },
+      });
+      return { evaluator, created: true };
+    } catch (error) {
+      // 并发下另一个实例先插入：回读唯一键即可。
+      if (!isPrismaUniqueConstraintError(error)) throw error;
+      const raced = await this.prisma.evalEvaluator.findUnique({
+        where: { key: definition.key },
+      });
+      if (!raced) throw error;
+      return { evaluator: raced, created: false };
+    }
+  }
+
+  private async ensureVersion(
+    evaluatorId: string,
+    definition: BuiltinEvaluatorDefinition,
+  ) {
+    const existing = await this.prisma.evalEvaluatorVersion.findUnique({
+      where: {
+        evaluatorId_version: { evaluatorId, version: definition.version },
+      },
+    });
+    if (existing) {
+      if (existing.promptHash !== definition.promptHash) {
+        this.logger.warn(
+          `内置判官 ${definition.key} v${definition.version} 的 promptHash 与代码常量不一致：` +
+            '内容不可原地修改，请新增版本而不是改文本',
+        );
+      }
+      return { version: existing, created: false };
+    }
+
+    try {
+      const version = await this.prisma.evalEvaluatorVersion.create({
+        data: {
+          evaluatorId,
+          version: definition.version,
+          promptTemplate: definition.promptTemplate,
+          promptHash: definition.promptHash,
+          model: definition.model,
+          vendor: definition.vendor,
+          modelParams: definition.modelParams as Prisma.InputJsonValue,
+          outputDefinition:
+            definition.outputDefinition as unknown as Prisma.InputJsonValue,
+          variableMapping:
+            definition.variableMapping as unknown as Prisma.InputJsonValue,
+        },
+      });
+      return { version, created: true };
+    } catch (error) {
+      if (!isPrismaUniqueConstraintError(error)) throw error;
+      const raced = await this.prisma.evalEvaluatorVersion.findUnique({
+        where: {
+          evaluatorId_version: { evaluatorId, version: definition.version },
+        },
+      });
+      if (!raced) throw error;
+      return { version: raced, created: false };
+    }
+  }
+}

@@ -267,6 +267,9 @@ describe('配置中心消费方', () => {
         {} as never,
         {} as never,
         {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
       ) as unknown as {
         maxJudgeErrorRate(): number;
         minJudgeAgreement(): number;
@@ -311,6 +314,9 @@ describe('配置中心消费方', () => {
       };
       const service = new AiEvalDatasetService(
         prisma as never,
+        {} as never,
+        {} as never,
+        {} as never,
         {} as never,
         {} as never,
         {} as never,

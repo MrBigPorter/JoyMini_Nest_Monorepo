@@ -229,6 +229,137 @@ test("renderSummary：v3 主口径、严格诊断与判官一致性三行并列"
   assert.match(text, /判官分歧（平票或成功不足，记 judge_error） \| 0 条/);
 });
 
+test("renderSummary：缺预期答案单列，不算判官错误也不进准确率分母", () => {
+  const meta = {
+    startedAt: "2026-12-12T10:00:00Z",
+    finishedAt: "2026-12-12T10:30:00Z",
+    apiBaseUrl: "http://localhost:3000/api",
+    businessId: "simulation_support_v1",
+    trafficSource: "e2e_acceptance_v1",
+    gitSha: "abc1234",
+    branch: "feat/x",
+    accountCount: 12,
+    concurrency: 4,
+    datasetFingerprint: "deadbeef1234",
+    chatModel: "deepseek-chat",
+    judgeModel: "deepseek-chat",
+  };
+  const correct = knowledgeCase({
+    id: "knowledge:correct",
+    judge: {
+      answered: true,
+      faithfulness: null,
+      goldenAgreement: {
+        faithful: true,
+        referenceKind: "expected_answer",
+        judgePromptVersion: "correctness-v1",
+      },
+      retrieval: { hitAt1: true, hitAt3: true, citedDocIds: ["d"] },
+      language: { pass: true, skipped: false },
+    },
+  });
+  const missing = knowledgeCase({
+    id: "knowledge:missing",
+    judge: {
+      answered: true,
+      faithfulness: null,
+      goldenAgreement: {
+        faithful: null,
+        reason: "missing_reference",
+        errorKind: "not_applicable",
+        referenceKind: "missing",
+        judgePromptVersion: "correctness-v1",
+      },
+      retrieval: { hitAt1: true, hitAt3: true, citedDocIds: ["d"] },
+      language: { pass: true, skipped: false },
+    },
+  });
+  const cases = [correct, missing];
+  const summary = summarize(cases);
+
+  assert.equal(summary.knowledge.missingReference, 1);
+  assert.equal(summary.knowledge.byGrounding.kb.missingReference, 1);
+  assert.equal(summary.knowledge.byGrounding.kb.judged, 1);
+  assert.deepEqual(summary.knowledge.referenceVersions, ["correctness-v1"]);
+  // 缺参照既不算判官失败，也不进「判 B 未通过」的粗分。
+  assert.equal(summary.judgeErrors.attempted, 1);
+  assert.equal(summary.knowledge.failures.total, 0);
+
+  const text = renderSummary({
+    meta,
+    fixtures: { log: [], blockers: [] },
+    stats: { requests: 10, throttled: 0, retries: 0 },
+    cases,
+  });
+
+  assert.match(text, /知识问答 · 缺预期答案（missing_reference，不计分母） \| 1 条/);
+  assert.match(
+    text,
+    /缺预期答案（missing_reference）：1 条（其中 kb 组 1 条）。.*不算判官错误、也不算回答错误/s,
+  );
+  assert.match(text, /正确性参照版本：`correctness-v1`（参照为每条用例的预期答案/);
+  assert.match(text, /判官失败率（分子为失败数，不进准确率分母） \| 0\/1 = 0\.0%/);
+});
+
+test("renderSummary：模型间一致率按 measured / not_computable / 缺字段三种输入渲染", () => {
+  const baseMeta = {
+    startedAt: "2026-12-12T10:00:00Z",
+    finishedAt: "2026-12-12T10:30:00Z",
+    apiBaseUrl: "http://localhost:3000/api",
+    businessId: "simulation_support_v1",
+    trafficSource: "e2e_acceptance_v1",
+    gitSha: "abc1234",
+    branch: "feat/x",
+    accountCount: 12,
+    concurrency: 4,
+    datasetFingerprint: "deadbeef1234",
+    chatModel: "deepseek-chat",
+    judgeModel: "deepseek-chat",
+  };
+  const render = (summary) =>
+    renderSummary({
+      meta: {
+        ...baseMeta,
+        externalRun: { id: "run-1", summary, consistency: null },
+      },
+      fixtures: { log: [], blockers: [] },
+      stats: { requests: 10, throttled: 0, retries: 0 },
+      cases: [knowledgeCase()],
+    });
+
+  const measured = render({
+    judgeModelAgreement: {
+      status: "measured",
+      value: 0.5,
+      sampleSize: 2,
+      evaluators: ["v-a", "v-b"],
+    },
+  });
+  assert.match(
+    measured,
+    /\| 模型间一致率（派生只读，不进 verdict） \| 50\.0%（2 条可计算，2 个判官版本） \|/,
+  );
+
+  const notComputable = render({
+    judgeModelAgreement: {
+      status: "not_computable",
+      value: null,
+      sampleSize: 0,
+      evaluators: ["v-a"],
+    },
+  });
+  assert.match(
+    notComputable,
+    /\| 模型间一致率（派生只读，不进 verdict） \| 不可计算 \|/,
+  );
+
+  const missing = render({});
+  assert.match(
+    missing,
+    /\| 模型间一致率（派生只读，不进 verdict） \| 不可计算 \|/,
+  );
+});
+
 test("renderSummary：输出结论表、动作明细与判定口径", () => {
   const text = renderSummary({
     meta: {

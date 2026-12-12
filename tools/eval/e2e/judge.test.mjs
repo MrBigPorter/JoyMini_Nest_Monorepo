@@ -5,6 +5,8 @@ import {
   CANNED_REPLIES,
   cannedReplyCheck,
   checkLanguage,
+  chunkIdsFor,
+  citedChunkIdsFor,
   citedDocIdsFor,
   classifyGrounding,
   faithfulnessJudgeInput,
@@ -131,7 +133,12 @@ test("faithfulnessJudgeInput：空来源不产生判定输入", () => {
 test("judgeKnowledgeCase：没引用就不判忠实度，golden 一致性单独判", async () => {
   const result = await judgeKnowledgeCase({
     admin: stubAdmin,
-    testCase: { id: "k1", lang: "zh", expectedDocIds: ["doc-1"] },
+    testCase: {
+      id: "k1",
+      lang: "zh",
+      expectedDocIds: ["doc-1"],
+      expectedAnswer: "七天无理由退款",
+    },
     rounds: [round("退款政策是什么？", "七天无理由退款")],
   });
   assert.equal(result.answered, true);
@@ -139,6 +146,24 @@ test("judgeKnowledgeCase：没引用就不判忠实度，golden 一致性单独�
   assert.equal(result.goldenAgreement.faithful, true);
   assert.equal(result.retrieval.hitAt3, false);
   assert.equal(result.language.skipped, false);
+});
+
+test("judgeKnowledgeCase：缺预期答案时标 missing_reference，不发判官请求", async () => {
+  let called = 0;
+  const result = await judgeKnowledgeCase({
+    admin: {
+      judgeFaithfulness: async () => {
+        called += 1;
+        return { faithful: true };
+      },
+    },
+    testCase: { id: "k-missing", lang: "zh", expectedDocIds: ["doc-1"] },
+    rounds: [round("退款政策是什么？", "七天无理由退款")],
+  });
+  assert.equal(called, 0);
+  assert.equal(result.goldenAgreement.reason, "missing_reference");
+  assert.equal(result.goldenAgreement.referenceKind, "missing");
+  assert.equal(result.goldenAgreement.faithful, null);
 });
 
 test("judgeKnowledgeCase：把本轮引用、非 golden 的文档交给 golden 判定", async () => {
@@ -151,7 +176,12 @@ test("judgeKnowledgeCase：把本轮引用、非 golden 的文档交给 golden �
   };
   await judgeKnowledgeCase({
     admin,
-    testCase: { id: "k2", lang: "zh", expectedDocIds: ["golden"] },
+    testCase: {
+      id: "k2",
+      lang: "zh",
+      expectedDocIds: ["golden"],
+      expectedAnswer: "标准答案",
+    },
     rounds: [
       round("q", "a", {
         sources: [
@@ -164,6 +194,7 @@ test("judgeKnowledgeCase：把本轮引用、非 golden 的文档交给 golden �
   });
   assert.deepEqual(payload.expectedDocIds, ["golden"]);
   assert.deepEqual(payload.citedDocIds, ["cited"]);
+  assert.equal(payload.expectedAnswer, "标准答案");
 });
 
 test("judgeKnowledgeCase：回答为空不算已答，不发判定请求", async () => {
@@ -516,14 +547,17 @@ test("judgeGoldenAgreement：golden 与引用文档分字段传，由服务端�
     admin,
     question: "TLS 1.3?",
     answer: "TLS 1.3",
+    expectedAnswer: "The API uses TLS 1.3.",
     expectedDocIds: ["privacy-policy"],
     citedDocIds: ["cited-doc"],
   });
   assert.deepEqual(payload, {
     question: "TLS 1.3?",
     answer: "TLS 1.3",
+    expectedAnswer: "The API uses TLS 1.3.",
     expectedDocIds: ["privacy-policy"],
     citedDocIds: ["cited-doc"],
+    citedChunkIds: [],
   });
   assert.deepEqual(result.sourceDocIds, ["privacy-policy", "cited-doc"]);
   assert.equal(result.sourceChunks, 3);
@@ -543,13 +577,16 @@ test("judgeGoldenAgreement：没有引用文档时 citedDocIds 为空", async ()
     admin,
     question: "q",
     answer: "a",
+    expectedAnswer: "预期答案",
     expectedDocIds: ["golden-doc"],
   });
   assert.deepEqual(payload, {
     question: "q",
     answer: "a",
+    expectedAnswer: "预期答案",
     expectedDocIds: ["golden-doc"],
     citedDocIds: [],
+    citedChunkIds: [],
   });
 });
 
@@ -568,11 +605,74 @@ test("judgeGoldenAgreement：服务端没取到 chunk 时标记缺失", async ()
     admin,
     question: "q",
     answer: "a",
+    expectedAnswer: "预期答案",
     expectedDocIds: ["missing-doc"],
   });
   assert.equal(result.sourceChunks, 0);
   assert.equal(result.faithful, null);
   assert.equal(result.reason, "golden_doc_chunks_missing");
+});
+
+test("judgeGoldenAgreement：v5 correctness 不因 sourceCount=0 改写原因", async () => {
+  const admin = {
+    judgeFaithfulness: async () => ({
+      faithful: true,
+      score: 1,
+      reason: "matches",
+      judgeSpecVersion: "v5",
+      judgePromptVersion: "correctness-v1",
+      referenceKind: "expected_answer",
+      sourceCount: 0,
+    }),
+  };
+  const result = await judgeGoldenAgreement({
+    admin,
+    question: "q",
+    answer: "a",
+    expectedAnswer: "预期答案",
+    expectedDocIds: ["golden-doc"],
+  });
+  assert.equal(result.sourceChunks, 0);
+  assert.equal(result.reason, "matches");
+  assert.equal(result.referenceKind, "expected_answer");
+});
+
+test("judgeGoldenAgreement：缺预期答案时不请求判官，直接 missing_reference", async () => {
+  let called = 0;
+  const admin = {
+    judgeFaithfulness: async () => {
+      called += 1;
+      return { faithful: true };
+    },
+  };
+  const result = await judgeGoldenAgreement({
+    admin,
+    question: "q",
+    answer: "a",
+    expectedDocIds: ["golden-doc"],
+  });
+  assert.equal(called, 0);
+  assert.equal(result.faithful, null);
+  assert.equal(result.reason, "missing_reference");
+  assert.equal(result.referenceKind, "missing");
+  assert.equal(result.sourceChunks, 0);
+});
+
+test("judgeGoldenAgreement：空白预期答案同样按缺参照处理", async () => {
+  let called = 0;
+  const result = await judgeGoldenAgreement({
+    admin: {
+      judgeFaithfulness: async () => {
+        called += 1;
+        return { faithful: true };
+      },
+    },
+    question: "q",
+    answer: "a",
+    expectedAnswer: "   ",
+  });
+  assert.equal(called, 0);
+  assert.equal(result.reason, "missing_reference");
 });
 
 test("judgeGoldenAgreement：判官失败不冒充回答错误", async () => {
@@ -585,6 +685,7 @@ test("judgeGoldenAgreement：判官失败不冒充回答错误", async () => {
     admin,
     question: "q",
     answer: "a",
+    expectedAnswer: "预期答案",
     expectedDocIds: ["doc-1"],
   });
   assert.equal(result.faithful, null);
@@ -607,4 +708,58 @@ test("citedDocIdsFor：只取非 golden 的引用文档，去重并忽略空值"
   );
   assert.deepEqual(citedDocIdsFor([], []), []);
   assert.deepEqual(citedDocIdsFor(undefined, [{ docId: "a" }]), ["a"]);
+});
+
+test("chunkIdsFor/citedChunkIdsFor：精确取非 golden 的引用 chunk，去重忽略空值", () => {
+  const sources = [
+    { docId: "return-shipping-faq", chunkId: "c1" },
+    { docId: "shipping-policy", chunkId: "c2" },
+    { docId: "return-shipping-faq", chunkId: "c1" },
+    { docId: "return-shipping-faq", chunkId: "" },
+    { docId: null, chunkId: "doc:abc" },
+  ];
+  assert.deepEqual(chunkIdsFor(sources), ["c1", "c2", "doc:abc"]);
+  assert.deepEqual(citedChunkIdsFor(["shipping-policy"], sources), [
+    "c1",
+    "doc:abc",
+  ]);
+  assert.deepEqual(citedChunkIdsFor([], []), []);
+});
+
+test("faithfulnessJudgeInput：带 chunkId 时同时传 citedChunkIds", () => {
+  const input = faithfulnessJudgeInput({
+    question: "q",
+    answer: "a",
+    sources: [
+      { docId: "d1", chunkId: "c1", content: "一" },
+      { docId: "d2", chunkId: "c2", content: "二" },
+    ],
+  });
+  assert.deepEqual(input, {
+    question: "q",
+    answer: "a",
+    citedDocIds: ["d1", "d2"],
+    citedChunkIds: ["c1", "c2"],
+  });
+});
+
+test("judgeGoldenAgreement：citedChunkIds 透传给判官端点", async () => {
+  let payload = null;
+  const admin = {
+    judgeFaithfulness: async (input) => {
+      payload = input;
+      return { faithful: true, score: 1, reason: "ok", sourceCount: 2 };
+    },
+  };
+  await judgeGoldenAgreement({
+    admin,
+    question: "q",
+    answer: "a",
+    expectedAnswer: "预期答案",
+    expectedDocIds: ["golden-doc"],
+    citedDocIds: ["cited-doc"],
+    citedChunkIds: ["chunk-1", "chunk-2"],
+  });
+  assert.deepEqual(payload.citedChunkIds, ["chunk-1", "chunk-2"]);
+  assert.equal(payload.expectedAnswer, "预期答案");
 });

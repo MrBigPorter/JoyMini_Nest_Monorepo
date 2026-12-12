@@ -405,6 +405,55 @@ describe('RagService 入队与失败可见', () => {
     );
     expect(prisma.documentChunk.findMany).not.toHaveBeenCalled();
   });
+
+  it('getChunksByIds 按 id 去重后查询，只保留激活文档', async () => {
+    const { service, prisma } = buildService();
+    prisma.documentChunk.findMany.mockResolvedValue([]);
+
+    await service.getChunksByIds(['c1', 'c1', '', 'c2']);
+
+    expect(prisma.documentChunk.findMany).toHaveBeenCalledTimes(1);
+    const [args] = prisma.documentChunk.findMany.mock.calls[0];
+    expect(args.where).toMatchObject({
+      id: { in: ['c1', 'c2'] },
+      document: { locale: 'en', isActive: true, deletedAt: null },
+    });
+  });
+
+  it('getChunksByIds 过滤过期版本的 chunk', async () => {
+    const { service, prisma } = buildService();
+    prisma.documentChunk.findMany.mockResolvedValue([
+      {
+        chunkIndex: 0,
+        content: 'current',
+        documentVersion: 2,
+        document: { docId: 'd1', title: 't1', activeVersion: 2 },
+      },
+      {
+        chunkIndex: 1,
+        content: 'stale',
+        documentVersion: 1,
+        document: { docId: 'd1', title: 't1', activeVersion: 2 },
+      },
+    ]);
+
+    await expect(service.getChunksByIds(['c1', 'c2'])).resolves.toEqual([
+      {
+        docId: 'd1',
+        title: 't1',
+        content: 'current',
+        chunkIndex: 0,
+        documentVersion: 2,
+      },
+    ]);
+  });
+
+  it('getChunksByIds 空 id 列表不查库', async () => {
+    const { service, prisma } = buildService();
+
+    await expect(service.getChunksByIds([])).resolves.toEqual([]);
+    expect(prisma.documentChunk.findMany).not.toHaveBeenCalled();
+  });
 });
 
 describe('RagService 正文写入与版本保留', () => {

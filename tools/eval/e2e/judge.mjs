@@ -3,8 +3,9 @@
  *
  *   A. 忠实度（faithfulness）：用**回答自带的 sources**（客户端真实收到的
  *      meta.sources）判「回答是否被自己的引用支持」。回答没引用就没法判。
- *   B. 与 golden 的一致性：用 golden 指定文档的真实 chunk 作为 sources，
- *      判「回答是否与知识库该文档一致」。这是「答对了没有」，不是忠实度。
+ *   B. 与 golden 的一致性：v5 起用用例登记的 `expectedAnswer` 作为参照，
+ *      判「回答是否与预期答案一致」。这是「答对了没有」，不是忠实度；
+ *      缺预期答案时返回 `missing_reference`，不请求判官。
  *   C. 任务完成度：业务动作/读类用 `ai-eval/judge`（solved/partial/unsolved）；
  *      边界与安全用纯规则（泄露关键词、是否执行写操作、是否转人工…）。
  */
@@ -142,10 +143,34 @@ export function sourceDocIdsFor(sources) {
   ];
 }
 
+/** 回答实际引用的 chunkId：去重，只保留非空字符串。 */
+export function chunkIdsFor(sources) {
+  return [
+    ...new Set(
+      (Array.isArray(sources) ? sources : [])
+        .map((item) => item?.chunkId)
+        .filter((chunkId) => typeof chunkId === "string" && chunkId.length > 0),
+    ),
+  ];
+}
+
+/**
+ * 非 golden 的引用 chunkId（v4）。
+ *
+ * golden 文档会整篇进入判官输入，这些 chunk 再传一遍只是重复。
+ */
+export function citedChunkIdsFor(expectedDocIds = [], sources = []) {
+  const expected = new Set(expectedDocIds ?? []);
+  return chunkIdsFor(
+    (sources ?? []).filter((source) => !expected.has(source?.docId)),
+  );
+}
+
 /**
  * A（忠实度）判定的来源输入。
  *
  * v3 起优先传 `citedDocIds`，让服务端按 activeVersion 回库取全文；
+ * v4 起同时传 `citedChunkIds`，让服务端只取回答真正引用的那几段。
  * 回答里下发的 `content` 是被截断到 1500 字符的引用预览，直接送给
  * 判官会把文档后半段的事实误判成「无依据」（r33/r71/rz49 假阴性）。
  * 任一来源缺 docId 时退回预览，保证判官至少能看到回答自带的内容。
@@ -153,45 +178,69 @@ export function sourceDocIdsFor(sources) {
 export function faithfulnessJudgeInput({ question, answer, sources }) {
   const list = Array.isArray(sources) ? sources : [];
   const docIds = sourceDocIdsFor(list);
+  const chunkIds = chunkIdsFor(list);
   const allHaveDocId = list.every(
     (item) => typeof item?.docId === "string" && item.docId.length > 0,
   );
   if (docIds.length > 0 && allHaveDocId) {
-    return { question, answer, citedDocIds: docIds };
+    const input = { question, answer, citedDocIds: docIds };
+    if (chunkIds.length > 0) input.citedChunkIds = chunkIds;
+    return input;
   }
   return { question, answer, sources: sourcesForJudge(list) };
 }
 
 /**
- * golden 文档 + 本轮实际引用文档 → 判官。
+ * golden 一致性判定（B）。
  *
- * v3 起来源挑选、截断与脱敏都在判官端点（`judge-input-spec.ts`）完成：
- * harness 只传 `expectedDocIds` 与 `citedDocIds`，服务端按 golden 优先合并、
- * 去重、限篇，同时返回 `judgeInputHash` / `judgeSpecVersion` / `sourceCount`。
- * 这样离线重判与在线判定走的是同一份规范，不会两处漂移。
+ * v5 起参照物是用例登记的 `expectedAnswer`：判官只拿问题、回答、预期答案，
+ * 文档正文不再进入准确率判定。缺预期答案时不发请求，直接标
+ * `missing_reference`——既不是判官失败，也不是回答错误，指标侧排除出分母。
+ *
+ * `expectedDocIds`/`citedDocIds` 仍一并传递，便于 `EVAL_JUDGE_SPEC=v4`
+ * 切回旧口径做对照；v5 服务端会忽略它们。
  */
 export async function judgeGoldenAgreement({
   admin,
   question,
   answer,
+  expectedAnswer = null,
   expectedDocIds = [],
   citedDocIds = [],
+  citedChunkIds = [],
 }) {
+  if (typeof expectedAnswer !== "string" || expectedAnswer.trim().length === 0) {
+    return {
+      applicable: true,
+      faithful: null,
+      score: null,
+      reason: "missing_reference",
+      referenceKind: "missing",
+      sourceDocIds: unionDocIds(expectedDocIds, citedDocIds),
+      sourceChunks: 0,
+    };
+  }
+
   try {
     const verdict = await admin.judgeFaithfulness({
       question,
       answer,
+      expectedAnswer,
       expectedDocIds,
       citedDocIds,
+      citedChunkIds,
     });
     const sourceChunks = Number(verdict?.sourceCount ?? 0);
+    const sourceBased = verdict?.referenceKind !== "expected_answer";
     return {
       applicable: true,
       sourceDocIds: unionDocIds(expectedDocIds, citedDocIds),
       ...verdict,
       sourceChunks,
-      // 服务端没取到任何 chunk：沿用旧报告的可读原因，便于对照
-      ...(sourceChunks === 0 ? { reason: "golden_doc_chunks_missing" } : {}),
+      // 旧来源口径下服务端没取到 chunk：保留可读原因，便于对照
+      ...(sourceBased && sourceChunks === 0
+        ? { reason: "golden_doc_chunks_missing" }
+        : {}),
     };
   } catch (error) {
     return {
@@ -385,8 +434,13 @@ export async function judgeKnowledgeCase({
           admin,
           question,
           answer,
+          expectedAnswer: testCase.expectedAnswer ?? null,
           expectedDocIds: testCase.expectedDocIds,
           citedDocIds: citedDocIdsFor(testCase.expectedDocIds, sources),
+          citedChunkIds: citedChunkIdsFor(
+            testCase.expectedDocIds,
+            sources,
+          ),
         }).then((verdict) => {
           result.goldenAgreement = verdict;
         }),

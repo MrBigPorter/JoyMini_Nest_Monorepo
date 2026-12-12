@@ -19,9 +19,12 @@ import {
 import {
   buildJudgeInput,
   classifyJudgeError,
+  DOCUMENT_CHUNK_PREFIX,
   JudgeErrorKind,
+  JudgeInputTruncation,
   JudgeSource,
   JudgeSpecVersion,
+  resolveJudgeChunkIds,
   resolveJudgeDocIds,
   resolveJudgeSpecVersion,
 } from './judge-input-spec';
@@ -55,8 +58,12 @@ export interface FaithfulnessResult {
   judgeSpecVersion: JudgeSpecVersion;
   /** 判官提示词版本：输入口径之外的第二个可变量，改动必须升版本。 */
   judgePromptVersion: string;
+  /** v5：本次判定的参照物类型；来源口径不填。 */
+  referenceKind?: JudgeReferenceKind;
   /** 实际送审判官的来源条数（服务端解析后）。 */
   sourceCount: number;
+  /** 判官输入预算截断情况；只标注测量限制，不改变判决。 */
+  judgeInputTruncation?: JudgeInputTruncation;
   /** 本次实际发起的判定次数（1/3/5）。 */
   judgeRepeats?: number;
   /** 逐次判定明细，供审计与离线复盘。 */
@@ -85,9 +92,30 @@ export interface FaithfulnessJudgeParams {
   expectedDocIds?: string[];
   /** 没传 sources 时，按回答实际引用的 docId 取 chunk。 */
   citedDocIds?: string[];
+  /**
+   * 回答实际引用的 chunkId（v4）。
+   *
+   * chunk 模式下是 DB chunk id，判官只读这一条；`doc:<documentId>`
+   * 是 broad 文档模式，按整篇回退取 chunk。与 `citedDocIds` 同时传时
+   * v4 优先用 chunkId，v3 忽略它保持旧口径。
+   */
+  citedChunkIds?: string[];
+  /**
+   * v5 correctness 的参照物（数据集 `expectedAnswer`）。
+   *
+   * 存在时走独立 correctness 分支，判官只读问题/回答/预期答案；
+   * 不传且仍按 docId 调用时返回 `missing_reference`，不发起模型调用。
+   */
+  expectedAnswer?: string | null;
   /** 重复判定次数；不传读 EVAL_JUDGE_REPEATS，默认 3。 */
   repeats?: number;
 }
+
+/** 判定口径：A 忠实度看来源，B 正确性看预期答案。 */
+export type JudgePromptKind = 'faithfulness' | 'correctness';
+
+/** 响应里的参照物类型；来源口径（旧调用方）不填。 */
+export type JudgeReferenceKind = 'expected_answer' | 'missing';
 
 const MAX_JUDGE_DOCS = 10;
 
@@ -104,26 +132,23 @@ const DEFAULT_JUDGE_REPEATS = 3;
  *
  * 2026-11-26 strict-v2：解码约束改为 jsonMode 结构化输出（提示词正文不变），
  * 版本号必须随之上调，否则运行快照无法区分「同提示词、不同解码约束」。
+ *
+ * 文本与版本自 2026-12-12 起迁到 `judge-prompts.ts`（seed 与运行时共用）；
+ * 此处保留 re-export，既有调用方无需改 import。
  */
-export const JUDGE_PROMPT_VERSION = 'strict-v2';
+export {
+  CORRECTNESS_PROMPT_VERSION,
+  CORRECTNESS_SYSTEM_PROMPT,
+  JUDGE_PROMPT_VERSION,
+  JUDGE_SYSTEM_PROMPT,
+} from './judge-prompts';
 
-const JUDGE_SYSTEM_PROMPT = `You are a strict RAG faithfulness judge.
-Given a question, an answer, and retrieved sources, decide whether every factual claim
-in the answer is supported by the sources.
-Return ONLY a JSON object:
-{"faithful": true|false, "score": 0.0-1.0, "unsupportedClaims": ["..."], "reason": "..."}
-Rules:
-- Use ONLY the sources; no outside knowledge.
-- A claim is supported only when a source states it for the same subject, scope and context.
-  Do not assemble a claim from fragments in different sections.
-- If the answer attributes a rule, step, path or policy to a document or section that does
-  not state it, mark it unsupported—even if similar words appear elsewhere in the sources.
-- Examples or specifics added by the answer (for example extra events or extra timeframes)
-  are unsupported unless the sources state them.
-- If a number, date, fee, or policy is not in the sources, mark it unsupported.
-- score=1 only when every factual claim is supported; 0 when the answer contradicts or invents facts.
-- unsupportedClaims must be short quotes/phrases from the answer.
-- reason must name the source sentence, or its absence, for each unsupported claim.`;
+import {
+  CORRECTNESS_PROMPT_VERSION,
+  CORRECTNESS_SYSTEM_PROMPT,
+  JUDGE_PROMPT_VERSION,
+  JUDGE_SYSTEM_PROMPT,
+} from './judge-prompts';
 
 type ParsedFaithfulness = Pick<
   FaithfulnessResult,
@@ -200,8 +225,10 @@ type StructuredJudgeChain = {
 export class RagFaithfulnessService {
   private readonly logger = new Logger(RagFaithfulnessService.name);
   private readonly chain;
+  private readonly correctnessChain;
   private readonly structuredEnabled: boolean;
   private readonly structuredChain?: StructuredJudgeChain;
+  private readonly structuredCorrectnessChain?: StructuredJudgeChain;
 
   constructor(
     private readonly configService: ConfigService,
@@ -211,14 +238,9 @@ export class RagFaithfulnessService {
     // 时不能退回 localhost，否则判官 100% fetch failed。
     const llmConfig = resolveLlmConfig(this.configService);
 
-    const prompt = ChatPromptTemplate.fromMessages([
-      // 用 SystemMessage 实例而不是模板字符串：
-      // prompt 里的 JSON 花括号会被 ChatPromptTemplate 当成变量占位符。
-      new SystemMessage(JUDGE_SYSTEM_PROMPT),
-      ['human', '{input}'],
-    ]);
     const model = createLLM(llmConfig, { temperature: 0 });
-    this.chain = prompt.pipe(model).pipe(new StringOutputParser());
+    this.chain = this.buildChain(model, JUDGE_SYSTEM_PROMPT);
+    this.correctnessChain = this.buildChain(model, CORRECTNESS_SYSTEM_PROMPT);
 
     // 必须显式 jsonMode：@langchain/openai 对非 gpt 模型默认用 jsonSchema，
     // 而 DeepSeek 实测对 jsonSchema 返回 400。
@@ -226,20 +248,75 @@ export class RagFaithfulnessService {
       this.configService.get<string>('EVAL_JUDGE_STRUCTURED_OUTPUT'),
     );
     if (this.structuredEnabled) {
-      this.structuredChain = prompt.pipe(
-        model.withStructuredOutput(FAITHFULNESS_JUDGE_SCHEMA, {
-          method: 'jsonMode',
-          includeRaw: true,
-        }),
-      ) as unknown as StructuredJudgeChain;
+      this.structuredChain = this.buildStructuredChain(
+        model,
+        JUDGE_SYSTEM_PROMPT,
+      );
+      this.structuredCorrectnessChain = this.buildStructuredChain(
+        model,
+        CORRECTNESS_SYSTEM_PROMPT,
+      );
     }
+  }
+
+  private buildChain(
+    model: ReturnType<typeof createLLM>,
+    systemPrompt: string,
+  ) {
+    const prompt = ChatPromptTemplate.fromMessages([
+      // 用 SystemMessage 实例而不是模板字符串：
+      // prompt 里的 JSON 花括号会被 ChatPromptTemplate 当成变量占位符。
+      new SystemMessage(systemPrompt),
+      ['human', '{input}'],
+    ]);
+    return prompt.pipe(model).pipe(new StringOutputParser());
+  }
+
+  private buildStructuredChain(
+    model: ReturnType<typeof createLLM>,
+    systemPrompt: string,
+  ): StructuredJudgeChain {
+    const prompt = ChatPromptTemplate.fromMessages([
+      new SystemMessage(systemPrompt),
+      ['human', '{input}'],
+    ]);
+    return prompt.pipe(
+      model.withStructuredOutput(FAITHFULNESS_JUDGE_SCHEMA, {
+        method: 'jsonMode',
+        includeRaw: true,
+      }),
+    ) as unknown as StructuredJudgeChain;
   }
 
   async judge(params: FaithfulnessJudgeParams): Promise<FaithfulnessResult> {
     const specVersion = resolveJudgeSpecVersion(
       this.configService.get<string>('EVAL_JUDGE_SPEC'),
     );
-    const sources = await this.resolveSources(params);
+    const expectedAnswer =
+      typeof params.expectedAnswer === 'string' &&
+      params.expectedAnswer.trim().length > 0
+        ? params.expectedAnswer
+        : null;
+    const hasSources =
+      Array.isArray(params.sources) && params.sources.length > 0;
+    const hasReferenceInputs =
+      (params.expectedDocIds?.length ?? 0) > 0 ||
+      (params.citedDocIds?.length ?? 0) > 0 ||
+      (params.citedChunkIds?.length ?? 0) > 0;
+
+    // v5 correctness：有预期答案就只拿预期答案当参照；sources 一律不参与。
+    if (specVersion === 'v5' && expectedAnswer) {
+      return this.judgeCorrectness(params, expectedAnswer, specVersion);
+    }
+
+    // v5 下按 docId/chunkId 发起、却没有预期答案：用例缺参照物，
+    // 既不是判官失败也不是回答错误，直接标 missing_reference。
+    // 仍传 sources 的旧调用方与空调用保持既有行为（见 design 决策 6）。
+    if (specVersion === 'v5' && !hasSources && hasReferenceInputs) {
+      return this.missingReferenceResult(specVersion);
+    }
+
+    const sources = await this.resolveSources(params, specVersion);
     if (sources.length === 0) {
       return {
         faithful: null,
@@ -261,6 +338,7 @@ export class RagFaithfulnessService {
       citedDocIds: params.citedDocIds,
       specVersion,
     });
+    const judgeInputTruncation = judgeInput.truncation;
 
     const repeats = this.resolveJudgeRepeats(params.repeats);
     // 一个 judge() 调用共享一个 collector：N 次尝试自然求和，失败尝试只计调用数。
@@ -268,7 +346,7 @@ export class RagFaithfulnessService {
     // 并行发起同一输入的 N 次判定；聚合只在这里做一次，在线/离线共用。
     const attempts = await Promise.all(
       Array.from({ length: repeats }, () =>
-        this.runJudgeAttempt(judgeInput.input, usage),
+        this.runJudgeAttempt(judgeInput.input, usage, 'faithfulness'),
       ),
     );
 
@@ -276,9 +354,60 @@ export class RagFaithfulnessService {
       repeats,
       judgeInputHash: judgeInput.judgeInputHash,
       judgeSpecVersion: specVersion,
+      judgePromptVersion: JUDGE_PROMPT_VERSION,
       sourceCount: judgeInput.sourceCount,
+      judgeInputTruncation,
       usage: usage.snapshot(),
     });
+  }
+
+  /** v5 correctness：输入只有问题、回答、预期答案，不含任何文档正文。 */
+  private async judgeCorrectness(
+    params: FaithfulnessJudgeParams,
+    expectedAnswer: string,
+    specVersion: JudgeSpecVersion,
+  ): Promise<FaithfulnessResult> {
+    const judgeInput = buildJudgeInput({
+      question: params.question,
+      answer: params.answer,
+      expectedAnswer,
+      specVersion,
+    });
+    const repeats = this.resolveJudgeRepeats(params.repeats);
+    const usage = new LlmUsageCollector('judge');
+    const attempts = await Promise.all(
+      Array.from({ length: repeats }, () =>
+        this.runJudgeAttempt(judgeInput.input, usage, 'correctness'),
+      ),
+    );
+
+    return this.aggregateAttempts(attempts, {
+      repeats,
+      judgeInputHash: judgeInput.judgeInputHash,
+      judgeSpecVersion: specVersion,
+      judgePromptVersion: CORRECTNESS_PROMPT_VERSION,
+      referenceKind: 'expected_answer',
+      sourceCount: judgeInput.sourceCount,
+      judgeInputTruncation: judgeInput.truncation,
+      usage: usage.snapshot(),
+    });
+  }
+
+  /** 缺参照物：零模型调用，不计入准确率分母。 */
+  private missingReferenceResult(
+    specVersion: JudgeSpecVersion,
+  ): FaithfulnessResult {
+    return {
+      faithful: null,
+      score: null,
+      unsupportedClaims: [],
+      reason: 'missing_reference',
+      errorKind: 'not_applicable',
+      judgeSpecVersion: specVersion,
+      judgePromptVersion: CORRECTNESS_PROMPT_VERSION,
+      referenceKind: 'missing',
+      sourceCount: 0,
+    };
   }
 
   /** 解析重复次数：显式传入 > EVAL_JUDGE_REPEATS > 默认 3；非法值告警后回落。 */
@@ -311,9 +440,10 @@ export class RagFaithfulnessService {
   private async runJudgeAttempt(
     input: string,
     usage: LlmUsageCollector,
+    promptKind: JudgePromptKind,
   ): Promise<FaithfulnessAttempt> {
     try {
-      const { raw, parsed } = await this.invokeJudge(input, usage);
+      const { raw, parsed } = await this.invokeJudge(input, usage, promptKind);
       const captured = captureJudgeRawOutput(raw);
       // 结构化结果为空时，用同一次原始输出走既有文本解析（不再发一次请求）。
       const verdict = parsed ?? parseJudgeOutput(raw);
@@ -352,14 +482,18 @@ export class RagFaithfulnessService {
   private async invokeJudge(
     input: string,
     usage: LlmUsageCollector,
+    promptKind: JudgePromptKind,
   ): Promise<{ raw: string; parsed: ParsedFaithfulness | null }> {
     const callbacks = [usage];
-    if (this.structuredEnabled && this.structuredChain) {
+    const structuredChain =
+      promptKind === 'correctness'
+        ? this.structuredCorrectnessChain
+        : this.structuredChain;
+    const textChain =
+      promptKind === 'correctness' ? this.correctnessChain : this.chain;
+    if (this.structuredEnabled && structuredChain) {
       try {
-        const result = await this.structuredChain.invoke(
-          { input },
-          { callbacks },
-        );
+        const result = await structuredChain.invoke({ input }, { callbacks });
         const raw = rawOutputText(result?.raw);
         const parsed = normalizeFaithfulnessVerdict(result?.parsed);
         if (!parsed) {
@@ -377,7 +511,7 @@ export class RagFaithfulnessService {
       }
     }
 
-    const raw = await this.chain.invoke({ input }, { callbacks });
+    const raw = await textChain.invoke({ input }, { callbacks });
     return { raw, parsed: null };
   }
 
@@ -395,7 +529,10 @@ export class RagFaithfulnessService {
       repeats: number;
       judgeInputHash: string;
       judgeSpecVersion: JudgeSpecVersion;
+      judgePromptVersion: string;
+      referenceKind?: JudgeReferenceKind;
       sourceCount: number;
+      judgeInputTruncation: JudgeInputTruncation;
       usage: LlmUsageSnapshot;
     },
   ): FaithfulnessResult {
@@ -410,15 +547,18 @@ export class RagFaithfulnessService {
       trueVotes > falseVotes ? true : falseVotes > trueVotes ? false : null;
     const judgeAgreement =
       successes.length > 0
-        ? Math.round((Math.max(trueVotes, falseVotes) / successes.length) * 100) /
-          100
+        ? Math.round(
+            (Math.max(trueVotes, falseVotes) / successes.length) * 100,
+          ) / 100
         : 0;
 
     const common = {
       judgeInputHash: base.judgeInputHash,
       judgeSpecVersion: base.judgeSpecVersion,
-      judgePromptVersion: JUDGE_PROMPT_VERSION,
+      judgePromptVersion: base.judgePromptVersion,
+      referenceKind: base.referenceKind,
       sourceCount: base.sourceCount,
+      judgeInputTruncation: base.judgeInputTruncation,
       judgeRepeats: base.repeats,
       judgeAttempts: attempts,
       judgeSuccessfulAttempts: successes.length,
@@ -487,24 +627,80 @@ export class RagFaithfulnessService {
   }
 
   /**
-   * 来源解析：传了 sources 就用传入的；否则按 docId 取 chunk。
-   * docId 去重并限流（最多 10 篇），避免一次判官调用扫全库。
+   * 来源解析：传了 sources 就用传入的；否则按 docId/chunkId 取 chunk。
+   *
+   * golden 文档取全量 chunk（判分参照系）；v4 起被引用文档只取
+   * citation 里的那一条 chunk，不再展开整篇；`doc:` 前缀（broad 文档
+   * 模式）回退为整篇。docId 去重并限流（最多 10 篇），避免一次判官
+   * 调用扫全库。
    */
   private async resolveSources(
     params: FaithfulnessJudgeParams,
+    specVersion: JudgeSpecVersion,
   ): Promise<JudgeSource[]> {
     if (Array.isArray(params.sources) && params.sources.length > 0) {
       return params.sources;
     }
 
-    const docIds = resolveJudgeDocIds(
+    const expectedDocIds = resolveJudgeDocIds(
       params.expectedDocIds,
-      params.citedDocIds,
+      [],
       MAX_JUDGE_DOCS,
     );
-
+    const expectedDocIdSet = new Set(expectedDocIds);
     const sources: JudgeSource[] = [];
-    for (const docId of docIds) {
+
+    for (const docId of expectedDocIds) {
+      const chunks = await this.ragService
+        .getChunksByDocId(docId)
+        .catch(() => []);
+      for (const chunk of chunks) {
+        sources.push({
+          title: chunk.title,
+          docId: chunk.docId,
+          content: chunk.content,
+        });
+      }
+    }
+
+    const citedChunkIds = resolveJudgeChunkIds(params.citedChunkIds);
+    const preciseChunkIds: string[] = [];
+    const documentModeDocIds: string[] = [];
+    for (const chunkId of citedChunkIds) {
+      if (chunkId.startsWith(DOCUMENT_CHUNK_PREFIX)) {
+        documentModeDocIds.push(chunkId.slice(DOCUMENT_CHUNK_PREFIX.length));
+      } else {
+        preciseChunkIds.push(chunkId);
+      }
+    }
+
+    // 已被精确 chunk 覆盖的文档不再整篇展开，否则 v4 会退化成 v3。
+    const coveredDocIdSet = new Set<string>();
+    if (specVersion === 'v4' && preciseChunkIds.length > 0) {
+      const chunks = await this.ragService
+        .getChunksByIds(preciseChunkIds)
+        .catch(() => []);
+      for (const chunk of chunks) {
+        coveredDocIdSet.add(chunk.docId);
+        // golden 文档已整篇进入判官输入，同段不再重复。
+        if (expectedDocIdSet.has(chunk.docId)) continue;
+        sources.push({
+          title: chunk.title,
+          docId: chunk.docId,
+          content: chunk.content,
+        });
+      }
+    }
+
+    // v3 的旧口径，以及没有精确 chunkId 的调用方（含 broad 文档模式）。
+    const citedDocIds = resolveJudgeDocIds(
+      [],
+      [...documentModeDocIds, ...(params.citedDocIds ?? [])],
+      MAX_JUDGE_DOCS,
+    ).filter(
+      (docId) => !expectedDocIdSet.has(docId) && !coveredDocIdSet.has(docId),
+    );
+    for (const docId of citedDocIds) {
       const chunks = await this.ragService
         .getChunksByDocId(docId)
         .catch(() => []);

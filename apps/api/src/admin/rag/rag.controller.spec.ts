@@ -87,3 +87,36 @@ describe('RagController GET meta/corpus-fingerprint', () => {
     expect(JSON.stringify(result)).not.toContain('second chunk');
   });
 });
+
+/**
+ * v5 correctness：expectedAnswer 是 B 判定的唯一参照物，
+ * controller 必须原样透传，不能在这里做二次裁剪或拼接。
+ */
+describe('RagController judge expectedAnswer 透传', () => {
+  it('把 expectedAnswer 原样传给 faithfulness service', async () => {
+    const judge = jest.fn().mockResolvedValue({ faithful: true });
+    const controller = new RagController(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { judge } as never,
+      {} as never,
+      {} as never,
+    );
+
+    const result = await controller.judge({
+      question: '退款多久到账？',
+      answer: '3–5 个工作日。',
+      expectedAnswer: '退款审核通过后 3–5 个工作日到账。',
+    });
+
+    expect(judge).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedAnswer: '退款审核通过后 3–5 个工作日到账。',
+      }),
+    );
+    expect(result).toEqual({ faithful: true });
+  });
+});

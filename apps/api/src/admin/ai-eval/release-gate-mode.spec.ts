@@ -32,6 +32,9 @@ function makeService() {
     corpusFingerprint as any,
     releaseManifest as any,
     audit as any,
+    { resolve: jest.fn().mockResolvedValue([]) } as any,
+    { run: jest.fn() } as any,
+    { listForAgreement: jest.fn().mockResolvedValue([]) } as any,
   );
   return { service, prisma, audit, corpusFingerprint, releaseManifest };
 }
