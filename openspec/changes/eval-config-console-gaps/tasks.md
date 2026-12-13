@@ -28,7 +28,7 @@
 
 ## 6. 集成验证
 
-- [ ] 6.1 类型检查与本地全链路手测：`yarn workspace @lucky/api tsc --noEmit --pretty` 通过；在 `http://admin-dev.joyminis.com` 走完新建判官 → 新建规则 → 指派 → 启动运行 → 查看钉住版本/样本量提示 `[Req: 评测配置必须提供判官与规则的新建入口]`
+- [x] 6.1 类型检查与本地全链路手测：`yarn workspace @lucky/api tsc --noEmit --pretty` 通过；在 `http://admin-dev.joyminis.com` 走完新建判官 → 新建规则 → 指派 → 启动运行 → 查看钉住版本/样本量提示 `[Req: 评测配置必须提供判官与规则的新建入口]`
 - [x] 6.2 运行 `openspec validate "eval-config-console-gaps" --strict` 通过 `[Req: 运行与报告必须展示钉住的版本与模型]`
 
 ## Workflow follow-up
