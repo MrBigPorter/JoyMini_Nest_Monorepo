@@ -15,7 +15,10 @@ function assignmentOf(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function inputOf(assignmentId: string, overrides: Record<string, unknown> = {}) {
+function inputOf(
+  assignmentId: string,
+  overrides: Record<string, unknown> = {},
+) {
   return {
     runId: 'run-1',
     caseId: 'case-1',
@@ -33,8 +36,11 @@ function setup(scoreImpl: (version: any, input: string) => Promise<any>) {
   } as unknown as EvalJudgeInvoker;
   const scores = {
     write: jest.fn(async () => ({ score: { id: 'score-1' }, created: true })),
-  } as unknown as EvalScoreService;
-  const service = new EvalAssignmentJudgeService(invoker, scores);
+  };
+  const service = new EvalAssignmentJudgeService(
+    invoker,
+    scores as unknown as EvalScoreService,
+  );
   return { service, invoker, scores };
 }
 

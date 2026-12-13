@@ -36,7 +36,7 @@ describe('JinaProvider transient retry', () => {
     const embedding = await provider.generateEmbedding('退货政策');
 
     expect(embedding).toEqual([0.1, 0.2, 0.3]);
-    expect(mockedAxios.post).toHaveBeenCalledTimes(2);
+    expect(mockedAxios.post.mock.calls.length).toBe(2);
   });
 
   it('does not retry a 4xx response', async () => {
@@ -48,7 +48,7 @@ describe('JinaProvider transient retry', () => {
     const embedding = await provider.generateEmbedding('退货政策');
 
     expect(embedding).toBeNull();
-    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    expect(mockedAxios.post.mock.calls.length).toBe(1);
   });
 
   it('retries a rerank call once before falling back to the caller', async () => {
@@ -71,6 +71,6 @@ describe('JinaProvider transient retry', () => {
       { index: 1, relevance_score: 0.9 },
       { index: 0, relevance_score: 0.2 },
     ]);
-    expect(mockedAxios.post).toHaveBeenCalledTimes(2);
+    expect(mockedAxios.post.mock.calls.length).toBe(2);
   });
 });

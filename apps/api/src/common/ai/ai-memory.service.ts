@@ -372,9 +372,11 @@ export class AiMemoryService {
           call,
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
-              const error: any = new Error('memory extraction timeout');
-              error.code = 'MEMORY_EXTRACT_TIMEOUT';
-              reject(error);
+              reject(
+                Object.assign(new Error('memory extraction timeout'), {
+                  code: 'MEMORY_EXTRACT_TIMEOUT',
+                }),
+              );
             }, MEMORY_EXTRACT_TIMEOUT_MS);
           }),
         ]);
@@ -777,9 +779,11 @@ export class AiMemoryService {
           call,
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
-              const error: any = new Error('memory consolidate timeout');
-              error.code = 'MEMORY_EXTRACT_TIMEOUT';
-              reject(error);
+              reject(
+                Object.assign(new Error('memory consolidate timeout'), {
+                  code: 'MEMORY_EXTRACT_TIMEOUT',
+                }),
+              );
             }, MEMORY_EXTRACT_TIMEOUT_MS);
           }),
         ]);
@@ -1130,6 +1134,7 @@ export function sanitizeMemoryValue(value: string): string {
       );
     })
     .join(' ')
+    // eslint-disable-next-line no-control-regex -- 有意清洗控制字符
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();

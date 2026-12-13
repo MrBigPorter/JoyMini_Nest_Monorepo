@@ -23,9 +23,9 @@ function makeService() {
     deleteThread: jest.fn(),
   };
   const service = new AiCheckpointRetentionService(prisma, maintenance as any);
-  jest.spyOn(service['logger'], 'warn').mockImplementation();
-  jest.spyOn(service['logger'], 'log').mockImplementation();
-  return { service, prisma, maintenance };
+  const warn = jest.spyOn(service['logger'], 'warn').mockImplementation();
+  const log = jest.spyOn(service['logger'], 'log').mockImplementation();
+  return { service, prisma, maintenance, warn, log };
 }
 
 describe('AiCheckpointRetentionService · 保留期', () => {
@@ -42,9 +42,9 @@ describe('AiCheckpointRetentionService · 保留期', () => {
 
   it.each([5, 366, 'abc', null, NaN])('非法值 %p 回落 90 并告警', (raw) => {
     getAiConfig.mockReturnValue(raw);
-    const { service } = makeService();
+    const { service, warn } = makeService();
     expect(service.resolveRetentionDays()).toBe(90);
-    expect(service['logger'].warn).toHaveBeenCalled();
+    expect(warn).toHaveBeenCalled();
   });
 });
 

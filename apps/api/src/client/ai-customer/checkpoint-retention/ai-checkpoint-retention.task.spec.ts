@@ -10,9 +10,9 @@ function makeTask() {
     lockService as any,
     retention as any,
   );
-  jest.spyOn(task['logger'], 'error').mockImplementation();
-  jest.spyOn(task['logger'], 'log').mockImplementation();
-  return { task, lockService, retention };
+  const errorSpy = jest.spyOn(task['logger'], 'error').mockImplementation();
+  const logSpy = jest.spyOn(task['logger'], 'log').mockImplementation();
+  return { task, lockService, retention, errorSpy, logSpy };
 }
 
 describe('AiCheckpointRetentionTask', () => {
@@ -31,7 +31,7 @@ describe('AiCheckpointRetentionTask', () => {
   });
 
   it('持锁时执行 idle 与 orphan 清理', async () => {
-    const { task, lockService, retention } = makeTask();
+    const { task, lockService, retention, logSpy } = makeTask();
     lockService.runWithLock.mockImplementation(
       async (_key: string, _ttl: number, cb: () => Promise<unknown>) => cb(),
     );
@@ -46,14 +46,14 @@ describe('AiCheckpointRetentionTask', () => {
 
     expect(retention.purgeIdle).toHaveBeenCalledTimes(1);
     expect(retention.purgeOrphans).toHaveBeenCalledTimes(1);
-    expect(task['logger'].log).toHaveBeenCalled();
+    expect(logSpy).toHaveBeenCalled();
   });
 
   it('异常不向调度器抛出', async () => {
-    const { task, lockService } = makeTask();
+    const { task, lockService, errorSpy } = makeTask();
     lockService.runWithLock.mockRejectedValue(new Error('redis down'));
 
     await expect(task.purge()).resolves.toBeUndefined();
-    expect(task['logger'].error).toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalled();
   });
 });

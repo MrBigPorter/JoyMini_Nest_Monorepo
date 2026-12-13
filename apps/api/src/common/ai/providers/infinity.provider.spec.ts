@@ -35,7 +35,7 @@ describe('InfinityProvider transient retry', () => {
     const embedding = await provider.generateEmbedding('实名认证');
 
     expect(embedding).toEqual([1, 2, 3]);
-    expect(mockedAxios.post).toHaveBeenCalledTimes(2);
+    expect(mockedAxios.post.mock.calls.length).toBe(2);
   });
 
   it('does not retry a 4xx response', async () => {
@@ -47,6 +47,6 @@ describe('InfinityProvider transient retry', () => {
     const embedding = await provider.generateEmbedding('实名认证');
 
     expect(embedding).toBeNull();
-    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    expect(mockedAxios.post.mock.calls.length).toBe(1);
   });
 });

@@ -106,7 +106,11 @@ export function normalizeAttributeExtraction(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
   const attributesRaw = record.attributes;
-  if (!attributesRaw || typeof attributesRaw !== 'object' || Array.isArray(attributesRaw)) {
+  if (
+    !attributesRaw ||
+    typeof attributesRaw !== 'object' ||
+    Array.isArray(attributesRaw)
+  ) {
     return null;
   }
 
@@ -190,15 +194,39 @@ export async function extractAttributesWithLlm(
   schema: readonly SessionAttributeDef[],
   llmConfig: LlmProviderConfig | null | undefined,
 ): Promise<AttributeExtractionResult> {
-  const input = sanitizeSlotText(text).slice(0, ATTRIBUTE_EXTRACT_MAX_INPUT_CHARS);
+  const input = sanitizeSlotText(text).slice(
+    0,
+    ATTRIBUTE_EXTRACT_MAX_INPUT_CHARS,
+  );
   if (!input) {
-    return { ok: false, attributes: {}, cancellations: [], dropped: [], reason: 'empty', latencyMs: 0 };
+    return {
+      ok: false,
+      attributes: {},
+      cancellations: [],
+      dropped: [],
+      reason: 'empty',
+      latencyMs: 0,
+    };
   }
   if (!llmConfig) {
-    return { ok: false, attributes: {}, cancellations: [], dropped: [], reason: 'no_config', latencyMs: 0 };
+    return {
+      ok: false,
+      attributes: {},
+      cancellations: [],
+      dropped: [],
+      reason: 'no_config',
+      latencyMs: 0,
+    };
   }
   if (schema.length === 0) {
-    return { ok: false, attributes: {}, cancellations: [], dropped: [], reason: 'empty', latencyMs: 0 };
+    return {
+      ok: false,
+      attributes: {},
+      cancellations: [],
+      dropped: [],
+      reason: 'empty',
+      latencyMs: 0,
+    };
   }
 
   const startedAt = Date.now();
@@ -222,9 +250,11 @@ export async function extractAttributesWithLlm(
         call,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            const error: any = new Error('attribute extraction timeout');
-            error.code = 'ATTRIBUTE_EXTRACT_TIMEOUT';
-            reject(error);
+            reject(
+              Object.assign(new Error('attribute extraction timeout'), {
+                code: 'ATTRIBUTE_EXTRACT_TIMEOUT',
+              }),
+            );
           }, ATTRIBUTE_EXTRACT_TIMEOUT_MS);
         }),
       ]);
@@ -243,7 +273,10 @@ export async function extractAttributesWithLlm(
     };
   }
 
-  const normalized = normalizeAttributeExtraction(parseJsonPayload(raw), schema);
+  const normalized = normalizeAttributeExtraction(
+    parseJsonPayload(raw),
+    schema,
+  );
   if (!normalized) {
     return {
       ok: false,

@@ -451,9 +451,11 @@ export class AiSummaryService {
         call,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            const error: any = new Error('summary generation timeout');
-            error.code = 'SUMMARY_TIMEOUT';
-            reject(error);
+            reject(
+              Object.assign(new Error('summary generation timeout'), {
+                code: 'SUMMARY_TIMEOUT',
+              }),
+            );
           }, SUMMARY_TIMEOUT_MS);
         }),
       ]);

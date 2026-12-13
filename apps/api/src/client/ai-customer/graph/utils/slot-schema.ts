@@ -33,7 +33,7 @@ export function sanitizeSlotText(raw: string): string {
   let result = '';
   for (const char of raw ?? '') {
     const code = char.codePointAt(0) ?? 0;
-    // 零宽连接符/方向标记直接删掉，否则会把「紫​色」拆成「紫 色」。
+    // 零宽连接符/方向标记直接删掉，否则会在文字中间多出一个空格。
     if ((code >= 0x200b && code <= 0x200f) || code === 0xfeff) continue;
     const control =
       code <= 0x1f ||

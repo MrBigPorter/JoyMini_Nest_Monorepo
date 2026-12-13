@@ -3,6 +3,11 @@ import { AiMemoryAdminController } from './ai-memory-admin.controller';
 import { AUDIT_ACTION, AUDIT_MODULE, Role } from '@lucky/shared';
 import { ROLES_KEY } from '../auth/roles.decorator';
 
+/** 取原型上的方法函数（装饰器元数据挂在函数对象上），避免把方法当裸值引用。 */
+function methodOf(name: keyof AiMemoryAdminController) {
+  return Reflect.get(AiMemoryAdminController.prototype, name);
+}
+
 function makeService() {
   const prisma: any = {
     aiUserMemory: {
@@ -97,31 +102,27 @@ describe('AiMemoryAdminService', () => {
   });
 
   it('管理端读接口仅 ADMIN/SUPER_ADMIN 可访问（角色元数据）', () => {
-    const controller = AiMemoryAdminController.prototype;
-    expect(Reflect.getMetadata(ROLES_KEY, controller.getUserMemories)).toEqual([
-      Role.SUPER_ADMIN,
-      Role.ADMIN,
-    ]);
-    expect(Reflect.getMetadata(ROLES_KEY, controller.getMemoryEvents)).toEqual([
-      Role.SUPER_ADMIN,
-      Role.ADMIN,
-    ]);
-    expect(Reflect.getMetadata(ROLES_KEY, controller.getMemoryStats)).toEqual([
+    expect(Reflect.getMetadata(ROLES_KEY, methodOf('getUserMemories'))).toEqual(
+      [Role.SUPER_ADMIN, Role.ADMIN],
+    );
+    expect(Reflect.getMetadata(ROLES_KEY, methodOf('getMemoryEvents'))).toEqual(
+      [Role.SUPER_ADMIN, Role.ADMIN],
+    );
+    expect(Reflect.getMetadata(ROLES_KEY, methodOf('getMemoryStats'))).toEqual([
       Role.SUPER_ADMIN,
       Role.ADMIN,
     ]);
   });
 
   it('管理端写接口仅 SUPER_ADMIN 可访问（角色元数据）', () => {
-    const controller = AiMemoryAdminController.prototype;
-    expect(Reflect.getMetadata(ROLES_KEY, controller.deleteMemory)).toEqual([
+    expect(Reflect.getMetadata(ROLES_KEY, methodOf('deleteMemory'))).toEqual([
       Role.SUPER_ADMIN,
     ]);
-    expect(Reflect.getMetadata(ROLES_KEY, controller.restoreMemory)).toEqual([
+    expect(Reflect.getMetadata(ROLES_KEY, methodOf('restoreMemory'))).toEqual([
       Role.SUPER_ADMIN,
     ]);
     expect(
-      Reflect.getMetadata(ROLES_KEY, controller.deleteUserMemories),
+      Reflect.getMetadata(ROLES_KEY, methodOf('deleteUserMemories')),
     ).toEqual([Role.SUPER_ADMIN]);
   });
 

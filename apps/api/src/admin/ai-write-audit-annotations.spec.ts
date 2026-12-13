@@ -613,7 +613,7 @@ describe('AuditContextInterceptor 与写接口', () => {
 
   it('成功调用写一次基线审计，并携带 metadata 的 module/action', async () => {
     const { interceptor, record } = createInterceptor();
-    const handler = RagController.prototype.delete;
+    const handler = Reflect.get(RagController.prototype, 'delete');
 
     await expect(
       lastValueFrom(
@@ -632,34 +632,31 @@ describe('AuditContextInterceptor 与写接口', () => {
     );
   });
 
-  it.each(WRITE_CASES)(
-    '$label.$method 成功后恰好一条审计',
-    async (target) => {
-      const { interceptor, record } = createInterceptor();
-      const handler = target.controller.prototype[target.method];
-      const request = {
-        user: { id: 'admin-1', role: 'ADMIN', username: 'alice' },
-        method: 'POST',
-        params: { id: 'target-1' },
-        body: {},
-        route: { path: '/admin/ai/write' },
-      };
+  it.each(WRITE_CASES)('$label.$method 成功后恰好一条审计', async (target) => {
+    const { interceptor, record } = createInterceptor();
+    const handler = target.controller.prototype[target.method];
+    const request = {
+      user: { id: 'admin-1', role: 'ADMIN', username: 'alice' },
+      method: 'POST',
+      params: { id: 'target-1' },
+      body: {},
+      route: { path: '/admin/ai/write' },
+    };
 
-      await lastValueFrom(
-        interceptor.intercept(createContext(handler, request), {
-          handle: () => of({ ok: true }),
-        }),
-      );
+    await lastValueFrom(
+      interceptor.intercept(createContext(handler, request), {
+        handle: () => of({ ok: true }),
+      }),
+    );
 
-      expect(record).toHaveBeenCalledTimes(1);
-      expect(record).toHaveBeenCalledWith(
-        expect.objectContaining({
-          module: target.module,
-          action: target.action,
-        }),
-      );
-    },
-  );
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        module: target.module,
+        action: target.action,
+      }),
+    );
+  });
 
   it.each(WRITE_CASES)(
     '$label.$method 403/400 拒绝路径不写审计',
@@ -686,7 +683,7 @@ describe('AuditContextInterceptor 与写接口', () => {
 
   it('服务层显式审计后置位 auditHandled，基线不重复', async () => {
     const { interceptor, record } = createInterceptor();
-    const handler = AiFeedbackController.prototype.update;
+    const handler = Reflect.get(AiFeedbackController.prototype, 'update');
 
     await lastValueFrom(
       interceptor.intercept(createContext(handler, admin), {
@@ -702,7 +699,7 @@ describe('AuditContextInterceptor 与写接口', () => {
 
   it('批量写接口一次请求只写一条聚合审计', async () => {
     const { interceptor, record } = createInterceptor();
-    const handler = KbCandidatesController.prototype.batch;
+    const handler = Reflect.get(KbCandidatesController.prototype, 'batch');
     const request = {
       user: { id: 'admin-1', role: 'ADMIN', username: 'alice' },
       method: 'POST',
