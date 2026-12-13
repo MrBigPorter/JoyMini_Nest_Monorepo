@@ -65,7 +65,11 @@ import {
 } from './coupon-claim-errors';
 import { resolveTurnStatus } from './turn-status';
 import { injectionDetectionMode } from './injection-detector';
-import { CLAIM_NOT_EXECUTED_REPLY, detectCompletionClaim } from './claim-guard';
+import {
+  CLAIM_NOT_EXECUTED_REPLY,
+  claimPendingConfirmReply,
+  detectCompletionClaim,
+} from './claim-guard';
 import { AiActionLifecycleService } from './ai-action-lifecycle.service';
 import {
   AiActionContextService,
@@ -2611,7 +2615,14 @@ export class AiCustomerService implements OnModuleDestroy {
   }
 
   /**
-   * 发布前事实闸门：把没有 EXECUTED 动作支撑的「完成语」改写成未完成。
+   * 发布前事实闸门：把没有真实动作支撑的「完成语」改成与动作状态一致的文本。
+   *
+   * 三态：
+   * - 本轮有 EXECUTED 动作 → 保留原文；
+   * - 本轮有待确认卡片（CONFIRM_CREATED 且未过期）→ 指向确认卡，是否需要
+   *   验证码由动作目录声明，不凭空写死业务场景；
+   * - 本轮没有任何动作记录 → 中性未执行文案，不虚构卡片或场景。
+   *
    * 查询失败时 fail-open（保留原文）并记 warn，避免闸门本身阻断对话。
    */
   private async guardCompletionClaims(
@@ -2628,16 +2639,19 @@ export class AiCustomerService implements OnModuleDestroy {
       );
     if (claimIndexes.length === 0) return messages;
 
+    let recentActions: Array<{ status: string; action: string }>;
     try {
-      const executed = await this.prismaService.aiActionRequest.findFirst({
+      recentActions = await this.prismaService.aiActionRequest.findMany({
         where: {
           conversationId,
-          status: 'EXECUTED',
-          updatedAt: { gte: new Date(startedAt) },
+          OR: [
+            { status: 'EXECUTED', updatedAt: { gte: new Date(startedAt) } },
+            { status: 'CONFIRM_CREATED', expiresAt: { gt: new Date() } },
+          ],
         },
-        select: { id: true },
+        orderBy: { createdAt: 'desc' },
+        select: { status: true, action: true },
       });
-      if (executed) return messages;
     } catch (err: any) {
       this.logger.warn(
         `[claim-guard] evidence lookup failed: ${err?.message ?? err}`,
@@ -2645,13 +2659,32 @@ export class AiCustomerService implements OnModuleDestroy {
       return messages;
     }
 
+    if (recentActions.some((row) => row.status === 'EXECUTED')) {
+      this.logger.debug(
+        `[claim-guard] keep claim: executed action in turn, conv=${conversationId}`,
+      );
+      return messages;
+    }
+
+    const pending = recentActions.find(
+      (row) => row.status === 'CONFIRM_CREATED',
+    );
+    const needsOtp = pending
+      ? getCatalogEntryByAction(pending.action)?.needsOtp === true
+      : false;
+    const replacement = pending
+      ? claimPendingConfirmReply(needsOtp)
+      : CLAIM_NOT_EXECUTED_REPLY;
+
     const next = [...messages];
     for (const { index } of claimIndexes) {
-      next[index] = { ...next[index], content: CLAIM_NOT_EXECUTED_REPLY };
+      next[index] = { ...next[index], content: replacement };
     }
     incCounter('ai_claim_guard_total', { result: 'rewritten' });
     this.logger.warn(
-      `[claim-guard] rewrote ${claimIndexes.length} unsupported completion claim(s), conv=${conversationId}`,
+      `[claim-guard] rewrote ${claimIndexes.length} unsupported completion claim(s), ` +
+        `conv=${conversationId}, mode=${pending ? 'pending_card' : 'no_action'}` +
+        (pending ? `, action=${pending.action}, needsOtp=${needsOtp}` : ''),
     );
     return next;
   }

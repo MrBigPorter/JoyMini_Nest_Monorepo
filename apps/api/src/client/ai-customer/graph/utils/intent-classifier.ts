@@ -76,6 +76,7 @@ import {
   vectorFusionWeight,
 } from '@api/client/ai-customer/graph/config/intent-thresholds';
 import { getIntentDomains } from '@api/client/ai-customer/graph/config/intent-domain-registry';
+import { matchPromoDrawSignal } from './intent-disambiguation';
 import { createLlmFromConfig, LlmProviderConfig } from '../llm-factory';
 
 const logger = new Logger('IntentClassifier');
@@ -394,25 +395,49 @@ export class IntentClassifier {
       }))
       .sort((a, b) => b.score - a.score);
     // 门槛只在「融合 + 去重」之后判一次
-    const labels = deduplicateLabels(sortedLabels).filter(
+    const thresholdedLabels = deduplicateLabels(sortedLabels).filter(
       (label) => label.score >= executionMinScore,
     );
     logger.log(
       `[IntentClassifier] gate: threshold=${executionMinScore}, ` +
         `raw=${JSON.stringify(Array.from(fusedMap.entries()))}, ` +
-        `kept=${JSON.stringify(labels)}`,
+        `kept=${JSON.stringify(thresholdedLabels)}`,
     );
+
+    // ── 促销 / 抽奖消歧 ──
+    // 两类问句共享「活动 / 怎么参加」措辞，向量召回容易把促销问句
+    // 吸进 lucky-draw。这里只做确定性裁剪：只移除语义上不可能的
+    // 另一种意图，不注入标签、不改分数。两类信号都有或都没有时不干预。
+    const promoDraw = matchPromoDrawSignal(normalizedInput);
+    let labels = thresholdedLabels;
+    let promoDrawTrimmedLabel: string | null = null;
+    if (promoDraw.signal === 'promo' || promoDraw.signal === 'draw') {
+      const removableLabel = promoDraw.signal === 'promo' ? 'lucky-draw' : 'coupon';
+      if (labels.some((label) => label.label === removableLabel)) {
+        labels = labels.filter((label) => label.label !== removableLabel);
+        promoDrawTrimmedLabel = removableLabel;
+        logger.log(
+          `[IntentClassifier] promo/draw disambiguation: signal=${promoDraw.signal}, ` +
+            `removed=${removableLabel}, ` +
+            `promoTerms=${JSON.stringify(promoDraw.promoTerms)}, ` +
+            `drawTerms=${JSON.stringify(promoDraw.drawTerms)}`,
+        );
+      }
+    }
 
     // 如果没有域通过阈值 -> LLM fallback
     // 🏪 类比：所有场景的匹配度都低于接纳门槛，
     // 领位员拿不准，找经理（LLM）来处理
     if (labels.length === 0) {
-      // 明确记录降级：分数、阈值、最终去向，避免"无痕变闲聊"。
+      // 裁剪掉唯一候选与单纯低于阈值要能区分开，便于排查路由问题。
       // 不落用户原文（#89 FR-7 / AC-6）。
+      const fallbackReason = promoDrawTrimmedLabel
+        ? 'promo_draw_conflict'
+        : 'below_accept_threshold';
       const topSimilarity = rows[0]?.similarity ?? 0;
       logger.warn(
         `[IntentClassifier] intent fallback: ${JSON.stringify({
-          reason: 'below_accept_threshold',
+          reason: fallbackReason,
           topScore: Number(topSimilarity.toFixed(4)),
           threshold: executionMinScore,
           destination: 'llm_fallback',

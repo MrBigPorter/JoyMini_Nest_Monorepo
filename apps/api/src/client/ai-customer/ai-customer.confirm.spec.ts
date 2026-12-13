@@ -782,9 +782,10 @@ describe('handlePendingActionConfirmation · 文字确认', () => {
 });
 
 describe('guardCompletionClaims · 发布事实闸门', () => {
-  it('无 EXECUTED 动作时把完成语改写成未完成', async () => {
+  it('无任何动作时替换为中性未执行文案', async () => {
     const { service, prisma } = makeService();
-    prisma.aiActionRequest.findFirst.mockResolvedValue(null);
+    prisma.aiActionRequest.findMany.mockResolvedValue([]);
+    const warn = jest.spyOn((service as any).logger, 'warn');
 
     const out = await (service as any).guardCompletionClaims(
       'c1',
@@ -792,12 +793,71 @@ describe('guardCompletionClaims · 发布事实闸门', () => {
       [{ type: 'ai', content: '提现申请已提交' }],
     );
 
-    expect(out[0].content).toContain('还没有真正完成');
+    expect(out[0].content).toContain('没有实际执行完成');
+    expect(out[0].content).not.toContain('确认卡片');
+    expect(out[0].content).not.toContain('验证码');
+    expect(out[0].content).not.toContain('提现');
+    expect(prisma.aiActionRequest.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          conversationId: 'c1',
+          OR: expect.arrayContaining([
+            expect.objectContaining({ status: 'EXECUTED' }),
+            expect.objectContaining({ status: 'CONFIRM_CREATED' }),
+          ]),
+        }),
+      }),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('mode=no_action'),
+    );
+  });
+
+  it('待确认领券卡时指向确认卡，不提验证码或提现', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiActionRequest.findMany.mockResolvedValue([
+      { status: 'CONFIRM_CREATED', action: 'claim_coupon' },
+    ]);
+
+    const out = await (service as any).guardCompletionClaims(
+      'c1',
+      Date.now(),
+      [{ type: 'ai', content: '优惠券已领取' }],
+    );
+
+    expect(out[0].content).toContain('确认卡片');
+    expect(out[0].content).not.toContain('验证码');
+    expect(out[0].content).not.toContain('提现');
+  });
+
+  it('待确认提现卡时指向确认卡并提示验证码', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiActionRequest.findMany.mockResolvedValue([
+      { status: 'CONFIRM_CREATED', action: 'withdraw' },
+    ]);
+    const warn = jest.spyOn((service as any).logger, 'warn');
+
+    const out = await (service as any).guardCompletionClaims(
+      'c1',
+      Date.now(),
+      [{ type: 'ai', content: '提现申请已提交' }],
+    );
+
+    expect(out[0].content).toContain('确认卡片');
+    expect(out[0].content).toContain('验证码');
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('mode=pending_card'),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('action=withdraw'),
+    );
   });
 
   it('有 EXECUTED 动作时保留原文', async () => {
     const { service, prisma } = makeService();
-    prisma.aiActionRequest.findFirst.mockResolvedValue({ id: 'a1' });
+    prisma.aiActionRequest.findMany.mockResolvedValue([
+      { status: 'EXECUTED', action: 'claim_coupon' },
+    ]);
 
     const out = await (service as any).guardCompletionClaims(
       'c1',
@@ -822,7 +882,7 @@ describe('guardCompletionClaims · 发布事实闸门', () => {
 
   it('证据查询失败时 fail-open 保留原文', async () => {
     const { service, prisma } = makeService();
-    prisma.aiActionRequest.findFirst.mockRejectedValue(new Error('db down'));
+    prisma.aiActionRequest.findMany.mockRejectedValue(new Error('db down'));
 
     const out = await (service as any).guardCompletionClaims(
       'c1',

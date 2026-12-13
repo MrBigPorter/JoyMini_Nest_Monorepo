@@ -319,6 +319,109 @@ describe('IntentClassifier', () => {
     });
   });
 
+  describe('促销 / 抽奖消歧', () => {
+    function createClassifier(
+      queryRawUnsafeResults: Record<string, any[]>,
+      text: string,
+    ) {
+      const prismaService = createMockPrismaService({
+        queryRawUnsafeResults,
+      }) as PrismaService;
+      const embeddingMap = new Map<string, number[]>();
+      embeddingMap.set(text, [0.1, 0.2, 0.3]);
+      const aiService = createMockAiService(embeddingMap) as AiService;
+      const meilisearchService =
+        createMockMeilisearchService() as MeilisearchService;
+      return new IntentClassifier(
+        aiService,
+        prismaService,
+        meilisearchService,
+        mockLlmConfig,
+      );
+    }
+
+    it('仅促销信号：把 lucky-draw 裁掉，保留 coupon', async () => {
+      const classifier = createClassifier(
+        {
+          'SELECT domain': [
+            { domain: 'lucky-draw', similarity: 0.9 },
+            { domain: 'coupon', similarity: 0.75 },
+          ],
+        },
+        '大促活动怎么参加',
+      );
+
+      const result = await classifier.classify('大促活动怎么参加');
+
+      expect(result.method).toBe('embedding');
+      expect(result.intent).toBe('coupon');
+      expect(result.labels.map((l) => l.label)).not.toContain('lucky-draw');
+    });
+
+    it('仅促销信号且裁空标签集：回落 llm_fallback，原因记为 promo_draw_conflict', async () => {
+      const classifier = createClassifier(
+        {
+          'SELECT domain': [{ domain: 'lucky-draw', similarity: 0.9 }],
+        },
+        '大促活动怎么参加',
+      );
+
+      const warnSpy = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      try {
+        const result = await classifier.classify('大促活动怎么参加');
+
+        expect(result.method).toBe('llm_fallback');
+        expect(result.intent).toBe('general');
+        const warned = warnSpy.mock.calls.map((call) => String(call[0]));
+        expect(warned.some((msg) => msg.includes('promo_draw_conflict'))).toBe(
+          true,
+        );
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('仅抽奖信号：把 coupon 裁掉，保留 lucky-draw', async () => {
+      const classifier = createClassifier(
+        {
+          'SELECT domain': [
+            { domain: 'coupon', similarity: 0.9 },
+            { domain: 'lucky-draw', similarity: 0.75 },
+          ],
+        },
+        '抽奖活动怎么参加',
+      );
+
+      const result = await classifier.classify('抽奖活动怎么参加');
+
+      expect(result.method).toBe('embedding');
+      expect(result.intent).toBe('lucky-draw');
+      expect(result.labels.map((l) => l.label)).not.toContain('coupon');
+    });
+
+    it('两类信号都有：不干预，保留既有分数排序', async () => {
+      const classifier = createClassifier(
+        {
+          'SELECT domain': [
+            { domain: 'lucky-draw', similarity: 0.9 },
+            { domain: 'coupon', similarity: 0.75 },
+          ],
+        },
+        '大促抽奖怎么参加',
+      );
+
+      const result = await classifier.classify('大促抽奖怎么参加');
+
+      expect(result.method).toBe('embedding');
+      expect(result.intent).toBe('lucky-draw');
+      expect(result.labels.map((l) => l.label)).toEqual(
+        expect.arrayContaining(['lucky-draw', 'coupon']),
+      );
+    });
+  });
+
   describe('threshold config contract', () => {
     it('keeps every threshold inside (0, 1]', () => {
       for (const value of [

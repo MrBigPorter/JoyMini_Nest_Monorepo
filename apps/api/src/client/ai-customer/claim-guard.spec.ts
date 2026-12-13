@@ -1,4 +1,8 @@
-import { detectCompletionClaim } from './claim-guard';
+import {
+  CLAIM_NOT_EXECUTED_REPLY,
+  claimPendingConfirmReply,
+  detectCompletionClaim,
+} from './claim-guard';
 
 describe('detectCompletionClaim', () => {
   it.each([
@@ -25,5 +29,29 @@ describe('detectCompletionClaim', () => {
 
   it('空文本不算完成', () => {
     expect(detectCompletionClaim('')).toBe(false);
+  });
+});
+
+describe('完成语替换文案', () => {
+  it('无动作文案不虚构卡片、验证码或业务场景', () => {
+    expect(CLAIM_NOT_EXECUTED_REPLY).not.toContain('确认卡片');
+    expect(CLAIM_NOT_EXECUTED_REPLY).not.toContain('验证码');
+    expect(CLAIM_NOT_EXECUTED_REPLY).not.toContain('提现');
+    expect(detectCompletionClaim(CLAIM_NOT_EXECUTED_REPLY)).toBe(false);
+  });
+
+  it('待确认且需要 OTP 时指向卡片并提示验证码', () => {
+    const reply = claimPendingConfirmReply(true);
+    expect(reply).toContain('确认卡片');
+    expect(reply).toContain('验证码');
+    expect(detectCompletionClaim(reply)).toBe(false);
+  });
+
+  it('待确认且无需 OTP 时指向卡片但不提验证码', () => {
+    const reply = claimPendingConfirmReply(false);
+    expect(reply).toContain('确认卡片');
+    expect(reply).not.toContain('验证码');
+    expect(reply).not.toContain('提现');
+    expect(detectCompletionClaim(reply)).toBe(false);
   });
 });
