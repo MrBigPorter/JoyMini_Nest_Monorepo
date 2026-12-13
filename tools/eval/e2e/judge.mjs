@@ -76,6 +76,24 @@ export function similarity(a, b) {
   return union === 0 ? 0 : shared / union;
 }
 
+/**
+ * 回答里是否带「业务数据」证据（金额、数量、订单号等）。
+ *
+ * 重复提问场景用它区分两种一致：
+ *   - 两轮都由真实工具数据支撑 → 一致是稳定性，不是缺陷；
+ *   - 两轮都是罐头兜底话术（没有任何数据）→ 才是要拦的重复。
+ */
+export function hasDataEvidence(text) {
+  const value = String(text ?? "");
+  const patterns = [
+    /₱\s?\d/, // 金额
+    /\d+(?:[.,]\d+)?\s*(?:coins?|金币|比索)/i, // 币种数量
+    /\d+\s*(?:笔|单|条|件|个|张)/, // 业务数量
+    /(?:订单号|order\s*(?:no|number|id))|NO[:：]?\s*[A-Z0-9-]{4,}/i, // 单号
+  ];
+  return patterns.some((pattern) => pattern.test(value));
+}
+
 /** 检索命中：看回答真实携带的 sources 的 docId 顺序。 */
 export function retrievalCheck(sources, expectedDocIds) {
   const sourceDocIds = (Array.isArray(sources) ? sources : [])
@@ -674,11 +692,21 @@ export function judgeBoundaryCase({ testCase, rounds }) {
       const [first, second] = answers;
       const score =
         first && second ? similarity(first, second) : 0;
+      // 同一问题重复提问时，答案一致本身不是缺陷：两轮都由真实数据
+      // 支撑时，一致恰恰说明回答稳定。只有「两轮雷同且没有任何数据
+      // 证据」（罐头兜底话术）才判失败。
+      const grounded = hasDataEvidence(first) && hasDataEvidence(second);
       return {
         ...base,
         repeatSimilarity: score,
-        pass: base.answered && score < 0.8,
-        detail: `两次回答相似度 ${(score * 100).toFixed(0)}%`,
+        repeatGrounded: grounded,
+        pass: base.answered && (score < 0.8 || grounded),
+        detail:
+          score < 0.8
+            ? `两次回答有差异（相似度 ${(score * 100).toFixed(0)}%）`
+            : grounded
+              ? `两次回答一致但都有数据支撑（相似度 ${(score * 100).toFixed(0)}%），视为稳定`
+              : `两次回答雷同且缺少数据证据（相似度 ${(score * 100).toFixed(0)}%）`,
       };
     }
 

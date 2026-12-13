@@ -161,6 +161,39 @@ describe('ai-config.registry', () => {
     expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'env' });
   });
 
+  it('评测开关默认开启，显式 false 才关闭，development 恒开', () => {
+    const def = defOf('switches.evalEnabled');
+    expect(def.type).toBe('boolean');
+    expect(def.defaultValue).toBe(true);
+    expect(def.env).toBe('AI_EVAL_ENABLED');
+
+    const env = process.env as Record<string, string | undefined>;
+
+    delete env.AI_EVAL_ENABLED;
+    env.NODE_ENV = 'test';
+    expect(resolveFallbackValue(def)).toEqual({
+      value: true,
+      source: 'default',
+    });
+
+    env.AI_EVAL_ENABLED = 'false';
+    expect(resolveFallbackValue(def)).toEqual({
+      value: false,
+      source: 'env',
+    });
+
+    env.AI_EVAL_ENABLED = 'true';
+    expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'env' });
+
+    // development 下即使显式 false 也视为开启（与既有行为一致）。
+    env.NODE_ENV = 'development';
+    env.AI_EVAL_ENABLED = 'false';
+    expect(resolveFallbackValue(def)).toEqual({
+      value: true,
+      source: 'default',
+    });
+  });
+
   it('schema 视图不包含任何密钥字段', () => {
     const defs = listAiConfigDefinitions();
     expect(defs.length).toBeGreaterThanOrEqual(25);

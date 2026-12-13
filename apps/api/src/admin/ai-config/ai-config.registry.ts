@@ -209,12 +209,12 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     group: 'switches',
     label: '评测功能总开关',
     description:
-      '关闭后判分/评测入口返回 403。本地 development 环境始终视为开启。',
+      '默认开启；显式设置 AI_EVAL_ENABLED=false 后判分/评测入口返回 403。本地 development 环境始终视为开启。',
     type: 'boolean',
-    defaultValue: false,
+    defaultValue: true,
     resolveDefault: () =>
-      process.env.AI_EVAL_ENABLED === 'true' ||
-      process.env.NODE_ENV === 'development',
+      process.env.NODE_ENV === 'development' ||
+      process.env.AI_EVAL_ENABLED !== 'false',
     env: 'AI_EVAL_ENABLED',
     fallback: 'consumer',
     minRole: ADMIN,

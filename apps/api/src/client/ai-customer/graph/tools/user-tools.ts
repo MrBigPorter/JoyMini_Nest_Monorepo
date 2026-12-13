@@ -483,9 +483,15 @@ export const createUserTools = (
           name: 'deleteAddress',
           schema: z.object({
             addressId: z.string().describe('The address ID to delete'),
+            label: z
+              .string()
+              .optional()
+              .describe(
+                'Address label shown to the user (copy from listAddresses result, e.g. 碧瑶宿舍). Used only on the confirmation card.',
+              ),
           }),
           description:
-            'Delete a delivery address by addressId. **IMPORTANT: Confirm with the user before deleting.** Show the address details first and ask for confirmation.',
+            'Delete a delivery address by addressId. **IMPORTANT: Confirm with the user before deleting.** Show the address details first and ask for confirmation; include the address label when known so the confirmation card identifies the address.',
         },
       ),
       displayName: 'Deleting address...',

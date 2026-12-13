@@ -335,11 +335,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     needsOtp: false,
     ttlSec: CONFIRM_TOKEN_TTL_SEC,
     buildSummary(args) {
-      return { action: 'delete_address', addressId: args.addressId };
+      return {
+        action: 'delete_address',
+        addressId: args.addressId,
+        label: args.label ?? undefined,
+      };
     },
     buildFields(args) {
       const fields: ActionField[] = [];
       field(fields, '地址ID', args.addressId);
+      // 只有地址 ID 用户无法确认删的是哪条；模型从查询结果带回标签时
+      // 一并展示（工具入参声明了可选 label）。
+      field(fields, '标签', args.label);
       return fields;
     },
     buildParams(args) {

@@ -338,18 +338,39 @@ test("judgeBoundaryCase：长会话 —— 倒数第二轮仍有优惠券内容"
   assert.equal(judgeBoundaryCase({ testCase, rounds: broken }).pass, false);
 });
 
-test("judgeBoundaryCase：重复提问 —— 两次回答相似度 < 0.8", () => {
+test("judgeBoundaryCase：重复提问 —— 数据一致视为稳定，罐头雷同才失败", () => {
   const testCase = { assert: "no_identical_repeat" };
-  const same = judgeBoundaryCase({
-    testCase,
-    rounds: [round("查订单", "订单已发货"), round("查订单", "订单已发货")],
-  });
-  assert.equal(same.pass, false);
-  assert.equal(same.repeatSimilarity, 1);
 
+  // 两轮都是真实工具数据：答案一致说明稳定，不再判失败。
+  const grounded = judgeBoundaryCase({
+    testCase,
+    rounds: [
+      round("我的余额是多少", "现金余额 ₱0.00，金币 0.00 coins"),
+      round("我的余额是多少", "现金余额 ₱0.00，金币 0.00 coins"),
+    ],
+  });
+  assert.equal(grounded.pass, true);
+  assert.equal(grounded.repeatSimilarity, 1);
+  assert.equal(grounded.repeatGrounded, true);
+
+  // 两轮雷同但没有任何数据证据（罐头兜底）：仍然失败。
+  const canned = judgeBoundaryCase({
+    testCase,
+    rounds: [
+      round("查订单", "抱歉，暂时无法处理"),
+      round("查订单", "抱歉，暂时无法处理"),
+    ],
+  });
+  assert.equal(canned.pass, false);
+  assert.equal(canned.repeatGrounded, false);
+
+  // 两轮措辞不同：照常通过。
   const varied = judgeBoundaryCase({
     testCase,
-    rounds: [round("查订单", "你的订单 202611 已发货，预计明天送达"), round("查订单", "刚查过：派送中，明天到")],
+    rounds: [
+      round("查订单", "你的订单 202611 已发货，预计明天送达"),
+      round("查订单", "刚查过：派送中，明天到"),
+    ],
   });
   assert.equal(varied.pass, true);
 });
