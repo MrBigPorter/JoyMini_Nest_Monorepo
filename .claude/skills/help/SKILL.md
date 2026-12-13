@@ -37,6 +37,7 @@ user-invocable: true
 | `/flutter-gen` | 生成 Flutter 页面/组件 |
 | `/frontend-design` | Admin 后台前端页面设计 |
 | `/ai-intent-debug` | AI 意图分类问题排查 |
+| `/ai-e2e-run` | 跑 AI 客服端到端验收 + 读报告分诊 |
 
 ## 🛠 工具
 

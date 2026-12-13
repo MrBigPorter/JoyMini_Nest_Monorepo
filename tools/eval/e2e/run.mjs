@@ -85,7 +85,7 @@ const MULTI_PAIR_DEFAULT = 20;
 
 /** 后端 AI 配额耗尽时的兜底话术（日配额 / 会话配额共用同一句）。 */
 export function isQuotaReply(text) {
-  return /AI 使用上限|Daily AI token limit|Session AI token limit|quota exceeded/i.test(
+  return /AI 使用上限|AI usage limit|Daily AI token limit|Session AI token limit|quota exceeded/i.test(
     String(text ?? ""),
   );
 }

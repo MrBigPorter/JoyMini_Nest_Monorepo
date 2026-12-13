@@ -90,6 +90,36 @@ function superAdminId(dbContainer, dbName) {
 }
 
 /**
+ * 只解码 JWT 载荷里声明的角色，**不验签**（服务端会验）。
+ * 解不出载荷时返回 null，调用方按「角色未知」处理。
+ */
+export function decodeTokenRole(token) {
+  const parts = String(token ?? "").split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(
+      Buffer.from(parts[1], "base64url").toString("utf8"),
+    );
+    return typeof payload?.role === "string" ? payload.role : null;
+  } catch {
+    return null;
+  }
+}
+
+const SUPER_ADMIN_ROLE = "SUPER_ADMIN";
+
+/**
+ * test-login 换到的普通 ADMIN 没有 `user_management:create_user` /
+ * `finance_management:manual_adjust`（[rbac.config.ts] 里刻意不给），
+ * 于是 fixture 的 KYC / 充值接口必 403。这里用它判断是否需要继续找
+ * 更高权限的令牌：true=超管，false=确定不是，null=解不出角色（按兼容处理）。
+ */
+function isSuperAdminToken(token) {
+  const role = decodeTokenRole(token);
+  return role === null ? null : role === SUPER_ADMIN_ROLE;
+}
+
+/**
  * 只读查库（核验副作用 / 关联观测数据）。
  *
  * 强制 `default_transaction_read_only = on`，SQL 走 stdin 而不是 shell 拼接；
@@ -168,6 +198,18 @@ export async function resolveAdminToken(config, { logger = console, fetchImpl } 
 
   const envUsername = process.env.E2E_ADMIN_TEST_USERNAME?.trim();
   const envCode = process.env.E2E_ADMIN_TEST_CODE?.trim();
+  /** 低权限 test-login 令牌先存着：本地签不出 SUPER_ADMIN 时再回退用它。 */
+  let lowPrivilege = null;
+  const acceptOrStash = (candidate) => {
+    const superAdmin = isSuperAdminToken(candidate.token);
+    if (superAdmin !== false) return candidate;
+    lowPrivilege = candidate;
+    logger.warn(
+      `${candidate.source} 换到的管理员不是 SUPER_ADMIN，` +
+        "fixture 的 KYC/充值接口会 403；继续寻找更高权限令牌",
+    );
+    return null;
+  };
   if (envUsername && envCode) {
     const viaEnv = await testLoginToken({
       config,
@@ -177,7 +219,10 @@ export async function resolveAdminToken(config, { logger = console, fetchImpl } 
       fetchImpl,
       logger,
     });
-    if (viaEnv) return viaEnv;
+    if (viaEnv) {
+      const accepted = acceptOrStash(viaEnv);
+      if (accepted) return accepted;
+    }
   } else if (envUsername || envCode) {
     logger.warn(
       "E2E_ADMIN_TEST_USERNAME / E2E_ADMIN_TEST_CODE 只配置了一个，忽略这一来源",
@@ -200,25 +245,41 @@ export async function resolveAdminToken(config, { logger = console, fetchImpl } 
       fetchImpl,
       logger,
     });
-    if (viaContainer) return viaContainer;
+    if (viaContainer) {
+      const accepted = acceptOrStash(viaContainer);
+      if (accepted) return accepted;
+    }
   } else {
     logger.warn("后端容器未配置 ADMIN_TEST_USERNAME/ADMIN_TEST_CODE，改用本地签发");
   }
 
-  const secret =
-    containerEnv(backend, "ADMIN_JWT_SECRET") ||
-    containerEnv(backend, "JWT_SECRET");
-  if (!secret) {
-    throw new Error(
-      "无法从后端容器读取 ADMIN_JWT_SECRET/JWT_SECRET；" +
-        "请设置 E2E_ADMIN_TOKEN 或确认容器名（E2E_BACKEND_CONTAINER）",
-    );
+  try {
+    const secret =
+      containerEnv(backend, "ADMIN_JWT_SECRET") ||
+      containerEnv(backend, "JWT_SECRET");
+    if (!secret) {
+      throw new Error(
+        "无法从后端容器读取 ADMIN_JWT_SECRET/JWT_SECRET；" +
+          "请设置 E2E_ADMIN_TOKEN 或确认容器名（E2E_BACKEND_CONTAINER）",
+      );
+    }
+    const sub = superAdminId(dbContainer, dbName);
+    return {
+      token: signAdminJwt({ secret, sub }),
+      source: "signed-super-admin",
+    };
+  } catch (error) {
+    // 签不出超管（无容器访问 / 无密钥）时，回退到前面换到的普通管理员令牌：
+    // 知识题与读类仍能跑，只有 fixture 的 KYC/充值会跳过。
+    if (lowPrivilege) {
+      logger.warn(
+        `本地签发 SUPER_ADMIN 失败（${error?.message ?? error}），` +
+          `回退到 ${lowPrivilege.source} 令牌（fixture 写接口可能 403）`,
+      );
+      return lowPrivilege;
+    }
+    throw error;
   }
-  const sub = superAdminId(dbContainer, dbName);
-  return {
-    token: signAdminJwt({ secret, sub }),
-    source: "signed-super-admin",
-  };
 }
 
 /**

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { resolveAdminToken } from "./admin.mjs";
+import { decodeTokenRole, resolveAdminToken } from "./admin.mjs";
 
 const ENV_KEYS = [
   "E2E_ADMIN_TOKEN",
@@ -116,4 +116,20 @@ test("resolveAdminToken：test-login 失败时继续下一种来源", async () =
     warnings.every((message) => !message.includes("test-code-123")),
     "日志里不能出现测试码",
   );
+});
+
+test("decodeTokenRole：解出 JWT 声明的角色，非法令牌返回 null", () => {
+  const makeToken = (payload) =>
+    [
+      Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString(
+        "base64url",
+      ),
+      Buffer.from(JSON.stringify(payload)).toString("base64url"),
+      "signature",
+    ].join(".");
+
+  assert.equal(decodeTokenRole(makeToken({ role: "SUPER_ADMIN" })), "SUPER_ADMIN");
+  assert.equal(decodeTokenRole(makeToken({ role: "ADMIN" })), "ADMIN");
+  assert.equal(decodeTokenRole("not-a-jwt"), null);
+  assert.equal(decodeTokenRole("a.b"), null);
 });

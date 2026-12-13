@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   buildRunMetadata,
+  isQuotaReply,
   maskPhonesInText,
   pickPoolEntry,
   sanitize,
@@ -740,4 +741,24 @@ test("compareSummaryWithRecord：逐字段核对库内 summary", () => {
     mismatch.mismatches.map((item) => item.field),
     ["judgeAgreement"],
   );
+});
+
+test("isQuotaReply：中英文兜底话术都要识别", () => {
+  // 线上真出现的英文原文（2026-12-14 运行里漏判，被当成正常回答记 ok）
+  assert.equal(
+    isQuotaReply(
+      "This conversation has reached the AI usage limit. Please try again later, or leave a message and our team will follow up.",
+    ),
+    true,
+  );
+  assert.equal(
+    isQuotaReply("本次对话已达到 AI 使用上限，请稍后再试，或留言由人工跟进。"),
+    true,
+  );
+  assert.equal(
+    isQuotaReply("This conversation has reached the session AI token limit."),
+    true,
+  );
+  // 正常回答里提到「用量」不算配额兜底
+  assert.equal(isQuotaReply("您今天的积分余额为 0，可以查看使用记录。"), false);
 });
