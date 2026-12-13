@@ -132,7 +132,7 @@ joy_mini|5432
 - admin 在 `4101`，用 `NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:4102/api` 指向 QA API（`qa/reports/batch-1.md:24-25,40`）。
 - **隔离是硬约束**：QA compose 明确“Never shares volumes/ports with the dev stack”（`qa/compose.qa.yml:1`）。
 - **没有远程 QA/staging**。`qa/` 是本地第二套栈；GitHub 的 `preview` environment 只是密钥容器，不是另一台 QA 主机。
-- 旧文档 `docs/AI-joymini/120-开发与集成测试分工及验收流程.md:219-237` 写的 API `4000`、Redis DB `15` 已过时；实际是 `4102` 与独立实例 `6382`。
+- QA 的实际端口是 API `4102`、Redis 独立实例 `6382`；分工与环境边界见 [131-AI测试标准 §12](./AI-joymini/131-AI测试标准.md#12-测试组织与环境边界)。
 - **QA 不会被 `make up-*` 自动启动**。`4102` 不监听 = QA 没开，不是坏了。
 
 ### 2.4 Production
@@ -285,7 +285,6 @@ Production
 | `docs/RUNBOOK.md:162` | blog 3002 | blog 4002 |
 | `docs/read/getting-started/ONBOARDING_CN.md:79-105` | 生产用 `output:'export'`；middleware 仅开发 | `next.config.ts` 用 `standalone`；middleware 开发和生产都跑 |
 | `docs/blog/articles/admin-next/build-info-utilities.md:20-24` | 宣称页面展示 `local-dev`/`staging`/`production` | 没有这个 UI |
-| `docs/AI-joymini/120-…md:219-237` | QA API 4000、Redis DB 15 | 实际 4102、独立实例 6382 |
 | `docs/AI-joymini/92-AI核心链路-总纲.md:186` | “生产库待核” | 生产库未以此方式核验过 |
 
 ### V7 env 模板不完整
@@ -418,7 +417,6 @@ Production
 | `docs/RUNBOOK.md` | `:162` | blog 3002，实际 4002 |
 | `docs/read/getting-started/ONBOARDING_CN.md` | `:79-105` | `output:'export'` / middleware 仅开发 |
 | `docs/blog/articles/admin-next/build-info-utilities.md` | `:20-24` | 宣称有环境展示 |
-| `docs/AI-joymini/120-…md` | `:219-237` | QA API 4000 / Redis DB 15 |
 | `docs/AI-joymini/92-AI核心链路-总纲.md` | `:186` | “生产库待核” |
 | `docs/release-checklist.md` | `:70-88` | 未定义变量、路径与目标不一致 |
 
