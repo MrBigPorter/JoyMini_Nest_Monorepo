@@ -52,6 +52,8 @@ function makeExternalRun() {
     gateMode: 'shadow',
     judgeSpecVersion: 'v1',
     metricSpecVersion: '3',
+    datasetVersionId: 'dsv-1',
+    variableMappingVersionId: 'mapv-1',
     knowledgeFingerprint: 'corpus-1',
     scope: 'full',
     knowledgeSnapshot: {
@@ -93,9 +95,11 @@ function promotableRun(overrides: Record<string, any> = {}) {
     },
     codeVersion: 'sha-abc',
     judgeSpecVersion: 'v2',
-    metricSpecVersion: '3',
+    metricSpecVersion: '4',
     datasetSnapshot: { hash: 'fp1234', cases: promotableCases() },
     knowledgeSnapshot: { stable: true, stableReason: 'stable' },
+    datasetVersionId: 'dsv-1',
+    variableMappingVersionId: 'mapv-1',
     scope: 'full',
     ...overrides,
   };
@@ -120,6 +124,16 @@ function makeService() {
       createMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     aiScore: { create: jest.fn() },
+    evalScore: { findMany: jest.fn().mockResolvedValue([]) },
+    evalDatasetVersion: {
+      findFirst: jest.fn().mockResolvedValue({ id: 'dsv-1' }),
+    },
+    evalVariableMappingVersion: {
+      findUnique: jest.fn().mockResolvedValue({ id: 'mapv-1' }),
+    },
+    conversation: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     $queryRawUnsafe: jest.fn().mockResolvedValue([{}]),
   };
   prisma.$transaction = jest.fn(async (cb: (tx: any) => unknown) => cb(prisma));
@@ -151,6 +165,14 @@ function makeService() {
     currentPromptVersion: jest.fn(),
   };
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
+  const scores = {
+    listForAgreement: jest.fn().mockResolvedValue([]),
+    listByRun: jest.fn().mockResolvedValue([]),
+    write: jest.fn(),
+  };
+  const datasetVersions = {
+    publish: jest.fn().mockResolvedValue({ version: { id: 'dv-test' } }),
+  };
   const service = new AiEvalDatasetService(
     prisma,
     judge as any,
@@ -159,11 +181,45 @@ function makeService() {
     corpusFingerprint as any,
     releaseManifest as any,
     audit as any,
+    { resolve: jest.fn().mockResolvedValue([]) } as any,
+    { run: jest.fn() } as any,
+    scores as any,
+    datasetVersions as any,
   );
-  return { service, prisma, judge, corpusFingerprint, releaseManifest, audit };
+  return {
+    service,
+    prisma,
+    judge,
+    corpusFingerprint,
+    releaseManifest,
+    audit,
+    scores,
+    datasetVersions,
+  };
 }
 
 describe('AiEvalDatasetService external runs', () => {
+  it('降级数据源拒绝启动运行，并带上降级原因', async () => {
+    const { service, prisma } = makeService();
+
+    await expect(
+      service.createExternalRun({
+        datasetFingerprint: 'fp1234',
+        cases: snapshotCases(),
+        codeVersion: 'sha-abc',
+        gateMode: 'shadow',
+        judgeSpecVersion: 'v1',
+        metricSpecVersion: '4',
+        datasetSource: 'jsonl',
+        datasetDegraded: true,
+        datasetDegradedReason: 'db timeout',
+        datasetVersionId: 'dsv-1',
+        variableMappingVersionId: 'mapv-1',
+      }),
+    ).rejects.toThrow(/degraded.*db timeout/i);
+    expect(prisma.aiEvalRun.create).not.toHaveBeenCalled();
+  });
+
   it('首次创建按 fingerprint 物化数据集，并脱敏快照中的 PII', async () => {
     const { service, prisma } = makeService();
     const cases = snapshotCases();
@@ -186,6 +242,8 @@ describe('AiEvalDatasetService external runs', () => {
         gateMode: 'shadow',
         judgeSpecVersion: 'v1',
         metricSpecVersion: '2',
+        datasetVersionId: 'dsv-1',
+        variableMappingVersionId: 'mapv-1',
       },
       'admin-1',
     );
@@ -204,6 +262,8 @@ describe('AiEvalDatasetService external runs', () => {
     );
     expect(runData.codeVersion).toBe('sha-abc');
     expect(runData.metricSpecVersion).toBe('2');
+    expect(runData.datasetVersionId).toBe('dsv-1');
+    expect(runData.variableMappingVersionId).toBe('mapv-1');
     expect(runData.knowledgeFingerprint).toBe('corpus-1');
     expect(runData.scope).toBe('full');
     expect(runData.knowledgeSnapshot.stable).toBe(false);
@@ -224,6 +284,8 @@ describe('AiEvalDatasetService external runs', () => {
       gateMode: 'shadow',
       judgeSpecVersion: 'v1',
       metricSpecVersion: '2',
+      datasetVersionId: 'dsv-1',
+      variableMappingVersionId: 'mapv-1',
     });
 
     expect(prisma.aiEvalDataset.create).not.toHaveBeenCalled();
@@ -248,8 +310,112 @@ describe('AiEvalDatasetService external runs', () => {
         gateMode: 'shadow',
         judgeSpecVersion: 'v1',
         metricSpecVersion: '2',
+        datasetVersionId: 'dsv-1',
+        variableMappingVersionId: 'mapv-1',
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('缺少数据集版本或映射版本时拒绝启动运行', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue(
+      makeExternalRun().dataset,
+    );
+
+    await expect(
+      service.createExternalRun({
+        datasetFingerprint: 'fp1234',
+        cases: snapshotCases(),
+        codeVersion: 'sha-abc',
+        gateMode: 'shadow',
+        judgeSpecVersion: 'v1',
+        metricSpecVersion: '2',
+        variableMappingVersionId: 'mapv-1',
+      } as any),
+    ).rejects.toThrow(/datasetVersionId/);
+    await expect(
+      service.createExternalRun({
+        datasetFingerprint: 'fp1234',
+        cases: snapshotCases(),
+        codeVersion: 'sha-abc',
+        gateMode: 'shadow',
+        judgeSpecVersion: 'v1',
+        metricSpecVersion: '2',
+        datasetVersionId: 'dsv-1',
+      } as any),
+    ).rejects.toThrow(/variableMappingVersionId/);
+    expect(prisma.aiEvalRun.create).not.toHaveBeenCalled();
+  });
+
+  it('上送版本不属于物化数据集时，为数据集发布版本并钉住', async () => {
+    const { service, prisma, datasetVersions } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue(
+      makeExternalRun().dataset,
+    );
+    prisma.evalDatasetVersion.findFirst.mockResolvedValue(null);
+    prisma.aiEvalRun.create.mockResolvedValue({ id: 'run-ext-1' });
+
+    await service.createExternalRun({
+      datasetFingerprint: 'fp1234',
+      cases: snapshotCases(),
+      codeVersion: 'sha-abc',
+      gateMode: 'shadow',
+      judgeSpecVersion: 'v1',
+      metricSpecVersion: '2',
+      datasetVersionId: 'dsv-other',
+      variableMappingVersionId: 'mapv-1',
+    });
+
+    expect(datasetVersions.publish).toHaveBeenCalledWith('ds-e2e', undefined);
+    expect(prisma.aiEvalRun.create.mock.calls[0][0].data.datasetVersionId).toBe(
+      'dv-test',
+    );
+  });
+
+  it('上送版本已属于物化数据集时直接钉住，不重复发布', async () => {
+    const { service, prisma, datasetVersions } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue(
+      makeExternalRun().dataset,
+    );
+    prisma.aiEvalRun.create.mockResolvedValue({ id: 'run-ext-1' });
+
+    await service.createExternalRun({
+      datasetFingerprint: 'fp1234',
+      cases: snapshotCases(),
+      codeVersion: 'sha-abc',
+      gateMode: 'shadow',
+      judgeSpecVersion: 'v1',
+      metricSpecVersion: '2',
+      datasetVersionId: 'dsv-1',
+      variableMappingVersionId: 'mapv-1',
+    });
+
+    expect(datasetVersions.publish).not.toHaveBeenCalled();
+    expect(prisma.aiEvalRun.create.mock.calls[0][0].data.datasetVersionId).toBe(
+      'dsv-1',
+    );
+  });
+
+  it('映射版本不存在时拒绝启动运行', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue(
+      makeExternalRun().dataset,
+    );
+    prisma.evalVariableMappingVersion.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.createExternalRun({
+        datasetFingerprint: 'fp1234',
+        cases: snapshotCases(),
+        codeVersion: 'sha-abc',
+        gateMode: 'shadow',
+        judgeSpecVersion: 'v1',
+        metricSpecVersion: '2',
+        datasetVersionId: 'dsv-1',
+        variableMappingVersionId: 'mapv-404',
+      }),
+    ).rejects.toThrow(/does not exist/);
+    expect(prisma.aiEvalRun.create).not.toHaveBeenCalled();
   });
 
   it('EXTERNAL run 不被 executeRun 重跑', async () => {
@@ -300,6 +466,8 @@ describe('AiEvalDatasetService external runs', () => {
       harness: 'corpus-1',
     });
     expect(data.knowledgeSnapshot.docs).toHaveLength(1);
+    expect(data.summary.datasetVersionId).toBe('dsv-1');
+    expect(data.summary.variableMappingVersionId).toBe('mapv-1');
   });
 
   it('运行中语料变化时快照记 stable=false 并给出原因', async () => {
@@ -319,6 +487,45 @@ describe('AiEvalDatasetService external runs', () => {
     const data = prisma.aiEvalRun.update.mock.calls[0][0].data;
     expect(data.knowledgeSnapshot.stable).toBe(false);
     expect(data.knowledgeSnapshot.stableReason).toBe('harness_corpus_changed');
+  });
+
+  it('外部结果带 conversationId 时把运行/用例回写到会话', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeExternalRun());
+
+    await service.ingestExternalResults('run-ext-1', {
+      cases: [
+        {
+          caseId: 'q1',
+          answerVerdict: 'correct',
+          reason: 'ok',
+          conversationId: 'conv-1',
+        },
+        { caseId: 'q2', answerVerdict: 'correct', reason: 'ok' },
+        { caseId: 'q3', answerVerdict: 'correct', reason: 'ok' },
+      ],
+    });
+
+    expect(prisma.conversation.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.conversation.updateMany).toHaveBeenCalledWith({
+      where: { id: 'conv-1' },
+      data: { evalRunId: 'run-ext-1', evalCaseId: 'case-db-1' },
+    });
+  });
+
+  it('外部结果不带 conversationId 时不写会话关联', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeExternalRun());
+
+    await service.ingestExternalResults('run-ext-1', {
+      cases: [
+        { caseId: 'q1', answerVerdict: 'correct', reason: 'ok' },
+        { caseId: 'q2', answerVerdict: 'correct', reason: 'ok' },
+        { caseId: 'q3', answerVerdict: 'correct', reason: 'ok' },
+      ],
+    });
+
+    expect(prisma.conversation.updateMany).not.toHaveBeenCalled();
   });
 
   it('写入三态结果：verdict/score 留空，judge_error 不进准确率分母', async () => {
@@ -383,6 +590,14 @@ describe('AiEvalDatasetService external runs', () => {
     expect(summary.judgeAgreement).toBe(0.3333);
     expect(summary.judgeAgreementMeasured).toBe(3);
     expect(summary.judgeDisagreement).toBe(1);
+    // harness 没有上报多路 EvalScore：模型间一致率如实标不可计算，
+    // 不拿重复采样冒充，也不影响 accuracy 与运行状态。
+    expect(summary.judgeModelAgreement).toEqual({
+      status: 'not_computable',
+      value: null,
+      sampleSize: 0,
+      evaluators: [],
+    });
   });
 
   it('外部 ingest 把判官尝试与结果同批写入，来源为依据判定且原始输出脱敏', async () => {
@@ -935,6 +1150,8 @@ describe('AiEvalDatasetService external runs', () => {
       gateMode: 'shadow',
       judgeSpecVersion: 'v2',
       metricSpecVersion: '2',
+      datasetVersionId: 'dsv-1',
+      variableMappingVersionId: 'mapv-1',
       baselineRunId: null,
     });
 
@@ -946,7 +1163,11 @@ describe('AiEvalDatasetService external runs', () => {
 
   it('收尾时不为 baselineRunId=null 的运行补拾基线', async () => {
     const { service, prisma } = makeService();
-    const run = { ...makeExternalRun(), baselineRunId: null, status: 'RUNNING' };
+    const run = {
+      ...makeExternalRun(),
+      baselineRunId: null,
+      status: 'RUNNING',
+    };
     prisma.aiEvalRun.findUnique
       .mockResolvedValueOnce(run)
       .mockResolvedValueOnce({ status: 'RUNNING' })
@@ -983,6 +1204,8 @@ describe('AiEvalDatasetService external runs', () => {
       gateMode: 'shadow',
       judgeSpecVersion: 'v2',
       metricSpecVersion: '2',
+      datasetVersionId: 'dsv-1',
+      variableMappingVersionId: 'mapv-1',
     });
 
     expect(prisma.aiEvalRun.findFirst).toHaveBeenCalledWith(
@@ -997,6 +1220,24 @@ describe('AiEvalDatasetService external runs', () => {
 });
 
 describe('AiEvalDatasetService promote baseline', () => {
+  it('降级数据源产出的运行拒绝登记基线，并带上降级原因', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      promotableRun({
+        summary: {
+          ...promotableRun().summary,
+          datasetDegraded: true,
+          datasetDegradedReason: 'db unavailable',
+        },
+      }),
+    );
+
+    await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
+      /degraded dataset source.*db unavailable.*cannot promote/i,
+    );
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+  });
+
   it('拒绝未完成的运行', async () => {
     const { service, prisma } = makeService();
     prisma.aiEvalRun.findUnique.mockResolvedValue(
@@ -1099,10 +1340,22 @@ describe('AiEvalDatasetService promote baseline', () => {
   it('规则类用例只要求覆盖（每条至少 6 条），样本量按类型而非知识类门槛', async () => {
     const { service, prisma } = makeService();
     const cases = [
-      ...Array.from({ length: 125 }, (_, i) => ({ caseId: `kb${i}`, kind: 'kb' })),
-      ...Array.from({ length: 7 }, (_, i) => ({ caseId: `a${i}`, kind: 'action' })),
-      ...Array.from({ length: 6 }, (_, i) => ({ caseId: `b${i}`, kind: 'boundary' })),
-      ...Array.from({ length: 12 }, (_, i) => ({ caseId: `r${i}`, kind: 'read' })),
+      ...Array.from({ length: 125 }, (_, i) => ({
+        caseId: `kb${i}`,
+        kind: 'kb',
+      })),
+      ...Array.from({ length: 7 }, (_, i) => ({
+        caseId: `a${i}`,
+        kind: 'action',
+      })),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        caseId: `b${i}`,
+        kind: 'boundary',
+      })),
+      ...Array.from({ length: 12 }, (_, i) => ({
+        caseId: `r${i}`,
+        kind: 'read',
+      })),
     ];
     prisma.aiEvalRun.findUnique.mockResolvedValue(
       promotableRun({ datasetSnapshot: { hash: 'fp1234', cases } }),
@@ -1191,16 +1444,76 @@ describe('AiEvalDatasetService promote baseline', () => {
     expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
   });
 
-  it('指标定义版本不一致时拒绝', async () => {
+  it('缺少数据集版本时拒绝登记基线', async () => {
     const { service, prisma } = makeService();
     prisma.aiEvalRun.findUnique.mockResolvedValue(
-      promotableRun({ metricSpecVersion: '2' }),
+      promotableRun({ datasetVersionId: null }),
     );
 
     await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
-      /metricSpecVersion 2 != current 3/,
+      /missing datasetVersionId/,
     );
     expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+  });
+
+  it('缺少映射版本时拒绝登记基线', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      promotableRun({ variableMappingVersionId: null }),
+    );
+
+    await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
+      /missing variableMappingVersionId/,
+    );
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+  });
+
+  it('历史运行（版本列为 null）只读可见但不可登记基线', async () => {
+    const { service, prisma } = makeService();
+    const historical = promotableRun({
+      datasetVersionId: null,
+      variableMappingVersionId: null,
+    });
+    prisma.aiEvalRun.findUnique.mockResolvedValue(historical);
+
+    const run = await service.getRun('run-ext-1');
+    expect(run.datasetVersionId).toBeNull();
+    expect(run.variableMappingVersionId).toBeNull();
+    expect(run.results).toEqual([]);
+
+    await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
+      /missing datasetVersionId, variableMappingVersionId/,
+    );
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+  });
+
+  it('v4 外部运行通过版本校验并可登记基线', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      promotableRun({ metricSpecVersion: '4' }),
+    );
+
+    await service.promoteRun('run-ext-1');
+
+    expect(prisma.aiEvalRun.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'run-ext-1' },
+        data: { isBaseline: true },
+      }),
+    );
+  });
+
+  it('旧版本 v3 运行拒绝登记，原因可读且结果保留', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      promotableRun({ metricSpecVersion: '3' }),
+    );
+
+    await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
+      /metricSpecVersion 3 != current 4; results are not comparable/,
+    );
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+    expect(prisma.aiEvalRun.updateMany).not.toHaveBeenCalled();
   });
 
   it('缺少 judgeAgreement 时拒绝，并提示如何测量', async () => {

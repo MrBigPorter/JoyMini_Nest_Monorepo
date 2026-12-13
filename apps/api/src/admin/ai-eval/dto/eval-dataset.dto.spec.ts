@@ -3,6 +3,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import {
   AddEvalCasesDto,
+  CreateEvalDatasetDto,
   EvalCaseDto,
   UpdateEvalCaseDto,
 } from './eval-dataset.dto';
@@ -10,6 +11,7 @@ import {
   CreateExternalRunDto,
   IngestExternalResultsDto,
 } from './external-eval.dto';
+import { ImportEvalCasesDto } from './eval-import.dto';
 
 const baseCase = {
   question: '怎么退款',
@@ -143,9 +145,7 @@ describe('评测用例 DTO 输入上限', () => {
       ),
     ).toContain('maxLength');
     expect(
-      flatten(
-        await errorsOf(UpdateEvalCaseDto, { answer: 'a'.repeat(8001) }),
-      ),
+      flatten(await errorsOf(UpdateEvalCaseDto, { answer: 'a'.repeat(8001) })),
     ).toContain('maxLength');
     expect(
       flatten(
@@ -161,6 +161,53 @@ describe('评测用例 DTO 输入上限', () => {
         }),
       ),
     ).toContain('isEvalExpectation');
+  });
+
+  it('期望答案 4000 通过、4001 拒绝（新建与更新）', async () => {
+    expect(
+      await errorsOf(EvalCaseDto, {
+        ...baseCase,
+        expectedAnswer: 'e'.repeat(4000),
+      }),
+    ).toEqual([]);
+    expect(
+      flatten(
+        await errorsOf(EvalCaseDto, {
+          ...baseCase,
+          expectedAnswer: 'e'.repeat(4001),
+        }),
+      ),
+    ).toContain('maxLength');
+
+    expect(
+      await errorsOf(UpdateEvalCaseDto, {
+        expectedAnswer: 'e'.repeat(4000),
+      }),
+    ).toEqual([]);
+    expect(
+      flatten(
+        await errorsOf(UpdateEvalCaseDto, {
+          expectedAnswer: 'e'.repeat(4001),
+        }),
+      ),
+    ).toContain('maxLength');
+  });
+
+  it('数据集 schema 接受对象、拒绝数组', async () => {
+    expect(
+      await errorsOf(CreateEvalDatasetDto, {
+        name: 'qa',
+        inputSchema: { fields: { question: { type: 'string' } } },
+      }),
+    ).toEqual([]);
+    expect(
+      flatten(
+        await errorsOf(CreateEvalDatasetDto, {
+          name: 'qa',
+          inputSchema: [{ type: 'string' }],
+        }),
+      ),
+    ).toContain('isObject');
   });
 
   it('批量导入 100 条通过、101 条拒绝', async () => {
@@ -179,6 +226,36 @@ describe('评测用例 DTO 输入上限', () => {
     ).toContain('arrayMaxSize');
   });
 
+  it('导入批次 100 条通过、101 条拒绝；缺 externalKey 拒绝', async () => {
+    expect(
+      await errorsOf(ImportEvalCasesDto, {
+        cases: Array.from({ length: 100 }, (_, i) => ({
+          externalKey: `k-${i}`,
+          question: '怎么退款',
+        })),
+      }),
+    ).toEqual([]);
+
+    expect(
+      flatten(
+        await errorsOf(ImportEvalCasesDto, {
+          cases: Array.from({ length: 101 }, (_, i) => ({
+            externalKey: `k-${i}`,
+            question: '怎么退款',
+          })),
+        }),
+      ),
+    ).toContain('arrayMaxSize');
+
+    expect(
+      flatten(
+        await errorsOf(ImportEvalCasesDto, {
+          cases: [{ question: '怎么退款' }],
+        }),
+      ),
+    ).toContain('isString');
+  });
+
   it('外部运行用例 500 条通过、501 条拒绝；结果同样 500 上限', async () => {
     const snapshot = {
       caseId: 'case-1',
@@ -190,6 +267,8 @@ describe('评测用例 DTO 输入上限', () => {
       gateMode: 'shadow',
       judgeSpecVersion: 'judge-1',
       metricSpecVersion: '3',
+      datasetVersionId: 'dsv-1',
+      variableMappingVersionId: 'mapv-1',
     };
     expect(
       await errorsOf(CreateExternalRunDto, {

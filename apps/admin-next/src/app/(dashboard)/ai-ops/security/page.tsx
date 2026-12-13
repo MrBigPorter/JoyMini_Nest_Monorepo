@@ -7,6 +7,7 @@ import { Button } from '@repo/ui';
 import { aiQualityApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
+import { TargetHistoryDrawer } from '@/components/ai-ops/TargetHistoryDrawer';
 import {
   canReadContext,
   canTriageSecurity,
@@ -32,6 +33,12 @@ const SECURITY_TYPE_OPTIONS = Object.entries(SECURITY_TYPE_LABELS).map(
   ([value, label]) => ({ value, label }),
 );
 
+const SECURITY_SOURCE_LABELS: Record<string, string> = {
+  db: '配置中心',
+  env: '环境变量',
+  default: '默认值（未配置）',
+};
+
 const SECURITY_STATUS_LABELS: Record<string, string> = {
   NEW: '待处理',
   CONFIRMED: '已确认攻击',
@@ -49,6 +56,7 @@ export default function AiSecurityPage() {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [page, setPage] = useState(1);
+  const [historyEventId, setHistoryEventId] = useState<string | null>(null);
   const role = useAiOpsRole();
   const canOpenContext = canReadContext(role);
   const canTriage = canTriageSecurity(role);
@@ -91,6 +99,10 @@ export default function AiSecurityPage() {
   );
 
   const summary = summaryData as AiSecuritySummary | undefined;
+  const injectionOff = summary?.mode === 'off';
+  const modeMismatch = summary?.modeMismatch === true;
+  const modeSource = summary?.modeSource;
+  const modeStale = summary?.modeStale === true;
   const list = (data?.list ?? []) as AiSecurityEventRow[];
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -99,10 +111,7 @@ export default function AiSecurityPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="安全事件"
-        description="注入检测命中汇总与明细（不存用户原文）；当前模式来自环境变量"
-      />
+      <PageHeader title="安全事件" />
 
       {summaryError ? (
         <AiErrorBanner
@@ -111,9 +120,39 @@ export default function AiSecurityPage() {
         />
       ) : null}
 
+      {injectionOff ? (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+        >
+          注入检测未启用（off）。当前命中数为 0
+          不代表安全，不能作为防护效果的依据。
+        </div>
+      ) : null}
+
+      {modeMismatch ? (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+        >
+          配置值「{summary?.configuredMode ?? '空'}」无法识别，检测实际按「
+          {labelOf(SECURITY_MODE_LABELS, summary?.mode ?? '')}
+          」生效；请修正环境变量或配置中心原值，页面不按配置原值显示。
+        </div>
+      ) : null}
+
+      {modeStale ? (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+        >
+          检测模式最近一次刷新失败，展示的是最后已知值；以服务端实际行为为准。
+        </div>
+      ) : null}
+
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="rounded-xl border p-4 dark:border-white/10">
-          <div className="text-xs text-gray-500">Detection mode</div>
+          <div className="text-xs text-gray-500">检测模式（生效值）</div>
           <div
             className="mt-1 text-xl font-semibold"
             title={summary?.mode ?? undefined}
@@ -124,9 +163,14 @@ export default function AiSecurityPage() {
                 ? '加载中…'
                 : '—'}
           </div>
+          <div className="mt-1 text-xs text-gray-500">
+            {summary?.modeSource
+              ? `来源：${SECURITY_SOURCE_LABELS[summary.modeSource] ?? summary.modeSource}`
+              : '来源：—'}
+          </div>
         </div>
         <div className="rounded-xl border p-4 dark:border-white/10">
-          <div className="text-xs text-gray-500">Total hits</div>
+          <div className="text-xs text-gray-500">命中总数</div>
           <div className="mt-1 text-xl font-semibold">
             {summary
               ? summary.total.toLocaleString()
@@ -136,7 +180,7 @@ export default function AiSecurityPage() {
           </div>
         </div>
         <div className="rounded-xl border p-4 dark:border-white/10">
-          <div className="text-xs text-gray-500">Latest hit</div>
+          <div className="text-xs text-gray-500">最近命中</div>
           <div className="mt-1 text-sm">
             {summary?.latestAt
               ? new Date(summary.latestAt).toLocaleString()
@@ -370,43 +414,51 @@ export default function AiSecurityPage() {
                   {labelOf(SECURITY_STATUS_LABELS, row.status ?? 'NEW')}
                 </td>
                 <td className="px-3 py-2">
-                  {canTriage ? (
-                    <div className="flex flex-wrap gap-1">
-                      {[
-                        ['CONFIRMED', '确认攻击'],
-                        ['FALSE_POSITIVE', '误报'],
-                        ['BLOCKED', '已拦截'],
-                      ].map(([next, label]) => (
-                        <button
-                          key={next}
-                          type="button"
-                          className="rounded border px-2 py-0.5 text-xs hover:bg-gray-50 dark:border-white/10 dark:hover:bg-white/5"
-                          onClick={async () => {
-                            const note =
-                              window.prompt('处置备注（可选）') ?? undefined;
-                            if (!window.confirm(`确认标记为「${label}」？`))
-                              return;
-                            try {
-                              await aiQualityApi.securityTriage(row.id, {
-                                status: next,
-                                note,
-                              });
-                              await Promise.all([
-                                refreshList(),
-                                refreshSummary(),
-                              ]);
-                            } catch (err: any) {
-                              window.alert(err?.message ?? '处置失败');
-                            }
-                          }}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <span className="text-xs text-gray-400">只读</span>
-                  )}
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      className="rounded border px-2 py-0.5 text-xs hover:bg-gray-50 dark:border-white/10 dark:hover:bg-white/5"
+                      onClick={() => setHistoryEventId(row.id)}
+                    >
+                      历史
+                    </button>
+                    {canTriage
+                      ? [
+                          ['CONFIRMED', '确认攻击'],
+                          ['FALSE_POSITIVE', '误报'],
+                          ['BLOCKED', '已拦截'],
+                        ].map(([next, label]) => (
+                          <button
+                            key={next}
+                            type="button"
+                            className="rounded border px-2 py-0.5 text-xs hover:bg-gray-50 dark:border-white/10 dark:hover:bg-white/5"
+                            onClick={async () => {
+                              const note =
+                                window.prompt('处置备注（可选）') ?? undefined;
+                              if (!window.confirm(`确认标记为「${label}」？`))
+                                return;
+                              try {
+                                await aiQualityApi.securityTriage(row.id, {
+                                  status: next,
+                                  note,
+                                });
+                                await Promise.all([
+                                  refreshList(),
+                                  refreshSummary(),
+                                ]);
+                              } catch (err: any) {
+                                window.alert(err?.message ?? '处置失败');
+                              }
+                            }}
+                          >
+                            {label}
+                          </button>
+                        ))
+                      : null}
+                    {canTriage ? null : (
+                      <span className="text-xs text-gray-400">只读</span>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}
@@ -437,6 +489,15 @@ export default function AiSecurityPage() {
           </Button>
         </div>
       </div>
+
+      {historyEventId ? (
+        <TargetHistoryDrawer
+          module="ai-security"
+          target={historyEventId}
+          title="安全事件处置历史"
+          onClose={() => setHistoryEventId(null)}
+        />
+      ) : null}
     </div>
   );
 }

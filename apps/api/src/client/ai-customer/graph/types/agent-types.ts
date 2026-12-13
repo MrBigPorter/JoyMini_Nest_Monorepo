@@ -8,6 +8,7 @@ import {
   AgentState,
   DebugInfo,
   RagCitation,
+  RetrievalMeta,
 } from '@api/client/ai-customer/graph/state';
 import { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
 import { ToolRegistryService } from '@api/client/ai-customer/graph/tools/tool-registry.service';
@@ -88,6 +89,8 @@ export interface TestChatResult {
   agentOutput: string;
   /** 本轮 RAG 引用（非 RAG 回答为空数组） */
   sources: RagCitation[];
+  /** 本轮是否检索、未检索/0 命中的原因；老调用方不依赖此字段 */
+  retrievalMeta?: RetrievalMeta;
   /** 写操作本轮生成的确认卡片；读操作/闲聊为 null */
   pendingConfirm?: Record<string, any> | null;
   /** debug=true 时返回完整流水线追踪数据 */

@@ -42,14 +42,21 @@ export interface LlmProviderConfig {
  * // config = { type: 'online', model: 'deepseek-chat', baseURL: '...', apiKey: '...' }
  * // 或 config = { type: 'local', model: 'qwen3.5:0.8b', baseURL: 'http://localhost:11434' }
  */
+export interface LlmCreateOptions {
+  temperature?: number;
+  /** 单次输出 token 上限；属性抽取等短任务用它控制成本。不传则用 provider 默认。 */
+  maxTokens?: number;
+}
+
 export function createLLM(
   config: LlmProviderConfig,
-  options: { temperature?: number } & Partial<LlmProviderConfig>,
+  options: LlmCreateOptions & Partial<LlmProviderConfig>,
 ) {
   if (config.type === 'online') {
     return new ChatOpenAI({
       model: config.model,
       temperature: options.temperature ?? 0,
+      ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
       // 流式模式下让 provider 在最后一条 chunk 带 usage，
       // 否则 usage_metadata 永远是 undefined，token 统计全为 0（#89 FR-4）
       streamUsage: true,
@@ -71,6 +78,9 @@ export function createLLM(
   return new ChatOllama({
     model: config.model,
     temperature: options.temperature ?? 0,
+    ...(options.maxTokens !== undefined
+      ? { numPredict: options.maxTokens }
+      : {}),
     baseUrl: config.baseURL,
   });
 }
@@ -306,7 +316,7 @@ export function createLlmWithFallback(
  */
 export function createLlmFromConfig(
   config: LlmProviderConfig,
-  options: { temperature?: number } = {},
+  options: LlmCreateOptions = {},
 ): Runnable {
   const primary = createLLM(config, options);
   const fallbackConfig = config.fallback;

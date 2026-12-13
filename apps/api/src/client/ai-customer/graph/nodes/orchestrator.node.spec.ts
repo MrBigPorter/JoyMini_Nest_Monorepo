@@ -31,6 +31,30 @@ jest.mock('@api/client/ai-customer/graph/llm-factory', () => {
   return { createLLM: createModel, createLlmFromConfig: createModel };
 });
 
+jest.mock(
+  '@api/client/ai-customer/graph/utils/session-attribute-extractor',
+  () => {
+    // 抽取器会调用同一个 LLM 实例；单测里 mock 掉它，避免消费
+    // `mockResolvedValueOnce` 队列，让意图决策拿到预期的回复。
+    // 这里仍走真实的确定性抽取，保留「同轮可见」断言。
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const {
+      updateContextState,
+    } = require('@api/client/ai-customer/graph/utils/context-state-utils');
+    return {
+      ATTRIBUTE_EXTRACT_TAG: 'attribute-extraction',
+      resolveSessionAttributes: jest.fn(
+        async (previous: any, text: string) => ({
+          update: updateContextState(previous, text),
+          source: 'deterministic',
+          reason: 'disabled',
+          latencyMs: 0,
+        }),
+      ),
+    };
+  },
+);
+
 jest.mock('./orchestrator-utils/direct-handlers', () => ({
   handleGeneralChat: jest.fn(async () => ({
     messages: [],
@@ -39,6 +63,10 @@ jest.mock('./orchestrator-utils/direct-handlers', () => ({
   })),
   handleRagQuery: jest.fn(),
   retrieveKnowledge: jest.fn(async () => []),
+}));
+
+jest.mock('./orchestrator-utils/multi-intent-decider', () => ({
+  decideMultiIntentWithLLM: jest.fn(),
 }));
 
 // 只包一层 spy，内部仍执行真实实现：用于断言「哪些输出进入了最终合成」。
@@ -311,6 +339,225 @@ describe('orchestrator · 转人工排序（N-7 回归）', () => {
 });
 
 /**
+ * Cycle 2：转人工出口不能吞掉知识库答案。
+ *
+ * 端到端失败样本：
+ * - r47「遇到骗子卖家怎么投诉」：情绪词在检索前触发转人工，举报路径整轮缺席；
+ * - r15/r67：Agent 给出「我做不了，转人工」，知识库随后补上了答案，
+ *   但 transferToHuman 没撤销，服务端用离线留言话术覆盖了正确答案。
+ */
+describe('orchestrator · 转人工前的知识作答（Cycle 2）', () => {
+  // ragRetrievalService 必须传入，否则知识库兜底整条不发。
+  const ragService = { retrieve: jest.fn() };
+  const node = createOrchestratorNode({} as any, {} as any, ragService as any);
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const {
+    handleRagQuery,
+    retrieveKnowledge,
+  } = require('./orchestrator-utils/direct-handlers');
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    retrieveKnowledge.mockResolvedValue([]);
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: {
+        content: '已为您转接人工 [TRANSFER_TO_HUMAN]',
+        error: undefined,
+      },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+  });
+
+  afterEach(() => {
+    // 这里是 mockResolvedValue（持久实现），不还原会污染后续 describe
+    // 里「没显式设置 handleRagQuery」的用例。
+    (handleRagQuery as jest.Mock).mockReset();
+  });
+
+  it('情绪词命中的信息题：知识库有答案时不转人工', async () => {
+    // 「遇到骗子卖家怎么投诉」带强负面词「骗子/投诉」，旧逻辑在检索前
+    // 就转人工，举报路径整轮缺席。信息题 + 知识库命中 → 直接作答。
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '举报路径：店铺页 → Report Seller → 提交' }],
+      ragSources: [{ chunkId: 'report-seller#1' }],
+    });
+
+    const result = await node(
+      makeState('遇到骗子卖家怎么投诉', [{ label: 'rag', score: 0.95 }], {
+        intent: 'rag',
+      }),
+    );
+
+    expect(result.transferToHuman).toBeFalsy();
+    expect(result.transferReason).toBeFalsy();
+    expect(result.ragSources).toHaveLength(1);
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('Report Seller');
+  });
+
+  it('情绪词命中的信息题：知识库没命中仍按原逻辑转人工', async () => {
+    handleRagQuery.mockResolvedValue({ messages: [], ragSources: [] });
+
+    const result = await node(
+      makeState('遇到骗子卖家怎么投诉', [{ label: 'rag', score: 0.95 }], {
+        intent: 'rag',
+      }),
+    );
+
+    expect(result.transferToHuman).toBe(true);
+    expect(result.transferReason).toBe('negative_sentiment');
+  });
+
+  it('知识库替换 Agent 的拒绝话术后，撤销该 Agent 的转人工标记', async () => {
+    // r15/r67：Agent 说「我做不了，转人工」，但知识库给出了完整答案。
+    // 若保留 transferToHuman，服务端会用离线留言话术覆盖刚生成的答案。
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: {
+        content: '这个不在我的服务范围 [TRANSFER_TO_HUMAN]',
+        error: undefined,
+      },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: 'My Orders → Cancel → 选原因 → 提交' }],
+      ragSources: [{ chunkId: 'order-management#1' }],
+    });
+
+    const result = await node(
+      makeState('怎么取消订单？', [{ label: 'order', score: 0.95 }], {
+        intent: 'order',
+      }),
+    );
+
+    expect(result.transferToHuman).toBeFalsy();
+    expect(result.transferReason).toBeFalsy();
+    expect(result.ragSources).toHaveLength(1);
+  });
+});
+
+/**
+ * 咨询客服渠道：先检索，命中作答；未命中或检索异常给固定站内指引。
+ *
+ * 端到端失败样本（run cmxknagyh004drr3zrfziu716 · …880i）：
+ * 「客服电话是多少」里的「客服」命中显式转人工关键词，在检索前短路，
+ * 用户只拿到离线留言。这里锁住新出口：咨询式不转人工，且必须尝试检索。
+ */
+describe('orchestrator · 咨询客服渠道（先检索再作答）', () => {
+  const ragService = { retrieve: jest.fn() };
+  const node = createOrchestratorNode({} as any, {} as any, ragService as any);
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { handleRagQuery } = require('./orchestrator-utils/direct-handlers');
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    (handleRagQuery as jest.Mock).mockReset();
+  });
+
+  it('知识库命中：返回带来源的答案，不转人工', async () => {
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '客服电话：400-000-0000（工作日 9:00-18:00）' }],
+      ragSources: [{ chunkId: 'support-channel#1' }],
+    });
+
+    // intent 为空：咨询式要绕过意图门控强制检索（force）
+    const result = await node(makeState('客服电话是多少', [], { intent: '' }));
+
+    expect(result.transferToHuman).toBeFalsy();
+    expect(result.ragSources).toHaveLength(1);
+    expect(result.retrievalMeta).toMatchObject({ attempted: true });
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('400-000-0000');
+  });
+
+  it('上一轮转人工的标记不会残留到知识作答', async () => {
+    // LangGraph 对缺失键不调 reducer：上一轮 transferToHuman=true 会保留下来，
+    // 若本轮作答不显式清掉，服务端会把知识答案又推进离线留言。
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '客服入口：我的 → 客服中心' }],
+      ragSources: [{ chunkId: 'support-channel#1' }],
+    });
+
+    const result = await node(
+      makeState('怎么联系人工客服', [], {
+        intent: '',
+        transferToHuman: true,
+        transferReason: 'explicit_request',
+      }),
+    );
+
+    expect(result.transferToHuman).toBe(false);
+    expect(result.transferReason).toBe('');
+    expect(result.ragSources).toHaveLength(1);
+  });
+
+  it('知识库未命中：返回固定站内渠道指引，不转人工', async () => {
+    handleRagQuery.mockResolvedValue({ messages: [], ragSources: [] });
+
+    const writes: string[] = [];
+    const spy = jest
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: any) => {
+        writes.push(String(chunk));
+        return true;
+      });
+
+    let result: any;
+    try {
+      result = await node(
+        makeState('怎么联系人工客服', [], { intent: 'general' }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(result.transferToHuman).toBe(false);
+    expect(result.retrievalMeta).toMatchObject({ attempted: true });
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('客服中心');
+
+    // intent 事件要能区分「给了渠道指引」与「正常知识作答」
+    const events = writes
+      .filter((line) => line.trim().startsWith('{'))
+      .map((line) => JSON.parse(line));
+    const intent = events.find((e) => e.stage === 'intent');
+    expect(intent).toMatchObject({ fallback: 'support_channel_guide' });
+  });
+
+  it('检索异常：仍给渠道指引并标记 service_error，不静默转人工', async () => {
+    handleRagQuery.mockRejectedValue(new Error('infinity timeout'));
+
+    const result = await node(
+      makeState('客服的联系方式是什么', [], { intent: '' }),
+    );
+
+    expect(result.transferToHuman).toBe(false);
+    expect(result.messages.length).toBeGreaterThan(0);
+    expect(result.retrievalMeta).toMatchObject({
+      attempted: false,
+      skipReason: 'service_error',
+    });
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('客服中心');
+  });
+
+  it('咨询 + 明确负面情绪 + 未命中：按情绪兜底转人工', async () => {
+    handleRagQuery.mockResolvedValue({ messages: [], ragSources: [] });
+
+    const result = await node(
+      makeState('气死了，客服电话到底是多少', [], { intent: '' }),
+    );
+
+    expect(result.transferToHuman).toBe(true);
+    expect(result.transferReason).toBe('negative_sentiment');
+  });
+});
+
+/**
  * 强制检索：业务意图 + 信息类问题，回答前必须先问知识库。
  * 这里只验证「有没有发起检索、跳过原因是什么」；生成质量由端到端验收覆盖。
  */
@@ -322,6 +569,10 @@ describe('orchestrator · 信息类问题强制检索', () => {
   } = require('./orchestrator-utils/direct-handlers');
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { synthesizeAnswers } = require('./orchestrator-utils/result-utils');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const {
+    decideMultiIntentWithLLM,
+  } = require('./orchestrator-utils/multi-intent-decider');
 
   const ragChunk = {
     chunkId: 'c1',
@@ -360,6 +611,14 @@ describe('orchestrator · 信息类问题强制检索', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     retrieveKnowledge.mockResolvedValue([]);
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: {
+        content: '已为您转接人工 [TRANSFER_TO_HUMAN]',
+        error: undefined,
+      },
+      tools: [],
+      contextMessagesCount: 0,
+    });
   });
 
   it('业务意图 + 信息类问题 → 先检索，再把结果交给 RAG 生成', async () => {
@@ -385,6 +644,7 @@ describe('orchestrator · 信息类问题强制检索', () => {
       ragService,
       null,
       expect.objectContaining({ prefetchedResults: [ragChunk] }),
+      expect.anything(),
     );
     expect(result.retrievalMeta).toEqual({ attempted: true, skipReason: null });
     expect(result.ragSources).toEqual([{ docId: 'shipping-policy' }]);
@@ -395,6 +655,50 @@ describe('orchestrator · 信息类问题强制检索', () => {
       'orderAgent',
       'rag',
     ]);
+  });
+
+  it('主 Agent 只有拒绝话术 → 知识库答案替换输出', async () => {
+    const { node } = buildNode();
+    retrieveKnowledge.mockResolvedValue([ragChunk]);
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: { content: '这个不在我的服务范围', error: undefined },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '偏远地区 5-8 个工作日。' }],
+      ragSources: [{ docId: 'shipping-policy' }],
+    });
+
+    await node(
+      makeState('宿务要几天才能送到', [{ label: 'order', score: 0.9 }]),
+    );
+
+    // 没有工具事实 → KB 替换拒绝话术，不能把「不在服务范围」合成给用户
+    const synthOutputs = synthesizeAnswers.mock.calls.at(-1)?.[1] ?? [];
+    expect(synthOutputs.map((o: any) => o.label)).toEqual(['rag']);
+    expect(synthOutputs[0]?.content).toContain('偏远地区 5-8 个工作日。');
+  });
+
+  it('Agent 报错 → 知识库答案替换输出', async () => {
+    const { node } = buildNode();
+    retrieveKnowledge.mockResolvedValue([ragChunk]);
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: { content: '', error: 'tool timeout' },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '偏远地区 5-8 个工作日。' }],
+      ragSources: [{ docId: 'shipping-policy' }],
+    });
+
+    await node(
+      makeState('宿务要几天才能送到', [{ label: 'order', score: 0.9 }]),
+    );
+
+    const synthOutputs = synthesizeAnswers.mock.calls.at(-1)?.[1] ?? [];
+    expect(synthOutputs.map((o: any) => o.label)).toEqual(['rag']);
   });
 
   it('检索了但 0 候选 → attempted=true，与「没检索」可区分', async () => {
@@ -448,17 +752,18 @@ describe('orchestrator · 信息类问题强制检索', () => {
     expect(handleGeneralChat).toHaveBeenCalledTimes(1);
   });
 
-  it('非信息类问题不检索', async () => {
+  it('问句不在词表内，但意图可咨询 → 仍然检索', async () => {
+    // 预取判据只看意图：词表漏掉的「我的余额是多少」也要查库（基线 r47/r67）
     const { node } = buildNode();
 
     const result = await node(
       makeState('我的余额是多少', [{ label: 'wallet', score: 0.9 }]),
     );
 
-    expect(retrieveKnowledge).not.toHaveBeenCalled();
+    expect(retrieveKnowledge).toHaveBeenCalledTimes(1);
     expect(result.retrievalMeta).toEqual({
-      attempted: false,
-      skipReason: 'not_informational',
+      attempted: true,
+      skipReason: null,
     });
   });
 
@@ -478,19 +783,87 @@ describe('orchestrator · 信息类问题强制检索', () => {
     });
   });
 
-  it('意图本身就是 rag 时不重复预取', async () => {
+  it('意图本身就是 rag 时复用预取，不二次检索', async () => {
     const { node } = buildNode();
+    retrieveKnowledge.mockResolvedValue([ragChunk]);
     handleRagQuery.mockResolvedValue({
       messages: [{ content: '规则如下。' }],
       ragSources: [{ docId: 'rules' }],
     });
 
-    // 非信息类问句也照样算「检索过」：rag handler 自己会检索
     const result = await node(
       makeState('我的优惠券', [{ label: 'rag', score: 0.9 }]),
     );
 
-    expect(retrieveKnowledge).not.toHaveBeenCalled();
+    // 预取在裁决前只发一次；rag handler 直接复用这份结果
+    expect(retrieveKnowledge).toHaveBeenCalledTimes(1);
+    expect(handleRagQuery).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      null,
+      expect.objectContaining({ prefetchedResults: [ragChunk] }),
+      expect.anything(),
+    );
+    expect(result.retrievalMeta).toEqual({ attempted: true, skipReason: null });
+  });
+
+  it('多意图 ask + 检索命中 → 先给知识答案，再附澄清句', async () => {
+    const { node } = buildNode();
+    retrieveKnowledge.mockResolvedValue([ragChunk]);
+    decideMultiIntentWithLLM.mockResolvedValue({
+      action: 'ask',
+      message: '你想咨询订单还是钱包？',
+    });
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '退款会在 3-5 个工作日到账。' }],
+      ragSources: [{ docId: 'refund-policy' }],
+    });
+
+    const result = await node(
+      makeState('退款和钱包余额有什么区别', [
+        { label: 'order', score: 0.9 },
+        { label: 'wallet', score: 0.88 },
+      ]),
+    );
+
+    // 裁决前发出的预取必须被复用，不能再检索一次
+    expect(decideMultiIntentWithLLM).toHaveBeenCalledTimes(1);
+    expect(retrieveKnowledge).toHaveBeenCalledTimes(1);
+    expect(handleRagQuery).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      null,
+      expect.objectContaining({ prefetchedResults: [ragChunk] }),
+      expect.anything(),
+    );
+    const last = result.messages.at(-1);
+    expect(String(last?.content)).toContain('退款会在 3-5 个工作日到账。');
+    expect(String(last?.content)).toContain('你想咨询订单还是钱包？');
+    expect(result.ragSources).toEqual([{ docId: 'refund-policy' }]);
+    expect(result.retrievalMeta).toEqual({ attempted: true, skipReason: null });
+  });
+
+  it('多意图 ask + 检索未命中 → 保持只澄清', async () => {
+    const { node } = buildNode();
+    retrieveKnowledge.mockResolvedValue([]);
+    decideMultiIntentWithLLM.mockResolvedValue({
+      action: 'ask',
+      message: '你想咨询订单还是钱包？',
+    });
+
+    const result = await node(
+      makeState('退款和钱包余额有什么区别', [
+        { label: 'order', score: 0.9 },
+        { label: 'wallet', score: 0.88 },
+      ]),
+    );
+
+    expect(handleRagQuery).not.toHaveBeenCalled();
+    const last = result.messages.at(-1);
+    expect(String(last?.content)).toBe('你想咨询订单还是钱包？');
+    // 检索过但 0 候选：与「没检索」可区分
     expect(result.retrievalMeta).toEqual({ attempted: true, skipReason: null });
   });
 
@@ -577,6 +950,7 @@ describe('orchestrator · 闲聊兜底前的知识库检索', () => {
       ragService,
       null,
       expect.objectContaining({ queryRewriteService: rewriteService }),
+      expect.anything(),
     );
     expect(handleGeneralChat).not.toHaveBeenCalled();
     expect(result.ragSources).toEqual([{ docId: 'coupon-faq' }]);
@@ -628,7 +1002,7 @@ describe('orchestrator · 闲聊兜底前的知识库检索', () => {
     expect(handleGeneralChat).toHaveBeenCalledTimes(1);
     expect(result.retrievalMeta).toEqual({
       attempted: false,
-      skipReason: 'not_informational',
+      skipReason: 'general_chat',
     });
   });
 });
@@ -654,8 +1028,15 @@ describe('orchestrator · 提示词归因', () => {
       intent: 'wallet',
     });
 
+  // 多意图裁决已独立成模块；这里直接命中 mock，不再靠 LLM 返回 'all'
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const {
+    decideMultiIntentWithLLM,
+  } = require('./orchestrator-utils/multi-intent-decider');
+
   beforeEach(() => {
     jest.clearAllMocks();
+    decideMultiIntentWithLLM.mockReset();
     (runStandardAgent as jest.Mock).mockReset();
     (runStandardAgent as jest.Mock).mockResolvedValue(agentOk());
   });
@@ -704,7 +1085,7 @@ describe('orchestrator · 提示词归因', () => {
 
   it('多 agent：主绑定取第一个成功的，全部绑定都记录', async () => {
     // 分数接近 → 编排让 LLM 决定；这里明确回答 all，两个 agent 都执行。
-    invokeMock.mockResolvedValueOnce({ content: 'all' });
+    decideMultiIntentWithLLM.mockResolvedValue({ action: 'all' });
     const result = await makeNode()(
       makeState(
         '我的余额和优惠券',
@@ -725,7 +1106,7 @@ describe('orchestrator · 提示词归因', () => {
   });
 
   it('失败的 agent 不占主绑定', async () => {
-    invokeMock.mockResolvedValueOnce({ content: 'all' });
+    decideMultiIntentWithLLM.mockResolvedValue({ action: 'all' });
     (runStandardAgent as jest.Mock).mockImplementation(async (opts: any) => {
       if (opts.tag === 'coupon') throw new Error('boom');
       return agentOk('余额 100 元');
@@ -792,7 +1173,10 @@ describe('orchestrator · 提示词归因', () => {
  */
 describe('orchestrator · 工具循环触顶标注', () => {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { renderMetrics, resetMetricsForTest } = require('@api/common/metrics/metrics');
+  const {
+    renderMetrics,
+    resetMetricsForTest,
+  } = require('@api/common/metrics/metrics');
 
   const node = createOrchestratorNode({} as any, {} as any);
 
@@ -844,5 +1228,299 @@ describe('orchestrator · 工具循环触顶标注', () => {
     const last = result.messages[result.messages.length - 1];
     expect(String(last.content)).not.toContain('没能给出完整答复');
     expect(renderMetrics()).not.toContain('ai_agent_max_iterations_total 1');
+  });
+});
+
+/**
+ * 会话事实同轮可见：本轮抽取结果必须进入所有回答路径，
+ * 合成必须使用工具事实合并后的最新状态。
+ */
+describe('orchestrator · 会话事实同轮可见', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { handleRagQuery } = require('./orchestrator-utils/direct-handlers');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { synthesizeAnswers } = require('./orchestrator-utils/result-utils');
+
+  const buildNode = () => {
+    const ragService = { retrieve: jest.fn() };
+    return {
+      ragService,
+      node: createOrchestratorNode({} as any, {} as any, ragService as any),
+    };
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: { content: '好的', error: undefined },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+  });
+
+  it('通用闲聊路径收到本轮抽取的槽位', async () => {
+    const { node } = buildNode();
+
+    await node(
+      makeState('你好，我预算 800', [{ label: 'general', score: 0.9 }]),
+    );
+
+    expect(handleGeneralChat).toHaveBeenCalledTimes(1);
+    const passed = (handleGeneralChat as jest.Mock).mock.calls[0][3];
+    expect(passed.slots.budget).toBe('800');
+  });
+
+  it('RAG 路径收到本轮抽取的槽位', async () => {
+    const { node } = buildNode();
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '规则如下。' }],
+      ragSources: [{ docId: 'rules' }],
+    });
+
+    await node(makeState('我预算 800', [{ label: 'rag', score: 0.9 }]));
+
+    expect(handleRagQuery).toHaveBeenCalledTimes(1);
+    const passed = (handleRagQuery as jest.Mock).mock.calls[0][5];
+    expect(passed.slots.budget).toBe('800');
+  });
+
+  it('合成使用包含本轮工具事实的最新状态', async () => {
+    const { node } = buildNode();
+    (runStandardAgent as jest.Mock).mockResolvedValueOnce({
+      result: {
+        content: '你的余额是 100 元。',
+        error: undefined,
+        toolCallInfos: [
+          {
+            name: 'getWalletBalance',
+            args: {},
+            result: JSON.stringify({ ok: true, data: { available: 100 } }),
+          },
+        ],
+      },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+
+    await node(
+      makeState('帮我查余额', [{ label: 'wallet', score: 0.95 }], {
+        intent: 'wallet',
+      }),
+    );
+
+    const options = synthesizeAnswers.mock.calls.at(-1)?.[5];
+    expect(options.contextState.slots.walletBalance).toEqual({
+      available: 100,
+    });
+  });
+
+  it('抽取日志只含键名与计数，不含槽位值', async () => {
+    const writes: string[] = [];
+    const spy = jest
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: any) => {
+        writes.push(String(chunk));
+        return true;
+      });
+
+    try {
+      await buildNode().node(
+        makeState('你好，我预算 800', [{ label: 'general', score: 0.9 }]),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    const line = writes
+      .join('')
+      .split('\n')
+      .find((item) => item.includes('session facts'));
+    expect(line).toBeDefined();
+    expect(line).toContain('budget');
+    // Nest 日志前缀带 PID，值断言只看 session facts 之后的 JSON 载荷。
+    const payload = line!.split('session facts:')[1] ?? '';
+    expect(payload).not.toContain('800');
+  });
+
+  it('工具事实合并日志只含键名与计数，不含事实值', async () => {
+    const writes: string[] = [];
+    const spy = jest
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((chunk: any) => {
+        writes.push(String(chunk));
+        return true;
+      });
+
+    try {
+      (runStandardAgent as jest.Mock).mockResolvedValueOnce({
+        result: {
+          content: '你的余额是 100 元。',
+          error: undefined,
+          toolCallInfos: [
+            {
+              name: 'getWalletBalance',
+              args: {},
+              result: JSON.stringify({ ok: true, data: { available: 100 } }),
+            },
+          ],
+        },
+        tools: [],
+        contextMessagesCount: 0,
+      });
+      await buildNode().node(
+        makeState('帮我查余额', [{ label: 'wallet', score: 0.95 }], {
+          intent: 'wallet',
+        }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    const line = writes
+      .join('')
+      .split('\n')
+      .find((item) => item.includes('"stage":"tool_merge"'));
+    expect(line).toBeDefined();
+    expect(line).toContain('walletBalance');
+    expect(line).not.toContain('100');
+  });
+
+  it('空 labels 早退仍返回本轮更新后的状态', async () => {
+    const { node } = buildNode();
+
+    const result = await node(makeState('你好，我预算 800', []));
+
+    expect(result.contextState.slots.budget).toBe('800');
+  });
+
+  it('转人工早退仍返回本轮更新后的状态', async () => {
+    const { node } = buildNode();
+
+    const result = await node(makeState('我要转人工，我预算 800', []));
+
+    expect(result.transferToHuman).toBe(true);
+    expect(result.contextState.slots.budget).toBe('800');
+  });
+
+  it('澄清早退仍返回本轮更新后的状态', async () => {
+    const { node } = buildNode();
+
+    const result = await node(
+      makeState('说说手机', [{ label: 'order', score: 0.95 }], {
+        intent: 'order',
+        contextState: {
+          activeEntity: '包包',
+          slots: {},
+          corrections: [{ from: '苹果手机', to: '包包', at: Date.now() }],
+          unresolved: [],
+        },
+      }),
+    );
+
+    expect(result.contextState.activeEntity).toBe('包包');
+    expect(result.contextState.corrections).toHaveLength(1);
+  });
+});
+
+describe('orchestrator · 敏感业务域确定性模板', () => {
+  const node = createOrchestratorNode({} as any, {} as any);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    delete process.env.AI_SENSITIVE_DOMAIN_REPLIES_ENABLED;
+  });
+
+  it('人脸识别不通过：直接返回模板，不进入 agent 流水线', async () => {
+    const result = await node(
+      makeState('人脸识别不通过怎么办', [{ label: 'kyc', score: 0.92 }], {
+        intent: 'kyc',
+      }),
+    );
+
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('光线');
+    expect(result.transferToHuman).toBe(false);
+    expect(result.promptBinding).toMatchObject({
+      name: 'sensitive_domain_template',
+      source: 'code',
+      agent: 'kyc_face_verification',
+    });
+    expect(runStandardAgent).not.toHaveBeenCalled();
+  });
+
+  it('证件上传失败：意图分数偏低也能命中（早于分数过滤）', async () => {
+    const result = await node(
+      makeState('身份证上传失败', [{ label: 'kyc', score: 0.2 }], {
+        intent: 'kyc',
+      }),
+    );
+
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('证件原件');
+    expect(result.promptBinding).toMatchObject({
+      agent: 'kyc_document_upload',
+    });
+  });
+
+  it('提现引导：返回站内路径，不转人工', async () => {
+    const result = await node(
+      makeState('怎么提现', [{ label: 'wallet', score: 0.9 }], {
+        intent: 'wallet',
+      }),
+    );
+
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('钱包');
+    expect(result.transferToHuman).toBe(false);
+  });
+
+  it('英文问句返回英文模板', async () => {
+    const result = await node(
+      makeState('How do I withdraw money?', [{ label: 'wallet', score: 0.9 }], {
+        intent: 'wallet',
+      }),
+    );
+
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('Withdraw');
+    expect(String(last.content)).not.toContain('提现');
+  });
+
+  it('开关关闭：回退原有 agent 路径', async () => {
+    process.env.AI_SENSITIVE_DOMAIN_REPLIES_ENABLED = 'false';
+
+    const result = await node(
+      makeState('人脸识别不通过怎么办', [{ label: 'kyc', score: 0.92 }], {
+        intent: 'kyc',
+      }),
+    );
+
+    expect(runStandardAgent).toHaveBeenCalled();
+    expect(result.promptBinding?.name).not.toBe('sensitive_domain_template');
+  });
+
+  it('意图命中但无对应模板：回退原有 agent 路径', async () => {
+    const result = await node(
+      makeState('KYC 审核要多久', [{ label: 'kyc', score: 0.92 }], {
+        intent: 'kyc',
+      }),
+    );
+
+    expect(runStandardAgent).toHaveBeenCalled();
+    expect(result.promptBinding?.name).not.toBe('sensitive_domain_template');
+  });
+
+  it('动作请求不吸进模板：提现确认卡流程保持原样', async () => {
+    const result = await node(
+      makeState('我要提现 100 元', [{ label: 'wallet', score: 0.95 }], {
+        intent: 'wallet',
+      }),
+    );
+
+    expect(runStandardAgent).toHaveBeenCalled();
+    expect(result.promptBinding?.name).not.toBe('sensitive_domain_template');
   });
 });

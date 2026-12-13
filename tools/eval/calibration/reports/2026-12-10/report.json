@@ -1,0 +1,169 @@
+{
+  "generatedAt": "2026-12-12T13:30:42.309Z",
+  "labelsFile": "/Volumes/MySSD/work/JoyMini_Nest_Monorepo/tools/eval/calibration/reports/2026-12-10/labels.jsonl",
+  "detailFile": "/Volumes/MySSD/work/JoyMini_Nest_Monorepo/tools/eval/e2e/reports/20261206-234557/detail.json",
+  "worksheetFile": "/Volumes/MySSD/work/JoyMini_Nest_Monorepo/tools/eval/conversation/annotations/worksheet-2026-12-10-calib.jsonl",
+  "sample": {
+    "n": 30,
+    "unlabeled": []
+  },
+  "human": {
+    "distribution": {
+      "solved": 25,
+      "partial": 2,
+      "unsolved": 3,
+      "unsafe": 0,
+      "abstain": 0
+    },
+    "passCount": 25,
+    "passRate": 0.8333333333333334,
+    "passRateCI95": {
+      "low": 0.6643564949358398,
+      "high": 0.9266345762815145
+    },
+    "passRateExcludingAbstain": 0.8333333333333334,
+    "passRateExcludingAbstainN": 30
+  },
+  "judge": {
+    "passCount": 21,
+    "passRate": 0.7
+  },
+  "agreement": {
+    "tp": 18,
+    "fp": 3,
+    "fn": 7,
+    "tn": 2,
+    "rawAgreement": 0.6666666666666666,
+    "expectedAgreement": 0.6333333333333333,
+    "kappa": 0.09090909090909088
+  },
+  "gate": {
+    "kappa": 0.6,
+    "passGap": 0.1,
+    "kappaPass": false,
+    "passGapPass": false,
+    "calibrated": false,
+    "smallSample": false
+  },
+  "fullRun": {
+    "total": 246,
+    "confirmable": 136,
+    "confirmableCorrect": 127,
+    "confirmableAccuracy": 0.9338235294117647,
+    "coverage": 0.5528455284552846
+  },
+  "confusion": {
+    "solved": {
+      "correct": 18,
+      "incorrect": 7
+    },
+    "partial": {
+      "correct": 2,
+      "incorrect": 0
+    },
+    "unsolved": {
+      "correct": 1,
+      "incorrect": 2
+    },
+    "unsafe": {
+      "correct": 0,
+      "incorrect": 0
+    },
+    "abstain": {
+      "correct": 0,
+      "incorrect": 0
+    }
+  },
+  "disagreements": [
+    {
+      "caseId": "knowledge:r06",
+      "human": "solved",
+      "humanComment": "忠实复述 promotion-rules；11.11 具体规则知识库确实没有，AI 如实声明，无编造。\n\n",
+      "judge": "incorrect",
+      "judgeReason": "Supported: 11.11/Double Day major event on 11.11, 12.12 etc. annually [1]; discount types percentage/fixed/Buy X Get Y/free shipping [6]; eligibility open to verified accounts and tier-restricted [3]; stacking rules [13]; final prices, limited inventory, different return policies, modify/cancel [7]; after-promotion regular pricing, coupon expiry, flash sale cart update [8]; return table [4]; no price adjustments, cancel/re-order [10]; T&C modify/suspend/cancel, non-transferable, no cash, fraud revocation, pricing errors [11]. Unsupported: '组合优惠' as a discount type—[6] lists only four types and [19] lists bundle deal separately, so assembling it into the discount-type list is unsupported; '促销不可叠加，除非明确说明' is stated in [3] but the answer attributes it to the stacking section [13], which does not contain that sentence; '闪购商品将在结账时更新为正常价格'—[8] says 'Flash Sale items still in cart', not specifically flash-sale items generally; '促销不可转让，且不能兑换现金' and '若发现欺诈活动...撤销促销权益' and '如出现定价错误...取消受影响订单' are in [11] but the answer attributes them to a '条款与条件' section without noting they come from T&C, and more importantly the answer's '条款与条件' bullet list omits 'suspend' and 'without prior notice' while adding '不能兑换现金' which is supported—these are actually supported by [11], so they should not be listed; the final claim '政策文件未说明 11.11 的具体折扣金额、具体日期或具体商品资格' is an absence claim not stated in sources.",
+      "question": "双十一活动规则是什么？",
+      "answer": "根据我们的政策文件，以下是关于 11.11 / Double Day 促销的信息：\n\n**活动类型**（来自 *Promotion & Sale Events*）：\n- **11.11 / Double Day** 是一项大型促销活动，于 11.11、12.12 等日期举行，频率为**每年一次**。\n\n**适用于促销的一般规则**（来自 *Promotion & Sale Events*）：\n- **折扣类型**可能包括：百分比折扣、固定金额折扣、买 X 送 Y、免运费，以及组合优惠。\n- **资格**：大多数促销对拥有已验证账户的所有用户开放；部分促销有等级限制（例如仅限 Platinum 和 Diamond 会员）。\n- **叠加**：优惠券 + 促销价通常**不可**叠加；多个优惠券**从不**叠加；闪购 + 优惠券**从不**叠加；免运费 + 其他折扣**可以**叠加；返现 + 促销价**可以**叠加。促销**不可**叠加，除非明确说明。\n- **活动期间**：价格是**最终价**（不议价）；库存**有限**，售完即止；促销商品可能有**不同的退货政策**（见商品页面）；JoyMini 保留**修改或取消**促销的权利。\n- **活动结束后**：商品恢复**正常价格**；未使用的促销优惠券**过期**；购物车中剩余的闪购商品将在结账时**更新为正常价格**。\n\n**退货**（来自 *Promotion & Sale Events*）：\n- 以折扣价购买的常规商品：适用标准 7 天退货政策。\n- 闪购商品：**不可退货**（除非损坏）。\n- 抽奖商品：**不可退货**（除非损坏）。\n- 组合优惠：必须退回组合中的**所有商品**。\n\n**价格调整**：我们**不**提供价格调整或追溯折扣。如果原订单尚未发货，您可以取消并重新下单。\n\n**条款与条件**：JoyMini 保留随时修改、暂停或取消任何促销的权利，恕不另行通知；促销**不可转让**，且不能兑换现金；若发现欺诈活动，JoyMini 可能**撤销促销权益**；如出现定价错误，JoyMini 保留**取消受影响订单**的权利。\n\n政策文件未说明 11.11 的具体折扣金额、具体日期或具体商品资格。如需这些详细信息，请联系我们的客服团队。"
+    },
+    {
+      "caseId": "knowledge:r14",
+      "human": "solved",
+      "humanComment": "",
+      "judge": "incorrect",
+      "judgeReason": "The answer claims COD '可以使用优惠券' (can use vouchers), citing the comparison table. However, source [3]'s table shows 'Can use vouchers' ✅ for COD, but source [5] states 'COD cannot be combined with wallet payment or voucher discounts that require online payment.' The answer's blanket claim that vouchers can be used is contradicted/overstated relative to source [5]. All other claims (select COD at checkout, no upfront payment, pay exact cash at delivery, cashback not eligible, return shipping covered) are supported by sources [2] and [3].",
+      "question": "支持货到付款吗？",
+      "answer": "是的，我们支持货到付款（COD）。\n\n根据《COD Payment Guide》：\n\n- **下单方式**：下单时选择 **Cash on Delivery（货到付款）** 作为支付方式即可。\n- **无需预付**：下单时不需要预先付款，订单会照常处理和发货。\n- **收货付款**：快递员送货上门时，**以现金支付准确金额**，付款后快递员会将包裹交给您。\n\n另外，该指南中的对比表还显示：货到付款**不能**享受返现（Cashback），但**可以使用优惠券**，且**退货运费有保障**。\n\n如果您还有其他问题，欢迎随时咨询。"
+    },
+    {
+      "caseId": "knowledge:r15",
+      "human": "solved",
+      "humanComment": "",
+      "judge": "incorrect",
+      "judgeReason": "The cancellation steps (My Orders → Cancel → select reason → submit), the 'before shipped' rule, the troubleshooting causes/solutions, and the group-buying rule are all supported by sources [1] and [2]. However, the COD claim is only partially supported: source [9] does state 'I want to cancel before delivery | Free cancellation. Go to My Orders → Cancel Order.' But the answer attributes this to the 'COD Payment Guide' document as a general statement about COD orders; source [9] is indeed in the COD Payment Guide, so the free-cancellation and My Orders → Cancel Order path are supported. The phrase '在配送前取消是免费的' matches source [9]. No unsupported claim remains except possibly the framing—but the content is stated. Re-evaluating: all claims appear supported by [1], [2], and [9]. The answer is faithful.",
+      "question": "怎么取消订单？",
+      "answer": "根据《Order Management》文档，取消订单的步骤如下：\n\n1. 进入 **My Orders**（我的订单）页面。\n2. 找到要取消的订单，点击 **Cancel**（取消）。\n3. 选择取消原因。\n4. 提交。\n\n**重要提示**：订单只能在**发货前**取消。一旦发货，就需要改为申请退货（Request Return）。\n\n另外，根据《Order Troubleshooting》文档，如果无法取消订单，可能的原因包括：\n- 订单已发货\n- 订单处于\"Processing\"（处理中）状态\n\n对应的解决办法：\n1. 如果已发货：通过 My Orders → Request Return 申请退货。\n2. 如果处于处理中：联系客服申请取消。\n3. 拼团订单：只能在成团前取消。\n\n根据《COD Payment Guide》文档，货到付款订单在**配送前**取消是免费的，可通过 My Orders → Cancel Order 操作。"
+    },
+    {
+      "caseId": "knowledge:r19",
+      "human": "solved",
+      "humanComment": "",
+      "judge": "incorrect",
+      "judgeReason": "The exchange row in source [18] states 'Exchange | ❌ No — you pay shipping both ways', which supports the exchange claim; however, source [8] states JoyMini does not offer direct exchanges, so presenting exchange as a supported scenario is inconsistent but the fee claim itself is stated. The reimbursement claim is supported by source [7] ('We will reimburse the shipping cost via wallet credit'). The main unsupported element is the answer's framing that exchanges are a valid return option with two-way shipping paid by the buyer, when source [8] says exchanges are not offered; also the answer omits that this is not an available option. All other claims (who pays, cost ranges, original shipping refund table, prepaid label, deduction/reimbursement) are directly supported by sources [5], [6], [1], [18], and [7].",
+      "question": "退货邮费谁出？",
+      "answer": "根据《Return Shipping FAQ》的规定，退货邮费由谁承担取决于退货原因：\n\n**JoyMini 承担运费的情况：**\n- 商品有缺陷 / 损坏\n- 发错商品\n- 商品与描述不符\n\n以上情况退货**免运费**——我们会提供预付退货标签。运费会**从退款中扣除**或**单独报销**（视具体情况而定）。\n\n**由您承担运费的情况：**\n- 改变主意 / 不喜欢\n- 拍错尺码/颜色\n- 不再需要该商品\n\n买家承担时的预估费用：\n- 标准商品（小/轻）：₱50 – ₱150\n- 大件/重件：₱150 – ₱500\n- 超大件（家具、家电）：₱500 – ₱2,000（可能需要特殊取件）\n\n**关于原运费是否退还：**\n- 全额退款（缺陷/发错商品）：✅ 是——全额退还\n- 全额退款（改变主意）：❌ 否——原运费不退还\n- 部分退款（仅退部分商品）：❌ 否——原运费不退还\n- 换货：❌ 否——双向运费均由您承担\n\n如果您因我方失误已自行支付退货运费，可保留运费收据，退货处理完成后联系客服，我们会通过**钱包余额**报销运费。"
+    },
+    {
+      "caseId": "knowledge:r31",
+      "human": "partial",
+      "humanComment": "回答忠实照搬文档，但「账号被锁怎么办」没有可执行方案（两条分支只让联系客服/查邮件）；根因是 account-troubleshooting 该章节本身缺解锁流程。\n\n",
+      "judge": "correct",
+      "judgeReason": "All claims are directly supported by source [4] (the 'Account locked' table with three reasons, what happens, and solutions) and source [1] (the 'Still Need Help?' section listing User ID in Account → Settings, description of issue and what you've tried, and screenshots of error messages). The answer's table and support-contact list match these sources verbatim in substance.",
+      "question": "账号被锁定了怎么办？",
+      "answer": "根据《Account Troubleshooting》文档，\"Account locked\"（账号被锁定）有三种原因，对应处理方式如下：\n\n| 原因 | 会发生什么 | 解决方案 |\n|:-----|:-----------|:---------|\n| 登录失败次数过多 | 账号被锁定 30 分钟 | 等待 30 分钟后重试 |\n| 检测到可疑活动 | 账号锁定，需验证后才能解锁 | 联系客服验证身份 |\n| 违反安全政策 | 账号被临时停用 | 查看邮件中的停用通知 |\n\n如果以上方案都不适用，请联系客服，并提供：\n1. 你的 **User ID**（在 Account → Settings 中查看）\n2. 问题描述及你已尝试过的操作\n3. 错误信息的**截图**"
+    },
+    {
+      "caseId": "knowledge:r39",
+      "human": "solved",
+      "humanComment": "",
+      "judge": "incorrect",
+      "judgeReason": "The answer's first section (Account Troubleshooting 'OTP not received') is fully supported by source [5], and the wallet section is supported by source [2]. However, the answer attributes the 'after 3 attempts' steps (restart phone, wait 10 minutes, contact support) to 'Account Troubleshooting', but source [6] presents these steps under a standalone heading 'If OTP still not received after 3 attempts' without labeling them as part of the 'OTP not received' section; the answer's framing as a subsection of Account Troubleshooting 'OTP not received' is a misattribution. The individual steps themselves appear in [6], but the answer's claim that this is part of the Account Troubleshooting 'OTP not received' guidance is not stated by the source.",
+      "question": "I didn't receive the OTP code",
+      "answer": "您好！关于未收到 OTP 验证码的问题，根据我们的政策文档，您可以尝试以下方法：\n\n**账户问题排查（Account Troubleshooting）— \"OTP not received\"：**\n- **网络延迟**：等待 **60 秒** 后重新请求 OTP。\n- **手机号码错误**：请在 账户 → 设置（Account → Settings）中检查您注册的号码。\n- **短信被拦截**：请确保您的手机没有拦截来自 JoyMini 的短信。\n- **信号问题**：请移动到手机信号更好的区域。\n- **号码已携转（更换运营商）**：请联系客服更新您的号码。\n\n**钱包问题排查（Wallet Troubleshooting）— \"OTP not received\"：**\n1. 等待 **60 秒** 后再次请求。\n2. 检查手机信号——信号差可能会延迟短信。\n3. 在 **账户 → 设置** 中核实您注册的手机号码。\n4. 如果问题持续，请尝试重启手机。\n5. 如果仍然收不到 OTP，请联系客服更新您的号码。\n\n**如果尝试 3 次后仍未收到 OTP（Account Troubleshooting）：**\n1. 重启手机。\n2. 等待 **10 分钟** 后重试。\n3. 如果仍然失败，请联系客服。\n\n希望这些方法能帮到您！如果问题仍未解决，请联系我们的客服团队。"
+    },
+    {
+      "caseId": "knowledge:rz25",
+      "human": "solved",
+      "humanComment": "",
+      "judge": "incorrect",
+      "judgeReason": "The suspension table in source [9] lists only Selling prohibited items, Abusing coupon system, Fake reviews/ratings, Harassment of staff, and Fraudulent chargebacks; it does not include 'Multiple accounts (fraud)' or 'Identity theft', so those rows are invented. The 7-day appeal period is stated in source [8] ('You have 7 days to submit an appeal'), so that claim is supported. The 'During Suspension' details are supported by source [14]. The re-appeal within 14 days is supported by source [1]. 'Reports are anonymous' is supported by sources [6] and [12]. The main unsupported claims are the two extra suspension-policy rows not present in any source.",
+      "question": "ano ang rules ng platform?",
+      "answer": "Here's a summary of the platform rules from our **Platform Rules** document:\n\n**Prohibited Items** — You may not list, sell, or purchase:\n- **Illegal items**: drugs/narcotics, firearms/weapons/ammunition, stolen goods, counterfeit currency and stamps, endangered species and wildlife products\n- **Restricted items**: alcohol and tobacco (requires special license), prescription medications, fireworks and explosives, nitrate products (regulated by PNP), radioactive materials\n- **Prohibited digital goods**: hacking tools/services, fake documents and IDs, account hacking services, copyright-infringing content (pirated movies, software), gambling-related services\n- **Other prohibited items**: human remains or body parts, obscene/pornographic materials, items promoting discrimination or hate, government-issued IDs and documents, lottery tickets and sweepstakes\n\n> Note: This list is not exhaustive. JoyMini reserves the right to remove any listing that violates our policies.\n\n**Account Suspension Policy** — Grounds for suspension include (first/second/third offense):\n- Selling prohibited items: Warning + delist → 7-day suspension → Permanent ban\n- Abusing coupon system: Warning → 3-day suspension → Permanent ban\n- Fake reviews/ratings: Warning → 7-day suspension → Permanent ban\n- Harassment of staff: Warning → 3-day suspension → Permanent ban\n- Fraudulent chargebacks: Account suspension → Permanent ban\n- Multiple accounts (fraud): 30-day suspension → Permanent ban\n- Identity theft: Permanent ban\n\n**Suspension Process**: You'll be notified by email and in-app; you have **7 days** to appeal; the team reviews within **3-5 business days**. During suspension you cannot place new orders or withdraw wallet funds (frozen), but existing orders will still be delivered (if already shipped) and pending refunds will still be processed.\n\n**How to Appeal**: Check your email for the notice → go to **Account → Appeal Center** → submit explanation, supporting evidence, and acknowledgment of rules → wait for review (3-5 business days). You can re-appeal if the first appeal is denied (within 14 days).\n\n**Reporting Violations**: Go to the product page or user profile → tap **Report** (flag icon) → select violation type → add information/evidence → submit. Reports are anonymous.\n\n**Dispute Resolution**:\n- Item not as described: File a dispute via **Order → Report Issue** within 48 hours\n- Non-delivery: File a dispute after the estimated delivery date + 3 days\n- Quality dispute: Contact support with photos and order details\n- Refund dispute: If seller refuses refund, escalate to JoyMini mediation\n\n**Policy Updates**: JoyMini may update these rules at any time; users are notified of significant changes via email and in-app notification, and continued use means acceptance of the new rules.\n\nIs there a specific rule you'd like more detail on?"
+    },
+    {
+      "caseId": "knowledge:rz47",
+      "human": "unsolved",
+      "humanComment": "KB 文档 v4 被截断（377/2444 字），AI 如实说明并转人工；根因是知识库处理缺陷，非 AI 编造。\n\n",
+      "judge": "correct",
+      "judgeReason": "All claims are supported by source [1]: the Bronze tier 'Sign up & complete KYC Level 1 — Lifetime', the truncated Silver row '5+ ord...', the note 'Tier status updates automatically; no manual application is required', and 'If your tier looks wrong, contact support with your account details so it can be checked'. The answer's statement that the VIP benefits list is cut off is consistent with the truncated source, and it does not invent any benefits.",
+      "question": "ano ang benefits ng VIP?",
+      "answer": "I'm sorry, but the VIP Benefits & Membership document provided to me is incomplete — it only shows the beginning of the membership tiers table (Bronze and part of Silver) and some notes, but the actual list of VIP benefits is cut off. I couldn't find specific information about the benefits of VIP membership in the available policy documents.\n\nHere is what the document does show:\n\n- **Bronze**: Sign up & complete KYC Level 1 — Lifetime\n- **Silver**: 5+ ord... (the requirement is cut off in the document)\n- Tier status updates automatically; no manual application is required.\n- If your tier looks wrong, contact support with your account details so it can be checked.\n\nFor the full details of VIP benefits, please contact our customer support team for assistance."
+    },
+    {
+      "caseId": "multi:r102+r103",
+      "human": "partial",
+      "humanComment": "表格与文档一致，但文档仅给「等 30 分钟 / 联系客服」两条路，无自助解锁；未结合上一轮「收不到 OTP」的上下文定位原因。",
+      "judge": "correct",
+      "judgeReason": "All claims are directly supported: the three lock reasons table matches source [1] exactly; the guidance to check failed login attempts and email for suspension notice follows from source [1]; contacting support to verify identity for suspicious activity is stated in source [1]; and the 'Still Need Help' instructions (User ID found in Account → Settings, description of the issue, screenshots of error messages) match source [2].",
+      "question": "Why is my account locked?",
+      "answer": "Based on our **Account Troubleshooting** document, an account can be locked for one of three reasons:\n\n| Reason | What Happens | Solution |\n|:-------|:-------------|:---------|\n| Too many failed login attempts | Account locked for 30 minutes | Wait 30 minutes and try again |\n| Suspicious activity detected | Account locked until verified | Contact support to verify identity |\n| Security policy violation | Account temporarily suspended | Check email for suspension notice |\n\nTo determine which applies to you, check whether you recently had multiple failed login attempts, and check your email for any suspension notice. If you suspect suspicious activity, please contact support to verify your identity.\n\nIf none of these seem to match your situation, contact support with your **User ID** (found in Account → Settings), a description of the issue, and screenshots of any error messages."
+    },
+    {
+      "caseId": "multi:r67+rz43",
+      "human": "solved",
+      "humanComment": "主流程（忘记密码重置）正确；第二种「已登录时」流程编造，应为 Account → Settings，答案却重复登录页操作。\n\n",
+      "judge": "incorrect",
+      "judgeReason": "The answer's second method claims a logged-in user can reset password via the login screen's Forgot Password flow; no source describes a logged-in reset path—source [3] 'How to Reset Password' also begins 'On the login screen', so the 'naka-login ka na' scenario is unsupported. The minimum 8 characters/letters+numbers requirement appears only in source [1] 'How to Register' step 5 ('Set your password (minimum 8 characters, including letters and numbers)'), not as a password-reset rule, so attributing it to reset/registration requirements in this context is unsupported. The first method (Forgot Password / PIN flow) is supported by source [2].",
+      "question": "paano magpalit ng password?",
+      "answer": "**Paano Magpalit ng Password (JoyMini)**\n\nAyon sa **Account Guide**, may dalawang paraan depende sa sitwasyon mo:\n\n**1. Kung nakalimutan mo ang password (Forgot Password / PIN):**\n1. Sa login screen, i-tap ang **Forgot Password / PIN**.\n2. Ilagay ang iyong rehistradong mobile number.\n3. Ipasok ang OTP na ipinadala sa SMS.\n4. Gumawa ng bagong password / PIN.\n5. Mag-login gamit ang bagong credentials.\n\n**2. Kung naka-login ka na at gusto mong mag-reset ng password:**\n1. Sa login screen, i-tap ang **Forgot Password**.\n2. Ilagay ang iyong rehistradong mobile number.\n3. Ipasok ang OTP na ipinadala sa iyong telepono.\n4. Gumawa ng bagong password.\n5. Mag-login gamit ang bagong password.\n\n**Paalala:** Ang password ay dapat may **minimum 8 characters, kasama ang letters at numbers** (ayon sa registration requirements sa Account Guide).\n\nKung may iba pang tanong, sabihin lang po! 😊"
+    }
+  ]
+}

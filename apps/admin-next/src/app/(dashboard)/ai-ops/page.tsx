@@ -5,6 +5,8 @@ import { useRequest } from 'ahooks';
 import { aiOpsApi, aiQualityApi, chatApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
+import { EffectStrip } from '@/components/ai-ops/effect-strip';
+import { RhythmCards } from '@/components/ai-ops/rhythm-cards';
 import { getVisibleRoutes } from '@/routes';
 import { useAiOpsRole } from '@/lib/ai-ops-permissions';
 import type {
@@ -174,22 +176,25 @@ interface AttentionRow {
 
 export default function AiOpsOverviewPage() {
   const role = useAiOpsRole();
-  // 侧边栏隐藏工程组后，首页快捷入口必须使用同一份可见性规则，避免单点隐藏。
+  // 首页出入口必须逐条复用侧边栏的可见性规则，不能按「工程组是否存在」判断：
+  // 配置中心对所有角色可见，按组判断会把 Runtime / 记忆等工程页一并暴露。
   const visibleRoutes = getVisibleRoutes(role);
-  const engineeringVisible = visibleRoutes.some(
-    (route) => route.group === 'AI Operations · 工程',
-  );
-  const aiOpsVisible = visibleRoutes.some((route) => route.path === '/ai-ops');
+  const visiblePaths = new Set(visibleRoutes.map((route) => route.path));
+  const aiOpsVisible = visiblePaths.has('/ai-ops');
+  const runtimeVisible = visiblePaths.has('/ai-ops/runtime');
+  const usageVisible = visiblePaths.has('/ai-ops/usage');
+  const securityVisible = visiblePaths.has('/ai-ops/security');
   const quickLinks = [
-    { href: '/ai-ops/quality', label: '质量待办', engineering: false },
-    { href: '/ai-ops/support', label: '转人工队列', engineering: false },
-    { href: '/ai-ops/security', label: '安全事件', engineering: true },
-    { href: '/ai-ops/insights', label: '运营洞察', engineering: false },
-    { href: '/ai-ops/runtime', label: 'AI Runtime', engineering: true },
-    { href: '/ai-ops/flows', label: '流程版本', engineering: true },
-    { href: '/ai-ops/usage', label: '用量与成本', engineering: true },
-    { href: '/ai-ops/memory', label: '客户记忆', engineering: true },
-  ].filter((link) => aiOpsVisible && (engineeringVisible || !link.engineering));
+    { href: '/ai-ops/quality', label: '质量待办' },
+    { href: '/ai-ops/support', label: '转人工队列' },
+    { href: '/ai-ops/security', label: '安全事件' },
+    { href: '/ai-ops/insights', label: '运营洞察' },
+    { href: '/ai-ops/runtime', label: 'AI Runtime' },
+    { href: '/ai-ops/config', label: '配置中心' },
+    { href: '/ai-ops/flows', label: '流程版本' },
+    { href: '/ai-ops/usage', label: '用量与成本' },
+    { href: '/ai-ops/memory', label: '客户记忆' },
+  ].filter((link) => aiOpsVisible && visiblePaths.has(link.href));
 
   const today = new Date().toISOString().slice(0, 10);
   const {
@@ -248,8 +253,9 @@ export default function AiOpsOverviewPage() {
   const ragQueue = queues.find((q) => q.name === 'rag-embedding');
   const failedCount = (failed as AiFailedJob[] | undefined)?.length ?? 0;
   const outboxFailed =
-    (outbox as AiOutboxItem[] | undefined)?.filter((i) => i.status === 'FAILED')
-      .length ?? 0;
+    (outbox as { items?: AiOutboxItem[] } | undefined)?.items?.filter(
+      (i) => i.status === 'FAILED',
+    ).length ?? 0;
   const summary = usage as AiUsageSummary | undefined;
   const feedback = feedbackData as AiFeedbackSummary | undefined;
   const security = securityData as AiSecuritySummary | undefined;
@@ -303,7 +309,7 @@ export default function AiOpsOverviewPage() {
     attentionRows.push({
       key: 'service-error',
       label: '服务故障待处理',
-      description: '先看失败类型为 SERVICE_ERROR 的反馈',
+      description: '先看「服务故障」类反馈',
       count: serviceError ?? 0,
       href: '/ai-ops/quality?failureKind=SERVICE_ERROR',
       updatedAt: feedbackDataAt,
@@ -329,11 +335,11 @@ export default function AiOpsOverviewPage() {
       updatedAt: slaDataAt,
     });
   }
-  if (engineeringVisible && securityReady && (securityNew ?? 0) > 0) {
+  if (securityVisible && securityReady && (securityNew ?? 0) > 0) {
     attentionRows.push({
       key: 'security-new',
       label: '安全待处理',
-      description: '状态为 NEW 的注入/安全事件',
+      description: '状态为「待处理」的注入/安全事件',
       count: securityNew ?? 0,
       href: '/ai-ops/security',
       updatedAt: securityDataAt,
@@ -355,14 +361,14 @@ export default function AiOpsOverviewPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="今日运营"
-        description="今天哪里不对：队列、未回复消息、SLA、Token"
-      />
+      <PageHeader title="今日运营" />
 
       <div className="text-xs text-gray-500">
         数据截止：{new Date().toLocaleString()}（页面每 15–60 秒刷新）
       </div>
+
+      <EffectStrip />
+      <RhythmCards />
 
       {hasError ? (
         <AiErrorBanner
@@ -426,9 +432,21 @@ export default function AiOpsOverviewPage() {
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="AI 队列等待"
-          value={queueLoading ? '—' : (aiQueue?.waiting ?? 0)}
-          hint={`active ${aiQueue?.active ?? 0} / failed ${aiQueue?.failed ?? 0}`}
-          href={engineeringVisible ? '/ai-ops/runtime' : undefined}
+          value={
+            queueLoading || queueError
+              ? '—'
+              : aiQueue?.available === false
+                ? '—'
+                : (aiQueue?.waiting ?? 0)
+          }
+          hint={
+            queueError
+              ? '加载失败'
+              : aiQueue?.available === false
+                ? '队列状态未知（连接失败）'
+                : `处理中 ${aiQueue?.active ?? 0} / 失败 ${aiQueue?.failed ?? 0}`
+          }
+          href={runtimeVisible ? '/ai-ops/runtime' : undefined}
         />
         <StatCard
           label="AI 死信"
@@ -436,17 +454,17 @@ export default function AiOpsOverviewPage() {
           hint={
             failedError
               ? '加载失败'
-              : engineeringVisible
+              : runtimeVisible
                 ? '需在 Runtime 页重放'
                 : '需联系管理员处理'
           }
-          href={engineeringVisible ? '/ai-ops/runtime' : undefined}
+          href={runtimeVisible ? '/ai-ops/runtime' : undefined}
         />
         <StatCard
           label="Outbox 失败"
           value={outboxError ? '—' : outboxFailed}
           hint={outboxError ? '加载失败' : '消息已落库但未入队'}
-          href={engineeringVisible ? '/ai-ops/runtime' : undefined}
+          href={runtimeVisible ? '/ai-ops/runtime' : undefined}
         />
         <StatCard
           label="今日 Token（UTC）"
@@ -456,17 +474,25 @@ export default function AiOpsOverviewPage() {
               : (summary?.totals.totalTokens?.toLocaleString() ?? '—')
           }
           hint={
-            usageError
-              ? '加载失败'
-              : `${summary?.totals.requests ?? 0} requests`
+            usageError ? '加载失败' : `${summary?.totals.requests ?? 0} 次请求`
           }
-          href={engineeringVisible ? '/ai-ops/usage' : undefined}
+          href={usageVisible ? '/ai-ops/usage' : undefined}
         />
         <StatCard
           label="RAG 向量队列"
-          value={ragQueue?.waiting ?? 0}
-          hint={`failed ${ragQueue?.failed ?? 0}`}
-          href={engineeringVisible ? '/ai-ops/runtime' : undefined}
+          value={
+            queueError || ragQueue?.available === false
+              ? '—'
+              : (ragQueue?.waiting ?? 0)
+          }
+          hint={
+            queueError
+              ? '加载失败'
+              : ragQueue?.available === false
+                ? '队列状态未知（连接失败）'
+                : `失败 ${ragQueue?.failed ?? 0}`
+          }
+          href={runtimeVisible ? '/ai-ops/runtime' : undefined}
         />
       </div>
 
@@ -492,7 +518,7 @@ export default function AiOpsOverviewPage() {
             value={modelError}
             error={feedbackError}
             updatedAt={feedbackDataAt}
-            hint="失败类型 MODEL_ERROR"
+            hint="模型回答错误"
             href="/ai-ops/quality?failureKind=MODEL_ERROR"
             testId="anomaly-model-error"
           />
@@ -501,7 +527,7 @@ export default function AiOpsOverviewPage() {
             value={serviceError}
             error={feedbackError}
             updatedAt={feedbackDataAt}
-            hint="失败类型 SERVICE_ERROR"
+            hint="服务故障"
             href="/ai-ops/quality?failureKind=SERVICE_ERROR"
             testId="anomaly-service-error"
           />
@@ -510,7 +536,7 @@ export default function AiOpsOverviewPage() {
             value={unexpectedTransfer}
             error={feedbackError}
             updatedAt={feedbackDataAt}
-            hint="失败类型 UNEXPECTED_TRANSFER"
+            hint="误转人工"
             href="/ai-ops/quality?failureKind=UNEXPECTED_TRANSFER"
             testId="anomaly-unexpected-transfer"
           />
@@ -519,7 +545,7 @@ export default function AiOpsOverviewPage() {
             value={addedToEval}
             error={feedbackError}
             updatedAt={feedbackDataAt}
-            hint="处置结果 ADDED_TO_EVAL"
+            hint="已加入回归评测"
             href="/ai-ops/quality?resolution=ADDED_TO_EVAL"
             testId="anomaly-added-to-eval"
           />
@@ -534,8 +560,8 @@ export default function AiOpsOverviewPage() {
             }
             error={securityError}
             updatedAt={securityDataAt}
-            hint="NEW 状态 / 全部安全事件"
-            href={engineeringVisible ? '/ai-ops/security' : undefined}
+            hint="待处理 / 全部安全事件"
+            href={securityVisible ? '/ai-ops/security' : undefined}
             testId="anomaly-security"
           />
           <AnomalyCard

@@ -18,6 +18,7 @@ import {
   GithubWorkflowRun,
 } from './github-actions.client';
 import { KbRegressionStatus } from './kb-regression.util';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 
 const TRIGGER_KINDS = ['knowledge', 'multi'] as const;
 const SUCCESS_COOLDOWN_MS = 5 * 60 * 1000;
@@ -206,7 +207,7 @@ export class KbRegressionTriggerService {
   }
 
   private enabled(): boolean {
-    return this.config.get<string>('EVAL_TRIGGER_ENABLED') === 'true';
+    return getAiConfig('switches.evalTrigger') === true;
   }
 
   /** 服务端派生运行参数；客户端没有任何可传入的业务参数。 */

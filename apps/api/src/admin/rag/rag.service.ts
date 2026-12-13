@@ -9,7 +9,8 @@ import {
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { PrismaService } from '@api/common/prisma/prisma.service';
-import { OperationLogService } from '../operation-log/operation-log.service';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { UpdateRagDocDto } from './dto/update-rag-doc.dto';
 import { QueryRagDocDto } from './dto/query-rag-doc.dto';
 import { CreateRagDocDto } from '@api/admin/rag/dto/create-rag-doc.dto';
@@ -18,7 +19,10 @@ import { RagEmbeddingService } from './rag-embedding.service';
 import { RagQualityService } from './rag-quality.service';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
 import { RAG_EMBEDDING_QUEUE } from './rag-embedding-queue.constants';
+import { enqueueDocumentProcessing } from './rag-enqueue.util';
 import { KnowledgeDomainService } from './knowledge-domain.service';
+import { writeDocumentSnapshot } from './knowledge-version.util';
+import { DocumentPersistenceService } from './document-persistence.service';
 import { sha256 } from '@api/common/crypto.util';
 import { Prisma } from '@prisma/client';
 
@@ -101,9 +105,10 @@ export class RagService {
     private readonly ragQualityService: RagQualityService,
     private readonly meilisearchService: MeilisearchService,
     private readonly knowledgeDomainService: KnowledgeDomainService,
+    private readonly documentPersistence: DocumentPersistenceService,
     @InjectQueue(RAG_EMBEDDING_QUEUE)
     private readonly ragEmbeddingQueue: Queue,
-    private readonly operationLog: OperationLogService,
+    private readonly auditLog: AuditLogService,
   ) {}
 
   /** 直接建/改文档时也跑同一套解析质量检查，避免分数只在上传时更新。 */
@@ -124,7 +129,15 @@ export class RagService {
     };
   }
 
-  async create(dto: CreateRagDocDto) {
+  /**
+   * 入库切分入口：章节索引开关来自 AI 配置。
+   * 关闭时退回旧版纯文本切分（只产出 chunk），用于紧急回退。
+   */
+  private async chunkFor(content: string, title: string) {
+    return this.ragChunkService.chunkForIngest(content, title);
+  }
+
+  async create(dto: CreateRagDocDto, actorId?: string) {
     // docId + locale 是业务唯一键。撞键时给 409 + 可执行提示，
     // 不让 Prisma 的 P2002 冒成 500；已删文档提示恢复或走上传覆盖。
     const locale = dto.locale ?? 'en';
@@ -141,25 +154,82 @@ export class RagService {
     }
 
     const domain = await this.knowledgeDomainService.resolve(dto.domain);
-    return this.prisma.knowledgeDocument.create({
-      data: {
-        ...this.qualityFields(dto.content),
-        title: dto.title,
-        domain,
-        docId: dto.docId,
-        keywords: dto.keywords,
-        locale,
-        contentType: dto.contentType ?? 'policy',
-        priority: dto.priority ?? 'P2',
-        content: dto.content,
-        // 正文哈希代表"这份正文是哪一版"，供生成幂等与变更检测使用。
-        // 每次正文写入都必须刷新，否则内容变了哈希还停在旧值。
-        contentHash: sha256(dto.content),
-        // 从 0 开始：文档在切片+向量化完成、走到 activate 之前没有任何可读版本。
-        // 若与 version 同为 1，activate 会走「already-active」，标记永远是 false。
-        activeVersion: 0,
-      },
+    const chunked = await this.chunkFor(dto.content, dto.title);
+
+    // 文档、正文快照、section 与 chunk 同事务：正文写进去，历史里就一定有对应的一版。
+    const document = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.knowledgeDocument.create({
+        data: {
+          ...this.qualityFields(dto.content),
+          title: dto.title,
+          domain,
+          docId: dto.docId,
+          keywords: dto.keywords,
+          locale,
+          contentType: dto.contentType ?? 'policy',
+          priority: dto.priority ?? 'P2',
+          content: dto.content,
+          // 正文哈希代表"这份正文是哪一版"，供生成幂等与变更检测使用。
+          // 每次正文写入都必须刷新，否则内容变了哈希还停在旧值。
+          contentHash: sha256(dto.content),
+          // 从 0 开始：文档在切片+向量化完成、走到 activate 之前没有任何可读版本。
+          // 若与 version 同为 1，activate 会走「already-active」，标记永远是 false。
+          activeVersion: 0,
+          sectionCount:
+            chunked.sections.length > 0 ? chunked.sections.length : null,
+        },
+      });
+      await writeDocumentSnapshot(tx, created, {
+        source: 'create',
+        createdBy: actorId ?? null,
+      });
+      await this.documentPersistence.persistVersion(
+        tx,
+        created,
+        chunked,
+        created.version,
+      );
+      return created;
     });
+
+    // 与上传走同一条流水线：先切片，再入队向量化与激活。
+    // 不要求运营建完文档再手动点一次重建——否则新文档在列表里永远停在 uploaded。
+    const chunks = chunked.chunks;
+
+    await this.prisma.knowledgeDocument.update({
+      where: { id: document.id },
+      data: { processStatus: 'chunked' },
+    });
+
+    if (chunks.length === 0) {
+      return { ...document, processStatus: 'chunked' };
+    }
+
+    try {
+      await enqueueDocumentProcessing(this.ragEmbeddingQueue, {
+        documentId: document.id,
+        targetVersion: document.version,
+        trigger: 'create',
+      });
+      await this.clearProcessFailure(document.id);
+      return { ...document, processStatus: 'chunked' };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(
+        `Failed to submit create embedding job for ${document.id}: ${message}`,
+      );
+      // 文档已经创建成功：不能因为队列不可用把创建判失败（重试会撞 409）。
+      // 失败字段落库，页面显示「已创建，索引失败可重试」。
+      await this.markProcessFailure(document.id, 'enqueue', message);
+      return {
+        ...document,
+        processStatus: 'failed',
+        processError: message.slice(0, 500),
+        processFailedAt: new Date(),
+        processFailedStage: 'enqueue',
+        processAttempts: (document.processAttempts ?? 0) + 1,
+      };
+    }
   }
 
   async list(query: QueryRagDocDto) {
@@ -185,6 +255,9 @@ export class RagService {
       where.OR = [
         { title: { contains: search, mode: 'insensitive' } },
         { content: { contains: search, mode: 'insensitive' } },
+        // 运营习惯按 docId 引用文档（回归变更列表、审计日志里都是 docId），
+        // 不带这一条时搜 docId 永远无结果。
+        { docId: { contains: search, mode: 'insensitive' } },
       ];
     }
 
@@ -256,7 +329,7 @@ export class RagService {
    * 数据库是权威存储，标记一旦写入就立即对列表与检索生效；
    * Meili 删除是异步任务，失败只告警、不回滚，检索侧读时会兜底过滤。
    */
-  async delete(id: string, adminId?: string | null) {
+  async delete(id: string) {
     const doc = await this.getById(id, { includeDeleted: true });
 
     // 幂等：已删直接返回，不刷新删除时间。
@@ -269,11 +342,13 @@ export class RagService {
 
     await this.deleteMeilisearchChunks(id);
 
-    await this.writeOperationLog(
-      adminId,
-      'delete',
-      `软删除文档 ${doc.docId}(${doc.locale}) id=${doc.id}`,
-    );
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KNOWLEDGE,
+      action: AUDIT_ACTION.KNOWLEDGE_DELETE,
+      target: doc.id,
+      from: 'active',
+      to: 'deleted',
+    });
 
     return deleted;
   }
@@ -284,7 +359,7 @@ export class RagService {
    * 目标版本取最后已激活版本（activeVersion > 0），避免把尚未通过版本门禁的
    * 最新版本直接推上线；只有从未激活过时才退回 version。
    */
-  async restore(id: string, adminId?: string | null) {
+  async restore(id: string) {
     const doc = await this.getById(id, { includeDeleted: true });
     if (!doc.deletedAt) {
       return { document: doc, reindexQueued: false };
@@ -308,9 +383,8 @@ export class RagService {
     // 入队失败不抛 500：文档已经恢复，失败状态可观察、可重试。
     let reindexQueued = false;
     try {
-      await this.ragEmbeddingQueue.add('embed', {
+      await enqueueDocumentProcessing(this.ragEmbeddingQueue, {
         documentId: id,
-        force: true,
         targetVersion,
         trigger: 'reindex',
       });
@@ -323,11 +397,13 @@ export class RagService {
       await this.markProcessFailure(id, 'enqueue', message);
     }
 
-    await this.writeOperationLog(
-      adminId,
-      'restore',
-      `恢复文档 ${doc.docId}(${doc.locale}) id=${doc.id} targetVersion=${targetVersion}`,
-    );
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KNOWLEDGE,
+      action: AUDIT_ACTION.KNOWLEDGE_RESTORE,
+      target: doc.id,
+      from: 'deleted',
+      to: `active(v${targetVersion})`,
+    });
 
     return { document: restored, reindexQueued };
   }
@@ -348,6 +424,9 @@ export class RagService {
         processFailedAt: new Date(),
         processFailedStage: stage,
         processAttempts: { increment: 1 },
+        // 入队失败意味着这一版根本没进流水线，状态必须明确为 failed；
+        // 向量化/激活失败保留最后成功阶段（chunked/embedded），由阶段字段表达。
+        ...(stage === 'enqueue' ? { processStatus: 'failed' } : {}),
       },
     });
   }
@@ -363,26 +442,6 @@ export class RagService {
         processAttempts: 0,
       },
     });
-  }
-
-  /** 操作日志失败不应影响主流程，只告警。 */
-  private async writeOperationLog(
-    adminId: string | null | undefined,
-    action: 'delete' | 'restore' | 'purge',
-    details: string,
-  ): Promise<void> {
-    try {
-      await this.operationLog.log({
-        adminId: adminId ?? 'system',
-        adminName: adminId ?? 'system',
-        module: 'knowledge-base',
-        action,
-        details,
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      this.logger.warn(`Failed to write operation log (${action}): ${message}`);
-    }
   }
 
   /**
@@ -548,10 +607,19 @@ export class RagService {
 
   // ==================== Chunk operations ====================
 
-  async getChunks(documentId: string) {
-    await this.getById(documentId);
+  /**
+   * 文档分块清单。
+   *
+   * 默认只返回「当前对外版本」：还在向量化/激活中的 staging 版本对运营来说是噪音，
+   * 且同一个 chunkIndex 会在多个版本重复出现，混在一起没法读。
+   * 显式传 `version` 时才查看历史版本（回滚排障用）。
+   */
+  async getChunks(documentId: string, version?: number) {
+    const doc = await this.getById(documentId);
+    const targetVersion =
+      version ?? (doc.activeVersion > 0 ? doc.activeVersion : doc.version);
     return this.prisma.documentChunk.findMany({
-      where: { documentId },
+      where: { documentId, documentVersion: targetVersion },
       orderBy: { chunkIndex: 'asc' },
       select: {
         id: true,
@@ -559,10 +627,61 @@ export class RagService {
         content: true,
         tokenCount: true,
         documentVersion: true,
+        sectionId: true,
+        sectionIndex: true,
+        headingPath: true,
+        charStart: true,
+        charEnd: true,
         createdAt: true,
         updatedAt: true,
       },
     });
+  }
+
+  /**
+   * 章节清单（manifest）：只返回当前 activeVersion。
+   *
+   * 返回空清单时带上原因，管理端不用猜是「没章节」还是「还没激活」。
+   */
+  async getSections(documentId: string): Promise<{
+    documentVersion: number | null;
+    sections: Array<{
+      sectionIndex: number;
+      sectionKey: string;
+      headingPath: string;
+      headingLevel: number;
+      title: string;
+      tokenCount: number;
+    }>;
+    reason?: string;
+  }> {
+    // 软删/不存在都按未找到处理（getById 默认排除回收站）。
+    const doc = await this.getById(documentId);
+    if (doc.activeVersion <= 0) {
+      return {
+        documentVersion: null,
+        sections: [],
+        reason: '文档尚未完成首次向量化，暂无已激活版本',
+      };
+    }
+
+    const sections = await this.prisma.documentSection.findMany({
+      where: {
+        documentId,
+        documentVersion: doc.activeVersion,
+      },
+      orderBy: { sectionIndex: 'asc' },
+      select: {
+        sectionIndex: true,
+        sectionKey: true,
+        headingPath: true,
+        headingLevel: true,
+        title: true,
+        tokenCount: true,
+      },
+    });
+
+    return { documentVersion: doc.activeVersion, sections };
   }
 
   /**
@@ -641,19 +760,33 @@ export class RagService {
    *
    * `KnowledgeDocument.docId` 不是全局唯一，唯一约束是 `[docId, locale]`；
    * 先按 `docId + locale + isActive` 定位文档，再取该文档的 chunk。
+   * 只取 `activeVersion` 那一版：历史版本的 chunk 会保留 7 天用于回滚，
+   * 混进判官输入会把 8000 字符预算耗在重复内容上，费用表之类靠后的
+   * chunk 永远选不中（r109 假阴性）。
    * 找不到返回空数组，由调用方决定是「无来源」还是判官错误。
    */
   async getChunksByDocId(docId: string, locale = 'en') {
     const doc = await this.prisma.knowledgeDocument.findFirst({
       // 回收站文档的 chunk 不作为判官输入。
       where: { docId, locale, isActive: true, deletedAt: null },
-      select: { id: true, title: true, docId: true },
+      select: { id: true, title: true, docId: true, activeVersion: true },
       orderBy: { updatedAt: 'desc' },
     });
     if (!doc) return [];
+    if (!Number.isInteger(doc.activeVersion) || doc.activeVersion < 1) {
+      this.logger.warn(
+        `[judge] doc=${docId} locale=${locale} has invalid activeVersion=${String(
+          doc.activeVersion,
+        )}; returning no chunks`,
+      );
+      return [];
+    }
 
     const chunks = await this.prisma.documentChunk.findMany({
-      where: { documentId: doc.id },
+      where: {
+        documentId: doc.id,
+        documentVersion: doc.activeVersion,
+      },
       orderBy: { chunkIndex: 'asc' },
       select: { chunkIndex: true, content: true, documentVersion: true },
     });
@@ -666,49 +799,169 @@ export class RagService {
     }));
   }
 
-  async reindex(documentId: string) {
+  /**
+   * 按 chunkId 精确取判官来源。
+   *
+   * 回答 citation 里的 chunkId 就是这条回答真正看到的片段；判官只读这些片段，
+   * 不再把整篇文档展开，避免无关 chunk 挤占输入预算（v4）。
+   * 只返回文档仍激活、未删除且 chunk 版本等于 activeVersion 的行：
+   * 过期版本的内容不代表回答当时看到的依据。
+   */
+  async getChunksByIds(chunkIds: string[], locale = 'en') {
+    const ids = [
+      ...new Set(
+        chunkIds.filter(
+          (chunkId): chunkId is string =>
+            typeof chunkId === 'string' && chunkId.length > 0,
+        ),
+      ),
+    ];
+    if (ids.length === 0) return [];
+
+    const chunks = await this.prisma.documentChunk.findMany({
+      where: {
+        id: { in: ids },
+        document: { locale, isActive: true, deletedAt: null },
+      },
+      select: {
+        chunkIndex: true,
+        content: true,
+        documentVersion: true,
+        document: {
+          select: { docId: true, title: true, activeVersion: true },
+        },
+      },
+      orderBy: { chunkIndex: 'asc' },
+    });
+
+    return chunks
+      .filter(
+        (chunk) => chunk.documentVersion === chunk.document.activeVersion,
+      )
+      .map((chunk) => ({
+        docId: chunk.document.docId,
+        title: chunk.document.title,
+        content: chunk.content,
+        chunkIndex: chunk.chunkIndex,
+        documentVersion: chunk.documentVersion,
+      }));
+  }
+
+  /**
+   * 为重建准备一个 staging 版本。
+   *
+   * - 已有 `version > activeVersion` 的暂存版本：复用，只清它自己的 section/chunk；
+   * - 否则 CAS `version → version + 1`，并发重建只有一个能成功（另一个 409）。
+   *
+   * 不会删除任何 `<= activeVersion` 的版本：旧版本在激活前继续对外服务。
+   */
+  private async ensureStagingVersion(documentId: string): Promise<{
+    document: Awaited<ReturnType<RagService['getById']>>;
+    version: number;
+    stagingDeletedChunks: number;
+  }> {
     const doc = await this.getById(documentId);
 
-    // 1. 只删当前版本在 Meilisearch 的条目，旧版本留给回滚与读请求。
-    //    删全量会让保留期内本可回滚的旧版本在搜索侧直接消失。
-    //    失败时直接抛出：先删 Meili 再删 PG，抛在这里还没有破坏任何一侧。
-    await this.meilisearchService.deleteChunkVersion(documentId, doc.version);
-
-    // 2. 只删除 PostgreSQL 中当前版本的 chunks
-    await this.prisma.documentChunk.deleteMany({
-      where: { documentId, documentVersion: doc.version },
-    });
-
-    // 2. 重新切片
-    const chunks = await this.ragChunkService.chunkText(doc.content);
-
-    if (chunks.length === 0) {
-      return { chunksCreated: 0, documentVersion: doc.version };
+    if (doc.version > doc.activeVersion) {
+      const [removed] = await this.prisma.$transaction([
+        this.prisma.documentChunk.deleteMany({
+          where: { documentId, documentVersion: doc.version },
+        }),
+        this.prisma.documentSection.deleteMany({
+          where: { documentId, documentVersion: doc.version },
+        }),
+      ]);
+      return {
+        document: doc,
+        version: doc.version,
+        stagingDeletedChunks: removed.count,
+      };
     }
 
-    // 3. 批量创建新 chunks
-    await this.prisma.documentChunk.createMany({
-      data: chunks.map((chunk) => ({
-        documentId,
-        chunkIndex: chunk.index,
-        content: chunk.content,
-        tokenCount: chunk.tokenCount,
-        documentVersion: doc.version,
-      })),
+    const updated = await this.prisma.knowledgeDocument.updateMany({
+      where: { id: documentId, version: doc.version },
+      data: { version: doc.version + 1, processStatus: 'chunked' },
     });
+    if (updated.count !== 1) {
+      throw new ConflictException(
+        '文档正在被其他重建任务处理，请稍后重试',
+      );
+    }
+
+    const fresh = await this.getById(documentId);
+    return {
+      document: fresh,
+      version: fresh.version,
+      stagingDeletedChunks: 0,
+    };
+  }
+
+  /**
+   * 重建单篇文档索引。
+   * `audit=false` 仅供 `reindexAll` 内部批量复用，由批量入口写一条聚合审计，
+   * 避免一次全量重建产生 N 条记录。
+   */
+  async reindex(
+    documentId: string,
+    options: { audit?: boolean } = {},
+  ): Promise<{
+    queued: boolean;
+    chunksCreated: number;
+    documentVersion: number;
+    error?: string;
+  }> {
+    const doc = await this.getById(documentId);
+    const chunked = await this.chunkFor(doc.content, doc.title);
+
+    if (chunked.chunks.length === 0) {
+      // 没有分块就没有可向量化的内容；如实返回未入队，而不是假装成功。
+      // 不递增版本：空内容不该留下一个永远无法激活的 staging 版本。
+      await this.prisma.knowledgeDocument.update({
+        where: { id: documentId },
+        data: { processStatus: 'chunked' },
+      });
+      if (options.audit !== false)
+        await this.recordReindex(doc.id, 0, 0);
+      return {
+        queued: false,
+        chunksCreated: 0,
+        documentVersion: doc.version,
+        error: '文档正文为空，未生成任何分块',
+      };
+    }
+
+    // build-first：新版本先写入并向量化，激活前旧 activeVersion 继续服务。
+    const staging = await this.ensureStagingVersion(documentId);
+    await this.prisma.$transaction(async (tx) => {
+      await this.documentPersistence.persistVersion(
+        tx,
+        staging.document,
+        chunked,
+        staging.version,
+      );
+      await tx.knowledgeDocument.update({
+        where: { id: documentId },
+        data: {
+          processStatus: 'chunked',
+          sectionCount:
+            chunked.sections.length > 0 ? chunked.sections.length : null,
+        },
+      });
+    });
+
     // ── Phase 4b: 提交向量化任务到队列 ──
-    // 改为异步：提交 BullMQ job 到 rag-embedding 队列，立即返回。
-    // force: true 表示覆盖已有向量（因为旧 chunks 已被删除，全新生成）
+    // 使用确定性 jobId 去重：同一文档同一版本重复点击只产生一个任务。
     try {
-      await this.ragEmbeddingQueue.add('embed', {
+      await enqueueDocumentProcessing(this.ragEmbeddingQueue, {
         documentId,
-        force: true,
+        targetVersion: staging.version,
         trigger: 'reindex',
       });
       // 入队成功不代表向量化完成，状态由 processor 在真实完成后推进。
       await this.clearProcessFailure(documentId);
       this.logger.log(
-        `Submitted reindex embedding job for document ${documentId} (${chunks.length} chunks)`,
+        `Submitted reindex embedding job for document ${documentId} ` +
+          `v${staging.version} (${chunked.chunks.length} chunks)`,
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
@@ -722,10 +975,34 @@ export class RagService {
       );
     }
 
+    if (options.audit !== false) {
+      await this.recordReindex(
+        doc.id,
+        staging.stagingDeletedChunks,
+        chunked.chunks.length,
+      );
+    }
+
     return {
-      chunksCreated: chunks.length,
-      documentVersion: doc.version,
+      queued: true,
+      chunksCreated: chunked.chunks.length,
+      documentVersion: staging.version,
     };
+  }
+
+  /** 单篇重建索引的审计：from/to 用分块数表达，直观看出是否真的重建了。 */
+  private async recordReindex(
+    documentId: string,
+    beforeChunks: number,
+    afterChunks: number,
+  ): Promise<void> {
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KNOWLEDGE,
+      action: AUDIT_ACTION.KNOWLEDGE_REINDEX,
+      target: documentId,
+      from: `chunks=${beforeChunks}`,
+      to: `chunks=${afterChunks}`,
+    });
   }
 
   // ==================== 分步处理状态机 ====================
@@ -759,32 +1036,34 @@ export class RagService {
     documentId: string,
   ): Promise<{ chunksCreated: number }> {
     const doc = await this.getById(documentId);
+    const chunked = await this.chunkFor(doc.content, doc.title);
 
-    // 删除旧 chunks
-    await this.prisma.documentChunk.deleteMany({
-      where: { documentId },
-    });
-
-    // 切片
-    const chunks = await this.ragChunkService.chunkText(doc.content);
-    if (chunks.length === 0) {
+    if (chunked.chunks.length === 0) {
       await this.updateStatus(documentId, 'chunked');
       return { chunksCreated: 0 };
     }
 
-    // 批量创建新 chunks
-    await this.prisma.documentChunk.createMany({
-      data: chunks.map((chunk) => ({
-        documentId,
-        chunkIndex: chunk.index,
-        content: chunk.content,
-        tokenCount: chunk.tokenCount,
-        documentVersion: doc.version,
-      })),
+    // 写 staging 版本，绝不按 documentId 跨版本删除：
+    // 那会把保留期内可回滚的旧版本一起清掉。
+    const staging = await this.ensureStagingVersion(documentId);
+    await this.prisma.$transaction(async (tx) => {
+      await this.documentPersistence.persistVersion(
+        tx,
+        staging.document,
+        chunked,
+        staging.version,
+      );
+      await tx.knowledgeDocument.update({
+        where: { id: documentId },
+        data: {
+          processStatus: 'chunked',
+          sectionCount:
+            chunked.sections.length > 0 ? chunked.sections.length : null,
+        },
+      });
     });
 
-    await this.updateStatus(documentId, 'chunked');
-    return { chunksCreated: chunks.length };
+    return { chunksCreated: chunked.chunks.length };
   }
 
   /**
@@ -795,12 +1074,12 @@ export class RagService {
    */
   async processStepEmbed(documentId: string): Promise<void> {
     // 已删/不存在直接拒绝，不把回收站文档重新投进队列。
-    await this.getById(documentId);
+    const doc = await this.getById(documentId);
 
     try {
-      await this.ragEmbeddingQueue.add('embed', {
+      await enqueueDocumentProcessing(this.ragEmbeddingQueue, {
         documentId,
-        force: true,
+        targetVersion: doc.version,
         trigger: 'manual',
       });
       await this.clearProcessFailure(documentId);
@@ -902,7 +1181,8 @@ export class RagService {
 
     for (const doc of docs) {
       try {
-        await this.reindex(doc.id);
+        // 批量入口只留一条聚合审计，单篇不重复记。
+        await this.reindex(doc.id, { audit: false });
         submitted++;
         this.logger.log(
           `[reindexAll] Submitted reindex for "${doc.title}" (${doc.id})`,
@@ -920,6 +1200,14 @@ export class RagService {
     this.logger.log(
       `[reindexAll] Done: ${submitted} submitted, ${failed} failed (of ${docs.length} total)`,
     );
+
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KNOWLEDGE,
+      action: AUDIT_ACTION.KNOWLEDGE_REINDEX,
+      target: 'all-active-documents',
+      from: `documents=${docs.length}`,
+      to: `submitted=${submitted},failed=${failed}`,
+    });
 
     return { total: docs.length, submitted, failed };
   }
@@ -951,12 +1239,21 @@ export class RagService {
       doc.content,
     );
 
+    // 审核结果必须能回答「这是哪一版正文的审核」：
+    // 版本与生成时间随结果一起落库，正文再变时页面据此标「已过期」。
+    const auditedAt = new Date();
+    const stampedResult = {
+      ...diffResult,
+      documentVersion: doc.version,
+      auditedAt: auditedAt.toISOString(),
+    };
+
     // 将对比结果存入 auditResult（异步，不阻塞返回）
     try {
       await this.prisma.knowledgeDocument.update({
         where: { id: documentId },
         data: {
-          auditResult: diffResult as any,
+          auditResult: stampedResult as any,
         },
       });
     } catch (error) {
@@ -971,58 +1268,72 @@ export class RagService {
       documentId,
       rawContent: doc.rawContent,
       content: doc.content,
-      ...diffResult,
+      ...stampedResult,
     };
   }
 
   /**
    * updateContent — 更新文档 content（人工审核后修改），然后重新切片 + 向量化
    */
-  async updateContent(documentId: string, newContent: string) {
-    await this.getById(documentId);
+  async updateContent(
+    documentId: string,
+    newContent: string,
+    actorId?: string,
+  ) {
+    const existing = await this.getById(documentId);
 
     if (!newContent || newContent.trim().length === 0) {
       throw new BadRequestException('Content cannot be empty');
     }
 
-    // 1. 更新正文、哈希与版本号。质量分跟着正文重算。
-    const updated = await this.prisma.knowledgeDocument.update({
-      where: { id: documentId },
-      data: {
-        content: newContent,
-        contentHash: sha256(newContent),
-        ...this.qualityFields(newContent),
-        version: { increment: 1 },
-        // 新版本分块已写、向量未就绪，状态必须如实回落。
-        processStatus: 'chunked',
+    const chunked = await this.chunkFor(newContent, existing.title);
+
+    // 1-2. 更新正文、写快照、追加新版本分块，三步同事务。
+    //      任一步失败整体回滚，不会出现「正文已换、历史里没有这一版」。
+    const { updated, chunkCount } = await this.prisma.$transaction(
+      async (tx) => {
+        const doc = await tx.knowledgeDocument.update({
+          where: { id: documentId },
+          data: {
+            content: newContent,
+            contentHash: sha256(newContent),
+            ...this.qualityFields(newContent),
+            version: { increment: 1 },
+            // 新版本分块已写、向量未就绪，状态必须如实回落。
+            processStatus: 'chunked',
+            sectionCount:
+              chunked.sections.length > 0 ? chunked.sections.length : null,
+          },
+        });
+
+        await writeDocumentSnapshot(tx, doc, {
+          source: 'update',
+          createdBy: actorId ?? null,
+        });
+
+        // 不删旧版本：旧版本是切换前的读来源，也是保留期内回滚的依据；
+        // 统一由 KbVersionService 按保留期清理。
+        await this.documentPersistence.persistVersion(
+          tx,
+          doc,
+          chunked,
+          doc.version,
+        );
+
+        return { updated: doc, chunkCount: chunked.chunks.length };
       },
-    });
+    );
 
-    // 2. 追加新版本分块。不删旧版本：
-    //    旧版本是切换前的读来源，也是保留期内回滚的依据；
-    //    统一由 KbVersionService 按保留期清理。
-    const chunks = await this.ragChunkService.chunkText(newContent);
-
-    if (chunks.length > 0) {
-      await this.prisma.documentChunk.createMany({
-        data: chunks.map((chunk) => ({
-          documentId,
-          chunkIndex: chunk.index,
-          content: chunk.content,
-          tokenCount: chunk.tokenCount,
-          documentVersion: updated.version,
-        })),
-      });
+    if (chunkCount > 0) {
       this.logger.log(
-        `[updateContent] Appended ${chunks.length} chunks for ${documentId} (v${updated.version})`,
+        `[updateContent] Appended ${chunkCount} chunks for ${documentId} (v${updated.version})`,
       );
     }
 
     // 3. 提交向量化任务，只处理这一版，完成后才能切 activeVersion。
     try {
-      await this.ragEmbeddingQueue.add('embed', {
+      await enqueueDocumentProcessing(this.ragEmbeddingQueue, {
         documentId,
-        force: true,
         targetVersion: updated.version,
         trigger: 'manual',
       });
@@ -1043,6 +1354,14 @@ export class RagService {
       updated.processFailedStage = 'enqueue';
       updated.processAttempts += 1;
     }
+
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KNOWLEDGE,
+      action: AUDIT_ACTION.KNOWLEDGE_UPDATE_CONTENT,
+      target: updated.id,
+      from: `v${updated.version - 1}`,
+      to: `v${updated.version}`,
+    });
 
     return updated;
   }

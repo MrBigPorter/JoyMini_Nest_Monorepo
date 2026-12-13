@@ -48,6 +48,18 @@ describe('buildAgentPrompt', () => {
     expect(prompt).toContain('pass the userId parameter');
   });
 
+  it('common hard rules 约束数字与时限保真', () => {
+    const prompt = buildAgentPrompt(minimalConfig);
+    expect(prompt).toContain('Quote numbers, fees, percentages');
+    expect(prompt).toContain('keep "0.8%" as "0.8%"');
+    expect(prompt).toContain('Do NOT state any processing time');
+    expect(prompt).toContain('no confirmed time is available');
+    expect(prompt).toContain('estimated arrival time shown when submitting');
+    expect(prompt).toContain('instead of only suggesting they contact support');
+    expect(prompt).toContain('quote the whole expression exactly');
+    expect(prompt).toContain('never restate the rate as 0%');
+  });
+
   it('includes Example section', () => {
     const prompt = buildAgentPrompt(minimalConfig);
     expect(prompt).toContain('## Example');

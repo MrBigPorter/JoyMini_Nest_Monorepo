@@ -19,6 +19,19 @@ const STATUS_LABELS: Record<string, string> = {
   ERROR: '失败',
 };
 
+/** 链路 span 类型：后端目前只产出这四类，未知值回落原值。 */
+const SPAN_TYPE_LABELS: Record<string, string> = {
+  intent: '意图路由',
+  rag: '知识检索',
+  tool: '工具调用',
+  llm: '模型生成',
+};
+
+const SPAN_STATUS_LABELS: Record<string, string> = {
+  OK: '成功',
+  ERROR: '失败',
+};
+
 const STATUS_STYLES: Record<string, string> = {
   SUCCESS:
     'bg-green-100 text-green-700 dark:bg-green-500/15 dark:text-green-300',
@@ -56,6 +69,45 @@ function jsonBlock(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+/**
+ * 会话跳转：trace 与会话无外键，会话被删后 trace 仍在。
+ * 此时不渲染链接，只标注「会话已删除」，避免点进去必然报错。
+ */
+function ConversationLink({
+  conversationId,
+  hasConversation,
+  className,
+}: {
+  conversationId: string;
+  hasConversation?: boolean;
+  className?: string;
+}) {
+  if (hasConversation === false) {
+    return (
+      <span
+        className="break-all font-mono text-xs text-gray-400 dark:text-gray-500"
+        title="会话已删除，仅保留链路记录"
+      >
+        {conversationId}
+        <span className="ml-1 inline-block rounded bg-gray-100 px-1 py-0.5 align-middle text-[10px] text-gray-500 dark:bg-white/10 dark:text-gray-400">
+          会话已删除
+        </span>
+      </span>
+    );
+  }
+  return (
+    <Link
+      href={`/ai-ops/context?conversationId=${encodeURIComponent(
+        conversationId,
+      )}`}
+      className={className}
+      title={conversationId}
+    >
+      {conversationId}
+    </Link>
+  );
 }
 
 export default function AiTracesPage() {
@@ -140,10 +192,7 @@ export default function AiTracesPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="链路追踪"
-        description="一次 AI 回复的意图识别、RAG 检索与模型响应链路（只读）"
-      />
+      <PageHeader title="链路追踪" />
 
       <div className="flex flex-wrap items-end gap-3 text-sm">
         <label className="flex flex-col gap-1">
@@ -189,9 +238,7 @@ export default function AiTracesPage() {
 
       <section className={cardClass}>
         {loading ? (
-          <div className="py-8 text-center text-sm text-gray-400">
-            Loading...
-          </div>
+          <div className="py-8 text-center text-sm text-gray-400">加载中…</div>
         ) : list.length === 0 ? (
           <div className="py-8 text-center text-sm text-gray-500">
             {hasFilters ? '没有匹配的链路记录。' : '暂无链路记录。'}
@@ -221,15 +268,11 @@ export default function AiTracesPage() {
                       {formatTime(row.createdAt)}
                     </td>
                     <td className="px-2 py-2">
-                      <Link
-                        href={`/ai-ops/context?conversationId=${encodeURIComponent(
-                          row.conversationId,
-                        )}`}
+                      <ConversationLink
+                        conversationId={row.conversationId}
+                        hasConversation={row.hasConversation}
                         className="break-all font-mono text-xs text-primary-600 hover:underline dark:text-primary-400"
-                        title={row.conversationId}
-                      >
-                        {row.conversationId}
-                      </Link>
+                      />
                     </td>
                     <td className="px-2 py-2">{row.intent || '—'}</td>
                     <td className="px-2 py-2">
@@ -315,7 +358,7 @@ export default function AiTracesPage() {
 
           {detailLoading ? (
             <div className="py-6 text-center text-sm text-gray-400">
-              Loading...
+              加载中…
             </div>
           ) : detailError ? (
             <div className="mt-3">
@@ -348,14 +391,11 @@ function TraceDetailBody({ detail }: { detail: AiTraceDetail }) {
         <div>
           <dt className="text-gray-500">会话</dt>
           <dd className="mt-1 break-all font-mono">
-            <Link
-              href={`/ai-ops/context?conversationId=${encodeURIComponent(
-                detail.conversationId,
-              )}`}
+            <ConversationLink
+              conversationId={detail.conversationId}
+              hasConversation={detail.hasConversation}
               className="text-primary-600 hover:underline dark:text-primary-400"
-            >
-              {detail.conversationId}
-            </Link>
+            />
           </dd>
         </div>
         <div>
@@ -442,7 +482,7 @@ function TraceDetailBody({ detail }: { detail: AiTraceDetail }) {
 
       <div className="mt-5">
         <h3 className="text-sm font-semibold">
-          Spans（{detail.spans?.length ?? 0}）
+          链路节点（{detail.spans?.length ?? 0}）
         </h3>
         {detail.spans?.length ? (
           <div className="mt-2 space-y-2">
@@ -480,12 +520,18 @@ function SpanRow({ span }: { span: AiSpanRow }) {
       }`}
     >
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <span className="rounded bg-gray-100 px-2 py-0.5 font-mono text-gray-600 dark:bg-white/10 dark:text-gray-300">
-          {span.type}
+        <span
+          className="rounded bg-gray-100 px-2 py-0.5 text-gray-600 dark:bg-white/10 dark:text-gray-300"
+          title={span.type}
+        >
+          {SPAN_TYPE_LABELS[span.type] ?? span.type}
         </span>
         <span className="font-medium">{span.name}</span>
-        <span className={isError ? 'text-red-600' : 'text-gray-500'}>
-          {span.status}
+        <span
+          className={isError ? 'text-red-600' : 'text-gray-500'}
+          title={span.status}
+        >
+          {SPAN_STATUS_LABELS[span.status] ?? span.status}
         </span>
         <span className="ml-auto text-gray-400">
           {span.durationMs != null ? `${span.durationMs} ms` : '—'}
@@ -501,18 +547,16 @@ function SpanRow({ span }: { span: AiSpanRow }) {
         </div>
       ) : null}
       <details className="mt-2 text-xs">
-        <summary className="cursor-pointer text-gray-500">
-          input / output
-        </summary>
+        <summary className="cursor-pointer text-gray-500">输入 / 输出</summary>
         <div className="mt-1 grid gap-2 lg:grid-cols-2">
           <div>
-            <div className="text-[11px] text-gray-400">input</div>
+            <div className="text-[11px] text-gray-400">输入</div>
             <pre className="mt-1 max-h-48 overflow-auto rounded bg-gray-50 p-2 dark:bg-gray-950/40">
               {rawTextPlaceholder ?? jsonBlock(span.input)}
             </pre>
           </div>
           <div>
-            <div className="text-[11px] text-gray-400">output</div>
+            <div className="text-[11px] text-gray-400">输出</div>
             <pre className="mt-1 max-h-48 overflow-auto rounded bg-gray-50 p-2 dark:bg-gray-950/40">
               {rawTextPlaceholder ?? jsonBlock(span.output)}
             </pre>

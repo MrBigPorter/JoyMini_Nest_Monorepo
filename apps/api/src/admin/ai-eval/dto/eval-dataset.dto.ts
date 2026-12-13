@@ -3,12 +3,23 @@ import {
   ArrayMaxSize,
   IsArray,
   IsIn,
+  IsInt,
+  IsObject,
   IsOptional,
   IsString,
   MaxLength,
+  Min,
   ValidateNested,
 } from 'class-validator';
 import { EVAL_CASE_LIMITS, IsEvalExpectation } from './eval-input.validators';
+import { EvalPageQueryDto } from './eval-run.dto';
+
+/** 数据集详情：includeDeleted=true 时附带软删用例，供恢复入口使用。 */
+export class EvalDatasetQueryDto extends EvalPageQueryDto {
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  includeDeleted?: 'true' | 'false';
+}
 
 export class CreateEvalDatasetDto {
   @IsString()
@@ -19,6 +30,32 @@ export class CreateEvalDatasetDto {
   @IsString()
   @MaxLength(500)
   description?: string;
+
+  /** 输入字段声明；缺省按内置默认 schema 解释旧用例。 */
+  @IsOptional()
+  @IsObject()
+  inputSchema?: Record<string, any>;
+
+  /** 期望输出字段声明（answer / citedDocIds 等）。 */
+  @IsOptional()
+  @IsObject()
+  expectedOutputSchema?: Record<string, any>;
+}
+
+/** schema 变更只影响后续写入；不改写历史运行。 */
+export class UpdateEvalDatasetDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string;
+
+  @IsOptional()
+  @IsObject()
+  inputSchema?: Record<string, any>;
+
+  @IsOptional()
+  @IsObject()
+  expectedOutputSchema?: Record<string, any>;
 }
 
 export class EvalCaseDto {
@@ -38,6 +75,12 @@ export class EvalCaseDto {
   @IsOptional()
   @IsEvalExpectation()
   expected?: string | Record<string, any>;
+
+  /** 一等期望答案字段：判官按它比对回答；与 expect 并存时优先。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(EVAL_CASE_LIMITS.expectedAnswer)
+  expectedAnswer?: string;
 
   @IsOptional()
   metadata?: Record<string, any>;
@@ -63,6 +106,18 @@ export class EvalCaseDto {
 }
 
 export class UpdateEvalCaseDto {
+  /** 变更原因，写入同事务审计。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
+  /** 期望的用例当前版本号；不匹配返回 409，不产生新版本。 */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  expectedCaseVersion?: number;
+
   @IsOptional()
   @IsString()
   @MaxLength(EVAL_CASE_LIMITS.question)
@@ -82,6 +137,11 @@ export class UpdateEvalCaseDto {
   expected?: string | Record<string, any>;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(EVAL_CASE_LIMITS.expectedAnswer)
+  expectedAnswer?: string;
+
+  @IsOptional()
   metadata?: Record<string, any>;
 
   @IsOptional()
@@ -90,6 +150,14 @@ export class UpdateEvalCaseDto {
   @IsString({ each: true })
   @MaxLength(EVAL_CASE_LIMITS.tagLength, { each: true })
   tags?: string[];
+}
+
+/** 用例软删/恢复：可选变更原因，写入同事务审计。 */
+export class EvalCaseMutationQueryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }
 
 export class AddEvalCasesDto {

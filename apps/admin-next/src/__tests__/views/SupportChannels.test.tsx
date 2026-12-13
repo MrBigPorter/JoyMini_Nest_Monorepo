@@ -16,6 +16,11 @@ vi.mock('@/components/scaffold/PageHeader', () => ({
   PageHeader: PageHeaderMock,
 }));
 
+vi.mock('@/lib/ai-ops-permissions', () => ({
+  useAiOpsRole: () => 'ADMIN',
+  canManageSupportChannels: () => true,
+}));
+
 vi.mock('@/store/useToastStore', () => ({
   useToastStore: (sel: (s: { addToast: typeof mockAddToast }) => unknown) =>
     sel({ addToast: mockAddToast }),

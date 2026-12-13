@@ -12,6 +12,7 @@ import {
   buildExternalSnapshot,
   buildKnowledgeCreateFields,
   buildKnowledgeIngestFields,
+  buildRunVersionFields,
   classifyJudgeError,
   compareSummaryWithRecord,
   readServerCommitSha,
@@ -109,7 +110,7 @@ test("buildRunMetadata：代码/门禁/判官/指标四维齐全", () => {
     codeVersion: "f00dcafe",
     gateMode: "shadow",
     judgeSpecVersion: "v1",
-    metricSpecVersion: "3",
+    metricSpecVersion: "4",
   });
 });
 
@@ -121,8 +122,8 @@ test("buildRunMetadata：CI 无 GIT_SHA 用完整 sha；缺门禁配置时默认
   });
   assert.equal(meta.codeVersion, "abc1234567890");
   assert.equal(meta.gateMode, "shadow");
-  assert.equal(meta.judgeSpecVersion, "v2");
-  assert.equal(meta.metricSpecVersion, "3");
+  assert.equal(meta.judgeSpecVersion, "v5");
+  assert.equal(meta.metricSpecVersion, "4");
 });
 
 test("buildRunMetadata：服务端 health 的 commitSha 优先于本地 GIT_SHA", () => {
@@ -133,6 +134,21 @@ test("buildRunMetadata：服务端 health 的 commitSha 优先于本地 GIT_SHA"
     serverCommitSha: "deployed-sha",
   });
   assert.equal(meta.codeVersion, "deployed-sha");
+});
+
+test("buildRunVersionFields：两枚版本 id 齐全才放行", () => {
+  assert.deepEqual(
+    buildRunVersionFields({
+      datasetVersionId: "dsv-1",
+      variableMappingVersionId: "mapv-1",
+    }),
+    { datasetVersionId: "dsv-1", variableMappingVersionId: "mapv-1" },
+  );
+  assert.throws(
+    () => buildRunVersionFields({ datasetVersionId: "dsv-1" }),
+    /variableMappingVersionId/,
+  );
+  assert.throws(() => buildRunVersionFields({}), /datasetVersionId/);
 });
 
 test("readServerCommitSha：部署注入值可用，unknown/缺失视为没有", () => {
@@ -288,6 +304,31 @@ test("buildExternalSnapshot：子集与全量落在不同数据集指纹", () =>
   });
   assert.notEqual(subset.datasetFingerprint, full.datasetFingerprint);
   assert.equal(subset.datasetFingerprint, "golden|knowledge:a");
+});
+
+test("buildExternalSnapshot：expectedAnswer 进指纹，缺省时保持旧指纹", () => {
+  const fingerprint = (parts) => parts.join("|");
+  const base = [
+    {
+      id: "knowledge:a",
+      kind: "knowledge",
+      turns: ["q"],
+      expectedDocIds: ["doc-a"],
+      expectedAnswer: "答案一",
+    },
+  ];
+  const first = buildExternalSnapshot(base, { fingerprint, goldenParts: ["golden"] });
+  const changed = buildExternalSnapshot(
+    [{ ...base[0], expectedAnswer: "答案二" }],
+    { fingerprint, goldenParts: ["golden"] },
+  );
+  assert.notEqual(first.datasetFingerprint, changed.datasetFingerprint);
+
+  const legacy = buildExternalSnapshot(
+    [{ id: "knowledge:a", kind: "knowledge", turns: ["q"], expectedDocIds: ["doc-a"] }],
+    { fingerprint, goldenParts: ["golden"] },
+  );
+  assert.equal(legacy.datasetFingerprint, "golden|knowledge:a");
 });
 
 test("toExternalResult：知识类按 golden 判定映射三态", () => {
@@ -542,8 +583,8 @@ test("classifyJudgeError：五类错误归档", () => {
   assert.equal(classifyJudgeError("unparseable output"), "output_format");
 });
 
-test("HARNESS_METRIC_SPEC_VERSION 跟随指标规范升到 3", () => {
-  assert.equal(HARNESS_METRIC_SPEC_VERSION, "3");
+test("HARNESS_METRIC_SPEC_VERSION 跟随指标规范升到 4", () => {
+  assert.equal(HARNESS_METRIC_SPEC_VERSION, "4");
 });
 
 test("summarizeExternalResults：与服务端同口径，排除 harness/not_applicable", () => {

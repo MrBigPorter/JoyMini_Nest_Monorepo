@@ -94,6 +94,14 @@ export class RetargetKbCandidateDto {
   targetDomain!: string;
 }
 
+export class UndoApproveKbCandidateDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  @ApiPropertyOptional({ description: '撤销原因（写入审计）' })
+  reason?: string;
+}
+
 export class BatchKbCandidatesDto {
   @IsArray()
   @ArrayNotEmpty()

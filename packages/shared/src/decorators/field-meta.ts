@@ -26,7 +26,7 @@ export interface FieldMetaOptions {
   enum?: FieldEnumMap;
 
   /** 语义类型（可选，用于自动格式化） */
-  type?: 'string' | 'number' | 'date' | 'amount';
+  type?: 'string' | 'number' | 'date' | 'amount' | 'percent';
 
   /** 示例值（可选） */
   example?: unknown;

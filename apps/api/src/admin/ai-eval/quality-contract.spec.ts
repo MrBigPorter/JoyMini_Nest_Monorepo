@@ -36,7 +36,13 @@ function makeService(): AiEvalDatasetService {
     {} as any,
     {} as any,
     {} as any,
-  );
+    {} as any,
+    {} as any,
+    {
+      listForAgreement: jest.fn().mockResolvedValue([]),
+    } as any,
+      { publish: jest.fn().mockResolvedValue({ version: { id: 'dv-test' } }) } as any,
+);
 }
 
 function internalSummary(

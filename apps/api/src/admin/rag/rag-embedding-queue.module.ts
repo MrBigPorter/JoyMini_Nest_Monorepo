@@ -3,6 +3,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { RAG_EMBEDDING_QUEUE } from './rag-embedding-queue.constants';
 import { RagEmbeddingProcessor } from './rag-embedding.processor';
 import { RagEmbeddingService } from './rag-embedding.service';
+import { RagIndexReconcileService } from './rag-index-reconcile.service';
 import { PrismaModule } from '@api/common/prisma/prisma.module';
 import { AiModule } from '@api/common/ai/ai.module';
 import { KbVersionService } from '@api/client/ai-customer/knowledge/kb-version.service';
@@ -51,7 +52,14 @@ import { KbVersionService } from '@api/client/ai-customer/knowledge/kb-version.s
     PrismaModule,
     AiModule,
   ],
-  providers: [RagEmbeddingProcessor, RagEmbeddingService, KbVersionService],
-  exports: [BullModule, KbVersionService],
+  providers: [
+    RagEmbeddingProcessor,
+    RagEmbeddingService,
+    // 对账服务放在这里：processor 与 RagModule 的控制器都要注入它，
+    // 由本模块统一提供并导出，避免 RagModule ↔ queue module 循环依赖。
+    RagIndexReconcileService,
+    KbVersionService,
+  ],
+  exports: [BullModule, KbVersionService, RagIndexReconcileService],
 })
 export class RagEmbeddingQueueModule {}

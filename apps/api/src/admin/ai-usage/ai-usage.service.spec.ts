@@ -1,6 +1,16 @@
 import { AiUsageService } from './ai-usage.service';
 
 const ORIGINAL_DAILY_LIMIT = process.env.AI_DAILY_TOKEN_LIMIT;
+const PRICE_ENV_KEYS = [
+  'AI_PRICE_INPUT_PER_1M',
+  'AI_PRICE_OUTPUT_PER_1M',
+  'AI_COST_CURRENCY',
+  'AI_LLM_TYPE',
+  'OLLAMA_MODEL',
+] as const;
+const ORIGINAL_PRICE_ENV = Object.fromEntries(
+  PRICE_ENV_KEYS.map((key) => [key, process.env[key]]),
+);
 
 /** 按 userId 聚合（区间合计）与按 userId+date（每日）区分 groupBy 调用。 */
 function mockGroupBy(
@@ -29,6 +39,13 @@ afterEach(() => {
     delete process.env.AI_DAILY_TOKEN_LIMIT;
   } else {
     process.env.AI_DAILY_TOKEN_LIMIT = ORIGINAL_DAILY_LIMIT;
+  }
+  for (const key of PRICE_ENV_KEYS) {
+    if (ORIGINAL_PRICE_ENV[key] === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = ORIGINAL_PRICE_ENV[key];
+    }
   }
 });
 
@@ -166,5 +183,62 @@ describe('AiUsageService', () => {
       date: '2026-11-20',
       totalTokens: 15,
     });
+  });
+
+  it('显式 env 单价优先于模型默认价目', async () => {
+    process.env.AI_PRICE_INPUT_PER_1M = '1';
+    process.env.AI_PRICE_OUTPUT_PER_1M = '2';
+    const { service } = makeService();
+
+    const result = await service.summary();
+
+    expect(result.pricing).toMatchObject({
+      configured: true,
+      source: 'env',
+      inputPer1M: 1,
+      outputPer1M: 2,
+      model: null,
+    });
+    // 100 prompt × $1/1M + 50 completion × $2/1M
+    expect(result.cost.totalCost).toBeCloseTo(0.0002, 6);
+  });
+
+  it('未配 env 时按当前聊天模型默认价目估算', async () => {
+    delete process.env.AI_PRICE_INPUT_PER_1M;
+    delete process.env.AI_PRICE_OUTPUT_PER_1M;
+    delete process.env.OLLAMA_MODEL;
+    process.env.AI_LLM_TYPE = 'online';
+    const { service } = makeService();
+
+    const result = await service.summary();
+
+    expect(result.pricing).toMatchObject({
+      configured: true,
+      source: 'default',
+      model: 'deepseek-chat',
+      currency: 'USD',
+      inputPer1M: 0.27,
+      outputPer1M: 1.1,
+    });
+    // 100 × $0.27/1M + 50 × $1.10/1M
+    expect(result.cost.totalCost).toBeCloseTo(0.000082, 6);
+  });
+
+  it('local 模式且模型无默认价时保持未配置', async () => {
+    delete process.env.AI_PRICE_INPUT_PER_1M;
+    delete process.env.AI_PRICE_OUTPUT_PER_1M;
+    delete process.env.OLLAMA_MODEL;
+    process.env.AI_LLM_TYPE = 'local';
+    const { service } = makeService();
+
+    const result = await service.summary();
+
+    expect(result.pricing).toMatchObject({
+      configured: false,
+      source: null,
+      model: 'qwen3.5:0.8b',
+    });
+    expect(result.cost.configured).toBe(false);
+    expect(result.cost.totalCost).toBe(0);
   });
 });

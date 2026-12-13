@@ -13,7 +13,8 @@ import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
-import { Role } from '@lucky/shared';
+import { Audit } from '@api/common/audit/audit.decorator';
+import { AUDIT_ACTION, AUDIT_MODULE, Role } from '@lucky/shared';
 import { AiPromptService } from './ai-prompt.service';
 import { CurrentUserId } from '@api/common/decorators/user.decorator';
 import { CreatePromptDto } from './dto/create-prompt.dto';
@@ -53,6 +54,10 @@ export class AiPromptController {
 
   @Post('sync')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.PROMPT,
+    action: AUDIT_ACTION.PROMPT_SYNC,
+  })
   @ApiOperation({
     summary: 'Sync code prompts into the database (admin overrides are kept)',
   })
@@ -62,6 +67,11 @@ export class AiPromptController {
 
   @Post()
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.EDITOR)
+  @Audit({
+    module: AUDIT_MODULE.PROMPT,
+    action: AUDIT_ACTION.PROMPT_CREATE,
+    targetParam: 'name',
+  })
   @ApiOperation({ summary: 'Create a new prompt' })
   async create(@Body() dto: CreatePromptDto) {
     return this.service.create(dto);
@@ -83,6 +93,11 @@ export class AiPromptController {
 
   @Put(':id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.EDITOR)
+  @Audit({
+    module: AUDIT_MODULE.PROMPT,
+    action: AUDIT_ACTION.PROMPT_UPDATE,
+    targetParam: 'id',
+  })
   @ApiOperation({ summary: 'Update prompt metadata' })
   async update(@Param('id') id: string, @Body() dto: UpdatePromptDto) {
     return this.service.update(id, dto);
@@ -90,6 +105,11 @@ export class AiPromptController {
 
   @Delete(':id')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.PROMPT,
+    action: AUDIT_ACTION.PROMPT_DELETE,
+    targetParam: 'id',
+  })
   @ApiOperation({ summary: 'Archive a prompt (soft delete)' })
   async delete(@Param('id') id: string) {
     return this.service.delete(id);
@@ -106,6 +126,11 @@ export class AiPromptController {
 
   @Post(':id/versions')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.EDITOR)
+  @Audit({
+    module: AUDIT_MODULE.PROMPT,
+    action: AUDIT_ACTION.PROMPT_UPDATE,
+    targetParam: 'id',
+  })
   @ApiOperation({ summary: 'Create a new prompt version' })
   async createVersion(
     @Param('id') id: string,
@@ -116,6 +141,12 @@ export class AiPromptController {
 
   @Put(':id/activate/:version')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.PROMPT,
+    action: AUDIT_ACTION.PROMPT_ACTIVATE,
+    targetParam: 'id',
+    risk: 'high',
+  })
   @ApiOperation({ summary: 'Activate a specific version' })
   async activateVersion(
     @Param('id') id: string,
@@ -127,6 +158,12 @@ export class AiPromptController {
 
   @Post(':id/rollback')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.PROMPT,
+    action: AUDIT_ACTION.PROMPT_ROLLBACK,
+    targetParam: 'id',
+    risk: 'high',
+  })
   @ApiOperation({ summary: 'Roll back to the previous active version' })
   async rollbackVersion(
     @Param('id') id: string,

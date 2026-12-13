@@ -3,9 +3,12 @@ jest.mock('meilisearch', () => ({ Meilisearch: class {} }));
 
 import {
   buildQueryList,
+  isNonEnglishQuery,
   mergeChunksByChunkId,
+  normalizeNonEnglishQuery,
   RagRetrievalService,
 } from './rag-retrieval.service';
+import { setAiConfigRuntime } from '@api/admin/ai-config/ai-config.runtime';
 
 /**
  * Task 5：检索必须只看「当前对外版本」。
@@ -106,6 +109,65 @@ describe('RagRetrievalService 版本过滤（Task 5）', () => {
     expect(ids).toContain('d1');
     expect(ids).not.toContain('d2');
   });
+
+  it('当前版本已有 chunk 的文档不再走整篇兜底（避免整篇挤占 topK 后被截断）', async () => {
+    const { service, prisma } = build();
+    const doc = (overrides: Record<string, any>) => ({
+      version: 2,
+      activeVersion: 2,
+      priority: 'P0',
+      domain: 'rag',
+      language: 'zh',
+      ...overrides,
+    });
+    prisma.knowledgeDocument.findMany.mockResolvedValue([
+      // 有当前版本 chunk → 切片层能查到，不该再返回整篇
+      doc({
+        id: 'chunked',
+        title: '平台规则',
+        content: '平台规则 退款 7 个工作日',
+        keywords: ['平台规则'],
+        docId: 'platform-rules',
+      }),
+      // 完全没有 chunk → 仍需要整篇兜底
+      doc({
+        id: 'no-chunk',
+        title: '新文档',
+        content: '退款 5 个工作日到账',
+        keywords: ['退款'],
+        docId: 'refund',
+      }),
+      // 只有旧版本 chunk（activeVersion 那一版没切块）→ 切片层查不到，仍需兜底
+      doc({
+        id: 'stale-chunk',
+        title: '旧块文档',
+        content: '退款 3 个工作日到账',
+        keywords: ['退款'],
+        docId: 'refund-old',
+      }),
+    ]);
+    prisma.$queryRawUnsafe.mockResolvedValue([
+      { document_id: 'chunked', document_version: 2 },
+      { document_id: 'stale-chunk', document_version: 1 },
+    ]);
+
+    const results = await (service as any).keywordSearchDocs(
+      '退款',
+      ['退款'],
+      undefined,
+      5,
+    );
+
+    const ids = results.map((r: any) => r.documentId);
+    expect(ids).not.toContain('chunked');
+    expect(ids).toContain('no-chunk');
+    expect(ids).toContain('stale-chunk');
+
+    const [, queriedIds] = prisma.$queryRawUnsafe.mock.calls[0];
+    expect(queriedIds).toEqual(
+      expect.arrayContaining(['chunked', 'no-chunk', 'stale-chunk']),
+    );
+  });
 });
 
 /**
@@ -183,7 +245,7 @@ describe('RagRetrievalService Meili 命中存活校验', () => {
 
     const { results, debug } = await service.retrieveDetailed('退款');
 
-    expect(debug.layers.meili.docIds).toEqual([]);
+    expect(debug.layers.fulltext.docIds).toEqual([]);
     expect(results).toEqual([]);
   });
 });
@@ -253,6 +315,393 @@ describe('RagRetrievalService rerank 开关', () => {
     expect(results.map((r) => r.chunkId)).toEqual(['high', 'low']);
     expect(results[0].score).toBe(0.99);
     expect(chunks).toHaveLength(2);
+  });
+});
+
+describe('RagRetrievalService 全池重排', () => {
+  const chunk = (id: string, score: number, headingPath?: string) => ({
+    chunkId: `c-${id}`,
+    chunkIndex: 0,
+    content: `content-${id}`,
+    documentId: `doc-${id}`,
+    title: `title-${id}`,
+    domain: 'common',
+    docId: `doc-${id}`,
+    keywords: [],
+    priority: 'P0',
+    contentType: 'policy',
+    headingPath,
+    score,
+  });
+
+  const build = () => {
+    const prisma = {
+      $queryRawUnsafe: jest.fn(),
+      knowledgeDocument: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1]),
+      rerank: jest.fn(),
+    };
+    const meilisearchService = {
+      searchChunks: jest.fn().mockResolvedValue([]),
+      isAvailable: true,
+    };
+    return new RagRetrievalService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+      { get: jest.fn().mockReturnValue(undefined) } as any,
+    );
+  };
+
+  it('topK=3 时候选池不少于 30 条，且整池送进重排（含标题与章节路径）', async () => {
+    const service: any = build();
+    const pool = Array.from({ length: 35 }, (_, i) =>
+      chunk(String(i), 0.8 - i * 0.01, 'H1 > H2'),
+    );
+    const vectorSearch = jest
+      .spyOn(service, 'vectorSearch')
+      .mockResolvedValue(pool);
+    service.aiService.rerank.mockResolvedValue([]);
+
+    await service.retrieve('退款', { topK: 3 });
+
+    expect(vectorSearch.mock.calls[0][2]).toBe(30);
+    const [query, documents] = service.aiService.rerank.mock.calls[0];
+    expect(query).toBe('退款');
+    expect(documents).toHaveLength(35);
+    expect(documents[0]).toBe('title-0\nH1 > H2\ncontent-0');
+  });
+
+  it('重排超时 → 回退 RRF 排序并标记 rerankTimedOut', async () => {
+    const service: any = build();
+    jest
+      .spyOn(service, 'vectorSearch')
+      .mockResolvedValue([chunk('a', 0.8), chunk('b', 0.6)]);
+    jest.spyOn(service, 'rerankTimeoutMs').mockReturnValue(10);
+    service.aiService.rerank.mockReturnValue(new Promise(() => undefined));
+
+    const { results, debug } = await service.retrieveDetailed('退款', {
+      topK: 3,
+    });
+
+    expect(debug.rerankTimedOut).toBe(true);
+    expect(debug.rerank).toBe(true);
+    expect(debug.rerankInput).toBe(2);
+    expect(results.map((r: any) => r.docId)).toEqual(['doc-a', 'doc-b']);
+  });
+
+  it('重排超时且最高分低于阈值 → 仍拒答', async () => {
+    const service: any = build();
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      { ...chunk('noise', 0.01), content: 'unrelated content' },
+    ]);
+    jest.spyOn(service, 'rerankTimeoutMs').mockReturnValue(10);
+    service.aiService.rerank.mockReturnValue(new Promise(() => undefined));
+
+    const { results, debug } = await service.retrieveDetailed(
+      'what is the weather today',
+      { topK: 3 },
+    );
+
+    expect(debug.rerankTimedOut).toBe(true);
+    expect(results).toEqual([]);
+  });
+
+  it('重排超时但最高分达到阈值且带词面锚点 → 正常回答', async () => {
+    const service: any = build();
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      chunk('refund', 0.6),
+    ]);
+    jest.spyOn(service, 'rerankTimeoutMs').mockReturnValue(10);
+    service.aiService.rerank.mockReturnValue(new Promise(() => undefined));
+
+    const { results, debug } = await service.retrieveDetailed('refund status', {
+      topK: 3,
+    });
+
+    expect(debug.rerankTimedOut).toBe(true);
+    expect(results.map((r: any) => r.docId)).toEqual(['doc-refund']);
+  });
+});
+
+describe('RagRetrievalService 文档归并', () => {
+  const chunk = (input: {
+    id: string;
+    documentId: string;
+    content: string;
+    score: number;
+    sectionId?: string;
+    sectionIndex?: number;
+    chunkIndex?: number;
+    charStart?: number;
+    charEnd?: number;
+  }) => ({
+    chunkId: input.id,
+    chunkIndex: input.chunkIndex ?? 0,
+    content: input.content,
+    sectionId: input.sectionId,
+    sectionIndex: input.sectionIndex,
+    charStart: input.charStart,
+    charEnd: input.charEnd,
+    documentId: input.documentId,
+    title: `${input.documentId}-title`,
+    domain: 'common',
+    docId: input.documentId,
+    keywords: [],
+    priority: 'P0',
+    contentType: 'policy',
+    score: input.score,
+  });
+
+  const build = () => {
+    const prisma = {
+      $queryRawUnsafe: jest.fn(),
+      knowledgeDocument: { findMany: jest.fn().mockResolvedValue([]) },
+      documentSection: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1]),
+      rerank: jest.fn().mockResolvedValue([]),
+    };
+    const meilisearchService = {
+      searchChunks: jest.fn().mockResolvedValue([]),
+      isAvailable: true,
+    };
+    return new RagRetrievalService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+      { get: jest.fn().mockReturnValue(undefined) } as any,
+    );
+  };
+
+  it('vectorSearch 映射章节字段，历史分块缺字段不报错', async () => {
+    const service: any = build();
+    service.prisma.$queryRawUnsafe.mockResolvedValue([
+      {
+        chunk_id: 'c1',
+        chunk_index: 1,
+        content: 'body',
+        section_id: 'sec_1',
+        section_index: 2,
+        heading_path: 'H1 > H2',
+        char_start: 10,
+        char_end: 40,
+        document_id: 'd1',
+        title: 'Doc',
+        domain: 'common',
+        doc_id: 'doc-1',
+        keywords: ['k'],
+        priority: 'P0',
+        content_type: 'policy',
+        similarity: 0.7,
+      },
+      {
+        chunk_id: 'c2',
+        chunk_index: 2,
+        content: 'legacy',
+        section_id: null,
+        section_index: null,
+        heading_path: null,
+        char_start: null,
+        char_end: null,
+        document_id: 'd1',
+        title: 'Doc',
+        domain: 'common',
+        doc_id: 'doc-1',
+        keywords: [],
+        priority: 'P0',
+        content_type: 'policy',
+        similarity: 0.6,
+      },
+    ]);
+
+    const rows = await service.vectorSearch('退款');
+
+    expect(rows[0]).toMatchObject({
+      sectionId: 'sec_1',
+      sectionIndex: 2,
+      headingPath: 'H1 > H2',
+      charStart: 10,
+      charEnd: 40,
+    });
+    expect(rows[1].sectionId).toBeUndefined();
+    expect(rows[1].headingPath).toBeUndefined();
+  });
+
+  it('同文档 3 段合并为 1 条，覆盖 ≥60% 时取章节全文', async () => {
+    const service: any = build();
+    const sectionContent = 'A'.repeat(300);
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      chunk({
+        id: 'c3',
+        documentId: 'doc-1',
+        content: 'C'.repeat(100),
+        score: 0.7,
+        sectionId: 'sec_1',
+        sectionIndex: 1,
+        chunkIndex: 2,
+        charStart: 200,
+        charEnd: 300,
+      }),
+      chunk({
+        id: 'c1',
+        documentId: 'doc-1',
+        content: 'A'.repeat(100),
+        score: 0.9,
+        sectionId: 'sec_1',
+        sectionIndex: 1,
+        chunkIndex: 0,
+        charStart: 0,
+        charEnd: 100,
+      }),
+      chunk({
+        id: 'c2',
+        documentId: 'doc-1',
+        content: 'B'.repeat(100),
+        score: 0.8,
+        sectionId: 'sec_1',
+        sectionIndex: 1,
+        chunkIndex: 1,
+        charStart: 100,
+        charEnd: 200,
+      }),
+    ]);
+    service.prisma.documentSection.findMany.mockResolvedValue([
+      { id: 'sec_1', content: sectionContent },
+    ]);
+
+    const { results, debug } = await service.retrieveDetailed('退款', {
+      topK: 3,
+    });
+
+    expect(results).toHaveLength(1);
+    expect(results[0].content).toBe(sectionContent);
+    expect(results[0].score).toBe(0.9);
+    expect(debug.groups).toBe(1);
+  });
+
+  it('覆盖不足时按字符区间拼接并显式标缺口', async () => {
+    const service: any = build();
+    const sectionContent = `${'A'.repeat(100)}${'B'.repeat(100)}${'C'.repeat(100)}`;
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      chunk({
+        id: 'c1',
+        documentId: 'doc-1',
+        content: 'A'.repeat(100),
+        score: 0.9,
+        sectionId: 'sec_1',
+        sectionIndex: 1,
+        chunkIndex: 0,
+        charStart: 0,
+        charEnd: 100,
+      }),
+      chunk({
+        id: 'c2',
+        documentId: 'doc-1',
+        content: 'C'.repeat(20),
+        score: 0.8,
+        sectionId: 'sec_1',
+        sectionIndex: 1,
+        chunkIndex: 2,
+        charStart: 280,
+        charEnd: 300,
+      }),
+    ]);
+    service.prisma.documentSection.findMany.mockResolvedValue([
+      { id: 'sec_1', content: sectionContent },
+    ]);
+
+    const { results } = await service.retrieveDetailed('退款', { topK: 3 });
+
+    expect(results).toHaveLength(1);
+    expect(results[0].content).toBe(`${'A'.repeat(100)}\n…\n${'C'.repeat(20)}`);
+  });
+
+  it('无 sectionId 的历史分块按顺序拼接', async () => {
+    const service: any = build();
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      chunk({
+        id: 'c2',
+        documentId: 'doc-1',
+        content: 'second',
+        score: 0.7,
+        chunkIndex: 1,
+      }),
+      chunk({
+        id: 'c1',
+        documentId: 'doc-1',
+        content: 'first',
+        score: 0.9,
+        chunkIndex: 0,
+      }),
+    ]);
+
+    const { results } = await service.retrieveDetailed('退款', { topK: 3 });
+
+    expect(results).toHaveLength(1);
+    expect(results[0].content).toBe('first\n\n…\n\nsecond');
+  });
+
+  it('同一文档按命中分数排序：后段高分节排到最前，避免被预算截掉', async () => {
+    const service: any = build();
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      chunk({
+        id: 'c1',
+        documentId: 'doc-1',
+        content: 'early low relevance',
+        score: 0.2,
+        chunkIndex: 0,
+      }),
+      chunk({
+        id: 'c2',
+        documentId: 'doc-1',
+        content: 'late high relevance',
+        score: 0.9,
+        chunkIndex: 1,
+      }),
+    ]);
+
+    const { results } = await service.retrieveDetailed('退款', { topK: 3 });
+
+    expect(results).toHaveLength(1);
+    expect(results[0].content).toBe(
+      'late high relevance\n\n…\n\nearly low relevance',
+    );
+  });
+
+  it('两文档五命中 + topK=3 → 返回 2 条且同文档不重复', async () => {
+    const service: any = build();
+    const mk = (doc: string, i: number, score: number) =>
+      chunk({
+        id: `${doc}-${i}`,
+        documentId: doc,
+        content: `${doc} piece ${i}`,
+        score,
+        chunkIndex: i,
+      });
+    jest
+      .spyOn(service, 'vectorSearch')
+      .mockResolvedValue([
+        mk('docA', 0, 0.9),
+        mk('docB', 0, 0.8),
+        mk('docA', 1, 0.7),
+        mk('docB', 1, 0.6),
+        mk('docA', 2, 0.5),
+      ]);
+
+    const { results } = await service.retrieveDetailed('退款', { topK: 3 });
+
+    expect(results).toHaveLength(2);
+    expect(results.map((r: any) => r.documentId)).toEqual(['docA', 'docB']);
+  });
+
+  it('含编号的英文查询不做非英文归一化', () => {
+    expect(normalizeNonEnglishQuery('order #A123 delivery')).toBeNull();
+    expect(normalizeNonEnglishQuery('How much is shipping?')).toBeNull();
+    expect(isNonEnglishQuery('How much is shipping?')).toBe(false);
   });
 });
 
@@ -694,13 +1143,15 @@ describe('RagRetrievalService 分层 debug', () => {
     );
   };
 
-  it('retrieveDetailed 返回四层 docId 与 rerank 前后分数', async () => {
+  it('默认只跑向量与全文两层，返回 docId 与 rerank 前后分数', async () => {
     const service: any = build();
     jest.spyOn(service, 'vectorSearch').mockResolvedValue([chunk('v', 0.8)]);
-    jest
+    const keywordChunks = jest
       .spyOn(service, 'keywordSearchChunks')
       .mockResolvedValue([chunk('k', 0.5)]);
-    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([]);
+    const keywordDocs = jest
+      .spyOn(service, 'keywordSearchDocs')
+      .mockResolvedValue([]);
     service.meilisearchService.searchChunks.mockResolvedValue([
       chunk('m', 0.7),
     ]);
@@ -711,16 +1162,20 @@ describe('RagRetrievalService 分层 debug', () => {
     service.rerank = jest.fn(async (_q: string, c: any[]) => ({
       results: c.slice(0, 2).map((x) => ({ ...x, score: 0.9 })),
       used: true,
+      timedOut: false,
     }));
 
     const { results, debug } = await service.retrieveDetailed('退货运费谁出');
 
+    expect(keywordChunks).not.toHaveBeenCalled();
+    expect(keywordDocs).not.toHaveBeenCalled();
     expect(results).toHaveLength(2);
     expect(debug.layers.vector.docIds).toEqual(['v']);
-    expect(debug.layers.meili.docIds).toEqual(['m']);
-    expect(debug.layers.chunk.docIds).toEqual(['k']);
-    expect(debug.layers.doc.docIds).toEqual([]);
-    expect(debug.candidates).toBe(3);
+    expect(debug.layers.fulltext.docIds).toEqual(['m']);
+    expect(debug.layers.legacy).toBeUndefined();
+    expect(debug.candidates).toBe(2);
+    expect(debug.rerankInput).toBe(2);
+    expect(debug.rerankTimedOut).toBe(false);
     expect(debug.returned).toBe(2);
     expect(debug.rerank).toBe(true);
     expect(debug.topScoreBeforeRerank).toBe(0.8);
@@ -732,6 +1187,33 @@ describe('RagRetrievalService 分层 debug', () => {
       threshold: expect.any(Number),
       floor: expect.any(Number),
     });
+  });
+
+  it('回滚开关打开时恢复旧关键词两层并计入 debug', async () => {
+    const service: any = build();
+    jest.spyOn(service, 'legacyKeywordLayerEnabled').mockReturnValue(true);
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([chunk('v', 0.8)]);
+    jest
+      .spyOn(service, 'keywordSearchChunks')
+      .mockResolvedValue([chunk('k', 0.5)]);
+    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([chunk('d', 0.3)]);
+    service.meilisearchService.searchChunks.mockResolvedValue([
+      chunk('m', 0.7),
+    ]);
+    service.prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'm-d' },
+    ]);
+    service.rerank = jest.fn(async (_q: string, c: any[]) => ({
+      results: c.slice(0, 2).map((x) => ({ ...x, score: 0.9 })),
+      used: true,
+      timedOut: false,
+    }));
+
+    const { debug } = await service.retrieveDetailed('退货运费谁出');
+
+    expect(debug.layers.legacy?.chunk.docIds).toEqual(['k']);
+    expect(debug.layers.legacy?.doc.docIds).toEqual(['d']);
+    expect(debug.candidates).toBe(4);
   });
 
   it('retrieve 仍只返回数组（默认行为不变）', async () => {
@@ -786,17 +1268,16 @@ describe('RagRetrievalService RRF 降级', () => {
     );
   };
 
-  it('低原始分但多层命中的 chunk 排到第一', async () => {
+  it('低原始分但两层命中的 chunk 排到第一', async () => {
     const service: any = build();
     const a = chunk('vector-only', 0.9);
     const b = chunk('multi-layer', 0.3);
-    jest.spyOn(service, 'vectorSearch').mockResolvedValue([a]);
+    // b 在向量层排第 2、全文层排第 1；RRF 累加后应超过只在向量层排第 1 的 a。
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([a, b]);
     service.meilisearchService.searchChunks.mockResolvedValue([b]);
     service.prisma.knowledgeDocument.findMany.mockResolvedValue([
       { id: 'multi-layer-d' },
     ]);
-    jest.spyOn(service, 'keywordSearchChunks').mockResolvedValue([b]);
-    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([]);
     service.aiService.rerank = jest.fn().mockResolvedValue(null);
 
     const results = await service.retrieve('退款', { topK: 5 });
@@ -876,14 +1357,15 @@ describe('RagRetrievalService 相关性门卫', () => {
     expect(results).toEqual([]);
   });
 
-  it('关键词层命中且结果含查询实词 → 即使 rerank 分低也保留', async () => {
+  it('全文层命中且结果含查询实词 → 即使 rerank 分低也保留', async () => {
     const service: any = build();
     jest.spyOn(service, 'vectorSearch').mockResolvedValue([]);
-    service.meilisearchService.searchChunks.mockResolvedValue([]);
-    jest
-      .spyOn(service, 'keywordSearchChunks')
-      .mockResolvedValue([chunk('refund', 0.5)]);
-    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([]);
+    service.meilisearchService.searchChunks.mockResolvedValue([
+      chunk('refund', 0.5),
+    ]);
+    service.prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'refund-d' },
+    ]);
     service.aiService.rerank.mockResolvedValue([
       { index: 0, relevance_score: 0.1 },
     ]);
@@ -892,14 +1374,15 @@ describe('RagRetrievalService 相关性门卫', () => {
     expect(results.map((r: any) => r.docId)).toEqual(['refund']);
   });
 
-  it('关键词层命中但结果里没有查询实词 → 仍拒绝（泛词命中不再放行）', async () => {
+  it('全文层命中但结果里没有查询实词 → 仍拒绝（泛词命中不再放行）', async () => {
     const service: any = build();
     jest.spyOn(service, 'vectorSearch').mockResolvedValue([]);
-    service.meilisearchService.searchChunks.mockResolvedValue([]);
-    jest
-      .spyOn(service, 'keywordSearchChunks')
-      .mockResolvedValue([chunk('refund', 0.5)]);
-    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([]);
+    service.meilisearchService.searchChunks.mockResolvedValue([
+      chunk('refund', 0.5),
+    ]);
+    service.prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'refund-d' },
+    ]);
     service.aiService.rerank.mockResolvedValue([
       { index: 0, relevance_score: 0.1 },
     ]);
@@ -910,14 +1393,15 @@ describe('RagRetrievalService 相关性门卫', () => {
     expect(results).toEqual([]);
   });
 
-  it('中文关键词层命中 → 低于 0.131 也保留（正常操作问题）', async () => {
+  it('中文全文层命中 → 低于 0.131 也保留（正常操作问题）', async () => {
     const service: any = build();
     jest.spyOn(service, 'vectorSearch').mockResolvedValue([]);
-    service.meilisearchService.searchChunks.mockResolvedValue([]);
-    jest
-      .spyOn(service, 'keywordSearchChunks')
-      .mockResolvedValue([chunk('account', 0.5)]);
-    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([]);
+    service.meilisearchService.searchChunks.mockResolvedValue([
+      chunk('account', 0.5),
+    ]);
+    service.prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'account-d' },
+    ]);
     service.aiService.rerank.mockResolvedValue([
       { index: 0, relevance_score: 0.1 },
     ]);
@@ -1036,5 +1520,651 @@ describe('RagRetrievalService 多问法检索', () => {
     });
 
     expect(results).toHaveLength(1);
+  });
+});
+
+describe('RagRetrievalService 非英文查询归一化', () => {
+  const build = () => {
+    const prisma = { $queryRawUnsafe: jest.fn().mockResolvedValue([]) };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1, 0.2]),
+    };
+    const meilisearchService = {
+      searchChunks: jest.fn().mockResolvedValue([]),
+      isAvailable: true,
+    };
+    const configService = { get: jest.fn().mockReturnValue(undefined) };
+    const service = new RagRetrievalService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+      configService as any,
+    );
+    return { service, meilisearchService };
+  };
+
+  it('菲语问句识别为非英文，纯英文不触发', () => {
+    expect(isNonEnglishQuery('ano ang rules ng platform')).toBe(true);
+    expect(isNonEnglishQuery('hello how are you')).toBe(false);
+    // at 是英文常用词，不能作为 Tagalog 触发器
+    expect(isNonEnglishQuery('meet me at the counter')).toBe(false);
+  });
+
+  it('归一化移除助词，保留实词', () => {
+    expect(normalizeNonEnglishQuery('ano ang rules ng platform')).toBe(
+      'rules platform',
+    );
+  });
+
+  it('纯英文与中文短句不产生归一化查询', () => {
+    expect(normalizeNonEnglishQuery('Where is my refund?')).toBeNull();
+    expect(normalizeNonEnglishQuery('怎么退货')).toBeNull();
+  });
+
+  it('归一化保留数字、编号与产品名', () => {
+    expect(normalizeNonEnglishQuery('magkano ang order 12345')).toBe(
+      'order 12345',
+    );
+  });
+
+  it('归一化命中时不再搜原串', async () => {
+    const { service, meilisearchService } = build();
+    meilisearchService.searchChunks.mockResolvedValue([
+      { chunkId: 'c1', score: 0.8 },
+    ] as any);
+
+    await (service as any).searchFulltext(
+      'ano ang rules ng platform',
+      undefined,
+      30,
+    );
+
+    expect(meilisearchService.searchChunks).toHaveBeenCalledTimes(1);
+    expect(meilisearchService.searchChunks.mock.calls[0][0]).toBe(
+      'rules platform',
+    );
+  });
+
+  it('归一化 0 命中时回退原串', async () => {
+    const { service, meilisearchService } = build();
+    meilisearchService.searchChunks
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ chunkId: 'c1', score: 0.5 }] as any);
+
+    await (service as any).searchFulltext(
+      'ano ang rules ng platform',
+      undefined,
+      30,
+    );
+
+    expect(meilisearchService.searchChunks).toHaveBeenCalledTimes(2);
+    expect(meilisearchService.searchChunks.mock.calls[1][0]).toBe(
+      'ano ang rules ng platform',
+    );
+  });
+
+  it('纯英文只搜原串一次', async () => {
+    const { service, meilisearchService } = build();
+
+    await (service as any).searchFulltext('Where is my refund?', undefined, 30);
+
+    expect(meilisearchService.searchChunks).toHaveBeenCalledTimes(1);
+    expect(meilisearchService.searchChunks.mock.calls[0][0]).toBe(
+      'Where is my refund?',
+    );
+  });
+});
+
+describe('RagRetrievalService 查询路由接入', () => {
+  const chunk = (id: string) => ({
+    chunkId: `c-${id}`,
+    chunkIndex: 0,
+    content: `content-${id}`,
+    documentId: `doc-${id}`,
+    title: `title-${id}`,
+    domain: 'common',
+    docId: `doc-${id}`,
+    keywords: [],
+    priority: 'P0',
+    contentType: 'policy',
+    score: 0.9,
+  });
+
+  const build = (routeResult?: { mode: 'specific' | 'broad'; reason: string }) => {
+    const prisma = {
+      $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+      knowledgeDocument: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1]),
+      rerank: jest.fn().mockResolvedValue([]),
+    };
+    const meilisearchService = {
+      searchChunks: jest.fn().mockResolvedValue([]),
+      isAvailable: true,
+    };
+    const router = routeResult
+      ? { route: jest.fn().mockResolvedValue({ signals: [], ...routeResult }) }
+      : undefined;
+    const service = new RagRetrievalService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+      { get: jest.fn().mockReturnValue(undefined) } as any,
+      router as any,
+    );
+    jest.spyOn(service as any, 'vectorSearch').mockResolvedValue([chunk('a')]);
+    return { service, router };
+  };
+
+  afterEach(() => {
+    setAiConfigRuntime(null);
+  });
+
+  it('开关默认开启时，泛问被路由为 broad 并写入 debug', async () => {
+    const { service, router } = build({ mode: 'broad', reason: 'title_anchor' });
+
+    const { debug } = await service.retrieveDetailed('ano ang rules ng platform?');
+
+    expect(router?.route).toHaveBeenCalledWith(
+      'ano ang rules ng platform?',
+      undefined,
+    );
+    expect(debug.mode).toBe('broad');
+  });
+
+  it('开关关闭时全部按 specific 处理，路由不被调用', async () => {
+    setAiConfigRuntime({
+      getEntrySync: (key) =>
+        key === 'retrieval.broadMode.enabled'
+          ? ({ value: false } as any)
+          : undefined,
+    });
+    const { service, router } = build({ mode: 'broad', reason: 'title_anchor' });
+
+    const { debug } = await service.retrieveDetailed('ano ang rules ng platform?');
+
+    expect(router?.route).not.toHaveBeenCalled();
+    expect(debug.mode).toBe('specific');
+  });
+
+  it('具体问题始终 specific', async () => {
+    const { service } = build({ mode: 'specific', reason: 'specific_marker' });
+
+    const { debug } = await service.retrieveDetailed('magkano ang shipping?');
+
+    expect(debug.mode).toBe('specific');
+  });
+
+  it('未注入路由时退回 specific，不影响检索', async () => {
+    const { service } = build();
+
+    const { results, debug } = await service.retrieveDetailed('退款政策');
+
+    expect(debug.mode).toBe('specific');
+    expect(results).toHaveLength(1);
+  });
+});
+
+/**
+ * Change 3 / Task 4：broad 文档模式。
+ *
+ * 泛问题的取数单元是 section 摘要（BM25 + 向量），选择目标是「覆盖」：
+ * 先选文档、再按 H2 aspect 整节装配；放不下的整节省略并显式标注。
+ */
+describe('RagRetrievalService broad 文档模式', () => {
+  const sectionHit = (overrides: Record<string, any>) => ({
+    sectionId: 's1',
+    documentId: 'd1',
+    documentVersion: 2,
+    sectionIndex: 0,
+    headingPath: 'Platform Rules > Prohibited Items',
+    title: 'Prohibited Items',
+    summary: '列出禁止销售的商品类别。',
+    domain: 'common',
+    docId: 'platform-rules',
+    keywords: ['平台规则'],
+    priority: 'P0',
+    contentType: 'policy',
+    score: 0.9,
+    ...overrides,
+  });
+
+  const build = (opts: {
+    hits?: any[];
+    vectorRows?: any[];
+    rows?: Record<string, any[]>;
+    titles?: Record<string, string>;
+    rerank?: jest.Mock;
+    config?: Record<string, unknown>;
+  } = {}) => {
+    const prisma = {
+      $queryRawUnsafe: jest
+        .fn()
+        .mockResolvedValue(opts.vectorRows ?? []),
+      knowledgeDocument: {
+        findMany: jest.fn().mockImplementation(({ where }: any) =>
+          Promise.resolve(
+            (where?.id?.in ?? []).map((id: string) => ({ id })),
+          ),
+        ),
+        findUnique: jest.fn().mockImplementation(({ where }: any) =>
+          Promise.resolve({
+            title: opts.titles?.[where.id] ?? 'Platform Rules',
+          }),
+        ),
+      },
+      documentSection: {
+        findMany: jest.fn().mockImplementation(({ where }: any) =>
+          Promise.resolve(opts.rows?.[where.documentId] ?? []),
+        ),
+      },
+    };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1, 0.2]),
+      rerank:
+        opts.rerank ??
+        jest
+          .fn()
+          .mockImplementation((_q: string, documents: string[]) =>
+            Promise.resolve(
+              documents.map((_d, index) => ({
+                index,
+                relevance_score: 1 - index * 0.1,
+              })),
+            ),
+          ),
+    };
+    const meilisearchService = {
+      searchChunks: jest.fn().mockResolvedValue([]),
+      searchSections: jest.fn().mockResolvedValue(opts.hits ?? []),
+      isAvailable: true,
+    };
+    const router = {
+      route: jest.fn().mockResolvedValue({
+        mode: 'broad',
+        reason: 'title_anchor',
+        signals: ['anchor:platform'],
+      }),
+    };
+    const config = opts.config ?? {};
+    setAiConfigRuntime({
+      getEntrySync: (key: string) =>
+        key in config ? ({ value: config[key] } as any) : undefined,
+    });
+
+    const service = new RagRetrievalService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+      { get: jest.fn().mockReturnValue(undefined) } as any,
+      router as any,
+    );
+    return { service, prisma, aiService, meilisearchService };
+  };
+
+  afterEach(() => {
+    setAiConfigRuntime(null);
+  });
+
+  it('两层 section 召回按 sectionId 合并，短文本重排后按文档装配整节', async () => {
+    const { service } = build({
+      hits: [sectionHit({ sectionId: 's1', score: 0.9 })],
+      vectorRows: [
+        {
+          section_id: 's2',
+          document_id: 'd1',
+          document_version: 2,
+          section_index: 1,
+          heading_path: 'Platform Rules > Account Suspension',
+          title: 'Account Suspension',
+          summary: '封禁情形与理由。',
+          domain: 'common',
+          doc_id: 'platform-rules',
+          keywords: ['平台规则'],
+          priority: 'P0',
+          content_type: 'policy',
+          similarity: 0.8,
+        },
+      ],
+      rows: {
+        d1: [
+          {
+            id: 's1',
+            sectionIndex: 0,
+            headingLevel: 2,
+            headingPath: 'Platform Rules > Prohibited Items',
+            title: 'Prohibited Items',
+            content: '禁止销售仿牌商品。',
+          },
+          {
+            id: 's2',
+            sectionIndex: 1,
+            headingLevel: 2,
+            headingPath: 'Platform Rules > Account Suspension',
+            title: 'Account Suspension',
+            content: '| 情形 | 处理 |\n| --- | --- |\n| 售假 | 封禁 |',
+          },
+        ],
+      },
+    });
+
+    const { results, debug } = await service.retrieveDetailed(
+      'ano ang rules ng platform?',
+    );
+
+    // 两层各命中一条，合并后是 2 个 section 候选。
+    expect(debug.layers.vector.count).toBe(1);
+    expect(debug.layers.fulltext.count).toBe(1);
+    expect(debug.candidates).toBe(2);
+    expect(debug.rerankInput).toBe(2);
+
+    // 每文档一条结果，chunkId 用 doc:<documentId> 合成。
+    expect(results).toHaveLength(1);
+    expect(results[0].resultKind).toBe('document');
+    expect(results[0].chunkId).toBe('doc:d1');
+    expect(results[0].content).toContain('## Platform Rules');
+    expect(results[0].content).toContain('### Prohibited Items');
+    expect(results[0].content).toContain('### Account Suspension');
+    // 表格整表进入装配，不被切断。
+    expect(results[0].content).toContain('| 售假 | 封禁 |');
+
+    expect(debug.mode).toBe('broad');
+    expect(debug.broad?.documents).toBe(1);
+    expect(debug.broad?.includedSections).toEqual([
+      'Platform Rules > Prohibited Items',
+      'Platform Rules > Account Suspension',
+    ]);
+    expect(debug.broad?.omittedSections).toEqual([]);
+  });
+
+  it('重排超时 → 回退 RRF 顺序，仍返回文档级结果', async () => {
+    const { service } = build({
+      hits: [sectionHit({ score: 0.9 })],
+      rows: {
+        d1: [
+          {
+            id: 's1',
+            sectionIndex: 0,
+            headingLevel: 2,
+            headingPath: 'Platform Rules > Prohibited Items',
+            title: 'Prohibited Items',
+            content: '禁止销售仿牌商品。',
+          },
+        ],
+      },
+      // 永不 resolve，触发超时路径。
+      rerank: jest.fn().mockImplementation(() => new Promise(() => undefined)),
+      config: { 'retrieval.rerankTimeoutMs': 5 },
+    });
+
+    const { results, debug } = await service.retrieveDetailed(
+      'ano ang rules ng platform?',
+    );
+
+    expect(results).toHaveLength(1);
+    expect(results[0].resultKind).toBe('document');
+    expect(debug.rerankTimedOut).toBe(true);
+    // 超时不是致命失败：仍用 RRF 装配，并把降级原因写进 debug。
+    expect(debug.broad?.degradedReason).toBe('rerank_timeout');
+  });
+
+  it('两层都无候选 → 降级 specific，记录降级原因而不是返回空', async () => {
+    const { service, prisma } = build({ hits: [], vectorRows: [] });
+    // specific 兜底路径给一条 chunk，证明降级后仍能回答。
+    jest
+      .spyOn(service as any, 'vectorSearch')
+      .mockResolvedValue([
+        {
+          chunkId: 'c1',
+          chunkIndex: 0,
+          content: '退款 5 个工作日到账',
+          documentId: 'd9',
+          title: '退款政策',
+          domain: 'wallet',
+          docId: 'refund',
+          keywords: [],
+          priority: 'P0',
+          contentType: 'policy',
+          score: 0.9,
+        },
+      ]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      'ano ang rules ng platform?',
+    );
+
+    expect(results).toHaveLength(1);
+    expect(results[0].chunkId).toBe('c1');
+    // mode 保留路由结论，降级原因放在 broad.degradedReason。
+    expect(debug.mode).toBe('broad');
+    expect(debug.broad?.degradedReason).toBe('section_recall_empty');
+    expect(prisma.knowledgeDocument.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('section 索引不可用（抛错）→ 退回 specific，不返回空答案', async () => {
+    const { service, meilisearchService } = build({ hits: [], vectorRows: [] });
+    meilisearchService.searchSections.mockRejectedValue(
+      new Error('section index down'),
+    );
+    jest
+      .spyOn(service as any, 'vectorSearch')
+      .mockResolvedValue([
+        {
+          chunkId: 'c1',
+          chunkIndex: 0,
+          content: '退款 5 个工作日到账',
+          documentId: 'd9',
+          title: '退款政策',
+          domain: 'wallet',
+          docId: 'refund',
+          keywords: [],
+          priority: 'P0',
+          contentType: 'policy',
+          score: 0.9,
+        },
+      ]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      'ano ang rules ng platform?',
+    );
+
+    expect(results).toHaveLength(1);
+    expect(debug.broad?.degradedReason).toBe('section_recall_empty');
+  });
+
+  it('摘要缺失 → heading / 首段兜底召回，本轮仍按章节装配', async () => {
+    const { service, prisma } = build({
+      hits: [],
+      rows: {
+        d1: [
+          {
+            id: 's1',
+            sectionIndex: 0,
+            headingLevel: 2,
+            headingPath: 'Platform Rules > Prohibited Items',
+            title: 'Prohibited Items',
+            content: '禁止销售仿牌商品。',
+          },
+        ],
+      },
+    });
+    // 向量层无命中；只有兜底 SQL（含 left(ds.content, 300)）返回一条。
+    prisma.$queryRawUnsafe.mockImplementation((sql: string) =>
+      Promise.resolve(
+        sql.includes('left(ds.content, 300)')
+          ? [
+              {
+                section_id: 's1',
+                document_id: 'd1',
+                document_version: 2,
+                section_index: 0,
+                heading_path: 'Platform Rules > Prohibited Items',
+                title: 'Prohibited Items',
+                summary: '禁止销售仿牌商品。',
+                domain: 'common',
+                doc_id: 'platform-rules',
+                keywords: ['平台规则'],
+                priority: 'P0',
+                content_type: 'policy',
+                similarity: 0.5,
+              },
+            ]
+          : [],
+      ),
+    );
+
+    const { results, debug } = await service.retrieveDetailed(
+      'ano ang rules ng platform?',
+    );
+
+    expect(results).toHaveLength(1);
+    expect(results[0].content).toContain('### Prohibited Items');
+    expect(debug.broad?.degradedReason).toBe('summary_missing_fallback');
+    expect(debug.layers.headingFallback?.count).toBe(1);
+  });
+
+  it('第一名领先超过阈值 → 只选一篇；分数接近 → 最多两篇', async () => {
+    const close = build({
+      hits: [
+        sectionHit({ sectionId: 's1', documentId: 'd1', score: 0.9 }),
+        sectionHit({ sectionId: 's2', documentId: 'd2', score: 0.88 }),
+        sectionHit({ sectionId: 's3', documentId: 'd3', score: 0.6 }),
+      ],
+      rows: {
+        d1: [
+          {
+            id: 's1',
+            sectionIndex: 0,
+            headingLevel: 2,
+            headingPath: 'A > one',
+            title: 'one',
+            content: 'doc one body',
+          },
+        ],
+        d2: [
+          {
+            id: 's2',
+            sectionIndex: 0,
+            headingLevel: 2,
+            headingPath: 'B > two',
+            title: 'two',
+            content: 'doc two body',
+          },
+        ],
+        d3: [
+          {
+            id: 's3',
+            sectionIndex: 0,
+            headingLevel: 2,
+            headingPath: 'C > three',
+            title: 'three',
+            content: 'doc three body',
+          },
+        ],
+      },
+    });
+    const closeResult = await close.service.retrieveDetailed(
+      'ano ang rules ng platform?',
+      { useRerank: false },
+    );
+    expect(closeResult.results).toHaveLength(2);
+    expect(closeResult.debug.broad?.documents).toBe(2);
+
+    const lead = build({
+      hits: [
+        sectionHit({ sectionId: 's1', documentId: 'd1', score: 0.95 }),
+        sectionHit({ sectionId: 's2', documentId: 'd2', score: 0.3 }),
+      ],
+      rows: {
+        d1: [
+          {
+            id: 's1',
+            sectionIndex: 0,
+            headingLevel: 2,
+            headingPath: 'A > one',
+            title: 'one',
+            content: 'doc one body',
+          },
+        ],
+        d2: [
+          {
+            id: 's2',
+            sectionIndex: 0,
+            headingLevel: 2,
+            headingPath: 'B > two',
+            title: 'two',
+            content: 'doc two body',
+          },
+        ],
+      },
+    });
+    const leadResult = await lead.service.retrieveDetailed(
+      'ano ang rules ng platform?',
+      { useRerank: false },
+    );
+    expect(leadResult.results).toHaveLength(1);
+    expect(leadResult.results[0].documentId).toBe('d1');
+  });
+
+  it('超预算 → 整节省略并写入 omitted，不输出半个章节', async () => {
+    const longA = 'A'.repeat(200);
+    const longB = 'REASON TABLE CONTENT ' + 'B'.repeat(200);
+    const { service } = build({
+      hits: [
+        sectionHit({
+          sectionId: 's1',
+          sectionIndex: 0,
+          headingPath: 'Platform Rules > First',
+          title: 'First',
+          score: 0.9,
+        }),
+        sectionHit({
+          sectionId: 's2',
+          sectionIndex: 1,
+          headingPath: 'Platform Rules > Second',
+          title: 'Second',
+          score: 0.8,
+        }),
+      ],
+      rows: {
+        d1: [
+          {
+            id: 's1',
+            sectionIndex: 0,
+            headingLevel: 2,
+            headingPath: 'Platform Rules > First',
+            title: 'First',
+            content: longA,
+          },
+          {
+            id: 's2',
+            sectionIndex: 1,
+            headingLevel: 2,
+            headingPath: 'Platform Rules > Second',
+            title: 'Second',
+            content: longB,
+          },
+        ],
+      },
+      // 200 字符约 88 token，100 只够装下第一节。
+      config: { 'retrieval.broadBudgetTokens': 100 },
+    });
+
+    const { results, debug } = await service.retrieveDetailed(
+      'ano ang rules ng platform?',
+    );
+
+    expect(results).toHaveLength(1);
+    expect(debug.broad?.includedSections).toEqual([
+      'Platform Rules > First',
+    ]);
+    expect(debug.broad?.omittedSections).toEqual([
+      'Platform Rules > Second',
+    ]);
+    expect(results[0].content).toContain('A'.repeat(200));
+    // 被省略的章节正文一个字都不能出现。
+    expect(results[0].content).not.toContain('REASON TABLE CONTENT');
+    expect(results[0].content).toContain('[omitted: Platform Rules > Second]');
   });
 });

@@ -10,6 +10,13 @@ import { RAG_EMBEDDING_QUEUE } from '@api/admin/rag/rag-embedding-queue.constant
 
 export interface QueueStats {
   name: string;
+  /**
+   * 本轮统计是否真的读到了队列。
+   *
+   * Redis 断开时 BullMQ 的计数调用会抛错，此时 available=false，
+   * 各计数只是占位 0，页面必须显示「未知」而不是 0。
+   */
+  available: boolean;
   waiting: number;
   active: number;
   completed: number;
@@ -135,6 +142,7 @@ export class QueueMonitorService {
 
       return {
         name: queueName,
+        available: true,
         waiting,
         active,
         completed,
@@ -147,8 +155,10 @@ export class QueueMonitorService {
       };
     } catch (error) {
       this.logger.error(`Failed to get stats for queue ${queueName}:`, error);
+      // 依赖不可用时绝不能伪装成「队列为空」：0 会让运营以为系统正常。
       return {
         name: queueName,
+        available: false,
         waiting: 0,
         active: 0,
         completed: 0,

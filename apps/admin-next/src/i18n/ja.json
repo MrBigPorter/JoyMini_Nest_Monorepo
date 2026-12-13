@@ -2,6 +2,7 @@
   "translations": {
     "aiOpsOverview": "Today",
     "aiOpsRuntime": "AI Runtime",
+    "aiOpsConfig": "Config Center",
     "aiOpsFlows": "Flow Versions",
     "aiOpsUsage": "Usage & Cost",
     "aiOpsMemory": "Customer Memory",
@@ -10,6 +11,8 @@
     "aiOpsAudit": "Governance Audit",
     "aiOpsSupport": "Human Handoff",
     "aiOpsInsights": "Insights",
+    "aiOpsEval": "Regression",
+    "aiOpsKnowledgeQuality": "Knowledge Quality",
     "aiOpsContext": "Conversation Context",
     "aiOpsTraces": "トレース",
     "aiOpsAnalysis": "問題分析",

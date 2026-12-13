@@ -5,6 +5,8 @@ import { ChatPromptTemplate } from '@langchain/core/prompts';
 import { createLlmFromConfig } from '@api/client/ai-customer/graph/llm-factory';
 import type { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
 import type { RedisService } from '@api/common/redis/redis.service';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
+import { HAS_CJK_RE, isNonEnglishQuery } from './query-language';
 
 /**
  * 查询改写 —— 让中文问句能命中英文知识库。
@@ -15,7 +17,7 @@ import type { RedisService } from '@api/common/redis/redis.service';
  * 先改写成英文短查询，再和原问句一起送进检索，是成本最低的补法。
  *
  * ── 边界 ──
- * - 只对含 CJK 的问句改写：英文问句原样检索，不做无谓调用。
+ * - 只对非英文问句（CJK 或区分性 Tagalog 词）改写：纯英文原样检索。
  * - 改写失败/超时一律返回 null，调用方退回原问句，不阻塞回答。
  * - 结果按规范化问句哈希缓存 7 天，避免同一问题反复付费。
  */
@@ -24,10 +26,10 @@ const logger = new Logger('QueryRewrite');
 
 export const REWRITE_CACHE_PREFIX = 'rag:rewrite:';
 export const REWRITE_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
-export const REWRITE_TIMEOUT_MS = 3_000;
+/** 默认改写超时；可由 `retrieval.rewriteTimeoutMs` 覆盖。 */
+export const REWRITE_TIMEOUT_MS = 1_200;
 export const MAX_REWRITE_CHARS = 200;
 
-const CJK = /[㐀-䶿一-鿿豈-﫿]/;
 
 const REWRITE_PROMPT = ChatPromptTemplate.fromMessages([
   [
@@ -50,7 +52,19 @@ export interface QueryRewriteDeps {
 }
 
 export function hasCjk(text: string): boolean {
-  return CJK.test(text);
+  return HAS_CJK_RE.test(text);
+}
+
+/** 改写触发：CJK 或区分性 Tagalog 词；纯英文不触发。 */
+function needsRewrite(text: string): boolean {
+  return isNonEnglishQuery(text);
+}
+
+function rewriteTimeoutMs(): number {
+  const configured = getAiConfig('retrieval.rewriteTimeoutMs');
+  return typeof configured === 'number'
+    ? configured
+    : REWRITE_TIMEOUT_MS;
 }
 
 export function normalizeQuery(text: string): string {
@@ -102,7 +116,7 @@ export class QueryRewriteService {
    */
   async rewrite(question: string): Promise<string | null> {
     const input = question?.trim() ?? '';
-    if (!input || !hasCjk(input)) return null;
+    if (!input || !needsRewrite(input)) return null;
 
     const cacheKey = buildRewriteCacheKey(input);
     try {
@@ -120,7 +134,7 @@ export class QueryRewriteService {
         new Promise<string>((_, reject) =>
           setTimeout(
             () => reject(new Error('rewrite_timeout')),
-            REWRITE_TIMEOUT_MS,
+            rewriteTimeoutMs(),
           ).unref?.(),
         ),
       ]);

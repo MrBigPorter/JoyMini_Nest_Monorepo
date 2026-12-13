@@ -21,6 +21,9 @@ vi.mock('@/api', () => ({
     forceRecall: vi.fn().mockResolvedValue({ success: true }),
     closeConversation: vi.fn().mockResolvedValue({ success: true }),
   },
+  aiQualityApi: {
+    slaThreshold: vi.fn().mockResolvedValue({ thresholdMinutes: 5 }),
+  },
 }));
 
 vi.mock('@/hooks/useChatSocket', () => ({

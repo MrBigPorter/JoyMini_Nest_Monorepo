@@ -1,12 +1,22 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRequest } from 'ahooks';
 import { aiQualityApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import type { AiInsightsOverview, AiInsightsRate } from '@/type/types';
+import {
+  compareAllInsightMetrics,
+  directionLabel,
+  formatInsightDelta,
+  formatInsightRate,
+} from '@/lib/ai-insights-metrics';
+import {
+  insightComparisonWindows,
+  type InsightComparisonMode,
+} from '@/lib/ai-insights-windows';
 
 const TRANSFER_REASON_LABELS: Record<string, string> = {
   explicit_request: '用户明确要求',
@@ -42,7 +52,11 @@ function formatNumber(value: number | undefined): string {
 }
 
 function formatRate(rate: AiInsightsRate | undefined): string {
-  return rate ? `${(rate.rate * 100).toFixed(1)}%` : '—';
+  if (!rate) return '—';
+  // 后端在分母为 0 时固定返回 rate=0；直接格式化会显示成「0.0%」，
+  // 运营会把「没有样本」读成「错误率极低」。必须如实说明没有样本。
+  if (rate.denominator === 0) return '暂无样本';
+  return `${(rate.rate * 100).toFixed(1)}%`;
 }
 
 function formatFraction(rate: AiInsightsRate | undefined): string {
@@ -52,24 +66,56 @@ function formatFraction(rate: AiInsightsRate | undefined): string {
 function formatTransferRate(overview: AiInsightsOverview): string {
   const numerator = overview.transfers.numerator ?? overview.transfers.total;
   const denominator = overview.transfers.denominator ?? overview.conversations;
-  if (!denominator) return '—';
+  if (!denominator) return '暂无样本';
   const pct = (numerator / denominator) * 100;
   return `${pct.toFixed(1)}% (${numerator}/${denominator})`;
 }
 
+type CompareMode = InsightComparisonMode | 'custom';
+
+interface InsightsPayload {
+  current: AiInsightsOverview | null;
+  previous?: AiInsightsOverview | null;
+}
+
 export default function AiInsightsPage() {
+  const [mode, setMode] = useState<CompareMode>('today');
   const [from, setFrom] = useState(isoDaysAgo(7));
   const [to, setTo] = useState(isoDaysAgo(0));
   const invalidRange = Boolean(from && to && from > to);
+  // 进入页面时冻结 now：否则每次渲染都生成新窗口，轮询会一直抖动。
+  const [now] = useState(() => new Date());
+  const windows = useMemo(() => {
+    const kind: InsightComparisonMode = mode === 'last7' ? 'last7' : 'today';
+    return insightComparisonWindows(kind, now);
+  }, [mode, now]);
 
   const { data, loading, error, refresh } = useRequest(
-    () =>
-      invalidRange
-        ? Promise.resolve(null)
-        : aiQualityApi.insightsOverview({ from, to }),
-    { refreshDeps: [from, to] },
+    (): Promise<InsightsPayload | null> => {
+      if (invalidRange) return Promise.resolve(null);
+      if (mode === 'custom') {
+        return aiQualityApi.insightsOverview({ from, to }).then(
+          (current): InsightsPayload => ({
+            current: current as AiInsightsOverview,
+          }),
+        );
+      }
+      return Promise.all([
+        aiQualityApi.insightsOverview(windows.current),
+        aiQualityApi.insightsOverview(windows.previous),
+      ]).then(
+        ([current, previous]): InsightsPayload => ({
+          current: current as AiInsightsOverview,
+          previous: previous as AiInsightsOverview,
+        }),
+      );
+    },
+    { refreshDeps: [mode, from, to] },
   );
-  const overview = data as AiInsightsOverview | null | undefined;
+  const overview = data?.current;
+  const comparison = data?.previous
+    ? compareAllInsightMetrics(data.current, data.previous)
+    : [];
 
   const kpis: Array<{
     label: string;
@@ -142,10 +188,31 @@ export default function AiInsightsPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="运营洞察"
-        description="AI 对话、转人工、反馈与用量的运营指标（UTC）"
-      />
+      <PageHeader title="运营洞察" />
+
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        {(
+          [
+            ['today', '今天 vs 昨天同一时段'],
+            ['last7', '近 7 天 vs 前 7 天'],
+            ['custom', '自定义日期'],
+          ] as const
+        ).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={mode === value}
+            className={`rounded-lg border px-3 py-1.5 ${
+              mode === value
+                ? 'border-blue-500 bg-blue-50 text-blue-700 dark:border-blue-400 dark:bg-blue-500/10 dark:text-blue-300'
+                : 'dark:border-white/10'
+            }`}
+            onClick={() => setMode(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
 
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <label className="flex items-center gap-2">
@@ -155,7 +222,10 @@ export default function AiInsightsPage() {
             aria-label="From date"
             className="rounded-lg border px-3 py-1.5 dark:border-white/10 dark:bg-gray-800"
             value={from}
-            onChange={(e) => setFrom(e.target.value)}
+            onChange={(e) => {
+              setMode('custom');
+              setFrom(e.target.value);
+            }}
           />
         </label>
         <span>→</span>
@@ -166,7 +236,10 @@ export default function AiInsightsPage() {
             aria-label="To date"
             className="rounded-lg border px-3 py-1.5 dark:border-white/10 dark:bg-gray-800"
             value={to}
-            onChange={(e) => setTo(e.target.value)}
+            onChange={(e) => {
+              setMode('custom');
+              setTo(e.target.value);
+            }}
           />
         </label>
         <span className="text-xs text-gray-500">
@@ -221,6 +294,68 @@ export default function AiInsightsPage() {
               );
             })}
           </div>
+
+          {comparison.length > 0 ? (
+            <section
+              data-testid="insights-comparison"
+              className="rounded-xl border p-4 dark:border-white/10"
+            >
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold">本期对比</h2>
+                <span className="text-[11px] text-gray-400">
+                  差值 = 本期 − 对比期 · 分母 &lt; 20 不下结论
+                </span>
+              </div>
+              <table className="min-w-full text-sm">
+                <thead>
+                  <tr className="text-xs text-gray-500">
+                    <th className="py-1 text-left font-medium">指标</th>
+                    <th className="py-1 text-right font-medium">本期</th>
+                    <th className="py-1 text-right font-medium">对比期</th>
+                    <th className="py-1 text-right font-medium">差值</th>
+                    <th className="py-1 text-right font-medium">方向</th>
+                    <th className="py-1 text-right font-medium">分母</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {comparison.map((row) => (
+                    <tr
+                      key={row.def.key}
+                      className="border-t dark:border-white/5"
+                    >
+                      <td className="py-1">{row.def.label}</td>
+                      <td className="py-1 text-right">
+                        {formatInsightRate(row.current)}
+                      </td>
+                      <td className="py-1 text-right">
+                        {formatInsightRate(row.previous)}
+                      </td>
+                      <td className="py-1 text-right">
+                        {row.direction === 'insufficient'
+                          ? '—'
+                          : formatInsightDelta(row.delta)}
+                      </td>
+                      <td
+                        className={`py-1 text-right ${
+                          row.direction === 'worse'
+                            ? 'text-red-600 dark:text-red-300'
+                            : row.direction === 'better'
+                              ? 'text-emerald-600 dark:text-emerald-300'
+                              : 'text-gray-500'
+                        }`}
+                      >
+                        {directionLabel(row.direction)}
+                      </td>
+                      <td className="py-1 text-right text-xs text-gray-500">
+                        {row.current?.denominator ?? '—'} /{' '}
+                        {row.previous?.denominator ?? '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          ) : null}
 
           <div className="grid gap-4 lg:grid-cols-2">
             <section className="rounded-xl border p-4 dark:border-white/10">

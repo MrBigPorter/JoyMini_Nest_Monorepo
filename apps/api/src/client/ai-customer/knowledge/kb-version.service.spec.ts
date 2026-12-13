@@ -16,8 +16,9 @@ describe('KbVersionService（Task 6）', () => {
     activeVersion?: number;
     casCount?: number;
     meiliRejects?: boolean;
+    sectionRejects?: boolean;
   }) => {
-    const prisma = {
+    const prisma: any = {
       knowledgeDocument: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'doc_1',
@@ -38,27 +39,43 @@ describe('KbVersionService（Task 6）', () => {
         ]),
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      documentSection: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 's_old', documentVersion: 3 },
+          { id: 's_new', documentVersion: 4 },
+        ]),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
       $queryRawUnsafe: jest
         .fn()
         .mockResolvedValue([{ count: opts.ready ?? 2 }]),
     };
+    prisma.$transaction = jest.fn(async (fn: (tx: unknown) => Promise<void>) =>
+      fn(prisma),
+    );
 
     const meilisearch = {
       setChunkActiveFlags: opts.meiliRejects
         ? jest.fn().mockRejectedValue(new Error('meili down'))
         : jest.fn().mockResolvedValue(undefined),
+      setSectionActiveFlags: opts.sectionRejects
+        ? jest.fn().mockRejectedValue(new Error('section index down'))
+        : jest.fn().mockResolvedValue(undefined),
       deleteChunksByDocument: jest.fn().mockResolvedValue(undefined),
       deleteChunkVersionsBelow: jest.fn().mockResolvedValue(undefined),
+      deleteSectionVersionsBelow: jest.fn().mockResolvedValue(undefined),
     };
 
     const redis = { set: jest.fn().mockResolvedValue('OK') };
+    const auditLog = { recordTx: jest.fn().mockResolvedValue(undefined) };
 
     const service = new KbVersionService(
       prisma as any,
       meilisearch as any,
+      auditLog as any,
       redis as any,
     );
-    return { service, prisma, meilisearch, redis };
+    return { service, prisma, meilisearch, redis, auditLog };
   };
 
   it('有 chunk 还没向量化 → 不切换，旧版本继续服务', async () => {
@@ -83,6 +100,11 @@ describe('KbVersionService（Task 6）', () => {
       { chunkId: 'c_old', isActiveVersion: false },
       { chunkId: 'c_new', isActiveVersion: true },
     ]);
+    // 章节索引与正文索引成对翻：两侧只返回新版本。
+    expect(meilisearch.setSectionActiveFlags).toHaveBeenCalledWith([
+      { sectionId: 's_old', isActiveVersion: false },
+      { sectionId: 's_new', isActiveVersion: true },
+    ]);
     // CAS 以「当前 activeVersion」为条件，防并发切换
     expect(prisma.knowledgeDocument.updateMany).toHaveBeenCalledWith({
       where: { id: 'doc_1', activeVersion: 3 },
@@ -101,6 +123,24 @@ describe('KbVersionService（Task 6）', () => {
     expect(prisma.knowledgeDocument.updateMany).not.toHaveBeenCalled();
   });
 
+  it('章节索引翻标记失败 → 两侧一起补偿回旧版本，不写 PG', async () => {
+    const { service, prisma, meilisearch } = build({
+      total: 2,
+      ready: 2,
+      sectionRejects: true,
+    });
+
+    await expect(service.activate('doc_1', 4)).rejects.toThrow(
+      'section index down',
+    );
+    expect(prisma.knowledgeDocument.updateMany).not.toHaveBeenCalled();
+    // chunk 已经翻到新版，失败后必须补偿回旧版，避免两本索引版本不一致。
+    expect(meilisearch.setChunkActiveFlags).toHaveBeenLastCalledWith([
+      { chunkId: 'c_old', isActiveVersion: true },
+      { chunkId: 'c_new', isActiveVersion: false },
+    ]);
+  });
+
   it('CAS 抢输（别人刚切过）→ 回滚 Meili 标记，返回未切换', async () => {
     const { service, meilisearch } = build({ total: 2, ready: 2, casCount: 0 });
 
@@ -108,15 +148,19 @@ describe('KbVersionService（Task 6）', () => {
 
     expect(result.switched).toBe(false);
     expect(result.reason).toBe('cas-failed');
-    // 补偿：把标记翻回切换前的状态
+    // 补偿：把标记翻回切换前的状态（两侧一起）
     expect(meilisearch.setChunkActiveFlags).toHaveBeenLastCalledWith([
       { chunkId: 'c_old', isActiveVersion: true },
       { chunkId: 'c_new', isActiveVersion: false },
     ]);
+    expect(meilisearch.setSectionActiveFlags).toHaveBeenLastCalledWith([
+      { sectionId: 's_old', isActiveVersion: true },
+      { sectionId: 's_new', isActiveVersion: false },
+    ]);
   });
 
-  it('回滚到旧版本：把标记翻回去，不需要重建索引', async () => {
-    const { service, prisma, meilisearch } = build({
+  it('回滚到旧版本：把标记翻回去，不需要重建索引，并在同事务写审计', async () => {
+    const { service, prisma, meilisearch, auditLog } = build({
       total: 2,
       ready: 2,
       activeVersion: 4,
@@ -129,10 +173,48 @@ describe('KbVersionService（Task 6）', () => {
       { chunkId: 'c_old', isActiveVersion: true },
       { chunkId: 'c_new', isActiveVersion: false },
     ]);
+    // 回滚后 chunk 与 section 两侧都要回到旧版本，否则 broad 检索仍命中新版。
+    expect(meilisearch.setSectionActiveFlags).toHaveBeenCalledWith([
+      { sectionId: 's_old', isActiveVersion: true },
+      { sectionId: 's_new', isActiveVersion: false },
+    ]);
     expect(prisma.knowledgeDocument.updateMany).toHaveBeenCalledWith({
       where: { id: 'doc_1', activeVersion: 4 },
       data: { activeVersion: 3, activeVersionAt: expect.any(Date) },
     });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(auditLog.recordTx).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({
+        module: 'knowledge-base',
+        action: 'rollback',
+        target: 'doc_1',
+        from: 'v4',
+        to: 'v3',
+      }),
+    );
+  });
+
+  it('回滚审计写失败：切换失败（fail-closed）并补偿 Meili 标记', async () => {
+    const { service, meilisearch, auditLog } = build({
+      total: 2,
+      ready: 2,
+      activeVersion: 4,
+    });
+    auditLog.recordTx.mockRejectedValue(new Error('audit down'));
+
+    await expect(service.rollback('doc_1', 3)).rejects.toThrow('audit down');
+
+    // 事务未提交，Meili 必须翻回切换前的状态。
+    expect(meilisearch.setChunkActiveFlags).toHaveBeenLastCalledWith([
+      { chunkId: 'c_old', isActiveVersion: false },
+      { chunkId: 'c_new', isActiveVersion: true },
+    ]);
+    // section 索引与 chunk 成对补偿，避免只回滚了一半。
+    expect(meilisearch.setSectionActiveFlags).toHaveBeenLastCalledWith([
+      { sectionId: 's_old', isActiveVersion: false },
+      { sectionId: 's_new', isActiveVersion: true },
+    ]);
   });
 
   it('切换成功 → 记录知识库纪元（供跨版本告知）', async () => {
@@ -166,6 +248,11 @@ describe('KbVersionService（Task 6）', () => {
     expect(meilisearch.setChunkActiveFlags).toHaveBeenCalledWith([
       { chunkId: 'c_old', isActiveVersion: false },
       { chunkId: 'c_new', isActiveVersion: true },
+    ]);
+    // 章节索引同样要按同一版本重刷，否则 broad 侧仍读不到新版本。
+    expect(meilisearch.setSectionActiveFlags).toHaveBeenCalledWith([
+      { sectionId: 's_old', isActiveVersion: false },
+      { sectionId: 's_new', isActiveVersion: true },
     ]);
     expect(prisma.knowledgeDocument.updateMany).not.toHaveBeenCalled();
   });
@@ -215,17 +302,25 @@ describe('KbVersionService.purgeStaleVersions（Task 7）', () => {
           ? jest.fn().mockRejectedValue(new Error('db down'))
           : jest.fn().mockResolvedValue({ count: 3 }),
       },
+      documentSection: {
+        deleteMany: opts.deleteRejects
+          ? jest.fn().mockRejectedValue(new Error('db down'))
+          : jest.fn().mockResolvedValue({ count: 2 }),
+      },
       $queryRawUnsafe: jest.fn(),
     };
     const meilisearch = {
       setChunkActiveFlags: jest.fn(),
-      deleteChunkVersionsBelow:
-        opts.deleteRejects === true
-          ? jest.fn().mockResolvedValue(undefined)
-          : jest.fn().mockResolvedValue(undefined),
+      setSectionActiveFlags: jest.fn(),
+      deleteChunkVersionsBelow: jest.fn().mockResolvedValue(undefined),
+      deleteSectionVersionsBelow: jest.fn().mockResolvedValue(undefined),
       deleteChunksByDocument: jest.fn(),
     };
-    const service = new KbVersionService(prisma as any, meilisearch as any);
+    const service = new KbVersionService(
+      prisma as any,
+      meilisearch as any,
+      {} as any,
+    );
     return { service, prisma, meilisearch };
   };
 
@@ -248,11 +343,36 @@ describe('KbVersionService.purgeStaleVersions（Task 7）', () => {
     expect(prisma.documentChunk.deleteMany).toHaveBeenCalledWith({
       where: { documentId: 'doc_1', documentVersion: { lt: 4 } },
     });
+    // section 与 chunk 成对清理：版本条件完全一致。
+    expect(prisma.documentSection.deleteMany).toHaveBeenCalledWith({
+      where: { documentId: 'doc_1', documentVersion: { lt: 4 } },
+    });
     expect(meilisearch.deleteChunkVersionsBelow).toHaveBeenCalledWith(
       'doc_1',
       4,
     );
+    // Meili 的章节索引同样按版本清理，两侧保留期一致。
+    expect(meilisearch.deleteSectionVersionsBelow).toHaveBeenCalledWith(
+      'doc_1',
+      4,
+    );
     expect(result.documents).toBe(1);
+  });
+
+  it('只清旧版本：activeVersion 与 staging 版本不在删除范围内', async () => {
+    const { service, prisma } = build({
+      staleDocs: [{ id: 'doc_1', activeVersion: 4 }],
+    });
+
+    await service.purgeStaleVersions(new Date());
+
+    const expected = { documentId: 'doc_1', documentVersion: { lt: 4 } };
+    expect(prisma.documentChunk.deleteMany).toHaveBeenCalledWith({
+      where: expected,
+    });
+    expect(prisma.documentSection.deleteMany).toHaveBeenCalledWith({
+      where: expected,
+    });
   });
 
   it('没有到保留期的文档：什么都不做', async () => {

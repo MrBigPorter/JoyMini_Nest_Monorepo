@@ -5,11 +5,9 @@ import { BullModule } from '@nestjs/bullmq';
 import { EMBEDDING_QUEUE } from '@api/common/ai/queues/embedding/embedding-queue.constants';
 import { AI_PROCESSING_QUEUE } from '@api/common/queue/ai-queue.module';
 import { RAG_EMBEDDING_QUEUE } from '@api/admin/rag/rag-embedding-queue.constants';
-import { OperationLogModule } from '../operation-log/operation-log.module';
 
 @Module({
   imports: [
-    OperationLogModule,
     BullModule.registerQueue(
       { name: 'blog-ai' },
       { name: 'avatar' },

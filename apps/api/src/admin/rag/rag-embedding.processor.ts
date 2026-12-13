@@ -2,6 +2,7 @@ import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import { Logger } from '@nestjs/common';
 import { RagEmbeddingService } from './rag-embedding.service';
+import { RagIndexReconcileService } from './rag-index-reconcile.service';
 import { RAG_EMBEDDING_QUEUE } from './rag-embedding-queue.constants';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { KbVersionService } from '@api/client/ai-customer/knowledge/kb-version.service';
@@ -30,7 +31,7 @@ export interface RagEmbeddingJobData {
    */
   targetVersion?: number;
   /** 发布来源，决定发布事件是否触发候选生成；缺省 upload */
-  trigger?: 'upload' | 'reindex' | 'manual' | 'rollback';
+  trigger?: 'upload' | 'reindex' | 'manual' | 'rollback' | 'create';
 }
 
 /**
@@ -71,6 +72,7 @@ export class RagEmbeddingProcessor extends WorkerHost {
     private readonly ragEmbeddingService: RagEmbeddingService,
     private readonly prisma: PrismaService,
     private readonly kbVersionService: KbVersionService,
+    private readonly ragIndexReconcileService: RagIndexReconcileService,
   ) {
     super();
   }
@@ -142,6 +144,40 @@ export class RagEmbeddingProcessor extends WorkerHost {
       );
     }
 
+    // ---------- 复用行补索引 ----------
+    // embedDocument(force=false) 只处理 embedding IS NULL 的 chunk；
+    // 跨版本复用的 chunk 不会经过 embedSingleChunk，不在这里补一遍就永远
+    // 不进 Meili（BM25 层缺内容，向量层却有——两层结论互相矛盾）。
+    // 失败必须抛：交给 BullMQ 重试，避免「状态 indexed、索引不完整」。
+    const indexVersion = targetVersion ?? doc.version;
+    if (indexVersion != null) {
+      const indexedCount = await this.ragEmbeddingService.indexVersionChunks(
+        documentId,
+        indexVersion,
+      );
+      this.logger.log(
+        `[Job ${job.id}] Document ${documentId} v${indexVersion}: ` +
+          `${indexedCount} chunks re-indexed into Meilisearch`,
+      );
+    }
+
+    // ---------- 章节摘要 ----------
+    // 排在 chunk 向量化之后、激活之前：broad 模式依赖摘要召回，
+    // 激活后再补摘要会留下「新版本已对外、摘要还没生成」的窗口。
+    // 摘要是 best-effort：内部已回退 extractive，不抛错、不影响激进门禁。
+    const summaryVersion = targetVersion ?? doc.version;
+    if (summaryVersion != null) {
+      const summaryResult =
+        await this.ragEmbeddingService.summarizeDocumentSections(
+          documentId,
+          summaryVersion,
+        );
+      this.logger.log(
+        `[Job ${job.id}] Document ${documentId} section summaries (v${summaryVersion}): ` +
+          `${summaryResult.generated} generated, ${summaryResult.reused} reused`,
+      );
+    }
+
     // 全部 chunk 向量化并写入索引完成，但还没过门切换 → 只能写 embedded。
     // 提前写 indexed 会让页面显示"已完成"，而对外仍是旧版本。
     await this.setProcessStatus(documentId, 'embedded');
@@ -183,6 +219,29 @@ export class RagEmbeddingProcessor extends WorkerHost {
       this.logger.log(
         `[Job ${job.id}] Document ${documentId} status → indexed (v${versionToActivate})`,
       );
+
+      // ---------- 激活后对账 ----------
+      // 激活只是翻标记，不能发现「Meili 残留孤儿 / 缺条目」。这里 best-effort
+      // 对账一次：失败只记 warning，不回退状态、不影响 activeVersion——
+      // 对账是维护动作，不该把一条已经成功的入库任务判成失败并重跑向量化。
+      try {
+        const reconciled =
+          await this.ragIndexReconcileService.reconcileDocument(documentId);
+        this.logger.log(
+          `[Job ${job.id}] Post-activate reconcile for ${documentId}: ` +
+            `chunks -${reconciled.chunks.deleted} +${reconciled.chunks.added}, ` +
+            `sections -${reconciled.sections.deleted} +${reconciled.sections.added}`,
+        );
+      } catch (reconcileError) {
+        const message =
+          reconcileError instanceof Error
+            ? reconcileError.message
+            : 'Unknown error';
+        this.logger.warn(
+          `[Job ${job.id}] Post-activate reconcile failed for ${documentId} ` +
+            `(non-blocking): ${message}`,
+        );
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.error(

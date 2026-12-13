@@ -219,6 +219,20 @@ export function MessageBubble({
         >
           {renderContent()}
         </div>
+        {/* 撤回原文：只给管理端追溯用，用户侧接口不返回 */}
+        {msg.isRecalled && msg.recalledContent ? (
+          <div className="mx-1 max-w-full rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            <span className="font-medium">原文（管理端可见）：</span>
+            <span className="whitespace-pre-wrap break-words">
+              {msg.recalledContent}
+            </span>
+            {msg.recalledBy ? (
+              <span className="ml-1 text-amber-600/80 dark:text-amber-300/80">
+                · 撤回人 {msg.recalledBy}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         <div
           className={`flex items-center gap-1.5 px-1 ${isSupport ? 'flex-row-reverse' : ''}`}
         >

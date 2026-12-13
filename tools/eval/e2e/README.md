@@ -92,7 +92,7 @@ node tools/eval/e2e/rejudge.mjs tools/eval/e2e/reports/<run>/detail.json --with-
 | `E2E_FIXTURE_ACCOUNTS` | `3` | 前置业务数据建在几个账号上（动作/读类/边界用例在它们之间轮转） |
 | `E2E_FIXTURE_ACCOUNT_OFFSET` | `0` | 从账号池第几个开始挑 fixture 账号；当日配额被知识题烧完时换一批 |
 | `E2E_CONCURRENCY` | `4` | 并发用例数（1–8） |
-| `E2E_HTTP_PER_MINUTE` | `50` | 客户端 + admin + judge 合计上限（≤55） |
+| `E2E_HTTP_PER_MINUTE` | `50` | 客户端 + admin + judge 合计上限（5–240；dev 全局限流已放宽到 600/分时可提速） |
 | `E2E_LIMIT` | `0` | 知识题条数（0 = 全部 195） |
 | `E2E_MULTI_LIMIT` | `20` | 多轮配对数 |
 | `E2E_KINDS` | 全部 | `knowledge,multi,action,read,boundary` 子集 |
@@ -109,6 +109,8 @@ node tools/eval/e2e/rejudge.mjs tools/eval/e2e/reports/<run>/detail.json --with-
 | `E2E_ADMIN_TOKEN` | — | 管理员 access token；默认 12h 过期，长跑/CI 优先用下面两个 |
 | `E2E_ADMIN_TEST_USERNAME` / `E2E_ADMIN_TEST_CODE` | — | 测试账号凭据；设置了就每次运行现调 test-login 换 token |
 | `E2E_OTP_CODE` | 后端固定码 | 建号用固定 OTP；未设置时读容器 `OTP_FIXED_CODE` / `OTP_DEV_CODE`，再退回 `999999` |
+| `EVAL_DATASET_SOURCE` | `db` | 数据集主源：`db`（管理端数据集）或 `jsonl`（回切开关，仅导入导出/演练） |
+| `EVAL_GOLDEN_DATASET` | `golden-kb` | DB 数据集名；导入、导出、双读比对与 run 共用 |
 
 后端全局限流是 60 次/分/IP，client、admin、judge 三类请求共用同一个节流器。
 调高 `E2E_HTTP_PER_MINUTE` 只会撞 429，不会更快。
@@ -268,11 +270,227 @@ A 不是正确率。报告里把两者分开写，避免「拿忠实度冒充正
 - 脱敏：answer 与 sources 用同一个 `redactForJudge()`，同一邮箱在两处形态一致。
 - 响应带 `judgeInputHash`、`judgeSpecVersion`、`sourceCount`；run 元数据记录同一个版本。
 
-版本：`EVAL_JUDGE_SPEC=v1` 保留旧口径（不脱敏、按传入顺序截断），**默认 v2**。
-v1 与 v2 的准确率不可混比——换口径必须同时换 `metricSpecVersion`，历史结果按版本分组。
+版本：`EVAL_JUDGE_SPEC=v1` 保留旧口径（不脱敏、按传入顺序截断），
+`EVAL_JUDGE_SPEC=v2` 保留旧版来源解析，**默认 v3**：docId 指向的文档只取
+`activeVersion` 的 chunk，A 判定由 harness 传 `citedDocIds` 取全文。
+v1/v2/v3 的准确率不可混比——换口径必须同时换 `judgeSpecVersion`，历史结果按版本分组。
 
 旧实现让长文档后半段的事实永远判「无依据」；v2 由端点按相关度挑 chunk 填满预算，
 `goldenSources()` 已移除。
+
+## 数据集主源、版本与回切
+
+题集以 **DB 为准**：`golden.jsonl` + `golden.realistic.jsonl` 只用来说明来源、
+导入初始数据与导出备份，harness 默认不再直接读它们。
+
+### 版本：发布 / 激活 / 回滚
+
+数据集版本发布即快照：`contentHash` 覆盖当前有效用例（`caseId + caseVersion`），
+发布后不可修改；激活与回滚都只切 `activeVersionId`，历史运行按自己钉住的
+`datasetVersionId` 解释，不受指针变化影响。
+
+```bash
+API=http://localhost:3000/api
+H="Authorization: Bearer $E2E_ADMIN_TOKEN"
+
+# 找数据集 id（按 name 过滤）
+curl -s "$API/v1/admin/ai-eval/datasets" -H "$H" | jq '.[] | select(.name=="golden-kb")'
+
+# 发布新版本（内容未变时返回已有版本，幂等）
+curl -s -X POST "$API/v1/admin/ai-eval/config/datasets/<datasetId>/versions/publish" \
+  -H "$H" -H 'Content-Type: application/json' -d '{}'
+
+# 版本列表与当前激活版本
+curl -s "$API/v1/admin/ai-eval/config/datasets/<datasetId>/versions" -H "$H" | jq
+curl -s "$API/v1/admin/ai-eval/config/datasets/<datasetId>/versions/active" -H "$H" | jq
+
+# 回滚：把激活指针切回旧版本（只影响下一次运行）
+curl -s -X POST \
+  "$API/v1/admin/ai-eval/config/datasets/<datasetId>/versions/<versionId>/activate" \
+  -H "$H" -H 'Content-Type: application/json' -d '{}'
+
+# 按版本读取被钉住的用例（历史口径核对）
+curl -s "$API/v1/admin/ai-eval/config/datasets/<datasetId>/versions/<versionId>/cases" -H "$H" | jq 'length'
+```
+
+变量映射同理，内置 `judge-input-v5` 启动时幂等种子：
+
+```bash
+curl -s "$API/v1/admin/ai-eval/config/variable-mappings" -H "$H" | jq
+curl -s "$API/v1/admin/ai-eval/config/variable-mappings/<mappingId>/versions" -H "$H" | jq
+curl -s -X POST \
+  "$API/v1/admin/ai-eval/config/variable-mappings/<mappingId>/versions/<versionId>/activate" \
+  -H "$H" -H 'Content-Type: application/json' -d '{}'
+```
+
+`run.mjs` 开跑时自动解析两个版本 id：数据集没有激活版本就先发布（幂等），
+映射没有激活版本就激活最新版本；解析失败只跳过外部运行登记，JSON 报告照常生成。
+
+### 导入 / 导出 / 双读比对
+
+```bash
+# 导入（幂等，externalKey=knowledge:<id>；数据集不存在时按 golden schema 创建）
+node tools/eval/e2e/import-golden.mjs
+
+# 导出 DB 数据集为规范 JSONL（按 id 排序、字段顺序固定、可再导入）
+node tools/eval/e2e/export-golden.mjs --out /tmp/golden-export.jsonl
+
+# 双读比对：DB vs 仓库 JSONL，逐条比 judgeInputHash
+# 一致退出 0；有差异逐条列出 id 并以非零退出
+node tools/eval/e2e/dataset-compare.mjs --dataset golden-kb
+```
+
+比对用固定假答案 `answer-<id>` 计算 hash，只证明两侧数据集内容一致，不是某次
+真实运行的 hash。切默认主源前必须先跑通 195/195 一致。
+
+### 回切与降级
+
+```bash
+# 显式回切 JSONL（不改 DB 数据，也不写入 DB）
+EVAL_DATASET_SOURCE=jsonl node tools/eval/e2e/run.mjs
+
+# 再切回 DB：什么都不用做，默认就是 db
+node tools/eval/e2e/run.mjs
+```
+
+`db` 读取失败（API 不可用、数据集缺失）时会自动回退 JSONL，报告 meta 记
+`datasetSource: "jsonl"` + `datasetDegraded: true` 与原因；这类运行**不登记
+外部评测运行**（服务端同样拒绝），也不能 promote 为基线。主源故障时用它保证
+报告还能产出，但结果不能当发布证据。
+
+单测里固化了一次回切演练：显式 jsonl 读 195 条 → 切回 db 逐条一致 → 再切回
+jsonl 仍一致，且全程没有写请求。
+
+## 多判官、分数类型与规则
+
+一条规则可以同时挂多个 evaluator 版本，每个版本各自调用、各自落一条
+`EvalScore`；同一用例的多个判官结论**不会**被合成为一个 verdict。
+
+启用步骤（全部走配置 API，缺省开启零个规则，行为与单判官完全一致）：
+
+```bash
+API=http://localhost:3000/api
+H="Authorization: Bearer $E2E_ADMIN_TOKEN"
+
+# 1) 建 evaluator（首个版本固化 prompt / 模型 / 参数 / 输出定义 / 变量映射）
+curl -s -X POST "$API/v1/admin/ai-eval/config/evaluators" -H "$H" \
+  -H 'Content-Type: application/json' -d '{
+    "key": "kb-correctness-deepseek",
+    "name": "知识正确性 · DeepSeek",
+    "promptTemplate": "<与内置 correctness-v1 等价的模板>",
+    "model": "deepseek-chat",
+    "vendor": "deepseek",
+    "outputDefinition": { "type": "BOOLEAN" }
+  }'
+
+# 2) 需要第二个模型时追加一个 evaluator + 版本，再分别指派
+curl -s -X POST "$API/v1/admin/ai-eval/config/evaluators/<evaluatorId>/versions" -H "$H" \
+  -H 'Content-Type: application/json' -d '{
+    "promptTemplate": "<同一模板>",
+    "model": "llama-3.3-70b-versatile",
+    "vendor": "groq",
+    "outputDefinition": { "type": "BOOLEAN" }
+  }'
+
+# 3) 建规则版本（target EXTERNAL_RUN；sampling=1 全量；delayMs=0 不延迟）
+curl -s -X POST "$API/v1/admin/ai-eval/config/rules" -H "$H" \
+  -H 'Content-Type: application/json' -d '{
+    "ruleKey": "kb-multi-judge",
+    "name": "知识题双判官",
+    "targetObject": "EXTERNAL_RUN",
+    "filter": { "kind": "knowledge" },
+    "sampling": 1,
+    "delayMs": 0
+  }'
+
+# 4) 给规则指派多个 evaluator 版本（重复指派幂等）
+curl -s -X POST "$API/v1/admin/ai-eval/config/rules/<ruleId>/assignments" -H "$H" \
+  -H 'Content-Type: application/json' -d '{"evaluatorVersionId":"<versionIdA>"}'
+curl -s -X POST "$API/v1/admin/ai-eval/config/rules/<ruleId>/assignments" -H "$H" \
+  -H 'Content-Type: application/json' -d '{"evaluatorVersionId":"<versionIdB>"}'
+
+# 5) 运行后按 runId 读分（每个 assignment 一条）
+curl -s "$API/v1/admin/ai-eval/config/scores?runId=<runId>" -H "$H" | jq
+```
+
+字段口径：
+
+- **分数类型**由 `outputDefinition` 决定：`BOOLEAN`、`NUMERIC`（可带
+  `min`/`max`/`precision`，越界夹取）、`CATEGORICAL`（`categories` 枚举）。
+  也接受旧的 `{ fields: [{ name, type }] }` 写法。输出解析失败记
+  `judge_error / output_format`，原始输出截断并脱敏后留痕，**不写分、不记 0**。
+- **唯一键**是「运行 + 用例 + 判官版本 + 规则指派」（`assignmentKey`，
+  无指派时为 `''`），重复派发幂等，历史分数永不改写。
+- **filter** 按用例元数据做等值或数组成员匹配；不命中记 `excluded` 与原因，
+  不进任何分母。**sampling** 对 `runId:caseId:ruleKey:ruleVersion` 做 sha256
+  映射到 `[0,1)`，同输入跨实例稳定；`sampling=1` 即全量。**delay** 只推迟派发，
+  超出运行剩余预算时跳过并留原因。
+- **停用**用 `DELETE /config/assignments/<assignmentId>` 关闭生效区间；新运行
+  不再派发，旧运行的分数保持不变。
+
+### 模型间一致率
+
+运行 `summary` 里新增 `judgeModelAgreement`（派生只读，**不进** verdict、
+accuracy 或发布证据）：
+
+```json
+{ "status": "measured", "value": 0.5, "sampleSize": 2,
+  "evaluators": ["<versionIdA>", "<versionIdB>"] }
+```
+
+同一用例下参与判官版本 ≥2 才算可计算；结论（按 `outputDefinition` 精度归一）
+全部相同记为一致。没有规则、只有一个判官版本或样本不足时输出
+`{"status":"not_computable","value":null,"sampleSize":0,...}`，报告里显示
+「不可计算」——缺证据时不冒充 0% 或 100%。该指标与「判官一致性」
+（`judgeAgreement`，同一判官重复采样的稳定性）是两个口径，不要混用。
+
+## 管理端评测配置台（I4）
+
+管理端入口：`/ai-ops/eval` 页面右上角「评测配置」按钮，或直接访问
+`/ai-ops/eval/config`。页面分「判官」与「规则与指派」两栏，数据仍由上面的
+配置 API 提供，管理端只是带权限与审计的操作面。
+
+### 权限
+
+- `VIEWER`：只读，页面不渲染任何写入按钮；直接调用写接口返回 **403**，数据不变。
+- `ADMIN` / `SUPER_ADMIN`：可写。
+- 权限沿用现有角色守卫，不新增 capability。
+
+### 只以版本操作呈现
+
+- **判官**：列表展示当前激活版本；写入只有「复制为新版本 / 激活 / 回滚」，
+  不提供原地编辑激活版本。复制表单默认带出激活版本的 prompt、模型、参数、
+  输出定义与变量映射，改完生成新版本并激活。内置判官（`rag-faithfulness`、
+  `rag-answer-correctness`）拒绝复制，需要定制时新建自定义 evaluator。
+- **数据集用例**：编辑题干 / 预期答案 / 标签 / 判分条件会产出行级新版本，
+  旧行保留；删除为软删，勾选「显示已删除」后可恢复；同数据集内规范化题干
+  重复时返回 **409**，页面保留表单并显示后端消息。
+- **规则与指派**：编辑规则追加新版本；指派可启用 / 停用，停用只关闭生效区间，
+  历史分数不变；重复指派同一版本幂等，不产生重复行。
+- **回滚**：只切激活指针，不重算历史 run / score；回滚后新运行使用旧版本，
+  旧运行仍按自己钉住的版本展示。
+
+### 并发与幂等
+
+写请求携带 `expectedVersion`（判官激活 / 规则）或 `expectedCaseVersion`
+（用例编辑）。版本不匹配时返回 **409** 且不修改数据，页面提示刷新后重试。
+复制内容与当前最新版本指纹一致时返回已有版本（`created: false`），不升版本；
+重复启用 / 停用同一指派同样幂等。
+
+### 审计
+
+配置写操作使用 `@Audit({ risk: 'high' })` + `AuditLogService.recordTx`，与配置
+变更在**同一事务**内写入 `admin_operation_logs`：模块 `EVAL`，含操作者、
+`action`、目标、改前 / 改后版本与原因。审计写失败会使整个事务回滚（fail-closed），
+不会出现「配置改了但审计丢了」。可按 `module=EVAL` + `action` / `created_at`
+查询，或从 `requestId` 关联同一条请求的日志。
+
+### 运行详情与报告
+
+运行详情展示本次钉住的 `pinnedVersions`（数据集版本、变量映射版本、每个判官
+版本的模型 / 供应商 / 分数类型）与 `summary.judgeModelAgreement`；缺失时显示
+「未记录」或「不可计算」。harness 的 `report.mjs` 在「运行记录与基线」段同样
+输出这三行钉住信息，字段缺失显示 `—`。
 
 ## 运行记录与基线
 

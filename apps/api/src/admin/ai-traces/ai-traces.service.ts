@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 
 /** 单条 span 的写入入参，调用方只需给业务字段，时间由服务兜底。 */
 export interface RecordTraceSpanInput {
@@ -69,7 +70,7 @@ export class TraceService {
    */
   @Cron('0 3 * * *', { timeZone: 'UTC' })
   async purgeExpired(): Promise<void> {
-    const days = Number(process.env.AI_TRACE_RETENTION_DAYS ?? 30);
+    const days = this.retentionDays();
     if (!Number.isFinite(days) || days <= 0) return;
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     try {
@@ -90,6 +91,13 @@ export class TraceService {
         `[trace-retention] purge failed: ${err?.message ?? err}`,
       );
     }
+  }
+
+  /** 配置中心优先；未覆盖时读 env，缺失/非法回落 30 天。 */
+  private retentionDays(): number {
+    const configured = getAiConfig('traces.retentionDays');
+    if (typeof configured === 'number') return configured;
+    return Number(process.env.AI_TRACE_RETENTION_DAYS ?? 30);
   }
 
   /**
@@ -177,7 +185,20 @@ export class TraceService {
       this.prisma.aiTrace.count({ where }),
     ]);
 
-    return { list, total, page, pageSize };
+    // trace 与会话没有外键：会话删除后 trace 仍是合法审计记录。
+    // 附上 hasConversation，管理端据此决定是否能跳转会话上下文。
+    const existing = await this.existingConversationIds(
+      list.map((row) => row.conversationId),
+    );
+    return {
+      list: list.map((row) => ({
+        ...row,
+        hasConversation: existing.has(row.conversationId),
+      })),
+      total,
+      page,
+      pageSize,
+    };
   }
 
   /** 详情：附上 span 时间线，按开始时间升序。 */
@@ -196,7 +217,25 @@ export class TraceService {
     ]);
 
     if (!trace) throw new NotFoundException('Trace not found');
-    return { ...trace, scores };
+    const existing = await this.existingConversationIds([
+      trace.conversationId,
+    ]);
+    return {
+      ...trace,
+      scores,
+      hasConversation: existing.has(trace.conversationId),
+    };
+  }
+
+  /** 批量确认 trace 指向的会话是否仍存在；空列表不发查询。 */
+  private async existingConversationIds(ids: string[]): Promise<Set<string>> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (unique.length === 0) return new Set();
+    const rows = await this.prisma.conversation.findMany({
+      where: { id: { in: unique } },
+      select: { id: true },
+    });
+    return new Set(rows.map((row) => row.id));
   }
 }
 

@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { redactJudgeRawCapture } from '@api/common/ai/judge-raw-output';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 import { JudgeAttemptQueryDto } from './dto/judge-attempt.dto';
 
 /**
@@ -62,7 +63,10 @@ export class AiEvalJudgeAttemptService {
       pageSize,
       total,
       items: rows.map((row) => {
-        const raw = redactJudgeRawCapture(row.rawOutput ?? '', row.rawTruncated);
+        const raw = redactJudgeRawCapture(
+          row.rawOutput ?? '',
+          row.rawTruncated,
+        );
         return {
           ...row,
           rawOutput: raw.rawOutput,
@@ -115,6 +119,8 @@ export class AiEvalJudgeAttemptService {
   }
 
   private retentionDays(): number {
+    const configured = getAiConfig('eval.judgeAttemptRetentionDays');
+    if (typeof configured === 'number') return configured;
     const raw = process.env.AI_EVAL_JUDGE_ATTEMPT_RETENTION_DAYS;
     if (raw === undefined || raw.trim() === '') {
       return DEFAULT_JUDGE_ATTEMPT_RETENTION_DAYS;

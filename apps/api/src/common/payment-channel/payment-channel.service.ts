@@ -139,6 +139,7 @@ export class PaymentChannelService {
         maxAmount: true,
         fixedAmounts: true,
         feeFixed: true, // 提现需要展示手续费
+        feeRate: true, // 提现费率；漏选会让 AI 只看到固定费、把费率说成 0%
         isCustom: true,
       },
     });

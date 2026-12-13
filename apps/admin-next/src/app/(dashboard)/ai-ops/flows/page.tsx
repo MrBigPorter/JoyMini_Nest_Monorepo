@@ -5,6 +5,7 @@ import { useRequest } from 'ahooks';
 import { Button } from '@repo/ui';
 import { aiContextApi, aiOpsApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
+import { FlowVersionDetailDrawer } from '@/components/ai-ops/FlowVersionDetailDrawer';
 import { canManageFlows, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import type {
   AiFlowAudit,
@@ -113,6 +114,7 @@ export default function AiFlowsPage() {
 
   const [conversationId, setConversationId] = useState('');
   const [targetVersionId, setTargetVersionId] = useState('');
+  const [detailVersionId, setDetailVersionId] = useState('');
   const [reason, setReason] = useState('');
   const [actionState, setActionState] = useState<ActionState>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -210,6 +212,13 @@ export default function AiFlowsPage() {
   const selectedBinding = selectedTarget
     ? bindings.find((b) => b.flowType === selectedTarget.flowType)
     : undefined;
+
+  // 详情抽屉的对比基准：与详情版本同一 flowType 的会话绑定。
+  const detailCompareVersionId = detailVersionId
+    ? (bindings.find(
+        (b) => b.flowType === definitionById.get(detailVersionId)?.flowType,
+      )?.definitionVersionId ?? null)
+    : null;
 
   const renderVersionRef = (versionId: string | null) => {
     if (!versionId) return <span>-</span>;
@@ -363,10 +372,15 @@ export default function AiFlowsPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="流程版本"
-        description="查看 AI 会话当前绑定的流程版本，并在安全前提下切换；切换只改绑定指针，不撤销已完成的业务结果"
-      />
+      <PageHeader title="流程版本" />
+
+      <div className="rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm leading-6 text-blue-800 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200">
+        <span className="font-medium">
+          给已经开始（聊到一半）的会话换流程版本。
+        </span>
+        新会话会自动绑定最新「生效中」版本；选目标版本 + 填原因 → 「切换」换新版
+        /「换回」退旧版。只改绑定指针，不动已完成的业务结果。
+      </div>
 
       {!canWrite ? (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
@@ -409,27 +423,41 @@ export default function AiFlowsPage() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {versions.map((v) => (
-                    <button
-                      key={v.id}
-                      type="button"
-                      onClick={() => setTargetVersionId(v.id)}
-                      aria-pressed={targetVersionId === v.id}
-                      aria-label={`${flowTypeLabel(flowType)} v${v.version}，${statusLabel(
-                        v.status,
-                        DEFINITION_STATUS_LABELS,
-                      )}`}
-                      className={`rounded-lg border px-3 py-1.5 text-xs ${
-                        targetVersionId === v.id
-                          ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-900/30'
-                          : 'dark:border-white/10'
-                      }`}
-                    >
-                      v{v.version} ·{' '}
-                      <StatusBadge
-                        status={v.status}
-                        labels={DEFINITION_STATUS_LABELS}
-                      />
-                    </button>
+                    <div key={v.id} className="flex items-stretch">
+                      <button
+                        type="button"
+                        onClick={() => setTargetVersionId(v.id)}
+                        aria-pressed={targetVersionId === v.id}
+                        aria-label={`${flowTypeLabel(flowType)} v${v.version}，${statusLabel(
+                          v.status,
+                          DEFINITION_STATUS_LABELS,
+                        )}`}
+                        className={`rounded-l-lg border px-3 py-1.5 text-xs ${
+                          targetVersionId === v.id
+                            ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-900/30'
+                            : 'dark:border-white/10'
+                        }`}
+                      >
+                        v{v.version} ·{' '}
+                        <StatusBadge
+                          status={v.status}
+                          labels={DEFINITION_STATUS_LABELS}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDetailVersionId(v.id)}
+                        aria-label={`查看 ${flowTypeLabel(flowType)} v${v.version} 详情`}
+                        title="查看该版本内容（只读）"
+                        className={`rounded-r-lg border border-l-0 px-2 py-1.5 text-xs text-gray-500 hover:bg-gray-50 dark:border-white/10 dark:hover:bg-white/5 ${
+                          targetVersionId === v.id
+                            ? 'border-blue-500'
+                            : 'border-gray-200'
+                        }`}
+                      >
+                        详情
+                      </button>
+                    </div>
                   ))}
                 </div>
               </div>
@@ -710,6 +738,14 @@ export default function AiFlowsPage() {
           </table>
         </div>
       </section>
+
+      {detailVersionId ? (
+        <FlowVersionDetailDrawer
+          versionId={detailVersionId}
+          compareVersionId={detailCompareVersionId}
+          onClose={() => setDetailVersionId('')}
+        />
+      ) : null}
     </div>
   );
 }

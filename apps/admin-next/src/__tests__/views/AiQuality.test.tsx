@@ -25,11 +25,14 @@ const mockBatchExcludeFeedback = vi.hoisted(() => vi.fn());
 const mockListDatasets = vi.hoisted(() => vi.fn());
 const mockAddCases = vi.hoisted(() => vi.fn());
 const mockUpdateCase = vi.hoisted(() => vi.fn());
+const mockListCaseVersions = vi.hoisted(() => vi.fn());
+const mockRestoreCase = vi.hoisted(() => vi.fn());
 const mockGetDataset = vi.hoisted(() => vi.fn());
 const mockGetRun = vi.hoisted(() => vi.fn());
 const mockGetRunDiff = vi.hoisted(() => vi.fn());
 const mockGetCaseHistory = vi.hoisted(() => vi.fn());
 const mockGetRunCalibration = vi.hoisted(() => vi.fn());
+const mockGetSampleCalibration = vi.hoisted(() => vi.fn());
 const mockStartRun = vi.hoisted(() => vi.fn());
 const mockCancelRun = vi.hoisted(() => vi.fn());
 const mockRagSearch = vi.hoisted(() => vi.fn());
@@ -53,6 +56,7 @@ vi.mock('ahooks', () => ({
 vi.mock('@/api', () => ({
   aiOpsApi: {
     getFeatures: mockGetFeatures,
+    getSampleCalibration: mockGetSampleCalibration,
     getTraces: (...args: unknown[]) => mockGetTraces(...args),
     getTrace: (...args: unknown[]) => mockGetTrace(...args),
   },
@@ -71,6 +75,8 @@ vi.mock('@/api', () => ({
     createDataset: vi.fn(),
     addCases: (...args: unknown[]) => mockAddCases(...args),
     updateCase: (...args: unknown[]) => mockUpdateCase(...args),
+    listCaseVersions: (...args: unknown[]) => mockListCaseVersions(...args),
+    restoreCase: (...args: unknown[]) => mockRestoreCase(...args),
     startRun: (...args: unknown[]) => mockStartRun(...args),
     getRun: (...args: unknown[]) => mockGetRun(...args),
     getRunDiff: (...args: unknown[]) => mockGetRunDiff(...args),
@@ -111,7 +117,10 @@ vi.mock('@/components/scaffold/PageHeader', () => ({
 
 vi.mock('@repo/ui', () => repoUiMock);
 
-import AiQualityPage from '@/app/(dashboard)/ai-ops/quality/page';
+import { FeedbackPanel } from '@/components/ai-ops/feedback-panel';
+import { EvalPanel } from '@/components/ai-ops/eval-panel';
+import { RagPanel } from '@/components/ai-ops/knowledge-quality-panel';
+import QualityFeedbackView from '@/components/ai-ops/quality-feedback-view';
 
 const feedback = {
   id: 'fb-1',
@@ -354,6 +363,40 @@ function openTab(name: string) {
 }
 
 /**
+ * 面板级测试外壳。
+ *
+ * 质量台已经拆成 /ai-ops/quality、/ai-ops/eval、/ai-ops/knowledge-quality
+ * 三个入口，下面这层三页签只在测试里保留，让同一批面板交互用例不必按页重写。
+ * 入口本身的行为（重定向、标题）由本文件末尾的路由用例覆盖。
+ */
+function AiQualityPage() {
+  const [tab, setTab] = React.useState<'feedback' | 'eval' | 'knowledge'>(
+    'feedback',
+  );
+  return (
+    <div>
+      <div>AI 质量</div>
+      {(
+        [
+          ['质量待办', 'feedback'],
+          ['回归测试', 'eval'],
+          ['知识质量', 'knowledge'],
+        ] as const
+      ).map(([label, key]) => (
+        <button key={key} type="button" onClick={() => setTab(key)}>
+          {label}
+        </button>
+      ))}
+      {tab === 'feedback' && (
+        <FeedbackPanel onGoToEval={() => setTab('eval')} />
+      )}
+      {tab === 'eval' && <EvalPanel />}
+      {tab === 'knowledge' && <RagPanel />}
+    </div>
+  );
+}
+
+/**
  * EvalPanel 每轮渲染注册 7 个 useRequest（开关 / 列表 / 详情 / 运行 / 证据 / 差异 / 校准），
  * 其中开关按 service 身份识别、不占数据槽位（6 个数据槽位）；
  * 反馈页 4 个槽位（features/summary/list/datasets）；
@@ -376,6 +419,7 @@ function wireEvalTab(
     evalEnabled: true,
   },
   kbTriggerData: unknown = kbTriggerIdle,
+  sampleCalibrationData: unknown = null,
 ) {
   let index = 0;
   let inEval = false;
@@ -388,8 +432,16 @@ function wireEvalTab(
         refreshAsync: mockKbTriggerRefresh,
       };
     if (typeof service === 'function') void (service as () => unknown)();
-    // 评测页的开关 hook 按所属页面识别：它先于六个数据 hook 注册，但不占数据槽位。
-    if (inEval && service === mockGetFeatures) return makeUseRequest(features);
+    // 评测页的开关 hook 按所属页面识别：它先于数据 hook 注册，每次渲染都从它重新计数，
+    // 这样样本校准/样本运行等附加 hook 不会把数据集与运行槽位带偏。
+    if (inEval && service === mockGetFeatures) {
+      index = 0;
+      return makeUseRequest(features);
+    }
+    // 样本校准是独立 hook，按服务身份路由，不占数据集/运行槽位。
+    if (inEval && service === mockGetSampleCalibration) {
+      return makeUseRequest(sampleCalibrationData);
+    }
     if (!inEval) {
       const slot = index % 4;
       index += 1;
@@ -407,14 +459,16 @@ function wireEvalTab(
         };
       return { ...makeUseRequest(datasets), refreshAsync: vi.fn() };
     }
-    const slot = index % 6;
+    // 0–5 是数据集/详情/运行/证据/差异/运行校准；第 7 个 hook 是样本运行状态。
+    const slot = index;
     index += 1;
     if (slot === 0) return makeUseRequest(datasetsData);
     if (slot === 1) return makeUseRequest(detail);
     if (slot === 2) return makeUseRequest(runData);
     if (slot === 3) return makeUseRequest(null);
     if (slot === 4) return makeUseRequest(diffData);
-    return makeUseRequest(calibrationData);
+    if (slot === 5) return makeUseRequest(calibrationData);
+    return makeUseRequest(null);
   });
   return () => {
     inEval = true;
@@ -444,8 +498,12 @@ function wireEvalTransitions(
         refreshAsync: mockKbTriggerRefresh,
       };
     if (typeof service === 'function') void (service as () => unknown)();
-    if (inEval && service === mockGetFeatures)
+    if (inEval && service === mockGetFeatures) {
+      index = 0;
       return makeUseRequest({ feedbackUiEnabled: true, evalEnabled: true });
+    }
+    if (inEval && service === mockGetSampleCalibration)
+      return makeUseRequest(null);
     if (!inEval) {
       const slot = index % 4;
       index += 1;
@@ -455,7 +513,7 @@ function wireEvalTransitions(
       if (slot === 2) return makeUseRequest({ list: [feedback], total: 1 });
       return makeUseRequest(datasets);
     }
-    const slot = index % 6;
+    const slot = index;
     index += 1;
     if (slot === 0)
       return { ...makeUseRequest(datasets), refresh: refreshDatasets };
@@ -520,6 +578,7 @@ describe('AiQualityPage', () => {
     mockListDatasets.mockResolvedValue(datasets);
     mockAddCases.mockResolvedValue({ id: 'ds-1', cases: [] });
     mockStartRun.mockResolvedValue({ id: 'run-new', status: 'RUNNING' });
+    mockGetSampleCalibration.mockResolvedValue(null);
     mockCancelRun.mockResolvedValue({ id: 'run-1', status: 'CANCELLED' });
     mockRagSearch.mockResolvedValue({ results: [], debug: {} });
     mockQualityStats.mockResolvedValue(stats);
@@ -531,19 +590,20 @@ describe('AiQualityPage', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders the operator title and renamed tabs', () => {
-    render(<AiQualityPage />);
+  it('renders the operator title and the feedback queue', () => {
+    render(<QualityFeedbackView />);
 
     expect(screen.getByText('AI 质量')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '质量待办' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '回归测试' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '知识质量' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '开始质检' })).toBeTruthy();
+    // 评测与知识质量已经拆成独立入口，不再留在这张页的页签里。
+    expect(screen.queryByRole('button', { name: '回归测试' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '知识质量' })).toBeNull();
   });
 
   it('renders feedback summary KPI cards from the taxonomy summary', () => {
     render(<AiQualityPage />);
 
-    expect(screen.getAllByText('待处理').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('待分诊').length).toBeGreaterThan(0);
     expect(screen.getAllByText('模型答错').length).toBeGreaterThan(0);
     expect(screen.getAllByText('服务故障').length).toBeGreaterThan(0);
     expect(screen.getAllByText('误转').length).toBeGreaterThan(0);
@@ -552,6 +612,34 @@ describe('AiQualityPage', () => {
     expect(screen.getByText('2')).toBeTruthy();
     expect(screen.getByText('4')).toBeTruthy();
     expect(mockGetFeedbackSummary).toHaveBeenCalled();
+  });
+
+  it('opens on the TODO queue so the pending KPI matches the list total', () => {
+    render(<AiQualityPage />);
+
+    // KPI「待分诊」读 summary.pending（actionable 口径），默认列表也必须同口径。
+    expect(mockGetFeedbackList).toHaveBeenCalledWith(
+      expect.objectContaining({ queue: 'TODO' }),
+    );
+    const queueSelect = screen.getByLabelText(
+      '反馈队列筛选',
+    ) as HTMLSelectElement;
+    expect(queueSelect.value).toBe('TODO');
+    expect(
+      Array.from(queueSelect.options).map((option) => option.value),
+    ).toEqual(['TODO', 'SIGNAL', 'ALL']);
+  });
+
+  it('does not send the ALL sentinel to the feedback list endpoint', () => {
+    (useSearchParams as any).mockReturnValue(new URLSearchParams('queue=ALL'));
+
+    render(<AiQualityPage />);
+
+    const request = mockGetFeedbackList.mock.calls.at(-1)?.[0] as Record<
+      string,
+      unknown
+    >;
+    expect(request.queue).toBeUndefined();
   });
 
   it('reads drill-down filters from the URL and requests them', () => {
@@ -596,10 +684,10 @@ describe('AiQualityPage', () => {
       screen
         .getByRole('link', { name: '服务故障，查看对应反馈' })
         .getAttribute('href'),
-    ).toBe('/ai-ops/quality?failureKind=SERVICE_ERROR');
+    ).toBe('/ai-ops/quality?failureKind=SERVICE_ERROR&queue=ALL');
     expect(
       screen
-        .getByRole('link', { name: '待处理，查看对应反馈' })
+        .getByRole('link', { name: '待分诊，查看对应反馈' })
         .getAttribute('href'),
     ).toBe('/ai-ops/quality?queue=TODO');
     expect(
@@ -611,7 +699,7 @@ describe('AiQualityPage', () => {
       screen
         .getByRole('link', { name: '已进回归，查看对应反馈' })
         .getAttribute('href'),
-    ).toBe('/ai-ops/quality?resolution=ADDED_TO_EVAL');
+    ).toBe('/ai-ops/quality?resolution=ADDED_TO_EVAL&queue=ALL');
   });
 
   it('marks a correct answer as NO_ISSUE instead of CONFIRMED', async () => {
@@ -686,6 +774,58 @@ describe('AiQualityPage', () => {
     expect(within(panel).queryByText(/近似/)).toBeNull();
     expect(within(panel).getByText(/建议归因：模型生成/)).toBeTruthy();
     expect(within(panel).getByText('推断')).toBeTruthy();
+  });
+
+  it('失败 span 带 provider 故障分类时建议失败类型而不是阶段名', async () => {
+    mockGetTraces.mockResolvedValue({
+      list: [
+        {
+          id: 'trace-network',
+          conversationId: 'conv-1',
+          aiMessageId: 'msg-1',
+          triggerMessageId: 'msg-0',
+          status: 'ERROR',
+          createdAt: '2026-11-25T08:00:00.000Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    });
+    mockGetTrace.mockResolvedValue({
+      id: 'trace-network',
+      conversationId: 'conv-1',
+      status: 'ERROR',
+      spans: [
+        {
+          id: 'span-1',
+          traceId: 'trace-network',
+          type: 'llm',
+          name: 'llm-response',
+          status: 'ERROR',
+          input: null,
+          output: null,
+          error: 'Connection error.',
+          startedAt: '2026-11-25T08:00:00.000Z',
+          endedAt: null,
+          durationMs: 15000,
+          metadata: { failureKind: 'network' },
+        },
+      ],
+    });
+    wireFeedback();
+    render(<AiQualityPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '开始质检' }));
+
+    const panel = await screen.findByLabelText('证据面板');
+    await waitFor(() =>
+      expect(within(panel).getByText(/Connection error/)).toBeTruthy(),
+    );
+    // 连接失败属于服务故障，不能诱导运营选「模型答错」。
+    expect(
+      within(panel).getByText(/建议归因：服务故障（模型生成阶段）/),
+    ).toBeTruthy();
   });
 
   it('证据只能回退会话最新链路时标注近似', async () => {
@@ -804,7 +944,7 @@ describe('AiQualityPage', () => {
     expect(within(table).getByText('隐式信号')).toBeTruthy();
     expect(within(table).getByText('转人工')).toBeTruthy();
     expect(within(table).getAllByText('误转').length).toBeGreaterThan(0);
-    expect(within(table).getAllByText('待处理').length).toBeGreaterThan(0);
+    expect(within(table).getAllByText('待分诊').length).toBeGreaterThan(0);
     expect(within(table).getAllByText('-').length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: '确认问题' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '排除' })).toBeTruthy();
@@ -1035,13 +1175,13 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
 
     const row = screen.getByText('我的券怎么还不发').closest('tr')!;
-    // 认领是分派，不是处理完成；状态列必须与「待处理」区分开。
+    // 认领是分派，不是处理完成；状态列必须与「待分诊」区分开。
     expect(within(row).getByText('已认领')).toBeTruthy();
-    expect(within(row).queryByText('待处理')).toBeNull();
-    // 未处理的记录仍计入待处理筛选，计数不因展示口径变化。
+    expect(within(row).queryByText('待分诊')).toBeNull();
+    // 未处理的记录仍计入待分诊筛选，计数不因展示口径变化。
     expect(
       (screen.getByLabelText('反馈分诊状态') as HTMLSelectElement).textContent,
-    ).toContain('待处理（7）');
+    ).toContain('待分诊（7）');
 
     // 卡片同样把认领与处理结果分开：负责人有名字，处理结果仍标已认领。
     fireEvent.click(screen.getByRole('button', { name: '开始质检' }));
@@ -1184,7 +1324,7 @@ describe('AiQualityPage', () => {
       .getByText('已认领')
       .closest('tr')!;
     // 认领不等于处理完成：状态标已认领，负责人单独展示，不冒充已确认。
-    expect(within(row).queryByText('待处理')).toBeNull();
+    expect(within(row).queryByText('待分诊')).toBeNull();
     expect(within(row).queryByText('已确认')).toBeNull();
     expect(within(row).getByText('我')).toBeTruthy();
   });
@@ -1192,7 +1332,7 @@ describe('AiQualityPage', () => {
   it('shows counts on the triage and resolution filters', () => {
     render(<AiQualityPage />);
 
-    expect(screen.getByRole('option', { name: '待处理（7）' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: '待分诊（7）' })).toBeTruthy();
     expect(screen.getByRole('option', { name: '已确认（4）' })).toBeTruthy();
     expect(screen.getByRole('option', { name: '已进回归（4）' })).toBeTruthy();
   });
@@ -1323,6 +1463,23 @@ describe('AiQualityPage', () => {
     expect((actions[0] as HTMLButtonElement).disabled).toBe(true);
     expect((actions[1] as HTMLButtonElement).disabled).toBe(true);
     expect((actions[2] as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('评测关闭时禁用「加入回归」并说明原因，不发必 403 的请求', () => {
+    wireFeedback({
+      listData: {
+        list: [{ ...feedback, failureKind: 'MODEL_ERROR' }],
+        total: 1,
+      },
+      featuresData: { feedbackUiEnabled: true, evalEnabled: false },
+    });
+    render(<AiQualityPage />);
+
+    const action = screen.getByRole('button', { name: '加入回归' });
+    expect((action as HTMLButtonElement).disabled).toBe(true);
+    // 按钮禁用即不打开面板；即使程序化触发也不能发出请求。
+    expect(screen.queryByText('确认加入回归')).toBeNull();
+    expect(mockCreateRegressionCase).not.toHaveBeenCalled();
   });
 
   it('creates a regression case and links it back to the feedback', async () => {
@@ -1462,7 +1619,7 @@ describe('AiQualityPage', () => {
     expect(screen.queryByRole('button', { name: '开始质检' })).toBeNull();
     expect(screen.queryByLabelText('主要原因')).toBeNull();
     expect(screen.getByText('只读')).toBeTruthy();
-    expect(screen.getAllByText('待处理').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('待分诊').length).toBeGreaterThan(0);
     expect(screen.getByRole('link', { name: '查看上下文' })).toBeTruthy();
   });
 
@@ -1511,7 +1668,7 @@ describe('AiQualityPage', () => {
     });
     render(<AiQualityPage />);
 
-    const pending = screen.getByRole('link', { name: '待处理，查看对应反馈' });
+    const pending = screen.getByRole('link', { name: '待分诊，查看对应反馈' });
     expect(within(pending).getByText('未知')).toBeTruthy();
     expect(within(pending).queryByText('—')).toBeNull();
   });
@@ -1658,6 +1815,16 @@ describe('AiQualityPage', () => {
 
   it('保存判分条件只提交 expect，并保留非文本条件', async () => {
     mockUpdateCase.mockResolvedValue({});
+    mockRestoreCase.mockResolvedValue({});
+    mockListCaseVersions.mockResolvedValue({
+      caseId: 'case-1',
+      currentVersion: 2,
+      isDeleted: false,
+      versions: [],
+      total: 0,
+      page: 1,
+      pageSize: 50,
+    });
     const detail = {
       ...evalDatasetDetail,
       cases: [
@@ -1727,6 +1894,205 @@ describe('AiQualityPage', () => {
     expect(mockUpdateCase).not.toHaveBeenCalled();
   });
 
+  it('用例编辑保存题干/预期答案/标签并携带 expectedCaseVersion', async () => {
+    const detail = {
+      ...evalDatasetDetail,
+      cases: [
+        {
+          ...evalDatasetDetail.cases[0],
+          id: 'case-full',
+          version: 2,
+          expectedAnswer: '7 天内原路退回',
+          tags: ['refund'],
+          expect: {
+            mustMention: ['3 个工作日'],
+            confirmAction: 'order.refund',
+          },
+        },
+      ],
+    };
+    const enterEval = wireEvalTab(detail);
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑用例' }));
+    fireEvent.change(screen.getByLabelText('用例题干'), {
+      target: { value: '退款多久到账' },
+    });
+    fireEvent.change(screen.getByLabelText('预期答案'), {
+      target: { value: '7 天内原路退回' },
+    });
+    fireEvent.change(screen.getByLabelText('用例标签'), {
+      target: { value: 'refund, 售后' },
+    });
+    fireEvent.change(screen.getByLabelText('用例必含关键词'), {
+      target: { value: '3 个工作日\n原路退回' },
+    });
+    fireEvent.change(screen.getByLabelText('用例变更原因'), {
+      target: { value: '补充预期答案' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存用例' }));
+
+    await waitFor(() => expect(mockUpdateCase).toHaveBeenCalled());
+    expect(mockUpdateCase).toHaveBeenCalledWith('ds-1', 'case-full', {
+      question: '退款多久到账',
+      expectedAnswer: '7 天内原路退回',
+      tags: ['refund', '售后'],
+      expect: {
+        mustMention: ['3 个工作日', '原路退回'],
+        confirmAction: 'order.refund',
+      },
+      expectedCaseVersion: 2,
+      reason: '补充预期答案',
+    });
+    await waitFor(() =>
+      expect(screen.getByText('用例已更新，已生成新版本')).toBeTruthy(),
+    );
+  });
+
+  it('题干重复被拒绝时展示后端原因且保留编辑表单', async () => {
+    mockUpdateCase.mockRejectedValueOnce(
+      new Error('题干与数据集内已有用例重复：怎么退款'),
+    );
+    const enterEval = wireEvalTab({
+      ...evalDatasetDetail,
+      cases: [{ ...evalDatasetDetail.cases[0], id: 'case-dup', version: 1 }],
+    });
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑用例' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存用例' }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('题干与数据集内已有用例重复：怎么退款'),
+      ).toBeTruthy(),
+    );
+    expect(screen.getByLabelText('用例题干')).toBeTruthy();
+  });
+
+  it('版本历史按需加载并展示行级快照', async () => {
+    mockListCaseVersions.mockResolvedValueOnce({
+      caseId: 'case-ver',
+      currentVersion: 2,
+      isDeleted: false,
+      versions: [
+        {
+          id: 'cv-2',
+          caseId: 'case-ver',
+          version: 2,
+          question: '退款多久到账',
+          answer: '7 天',
+          expect: {},
+          tags: null,
+          expected: null,
+          expectedAnswer: '7 天',
+          metadata: null,
+          validFrom: '2026-01-02T00:00:00.000Z',
+          validTo: null,
+          createdBy: null,
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+        {
+          id: 'cv-1',
+          caseId: 'case-ver',
+          version: 1,
+          question: '怎么退款',
+          answer: '旧回答',
+          expect: {},
+          tags: null,
+          expected: null,
+          expectedAnswer: null,
+          metadata: null,
+          validFrom: '2026-01-01T00:00:00.000Z',
+          validTo: '2026-01-02T00:00:00.000Z',
+          createdBy: null,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 50,
+    });
+    const enterEval = wireEvalTab({
+      ...evalDatasetDetail,
+      cases: [{ ...evalDatasetDetail.cases[0], id: 'case-ver', version: 2 }],
+    });
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '版本历史' }));
+
+    await waitFor(() =>
+      expect(mockListCaseVersions).toHaveBeenCalledWith('ds-1', 'case-ver'),
+    );
+    expect(await screen.findByText('版本历史（当前 v2）')).toBeTruthy();
+    expect(screen.getByText(/v1 · 怎么退款/)).toBeTruthy();
+  });
+
+  it('软删用例显示删除标记，只提供恢复入口', async () => {
+    const enterEval = wireEvalTab({
+      ...evalDatasetDetail,
+      casesTotal: 1,
+      cases: [
+        {
+          ...evalDatasetDetail.cases[0],
+          id: 'case-del',
+          version: 3,
+          isDeleted: true,
+        },
+      ],
+    });
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+
+    expect(screen.getByText('已删除')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '编辑用例' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '恢复' }));
+    await waitFor(() =>
+      expect(mockRestoreCase).toHaveBeenCalledWith('ds-1', 'case-del'),
+    );
+    await waitFor(() => expect(screen.getByText('用例已恢复')).toBeTruthy());
+  });
+
+  it('开启「显示已删除」后按 includeDeleted 重新读取', async () => {
+    const enterEval = wireEvalTab(evalDatasetDetail);
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+
+    fireEvent.click(screen.getByLabelText('显示已删除'));
+
+    await waitFor(() =>
+      expect(mockGetDataset).toHaveBeenLastCalledWith(
+        'ds-1',
+        expect.objectContaining({ includeDeleted: true }),
+      ),
+    );
+  });
+
   it('用例列表分页：下一页请求第 2 页', () => {
     const enterEval = wireEvalTab({
       ...evalDatasetDetail,
@@ -1787,6 +2153,65 @@ describe('AiQualityPage', () => {
     await waitFor(() =>
       expect(mockGetRun).toHaveBeenCalledWith('run-1', { page: 2 }),
     );
+  });
+
+  it('运行完成后提供进入标注队列的入口，运行中不提供', async () => {
+    const completedRun = {
+      id: 'base-run-1',
+      datasetId: 'ds-1',
+      status: 'COMPLETED',
+      mode: 'STORED',
+      createdBy: 'admin',
+      summary: { total: 2, solved: 1, partial: 0, unsolved: 1, passRate: 0.5 },
+      startedAt: '2026-01-01T00:00:00.000Z',
+      finishedAt: '2026-01-01T01:00:00.000Z',
+      resultsTotal: 2,
+      page: 1,
+      pageSize: 50,
+      results: [],
+    };
+    const enterEval = wireEvalTab(evalDatasetDetail, completedRun);
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
+
+    const link = await screen.findByText('去标注该运行会话');
+    expect(link.closest('a')?.getAttribute('href')).toBe(
+      '/ai-ops/annotations?runId=base-run-1',
+    );
+  });
+
+  it('运行中不提供进入标注队列的入口', async () => {
+    const enterEval = wireEvalTab(evalDatasetDetail, {
+      id: 'running-run',
+      datasetId: 'ds-1',
+      status: 'RUNNING',
+      mode: 'LIVE',
+      createdBy: 'admin',
+      summary: { total: 2, processed: 0 },
+      startedAt: '2026-01-02T00:00:00.000Z',
+      finishedAt: null,
+      resultsTotal: 2,
+      page: 1,
+      pageSize: 50,
+      results: [],
+    });
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /running/ }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/运行 ID：running-run/)).toBeTruthy(),
+    );
+    expect(screen.queryByText('去标注该运行会话')).toBeNull();
   });
 
   it('运行中只取第 1 页，且不提供结果翻页', async () => {
@@ -2400,6 +2825,43 @@ describe('AiQualityPage', () => {
     expect(screen.getByText(/依据分型：未检查/)).toBeTruthy();
   });
 
+  it('外部运行单条结果按 correct / incorrect / judge_error 显示中文结论', () => {
+    const cases = [
+      { id: 'r-ok', answerVerdict: 'correct', answerScore: 0.9 },
+      { id: 'r-bad', answerVerdict: 'incorrect', answerScore: 0.2 },
+      { id: 'r-err', answerVerdict: 'judge_error', answerScore: null },
+    ];
+    const enterEval = wireEvalTab(evalDatasetDetail, {
+      id: 'run-ext-verdict',
+      datasetId: 'ds-1',
+      status: 'COMPLETED',
+      mode: 'EXTERNAL',
+      baselineRunId: null,
+      createdBy: 'admin',
+      summary: { total: 3, correct: 1, incorrect: 1, judgeError: 1 },
+      startedAt: '2026-01-02T00:00:00.000Z',
+      finishedAt: '2026-01-02T00:10:00.000Z',
+      results: cases.map((item) => ({
+        ...item,
+        reason: 'why',
+        latencyMs: 12,
+        grounding: null,
+        case: evalDatasetDetail.cases[0],
+      })),
+    });
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
+
+    expect(screen.getByText(/^正确 · 分数 0\.9/)).toBeTruthy();
+    expect(screen.getByText(/^错误 · 分数 0\.2/)).toBeTruthy();
+    expect(screen.getByText(/^判官未判定 · 分数 -/)).toBeTruthy();
+  });
+
   it('推断出的行诊断标注推断', () => {
     render(<AiQualityPage />);
 
@@ -2579,6 +3041,7 @@ describe('AiQualityPage', () => {
         },
       ],
     };
+
     const enterEval = wireEvalTab(detailWithMixedRuns);
     render(<AiQualityPage />);
     enterEval();
@@ -2591,8 +3054,71 @@ describe('AiQualityPage', () => {
     const select = screen.getByLabelText('对比基线') as HTMLSelectElement;
     const options = Array.from(select.options).map((option) => option.text);
     // 内部 run 读 passRate，EXTERNAL run 读 accuracy，同一 key 不跨族顶替。
-    expect(options).toContain('internal · 50.0%（通过率）');
-    expect(options).toContain('external · 90.0%（准确率）');
+    // 标签同时带时间/模式/用例数，运营不用认 runId 也能区分两次运行。
+    expect(
+      options.some((text) => / · 实时跑 AI · 2 例 · 通过率 50\.0%$/.test(text)),
+    ).toBe(true);
+    expect(
+      options.some((text) =>
+        / · 外部 harness · 20 例 · 准确率 90\.0%$/.test(text),
+      ),
+    ).toBe(true);
+    expect(options.some((text) => text.includes('internal-run'))).toBe(false);
+  });
+
+  it('marks the current baseline in the dropdown and keeps runs distinguishable', () => {
+    const detail = {
+      ...evalDatasetDetail,
+      runs: [
+        {
+          id: 'run-baseline',
+          datasetId: 'ds-1',
+          status: 'COMPLETED',
+          mode: 'LIVE',
+          scope: 'full',
+          baselineRunId: null,
+          isBaseline: true,
+          createdBy: 'admin',
+          summary: { passRate: 0.5, total: 2, solved: 1 },
+          startedAt: '2026-01-01T00:00:00.000Z',
+          finishedAt: '2026-01-01T01:00:00.000Z',
+        },
+        {
+          id: 'run-newer',
+          datasetId: 'ds-1',
+          status: 'COMPLETED',
+          mode: 'LIVE',
+          scope: 'full',
+          baselineRunId: 'run-baseline',
+          isBaseline: false,
+          createdBy: 'admin',
+          summary: { passRate: 0.75, total: 8, solved: 6 },
+          startedAt: '2026-01-05T03:00:00.000Z',
+          finishedAt: '2026-01-05T04:00:00.000Z',
+        },
+      ],
+    };
+    const enterEval = wireEvalTab(detail);
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+
+    const options = Array.from(
+      (screen.getByLabelText('对比基线') as HTMLSelectElement).options,
+    ).map((option) => ({ value: option.value, text: option.text }));
+    const baseline = options.find((option) => option.value === 'run-baseline');
+    const newer = options.find((option) => option.value === 'run-newer');
+
+    expect(baseline?.text.endsWith('当前基线')).toBe(true);
+    expect(baseline?.text).toContain('2 例');
+    expect(newer?.text).toContain('8 例');
+    expect(newer?.text).toContain('通过率 75.0%');
+    expect(newer?.text).not.toContain('当前基线');
+    expect(baseline?.text).not.toBe(newer?.text);
   });
 
   it('shows judge failure accounting, valid pass rate, sample count and run scope', () => {
@@ -2640,7 +3166,10 @@ describe('AiQualityPage', () => {
     expect(screen.getByText(/有效通过率 75\.0%/)).toBeTruthy();
     expect(screen.getByText(/已处理 10 \/ 共 10/)).toBeTruthy();
     expect(screen.getByText(/已判定 8/)).toBeTruthy();
-    expect(screen.getByText(/判官失败率 20\.0%/)).toBeTruthy();
+    // 「判官失败率」在运行头和汇总各出现一次，两处都算展示。
+    expect(
+      screen.getAllByText(/判官失败率 20\.0%/).length,
+    ).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/判官失败类型 timeout 2/)).toBeTruthy();
     expect(screen.getByText(/运行范围：全量/)).toBeTruthy();
     expect(screen.getByText(/运行 ID：run-judge-1/)).toBeTruthy();
@@ -3337,10 +3866,14 @@ describe('AiQualityPage', () => {
         runId: 'run-cal-1',
         datasetId: 'ds-1',
         metricFamily: 'verdict3',
+        scope: 'run',
         status: 'insufficientSample',
         threshold: 20,
         n: 10,
         excluded: 0,
+        unavailable: 0,
+        humanPassRate: null,
+        judgePassRate: null,
         disagreements: [
           {
             caseId: 'case-1',
@@ -3368,10 +3901,14 @@ describe('AiQualityPage', () => {
         runId: 'run-cal-1',
         datasetId: 'ds-1',
         metricFamily: 'verdict3',
+        scope: 'run',
         status: 'ok',
         threshold: 20,
         n: 22,
         excluded: 2,
+        unavailable: 0,
+        humanPassRate: 77.3,
+        judgePassRate: 90.9,
         agreements: 17,
         agreementRate: 77.3,
         disagreements: [],
@@ -3380,7 +3917,269 @@ describe('AiQualityPage', () => {
 
       const card = await screen.findByTestId('run-calibration');
       expect(within(card).getByText(/一致率 77.3%/)).toBeTruthy();
+      expect(within(card).getByText(/人工通过率 77.3%/)).toBeTruthy();
+      expect(within(card).getByText(/判官通过率 90.9%/)).toBeTruthy();
+      expect(within(card).getByText(/本次运行结果/)).toBeTruthy();
       expect(within(card).getByText(/未纳入比对 2 条/)).toBeTruthy();
+    });
+  });
+
+  describe('样本校准卡', () => {
+    const sampleBase = {
+      scope: 'sample' as const,
+      threshold: 20,
+      datasetId: 'ds-cal',
+      runId: 'run-sample-1234abcd',
+      datasetVersionId: 'dsv-1',
+      judgeSpecVersion: 'judge-v3',
+      judgePromptHash: 'hash-1',
+      judgeModel: 'deepseek-chat',
+      metricFamily: 'verdict3',
+      n: 22,
+      excluded: 0,
+      unavailable: 1,
+      unlinked: 3,
+      unmatched: 2,
+      humanPassRate: 77.3,
+      judgePassRate: 90.9,
+      disagreements: [],
+      note: '一致率只用于评估判官口径，不进入任何指标或发布证据。',
+    };
+
+    function openWithSampleCalibration(sampleCalibration: unknown) {
+      // 样本校准是独立 hook，按服务身份路由，不占数据集/运行槽位。
+      const enterEval = wireEvalTab(
+        null,
+        null,
+        datasets,
+        kbRegressionStatus,
+        null,
+        null,
+        undefined,
+        kbTriggerIdle,
+        sampleCalibration,
+      );
+      render(<AiQualityPage />);
+      enterEval();
+      openTab('回归测试');
+    }
+
+    it('样本充足时显示一致率、两侧通过率与未纳入明细', async () => {
+      openWithSampleCalibration({
+        ...sampleBase,
+        status: 'ok',
+        agreements: 17,
+        agreementRate: 77.3,
+        disagreements: [
+          {
+            caseId: 'case-9',
+            conversationId: 'conv-9',
+            question: '退货怎么退',
+            judgeVerdict: 'solved',
+            humanCorrectness: 'unsolved',
+            judgeReason: '答非所问',
+            humanComment: '没解决',
+            labelerId: 'admin-1',
+          },
+        ],
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      expect(within(card).getByText('可校准')).toBeTruthy();
+      expect(within(card).getByText(/可比对样本 22 条/)).toBeTruthy();
+      expect(within(card).getByText(/一致 17 条/)).toBeTruthy();
+      expect(within(card).getByText(/一致率 77.3%/)).toBeTruthy();
+      expect(within(card).getByText(/人工通过率 77.3%/)).toBeTruthy();
+      expect(within(card).getByText(/判官通过率 90.9%/)).toBeTruthy();
+      // 运行只展示可辨识前缀，判官与指标族必须同屏可追溯。
+      expect(within(card).getByText('run-samp')).toBeTruthy();
+      expect(within(card).getByText(/判官 judge-v3/)).toBeTruthy();
+      expect(within(card).getByText(/内部解决度/)).toBeTruthy();
+      // 未提升 / 本次无结果 / 判官未判定必须显式列出，不能静默丢弃。
+      expect(within(card).getByText('未提升 3 条')).toBeTruthy();
+      expect(within(card).getByText('本次运行无结果 2 条')).toBeTruthy();
+      expect(within(card).getByText('判官未判定 1 条')).toBeTruthy();
+      expect(
+        within(card).getByText(/判官 solved \/ 人工 unsolved/),
+      ).toBeTruthy();
+    });
+
+    it('分类一致时渲染 3×3 矩阵、κ、加权 F1 与排除计数', async () => {
+      openWithSampleCalibration({
+        ...sampleBase,
+        status: 'ok',
+        agreements: 17,
+        agreementRate: 77.3,
+        categoryAgreement: {
+          status: 'ok',
+          labels: ['solved', 'partial', 'unsolved'],
+          n: 22,
+          agreements: 17,
+          agreementRate: 77.3,
+          cohenKappa: 0,
+          weightedF1: 0.674,
+          matrix: [
+            { judge: 'solved', human: 'solved', count: 17 },
+            { judge: 'solved', human: 'partial', count: 0 },
+            { judge: 'solved', human: 'unsolved', count: 5 },
+            { judge: 'partial', human: 'solved', count: 0 },
+            { judge: 'partial', human: 'partial', count: 0 },
+            { judge: 'partial', human: 'unsolved', count: 0 },
+            { judge: 'unsolved', human: 'solved', count: 0 },
+            { judge: 'unsolved', human: 'partial', count: 0 },
+            { judge: 'unsolved', human: 'unsolved', count: 0 },
+          ],
+          excludedLabels: { unsafe: 0, abstain: 1 },
+          note: '分类一致率、κ 与加权 F1 只用于评估判官口径，不进入指标或发布证据。',
+        },
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      const category = await within(card).findByTestId('category-agreement');
+      expect(within(category).getByText(/分类样本 22 条/)).toBeTruthy();
+      expect(within(category).getByText(/对角一致 17 条/)).toBeTruthy();
+      expect(within(category).getByText('分类一致率 77.3%')).toBeTruthy();
+      expect(within(category).getByText("Cohen's κ 0.000")).toBeTruthy();
+      expect(within(category).getByText('加权 F1 0.674')).toBeTruthy();
+      // 矩阵表头：行 = 判官，列 = 人工，三类都出现。
+      expect(within(category).getAllByText('解决').length).toBeGreaterThan(0);
+      expect(within(category).getAllByText('部分').length).toBeGreaterThan(0);
+      expect(within(category).getAllByText('未解决').length).toBeGreaterThan(0);
+      // 对角 17 与判官 solved / 人工 unsolved 的 5 都应出现在矩阵里。
+      expect(within(category).getAllByText('17').length).toBeGreaterThan(0);
+      expect(within(category).getAllByText('5').length).toBeGreaterThan(0);
+      expect(
+        within(category).getByText(/unsafe 0 条 · abstain 1 条/),
+      ).toBeTruthy();
+    });
+
+    it('二元可校准但分类样本不足时，分类部分只显示门槛', async () => {
+      openWithSampleCalibration({
+        ...sampleBase,
+        status: 'ok',
+        agreements: 17,
+        agreementRate: 77.3,
+        categoryAgreement: {
+          status: 'insufficientSample',
+          n: 17,
+          excludedLabels: { unsafe: 3, abstain: 0 },
+          note: '分类样本不足（17/20）：不下分类结论。',
+        },
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      const category = await within(card).findByTestId('category-agreement');
+      expect(within(category).getByText(/分类样本不足（17\/20）/)).toBeTruthy();
+      expect(within(category).getByText(/unsafe 3 条/)).toBeTruthy();
+      expect(within(category).queryByText(/分类一致率/)).toBeNull();
+      expect(within(category).queryByText(/Cohen's κ/)).toBeNull();
+    });
+
+    it('外部指标族只显示分类一致性不适用', async () => {
+      openWithSampleCalibration({
+        ...sampleBase,
+        metricFamily: 'answer_accuracy-v3',
+        categoryAgreement: {
+          status: 'notApplicable',
+          note: '外部指标族按 answer_accuracy 二元配对，不适用三分类一致性。',
+        },
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      const category = await within(card).findByTestId('category-agreement');
+      expect(
+        within(category).getByText(/分类一致性不适用：外部指标族/),
+      ).toBeTruthy();
+      expect(within(category).queryByText(/分类一致率/)).toBeNull();
+    });
+
+    it('样本不足时只显示门槛进度，不渲染任何百分比', async () => {
+      openWithSampleCalibration({
+        ...sampleBase,
+        status: 'insufficientSample',
+        n: 10,
+        unavailable: 0,
+        unlinked: 0,
+        unmatched: 0,
+        humanPassRate: null,
+        judgePassRate: null,
+        note: '样本不足（10/20）：不下结论，仅列出分歧明细供人工判断。',
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      expect(within(card).getByText('样本不足')).toBeTruthy();
+      // 门槛进度在徽标与备注里都会出现，但必须明确写出 n/threshold。
+      expect(
+        within(card).getAllByText(/样本不足（10\/20）/).length,
+      ).toBeGreaterThan(0);
+      expect(within(card).getAllByText(/不下结论/).length).toBeGreaterThan(0);
+      expect(within(card).queryByText(/%/)).toBeNull();
+    });
+
+    it('没有校准数据集时说明原因并禁用判分按钮', async () => {
+      openWithSampleCalibration({
+        ...sampleBase,
+        status: 'noDataset',
+        datasetId: null,
+        runId: null,
+        datasetVersionId: null,
+        judgeSpecVersion: null,
+        judgePromptHash: null,
+        judgeModel: null,
+        metricFamily: null,
+        n: 0,
+        unavailable: 0,
+        unlinked: 0,
+        unmatched: 0,
+        humanPassRate: null,
+        judgePassRate: null,
+        note: '尚未创建校准数据集：先在标注页提升至少一条样本。',
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      expect(within(card).getByText('尚无校准样本')).toBeTruthy();
+      expect(
+        within(card).getAllByText(/先在标注页提升至少一条样本/).length,
+      ).toBeGreaterThan(0);
+      expect(
+        (within(card).getByText('运行校准判分') as HTMLButtonElement).disabled,
+      ).toBe(true);
+    });
+
+    it('显式触发校准判分时以 STORED 模式启动运行', async () => {
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      openWithSampleCalibration({
+        ...sampleBase,
+        status: 'noRun',
+        runId: null,
+        datasetVersionId: null,
+        judgeSpecVersion: null,
+        judgePromptHash: null,
+        judgeModel: null,
+        metricFamily: null,
+        n: 0,
+        unavailable: 0,
+        unlinked: 0,
+        unmatched: 0,
+        humanPassRate: null,
+        judgePassRate: null,
+        note: '校准数据集还没有完成的判分运行，点「运行校准判分」开始。',
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      expect(within(card).getByText('尚未判分')).toBeTruthy();
+      const startButton = within(card).getByText(
+        '运行校准判分',
+      ) as HTMLButtonElement;
+      expect(startButton.disabled).toBe(false);
+      fireEvent.click(startButton);
+
+      await waitFor(() =>
+        expect(mockStartRun).toHaveBeenCalledWith('ds-cal', {
+          mode: 'STORED',
+        }),
+      );
+      expect(confirmSpy).toHaveBeenCalled();
     });
   });
 
@@ -3429,6 +4228,121 @@ describe('AiQualityPage', () => {
     });
   });
 
+  describe('运行钉住版本与模型一致率', () => {
+    function openRun(run: unknown) {
+      const enterEval = wireEvalTab(evalDatasetDetail, run);
+      render(<AiQualityPage />);
+      enterEval();
+      openTab('回归测试');
+      fireEvent.change(screen.getByLabelText('选择评测集'), {
+        target: { value: 'ds-1' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
+    }
+
+    it('展示数据集/映射/判官版本、模型、分数类型与一致率', async () => {
+      openRun({
+        id: 'base-run-1',
+        datasetId: 'ds-1',
+        status: 'COMPLETED',
+        mode: 'LIVE',
+        createdBy: 'admin',
+        summary: {
+          total: 2,
+          processed: 2,
+          judged: 2,
+          judgeModelAgreement: {
+            status: 'measured',
+            value: 0.75,
+            sampleSize: 4,
+            evaluators: ['ev-v1', 'ev-v2'],
+          },
+        },
+        startedAt: '2026-01-02T00:00:00.000Z',
+        finishedAt: '2026-01-02T00:10:00.000Z',
+        pinnedVersions: {
+          datasetVersion: {
+            id: 'dv-1',
+            version: 3,
+            contentHash: 'a'.repeat(64),
+            datasetId: 'ds-1',
+            datasetName: '售后退款回归集',
+          },
+          variableMappingVersion: {
+            id: 'mv-2',
+            version: 2,
+            mappingHash: 'b'.repeat(64),
+            key: 'judge-input-v5',
+            name: '判官输入 v5',
+          },
+          evaluators: [
+            {
+              evaluatorVersionId: 'ev-v1',
+              evaluatorKey: 'correctness',
+              evaluatorName: '答案准确性',
+              version: 3,
+              model: 'deepseek-chat',
+              vendor: 'deepseek',
+              scoreType: 'BOOLEAN',
+            },
+            {
+              evaluatorVersionId: 'ev-v2',
+              evaluatorKey: 'faithfulness',
+              evaluatorName: '忠实度',
+              version: 1,
+              model: 'qwen-plus',
+              vendor: 'qwen',
+              scoreType: 'NUMERIC',
+            },
+          ],
+        },
+      });
+
+      await waitFor(() => expect(mockGetRun).toHaveBeenCalled());
+      expect(screen.getByText(/数据集 v3/)).toBeTruthy();
+      expect(screen.getByText(/映射 v2/)).toBeTruthy();
+      expect(
+        screen.getByText(/答案准确性 v3（deepseek-chat\/deepseek · BOOLEAN）/),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(/忠实度 v1（qwen-plus\/qwen · NUMERIC）/),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(/模型间一致率 75.0%（4 条可计算，2 个判官版本）/),
+      ).toBeTruthy();
+    });
+
+    it('缺钉住版本或参与判官不足 2 路时显示未记录/不可计算', async () => {
+      openRun({
+        id: 'base-run-1',
+        datasetId: 'ds-1',
+        status: 'COMPLETED',
+        mode: 'LIVE',
+        createdBy: 'admin',
+        summary: {
+          total: 1,
+          processed: 1,
+          judged: 1,
+          judgeModelAgreement: {
+            status: 'not_computable',
+            value: null,
+            sampleSize: 0,
+            evaluators: [],
+          },
+        },
+        startedAt: '2026-01-02T00:00:00.000Z',
+        finishedAt: '2026-01-02T00:10:00.000Z',
+        pinnedVersions: null,
+      });
+
+      await waitFor(() => expect(mockGetRun).toHaveBeenCalled());
+      expect(screen.getByText(/钉住版本：未记录/)).toBeTruthy();
+      expect(
+        screen.getByText(/模型间一致率 不可计算（参与判官不足 2 路或缺分数）/),
+      ).toBeTruthy();
+    });
+  });
+
   describe('角色默认视图', () => {
     const selectDataset = () =>
       fireEvent.change(screen.getByLabelText('选择评测集'), {
@@ -3446,14 +4360,20 @@ describe('AiQualityPage', () => {
       }
     });
 
-    it('管理者默认落在回归测试，先看运行与证据', () => {
+    it('管理者打开分诊入口时跳到回归测试；带深链参数时留在队列', async () => {
       mockRole.current = 'SUPER_ADMIN';
-      const enterEval = wireEvalTab(evalDatasetDetail);
-      enterEval();
-      render(<AiQualityPage />);
+      const first = render(<QualityFeedbackView />);
+      await waitFor(() =>
+        expect(mockReplace).toHaveBeenCalledWith('/ai-ops/eval'),
+      );
+      first.unmount();
 
-      expect(screen.getByLabelText('选择评测集')).toBeTruthy();
-      expect(screen.queryByRole('button', { name: '开始质检' })).toBeNull();
+      mockReplace.mockClear();
+      (useSearchParams as any).mockReturnValue(
+        new URLSearchParams('queue=TODO'),
+      );
+      render(<QualityFeedbackView />);
+      expect(mockReplace).not.toHaveBeenCalled();
     });
 
     it('从不同视图进入同一 run，数字口径一致', () => {
@@ -3469,11 +4389,11 @@ describe('AiQualityPage', () => {
       first.unmount();
       expect(viaQueue).toContain('50.0%');
 
-      // 管理者直接落在回归测试。
+      // 管理者从评测入口直接进入。
       mockRole.current = 'SUPER_ADMIN';
       const enterDirect = wireEvalTab(evalDatasetDetail);
       enterDirect();
-      render(<AiQualityPage />);
+      render(<EvalPanel />);
       selectDataset();
 
       expect(
@@ -3520,6 +4440,12 @@ describe('AiQualityPage', () => {
       expect(screen.queryByRole('button', { name: '创建评测集' })).toBeNull();
       expect(screen.queryByRole('button', { name: '启动批量评测' })).toBeNull();
       expect(screen.queryByRole('button', { name: '高级模式' })).toBeNull();
+
+      // 知识库回归卡也不该保留「刷新/触发」这类必 403 的入口。
+      expect(screen.getByText(/知识库回归状态与触发不可用/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: '刷新状态' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '运行子集回归' })).toBeNull();
+      expect(screen.queryByText(/当前语料指纹/)).toBeNull();
     });
   });
 });

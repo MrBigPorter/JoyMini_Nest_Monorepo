@@ -44,10 +44,7 @@ export default function AiUsagePage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="用量与成本"
-        description="AI 客服主链路 token 与预估成本（UTC；仅成功流，不含 blog-ai / embedding / eval）"
-      />
+      <PageHeader title="用量与成本" />
 
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <label className="text-gray-500">From</label>
@@ -125,7 +122,9 @@ export default function AiUsagePage() {
             口径：{summary?.coverage.note}
             {!summary?.pricing.configured
               ? ' 成本需要配置 AI_PRICE_INPUT_PER_1M / AI_PRICE_OUTPUT_PER_1M。'
-              : ` 单价：输入 ${summary.pricing.inputPer1M}/${summary.pricing.currency}/1M，输出 ${summary.pricing.outputPer1M}/${summary.pricing.currency}/1M。`}
+              : summary.pricing.source === 'default'
+                ? ` 按 ${summary.pricing.model ?? '当前聊天模型'} 默认价目估算：输入 ${summary.pricing.inputPer1M}/${summary.pricing.currency}/1M，输出 ${summary.pricing.outputPer1M}/${summary.pricing.currency}/1M。`
+                : ` 单价：输入 ${summary.pricing.inputPer1M}/${summary.pricing.currency}/1M，输出 ${summary.pricing.outputPer1M}/${summary.pricing.currency}/1M。`}
           </div>
 
           {summary?.daily?.length ? (

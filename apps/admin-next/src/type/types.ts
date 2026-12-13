@@ -1048,6 +1048,8 @@ export interface AdminOperationLog {
   details: string | null;
   /** 请求 IP */
   requestIp: string | null;
+  /** 请求链路 ID（可为空） */
+  requestId?: string | null;
   /** 来源标识：治理操作走 operation-log，流程绑定走 flow-binding */
   source?: 'operation-log' | 'flow-binding';
   /** 归一化操作者（与 flow 审计同构） */
@@ -1073,16 +1075,43 @@ export interface AdminOperationLogListParams {
   pageSize?: number;
   /** 按管理员 ID 过滤 */
   adminId?: string;
-  /** 模块白名单（命中任一） */
-  module?: string[];
+  /** 模块白名单（命中任一）；数组或逗号分隔字符串 */
+  module?: string[] | string;
   /** 按操作类型过滤，e.g. "CREATE"，传 "ALL" 或不传表示全部 */
   action?: string;
+  /** 目标对象过滤：匹配 details 中的 target（如文档 id、会话 id） */
+  target?: string;
+  /** 请求链路 ID 精确匹配 */
+  requestId?: string;
   /** 关键词搜索（匹配 adminName / details / module） */
   keyword?: string;
   /** 开始日期，ISO 字符串，e.g. "2026-01-01" */
   startDate?: string;
   /** 结束日期，ISO 字符串，e.g. "2026-12-31" */
   endDate?: string;
+}
+
+/** 审计分面里的单个取值及计数 */
+export interface AuditFacetValue {
+  value: string;
+  count: number;
+}
+
+/** module+action 组合计数，供 action 联动 */
+export interface AuditFacetPair {
+  module: string;
+  action: string;
+  count: number;
+}
+
+/** GET /v1/admin/operation-logs/facets 返回结构 */
+export interface AuditFacets {
+  from: string;
+  to: string;
+  days: number;
+  modules: AuditFacetValue[];
+  actions: AuditFacetValue[];
+  pairs: AuditFacetPair[];
 }
 
 // --- CONTENT CMS TYPES ---
@@ -1284,6 +1313,8 @@ export interface ChatConversation {
   transferReason?: string | null;
   /** 转人工排队秒数；非待接入会话为 null */
   waitingSeconds?: number | null;
+  /** 排队起点（epoch ms）；与 waitingSeconds 同源，供前端实时重算等待时长 */
+  waitingSince?: number | null;
   lastMsgContent: string | null;
   lastMsgTime: number;
   lastMsgSeqId: number;
@@ -1308,6 +1339,12 @@ export interface ChatMessage {
   role?: string;
   /** 消息来源：user | ai（AI 回复为 ai） */
   source?: string;
+  /** 撤回前原文：仅管理端返回，用户侧不可见（null/缺失） */
+  recalledContent?: string | null;
+  /** 撤回人（管理员 ID） */
+  recalledBy?: string | null;
+  /** 撤回时间（毫秒时间戳） */
+  recalledAt?: number | null;
 }
 
 export interface QueryConversationsParams {
@@ -1465,6 +1502,144 @@ export interface AiOpsFeatures {
   evalEnabled: boolean;
   /** 管理端一键触发子集回归；旧后端没有该字段时按关闭处理。 */
   evalTriggerEnabled?: boolean;
+}
+
+/** 配置项取值类型；由后端注册表声明，前端只按声明渲染控件。 */
+export type AiConfigJsonValue = unknown[] | Record<string, unknown>;
+export type AiConfigValue = boolean | number | string | AiConfigJsonValue;
+export type AiConfigValueType =
+  | 'boolean'
+  | 'number'
+  | 'string'
+  | 'enum'
+  | 'json';
+export type AiConfigGroup =
+  | 'switches'
+  | 'security'
+  | 'intent'
+  | 'retrieval'
+  | 'ingest'
+  | 'support'
+  | 'usage'
+  | 'retention'
+  | 'model'
+  | 'eval'
+  | 'session'
+  | 'memory';
+/** db=运营覆盖；env=环境变量兜底；default=注册表默认。 */
+export type AiConfigSource = 'db' | 'env' | 'default';
+/** runtime=热生效；restart=需重启进程。 */
+export type AiConfigAppliesAt = 'runtime' | 'restart';
+
+export interface AiConfigEntry {
+  key: string;
+  value: AiConfigValue;
+  /** DB 版本号；无覆盖时为 0。 */
+  version: number;
+  source: AiConfigSource;
+  /** 刷新失败时展示的是最后已知值。 */
+  stale: boolean;
+  highRisk: boolean;
+  appliesAt: AiConfigAppliesAt;
+  fetchedAt: number;
+}
+
+export interface AiConfigSchemaItem {
+  key: string;
+  group: AiConfigGroup;
+  label: string;
+  description: string;
+  type: AiConfigValueType;
+  defaultValue: AiConfigValue;
+  env: string | null;
+  fallback: 'env' | 'consumer';
+  min: number | null;
+  max: number | null;
+  options: string[] | null;
+  unit: string | null;
+  /** 可写入的最低角色；读取不受限。 */
+  minRole: 'ADMIN' | 'SUPER_ADMIN';
+  requiresConfirm: boolean;
+  highRisk: boolean;
+  appliesAt: AiConfigAppliesAt;
+}
+
+export interface AiConfigWriteResult {
+  key: string;
+  value: AiConfigValue;
+  version: number;
+  previousValue: unknown;
+  previousVersion: number;
+  source: AiConfigSource;
+  appliesAt: AiConfigAppliesAt;
+}
+
+export interface AiConfigVersionRow {
+  id: string;
+  key: string;
+  version: number;
+  value: AiConfigValue;
+  /** update / rollback / reset */
+  changeType: string;
+  restoredFromVersion: number | null;
+  reason: string | null;
+  actorId: string | null;
+  actorName: string | null;
+  createdAt: string;
+}
+
+/** 会话属性定义；字段规则由后端注册表校验，前端只做预检提示。 */
+export type SessionAttributeCategory =
+  | 'recommendation'
+  | 'order'
+  | 'wallet'
+  | 'coupon'
+  | 'other';
+export type SessionAttributeValueType = 'text' | 'number';
+
+export interface SessionAttributeDef {
+  key: string;
+  label: string;
+  category: SessionAttributeCategory;
+  valueType: SessionAttributeValueType;
+  description: string;
+  examples: string[];
+  maxChars: number;
+}
+
+export interface SessionAttributePreview {
+  schema: SessionAttributeDef[];
+  prompt: string;
+  /** db=配置中心覆盖；default=代码默认值。 */
+  source: 'db' | 'default';
+  version: number;
+}
+
+/** 长期记忆键定义；空 schema = 自由抽取（与会话属性的「空=停止抽取」相反）。 */
+export type MemoryKeyKind = 'preference' | 'fact';
+
+export interface MemoryKeyDef {
+  kind: MemoryKeyKind;
+  key: string;
+  label: string;
+  description: string;
+  examples: string[];
+  /** 核心槽位：读取时无论相关度如何都常驻注入。 */
+  core: boolean;
+  /** 停用后不再抽取、不再注入，历史数据保留。 */
+  enabled: boolean;
+}
+
+export type MemoryKeySchema = MemoryKeyDef[];
+export type MemoryKeyPolicy = 'allow' | 'drop';
+
+export interface MemoryKeyPreview {
+  schema: MemoryKeySchema;
+  policy: MemoryKeyPolicy;
+  prompt: string;
+  /** db=配置中心覆盖；env=环境变量兜底；default=代码默认值。 */
+  source: 'db' | 'env' | 'default';
+  version: number;
 }
 
 export interface AiFeedbackSummary {
@@ -1833,10 +2008,30 @@ export interface KnowledgeDocument {
   isActive: boolean;
   version: number;
   processStatus: string;
+  /** 最近一次处理失败原因（截断 500 字符）；成功路径为空 */
+  processError?: string | null;
+  /** 最近一次处理失败时间 */
+  processFailedAt?: string | null;
+  /** 失败阶段：enqueue / embedding / activate */
+  processFailedStage?: 'enqueue' | 'embedding' | 'activate' | null;
+  /** 已失败尝试次数 */
+  processAttempts?: number;
+  /** 解析质量四项检查明细；null/缺失 = 未采集 */
+  parseChecks?: ParseChecks | null;
+  /** 当前对外服务的版本 */
+  activeVersion?: number;
   qualityScore: number | null;
   qualityFlags: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 解析质量四项检查（与后端 QualityCheckResult.checks 同构） */
+export interface ParseChecks {
+  truncation?: { passed: boolean; detail?: string };
+  retentionRate?: { passed: boolean; rate?: number; detail?: string };
+  encoding?: { passed: boolean; detail?: string };
+  emptyContent?: { passed: boolean; detail?: string };
 }
 
 // ==================== Dual-Source Diff Types ====================
@@ -1863,6 +2058,81 @@ export interface DiffResponse {
   diffRanges: DiffRange[];
   numberErrors: NumberError[];
   wer: number;
+  /** 生成这次审核结果时的文档版本；与当前 version 不同即为过期 */
+  documentVersion?: number;
+  /** 审核结果生成时间（ISO） */
+  auditedAt?: string;
+}
+
+// ==================== 版本快照（知识正文 / 意图例句） ====================
+
+/** 列表项：不含正文，只给长度，避免一次拉几十版全文。 */
+export interface KnowledgeDocumentVersionSummary {
+  id: string;
+  documentId: string;
+  version: number;
+  contentHash: string;
+  title: string;
+  domain: string;
+  locale: string;
+  keywords: string[];
+  contentType: string;
+  priority: string;
+  /** upload / create / update / rollback */
+  source: string;
+  /** 回滚产生的版本记录来源版本 */
+  restoredFromVersion: number | null;
+  createdBy: string | null;
+  createdAt: string;
+  contentLength: number;
+}
+
+/** 单版本：含正文，用于查看与回滚前确认。 */
+export interface KnowledgeDocumentVersion extends Omit<
+  KnowledgeDocumentVersionSummary,
+  'contentLength'
+> {
+  content: string;
+}
+
+/** 快照正文 vs 当前正文的差异。 */
+export interface KnowledgeDocumentVersionDiff {
+  documentId: string;
+  fromVersion: number;
+  toVersion: number;
+  contentMatch: boolean;
+  diffRanges: DiffRange[];
+  numberErrors: NumberError[];
+  wer: number;
+}
+
+/** 意图例句域配置快照（列表项）。 */
+export interface IntentExampleVersionSummary {
+  id: string;
+  domain: string;
+  version: number;
+  configHash: string;
+  /** replace / append / reindex / rollback / undo-candidate */
+  mode: string;
+  source: string | null;
+  candidateId: string | null;
+  actorId: string | null;
+  createdAt: string;
+  sentenceCount: number;
+  sectionCount: number;
+}
+
+/** 意图例句域配置快照（单版本，sentences 为 JSON 字符串）。 */
+export interface IntentExampleVersion extends Omit<
+  IntentExampleVersionSummary,
+  'sentenceCount' | 'sectionCount'
+> {
+  sentences: string;
+}
+
+export interface VersionListResponse<T> {
+  list: T[];
+  nextCursor: number | null;
 }
 
 export interface AuditResult {
@@ -1870,6 +2140,10 @@ export interface AuditResult {
   diffRanges: DiffRange[];
   numberErrors: NumberError[];
   wer: number;
+  /** 审核当时的文档版本；缺失 = 旧数据，无法判断是否过期 */
+  documentVersion?: number;
+  /** 审核生成时间（ISO） */
+  auditedAt?: string;
 }
 
 export interface DocumentChunk {
@@ -1879,8 +2153,32 @@ export interface DocumentChunk {
   content: string;
   tokenCount: number;
   documentVersion: number;
+  /** 所属章节；旧版切分（无章节索引）时为 null */
+  sectionId?: string | null;
+  sectionIndex?: number | null;
+  headingPath?: string | null;
+  charStart?: number | null;
+  charEnd?: number | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 章节 manifest 中的一项（只含结构信息，不含正文）。 */
+export interface DocumentSectionSummary {
+  sectionIndex: number;
+  sectionKey: string;
+  headingPath: string;
+  headingLevel: number;
+  title: string;
+  tokenCount: number;
+}
+
+/** `GET /admin/rag/:id/sections` 的响应。 */
+export interface DocumentSectionManifest {
+  documentVersion: number | null;
+  sections: DocumentSectionSummary[];
+  /** 没有已激活版本时的说明 */
+  reason?: string;
 }
 
 export interface DocumentChunkDiffEntry {
@@ -2191,6 +2489,8 @@ export interface TestClassificationResponse {
 
 export interface AiQueueStats {
   name: string;
+  /** false/缺失=本轮没读到队列（Redis 不可用），计数不可信，应显示「未知」 */
+  available?: boolean;
   waiting: number;
   active: number;
   completed: number;
@@ -2281,6 +2581,10 @@ export interface AiUsageSummary {
     outputPer1M: number;
     currency: string;
     configured: boolean;
+    /** 价格来源：env=显式环境变量；default=按聊天模型默认/覆盖价目；null=未配置 */
+    source: 'env' | 'default' | null;
+    /** 默认价目命中的模型名；env 来源为 null */
+    model: string | null;
   };
   cost: {
     inputCost: number;
@@ -2363,6 +2667,8 @@ export interface AiMemoryRow {
   key: string;
   value: string;
   confidence: number;
+  /** 0–1，合并排序用重要度。 */
+  importance: number;
   sourceConversationId: string | null;
   sourceMessageId: string | null;
   version: number;
@@ -2373,14 +2679,53 @@ export interface AiMemoryRow {
   updatedAt: string;
 }
 
+/** 单条记忆的合并历史（ADD / UPDATE / DELETE / NO-OP）。 */
+export interface AiMemoryEventRow {
+  id: string;
+  userId: string;
+  kind: string;
+  key: string;
+  action: string;
+  oldValue: string | null;
+  newValue: string | null;
+  confidence: number | null;
+  sourceConversationId: string | null;
+  sourceMessageId: string | null;
+  /** system | admin */
+  actor: string;
+  /** correction=用户改口触发的 UPDATE/DELETE；null=未标注或历史事件 */
+  reason: string | null;
+  createdAt: string;
+}
+
+/** 近 N 天记忆质量聚合（不包含任何记忆值）。 */
+export interface AiMemoryStats {
+  range: { from: string; to: string; days: number | null };
+  total: number;
+  byAction: { ADD: number; UPDATE: number; DELETE: number; 'NO-OP': number };
+  /** reason='correction' 且动作是 UPDATE/DELETE。 */
+  corrections: number;
+  topKeys: Array<{ key: string; count: number }>;
+  /** 仅 groupBy=day 时返回；只含有事件的日期，不补零。 */
+  daily?: Array<{ date: string; count: number }>;
+}
+
 export interface AiMemorySummaryRow {
   id: string;
   userId: string;
   threadId: string | null;
   conversationId: string | null;
   summary: string;
+  /** 权威覆盖游标：已覆盖到第几条会话消息。 */
+  coveredMessageCount: number;
   coveredToSeqId: number;
   tokenCount: number;
+  /** ACTIVE / FAILED / CLEARED。 */
+  status: string;
+  /** 最近一次失败原因分类。 */
+  lastErrorCode: string | null;
+  /** 最新消息游标 − 已覆盖游标；无会话时为 null。 */
+  coverageLag: number | null;
   expiresAt: string;
   updatedAt: string;
 }
@@ -2408,11 +2753,142 @@ export interface EvalCase {
   answer: string;
   expect: Record<string, any>;
   expected?: string | Record<string, any> | null;
+  /** 预期答案一等字段（correctness 判官的参考） */
+  expectedAnswer?: string | null;
   metadata?: Record<string, any> | null;
   sourceFeedbackId?: string | null;
   source?: string | null;
   tags: string[] | null;
+  /** 行级版本号：编辑产生新版本，冲突时回传 expectedCaseVersion */
+  version?: number;
+  isDeleted?: boolean;
   createdAt: string;
+}
+
+/** 用例不可变历史行（AiEvalCaseVersion）。 */
+export interface EvalCaseVersion {
+  id: string;
+  caseId: string;
+  version: number;
+  question: string;
+  answer: string;
+  expect: Record<string, any>;
+  tags: string[] | null;
+  expected: string | Record<string, any> | null;
+  expectedAnswer: string | null;
+  metadata: Record<string, any> | null;
+  validFrom: string;
+  validTo: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface EvalCaseVersionsResponse {
+  caseId: string;
+  /** 当前行版本，UI 用它标「当前」 */
+  currentVersion: number;
+  isDeleted: boolean;
+  versions: EvalCaseVersion[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface EvalEvaluatorVersion {
+  id: string;
+  evaluatorId: string;
+  version: number;
+  promptTemplate: string;
+  promptHash: string;
+  model: string;
+  vendor: string;
+  modelParams: Record<string, any> | null;
+  outputDefinition: Record<string, any> | null;
+  variableMapping: Record<string, any> | null;
+  isDeleted: boolean;
+  deletedAt: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface EvalEvaluator {
+  id: string;
+  key: string;
+  name: string;
+  description: string | null;
+  /** BUILTIN | CUSTOM */
+  source: string;
+  activeVersionId: string | null;
+  activeVersion?: EvalEvaluatorVersion | null;
+  /** 全部历史版本（含软删，按版本倒序） */
+  versions?: EvalEvaluatorVersion[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EvalRuleAssignment {
+  id: string;
+  ruleId: string;
+  evaluatorVersionId: string;
+  enabledAt: string;
+  disabledAt: string | null;
+  /** disabledAt === null */
+  active: boolean;
+  evaluatorVersion?: EvalEvaluatorVersion & {
+    evaluator?: { key: string; name: string } | null;
+  };
+}
+
+export interface EvalRule {
+  id: string;
+  ruleKey: string;
+  version: number;
+  name: string;
+  /** EXTERNAL_RUN | INTERNAL_RUN | DATASET_ITEM */
+  targetObject: string;
+  filter: Record<string, any> | null;
+  sampling: number;
+  delayMs: number;
+  isDeleted: boolean;
+  deletedAt: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  /** 同 ruleKey 下未删除的最大 version */
+  isCurrent?: boolean;
+  assignments?: EvalRuleAssignment[];
+}
+
+/** 运行钉住的配置快照；历史运行缺字段时为 null。 */
+export interface EvalRunPinnedVersions {
+  /** 任务判官（内部运行 / 外部提交）的 spec 版本与模型，随 run 行留存 */
+  taskJudge?: {
+    specVersion: string;
+    model: string | null;
+    vendor: string | null;
+  } | null;
+  datasetVersion: {
+    id: string;
+    version: number;
+    contentHash: string;
+    datasetId: string;
+    datasetName: string | null;
+  } | null;
+  variableMappingVersion: {
+    id: string;
+    version: number;
+    mappingHash: string;
+    key: string | null;
+    name: string | null;
+  } | null;
+  evaluators: Array<{
+    evaluatorVersionId: string;
+    evaluatorKey: string | null;
+    evaluatorName: string | null;
+    version: number | null;
+    model: string | null;
+    vendor: string | null;
+    scoreType: string | null;
+  }>;
 }
 
 /** 知识库回归状态：当前语料 vs 上次全量运行快照（服务端实时计算） */
@@ -2621,7 +3097,9 @@ export interface EvalRunDiff {
 }
 
 export interface RunCalibrationDisagreement {
+  /** 运行口径为 caseId；会话集口径为 conversationId。 */
   caseId: string;
+  conversationId?: string | null;
   question: string | null;
   judgeVerdict: string;
   humanCorrectness: string;
@@ -2630,15 +3108,19 @@ export interface RunCalibrationDisagreement {
   labelerId: string;
 }
 
-interface RunCalibrationBase {
-  runId: string;
-  datasetId: string;
-  metricFamily: string;
+interface CalibrationBase {
+  /** 校准口径：按一次运行，或按会话集。 */
+  scope: 'run' | 'conversation_set';
   threshold: number;
   /** 可比对的人工标注数（判官有结论） */
   n: number;
-  /** 未纳入比对：预标注、判官失败、unsafe/abstain 等 */
+  /** 未纳入比对：预标注、标签为空等人工侧不可用项 */
   excluded: number;
+  /** 有标注但判官没有结论：判官失败、结果缺失、非首轮等 */
+  unavailable: number;
+  /** 二元通过率：人工 solved、内部判官 solved、外部判官 correct；样本不足时 null */
+  humanPassRate: number | null;
+  judgePassRate: number | null;
   disagreements: RunCalibrationDisagreement[];
   note: string;
 }
@@ -2647,13 +3129,51 @@ interface RunCalibrationBase {
  * 判官校准结果。样本不足时没有 agreementRate 字段——
  * 页面不能把「样本不足」渲染成 0% 或任何百分比。
  */
-export type RunCalibration =
-  | (RunCalibrationBase & {
-      status: 'ok';
-      agreements: number;
-      agreementRate: number;
-    })
-  | (RunCalibrationBase & { status: 'insufficientSample' });
+export type RunCalibration = CalibrationBase & {
+  scope: 'run';
+  runId: string;
+  datasetId: string;
+  metricFamily: string;
+} & (
+    | {
+        status: 'ok';
+        agreements: number;
+        agreementRate: number;
+      }
+    | { status: 'insufficientSample' }
+  );
+
+/**
+ * 会话集口径的一个指标族分组。内部解决度与外部答案正确性维度不同，
+ * 必须各自过门槛、各自算一致率，页面不得合成跨族百分比。
+ */
+export type ConversationCalibrationGroup = {
+  metricFamily: string;
+  /** 该族里有配对结论的会话数 */
+  conversations: number;
+  status: 'ok' | 'insufficientSample';
+  n: number;
+  excluded: number;
+  unavailable: number;
+  humanPassRate: number | null;
+  judgePassRate: number | null;
+  agreements?: number;
+  agreementRate?: number;
+  disagreements: RunCalibrationDisagreement[];
+  note: string;
+};
+
+/** 会话集口径校准：只采用有运行/用例关联的会话标注，按指标族分组。 */
+export type ConversationCalibration = {
+  scope: 'conversation_set';
+  threshold: number;
+  groups: ConversationCalibrationGroup[];
+  /** 有标注但无法定位运行/结果的条数（无关联、结果缺失）。 */
+  unlinked: number;
+  /** 人工侧不可校准的条数（非人工、预标注、标签为空）。 */
+  excluded: number;
+  note: string;
+};
 
 export interface EvalRun {
   id: string;
@@ -2680,6 +3200,8 @@ export interface EvalRun {
   summary: Record<string, any> | null;
   startedAt: string;
   finishedAt: string | null;
+  /** 运行钉住的数据集/映射/判官版本与模型；历史运行可能为 null */
+  pinnedVersions?: EvalRunPinnedVersions | null;
   /** 运行结果分页：results 只承载当前页 */
   resultsTotal?: number;
   page?: number;
@@ -2703,6 +3225,20 @@ export interface EvalRun {
     judgeVendor?: string | null;
     vendorIndependent?: boolean | null;
     latencyMs: number | null;
+    /** 本轮检索证据（LIVE 运行才有）；历史行与 STORED 为 null */
+    retrievalEvidence?: {
+      attempted: boolean;
+      skipReason: string | null;
+      timedOut: boolean;
+      hitCount: number;
+      chunks: Array<{
+        chunkId: string;
+        documentId: string;
+        title: string;
+        domain: string;
+        score: number;
+      }>;
+    } | null;
     case: EvalCase;
   }>;
 }
@@ -2724,6 +3260,8 @@ export interface AiTraceRow {
   promptName: string | null;
   promptVersion: number | null;
   metadata: Record<string, any> | null;
+  /** trace 与会话无外键；会话已删除时该 trace 仍保留，但无法跳转上下文。 */
+  hasConversation?: boolean;
   createdAt: string;
 }
 
@@ -2783,7 +3321,15 @@ export interface AiSecuritySummary {
   byMode: Array<{ mode: string; count: number }>;
   byStatus?: Array<{ status: string; count: number }>;
   latestAt: string | null;
+  /** detector 的生效档位（off/log/enforce） */
   mode: string;
+  /** 配置原值；与 mode 不同时说明拼错/不可识别 */
+  configuredMode?: string | null;
+  modeMismatch?: boolean;
+  /** 生效值来自哪里：配置中心覆盖 / 环境变量 / 默认 */
+  modeSource?: 'db' | 'env' | 'default';
+  /** 配置缓存刷新失败，当前展示的是最后已知值 */
+  modeStale?: boolean;
 }
 
 export interface SupportSlaSnapshotRow {
@@ -2854,6 +3400,8 @@ export interface ConversationDebugSnapshot {
   userId?: string | null;
   flowState: Record<string, any>;
   contextState: Record<string, any>;
+  /** 每个槽位键的只读来源分类；旧快照缺该字段时全部归「其他」。 */
+  slotSources?: Record<string, 'user' | 'tool' | 'other'>;
   pendingConfirm: Record<string, any> | null;
   previousIntent: string;
   messages: Array<{
@@ -2951,6 +3499,9 @@ export interface AiEvalReportTrendPoint {
   incomparableReasons: string[];
 }
 
+/** 标注样本流量来源；未选择时由后端按环境取默认值。 */
+export type AiAnnotationTraffic = 'all' | 'real' | 'sim' | 'acceptance';
+
 export interface AiAnnotationLabels {
   correctness: 'solved' | 'partial' | 'unsolved' | 'unsafe' | 'abstain' | null;
   comment: string;
@@ -2960,6 +3511,20 @@ export interface AiAnnotationRow {
   caseId: string;
   turn: number;
   conversationId?: string;
+  /** 运行作用域下该会话所属运行；生产窗口样本为 null。 */
+  runId?: string | null;
+  /** 运行作用域下该会话对应的用例；生产窗口样本为 null。 */
+  evalCaseId?: string | null;
+  /**
+   * 该轮次在校准数据集中的样本锚点；null 表示尚未提升为校准样本。
+   * 提升后才能补期望并参与样本级校准。
+   */
+  sample?: {
+    caseId: string;
+    externalKey: string;
+    isDeleted: boolean;
+    version: number;
+  } | null;
   source?: string;
   language?: string;
   intent?: string;
@@ -2980,3 +3545,87 @@ export interface AiAnnotationRow {
   } | null;
   updatedAt: string | null;
 }
+
+/** 会话轮次提升为校准样本的结果；重复提升同期望返回 created=false。 */
+export interface CalibrationSamplePromotion {
+  created: boolean;
+  datasetId: string;
+  caseId: string;
+  externalKey: string;
+  sourceConversationId: string;
+  sourceTurn: number;
+  expect: Record<string, unknown>;
+  version: number;
+}
+
+export type CategoryLabel = 'solved' | 'partial' | 'unsolved';
+
+/**
+ * 样本级三分类一致性。只有内部 verdict3 才有矩阵；外部指标族返回
+ * notApplicable，分类样本不足时不得渲染任何百分比。
+ */
+export type CategoryAgreement =
+  | {
+      status: 'ok';
+      labels: CategoryLabel[];
+      /** 分类样本量，可能小于二元 n（unsafe / abstain 被排除）。 */
+      n: number;
+      agreements: number;
+      agreementRate: number;
+      /** pe=1 时无定义，后端返回 null。 */
+      cohenKappa: number | null;
+      weightedF1: number;
+      /** 行 = 判官，列 = 人工；固定 9 项。 */
+      matrix: Array<{
+        judge: CategoryLabel;
+        human: CategoryLabel;
+        count: number;
+      }>;
+      excludedLabels: { unsafe: number; abstain: number };
+      note: string;
+    }
+  | {
+      status: 'insufficientSample';
+      n: number;
+      excludedLabels: { unsafe: number; abstain: number };
+      note: string;
+    }
+  | { status: 'notApplicable'; note: string };
+
+/**
+ * 样本级校准结果。n<20 时后端结构上不给 agreements / agreementRate，
+ * 页面只能显示「样本不足」，不得渲染成 0%。
+ */
+type SampleCalibrationBase = {
+  scope: 'sample';
+  threshold: number;
+  datasetId: string | null;
+  runId: string | null;
+  datasetVersionId: string | null;
+  judgeSpecVersion: string | null;
+  judgePromptHash: string | null;
+  judgeModel: string | null;
+  metricFamily: string | null;
+  categoryAgreement?: CategoryAgreement;
+  n: number;
+  excluded: number;
+  unavailable: number;
+  /** 有会话标注但未提升为校准样本的条数。 */
+  unlinked: number;
+  /** 已提升但本次运行没有判分结果的条数。 */
+  unmatched: number;
+  humanPassRate: number | null;
+  judgePassRate: number | null;
+  disagreements: RunCalibrationDisagreement[];
+  note: string;
+};
+
+export type SampleCalibration = SampleCalibrationBase &
+  (
+    | {
+        status: 'ok';
+        agreements: number;
+        agreementRate: number;
+      }
+    | { status: 'noDataset' | 'noRun' | 'insufficientSample' }
+  );

@@ -36,12 +36,16 @@ function matchesWhere(row: FakeRun, where: any): boolean {
   if (where.status && row.status !== where.status) return false;
   if (where.mode?.not && row.mode === where.mode.not) return false;
   if (typeof where.mode === 'string' && row.mode !== where.mode) return false;
-  if (where.startedAt?.lt && row.startedAt.getTime() >= where.startedAt.lt.getTime()) {
+  if (
+    where.startedAt?.lt &&
+    row.startedAt.getTime() >= where.startedAt.lt.getTime()
+  ) {
     return false;
   }
   if (where.heartbeatAt?.lt) {
     if (!row.heartbeatAt) return false;
-    if (row.heartbeatAt.getTime() >= where.heartbeatAt.lt.getTime()) return false;
+    if (row.heartbeatAt.getTime() >= where.heartbeatAt.lt.getTime())
+      return false;
   }
   if (Array.isArray(where.OR)) {
     const hit = where.OR.some((clause: any) => {
@@ -85,6 +89,7 @@ function makeService(rows: FakeRun[]) {
       findMany: jest.fn().mockResolvedValue([]),
       count: jest.fn().mockResolvedValue(0),
     },
+    evalScore: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const service = new AiEvalDatasetService(
     prisma,
@@ -94,7 +99,11 @@ function makeService(rows: FakeRun[]) {
     { getCurrent: jest.fn() } as any,
     {} as any,
     { record: jest.fn().mockResolvedValue(undefined) } as any,
-  );
+    { resolve: jest.fn().mockResolvedValue([]) } as any,
+    { run: jest.fn() } as any,
+    { listForAgreement: jest.fn().mockResolvedValue([]) } as any,
+      { publish: jest.fn().mockResolvedValue({ version: { id: 'dv-test' } }) } as any,
+);
   return { service, prisma, rows };
 }
 

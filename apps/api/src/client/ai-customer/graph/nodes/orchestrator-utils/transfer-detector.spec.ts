@@ -36,6 +36,38 @@ describe('detectTransferRequest', () => {
     });
   });
 
+  describe('咨询客服渠道 → 不转人工，交给知识检索', () => {
+    it.each([
+      '怎么联系人工客服',
+      '客服电话是多少',
+      '客服的联系方式是什么',
+      '我要人工客服的电话',
+      '客服中心在哪',
+      'how can I contact support',
+    ])('%s', (text) => {
+      const decision = detectTransferRequest(text, makeState(text));
+      expect(decision.shouldTransfer).toBe(false);
+      expect(decision.reason).toBe('support_consultation');
+      expect(decision.negativeSentiment).toBe(false);
+    });
+
+    it('咨询式同时带负面情绪时，标记情绪信号但不直接转', () => {
+      const text = '气死了，客服电话到底是多少';
+      const decision = detectTransferRequest(text, makeState(text));
+      expect(decision.shouldTransfer).toBe(false);
+      expect(decision.reason).toBe('support_consultation');
+      expect(decision.negativeSentiment).toBe(true);
+    });
+  });
+
+  describe('请求式带疑问词 → 仍按请求转人工', () => {
+    it.each(['能帮我转人工吗', '我要人工客服', '请问我要转人工'])('%s', (text) => {
+      const decision = detectTransferRequest(text, makeState(text));
+      expect(decision.shouldTransfer).toBe(true);
+      expect(decision.reason).toBe('explicit_request');
+    });
+  });
+
   describe('子串误判 → 绝不能命中', () => {
     it.each([
       '麻烦帮我查一下订单',

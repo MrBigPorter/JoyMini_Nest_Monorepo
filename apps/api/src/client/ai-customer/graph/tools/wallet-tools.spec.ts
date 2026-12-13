@@ -188,6 +188,33 @@ describe('wallet-tools 身份边界', () => {
     expect(paymentChannelService.getClientConfig).toHaveBeenCalledWith(2);
   });
 
+  it('提现渠道费率按百分比暴露，模型不会把 0.008 当金额', async () => {
+    paymentChannelService.getClientConfig.mockResolvedValue([
+      {
+        id: 1,
+        code: 'GCASH',
+        name: 'GCash',
+        icon: '',
+        minAmount: 50,
+        maxAmount: 50000,
+        fixedAmounts: [100],
+        feeFixed: 5,
+        feeRate: '0.0080',
+        isCustom: true,
+      },
+    ]);
+
+    const raw = (await getTool('getPaymentChannels').invoke({
+      amount: 100,
+    } as any)) as string;
+    const parsed = JSON.parse(raw);
+    const channel = parsed.data[0];
+
+    expect(channel['手续费率']).toBe('0.8%');
+    expect(channel['手续费']).toBe('₱5.00');
+    expect(channel.fixedAmounts).toBeUndefined();
+  });
+
   it('没有请求上下文时钱包/KYC/提现/OTP 工具都 fail-closed', async () => {
     const calls = [
       getTool('getWalletBalance').invoke({} as any),

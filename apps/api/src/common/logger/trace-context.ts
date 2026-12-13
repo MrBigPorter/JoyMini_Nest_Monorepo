@@ -37,10 +37,22 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  * 把 userId 绑在异步上下文上，才能做到「工具是单例，身份按请求隔离」。
  */
 
+/** 审计需要的请求身份字段；由全局拦截器在 guard 之后写入。 */
+export interface AuditContextFields {
+  actorId?: string;
+  actorName?: string;
+  role?: string;
+  ip?: string;
+  requestId?: string;
+  route?: string;
+}
+
 /** 存在异步上下文里的数据结构。 */
-interface RequestContext {
+interface RequestContext extends AuditContextFields {
   traceId?: string;
   userId?: string;
+  /** 服务层已显式写审计后置位，拦截器据此跳过基线写入。 */
+  auditHandled?: boolean;
 }
 
 /**
@@ -65,7 +77,7 @@ function normalize(value: string | undefined): string | undefined {
  * @param fn      同步或异步函数。
  */
 export function runWithContext<T>(
-  context: { traceId?: string; userId?: string },
+  context: { traceId?: string; userId?: string } & AuditContextFields,
   fn: () => T,
 ): T {
   const parent = storage.getStore();
@@ -76,7 +88,50 @@ export function runWithContext<T>(
   if (traceId) next.traceId = traceId;
   if (userId) next.userId = userId;
 
+  const actorId = normalize(context.actorId);
+  const actorName = normalize(context.actorName);
+  const role = normalize(context.role);
+  const ip = normalize(context.ip);
+  const requestId = normalize(context.requestId);
+  const route = normalize(context.route);
+  if (actorId) next.actorId = actorId;
+  if (actorName) next.actorName = actorName;
+  if (role) next.role = role;
+  if (ip) next.ip = ip;
+  if (requestId) next.requestId = requestId;
+  if (route) next.route = route;
+
   return storage.run(next, fn);
+}
+
+/**
+ * 建立审计上下文。调用方通常是全局 `AuditContextInterceptor`，
+ * 此时 `AdminJwtAuthGuard` 已把身份挂到 `request.user`。
+ */
+export function runWithAuditContext<T>(
+  context: AuditContextFields,
+  fn: () => T,
+): T {
+  return runWithContext(context, fn);
+}
+
+/**
+ * 读取当前请求的审计字段。不在审计上下文中时返回 undefined，
+ * 调用方（如 `AuditLogService`）必须回退到显式参数或 system。
+ */
+export function getAuditContext():
+  | (AuditContextFields & { auditHandled?: boolean })
+  | undefined {
+  return storage.getStore();
+}
+
+/**
+ * 标记本次请求已显式写审计，拦截器不再补基线记录。
+ * 在写审计之前调用：即使写入失败（fail-open），也不重复尝试。
+ */
+export function markAuditHandled(): void {
+  const store = storage.getStore();
+  if (store) store.auditHandled = true;
 }
 
 /**

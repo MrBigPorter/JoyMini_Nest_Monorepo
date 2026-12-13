@@ -15,6 +15,7 @@ const mockGetUsageSummary = vi.hoisted(() => vi.fn());
 const mockGetFeedbackSummary = vi.hoisted(() => vi.fn());
 const mockSecuritySummary = vi.hoisted(() => vi.fn());
 const mockSlaQueue = vi.hoisted(() => vi.fn());
+const mockInsightsOverview = vi.hoisted(() => vi.fn());
 const mockRole = vi.hoisted(() => ({ current: 'ADMIN' }));
 const today = new Date().toISOString().slice(0, 10);
 
@@ -35,6 +36,7 @@ vi.mock('@/api', () => ({
   aiQualityApi: {
     securitySummary: (...args: unknown[]) => mockSecuritySummary(...args),
     slaQueue: (...args: unknown[]) => mockSlaQueue(...args),
+    insightsOverview: (...args: unknown[]) => mockInsightsOverview(...args),
   },
 }));
 
@@ -101,6 +103,37 @@ interface RequestOverrides {
   sla?: any;
 }
 
+function insightsOverview(
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    range: { from: '', to: '', timezone: 'UTC' },
+    conversations: 40,
+    messages: { ai: 0, user: 0, human: 0 },
+    feedback: {
+      repeatedQuestion: 0,
+      abandoned: 0,
+      transferred: 0,
+      byReviewStatus: [],
+    },
+    transfers: {
+      total: 4,
+      byReason: [],
+      rate: 0.1,
+      numerator: 4,
+      denominator: 40,
+    },
+    rates: {
+      modelError: { numerator: 2, denominator: 30, rate: 0.0667 },
+      serviceError: { numerator: 3, denominator: 30, rate: 0.1 },
+      misTransfer: { numerator: 1, denominator: 30, rate: 0.0333 },
+    },
+    usage: { totalTokens: 0, requests: 0 },
+    notes: [],
+    ...overrides,
+  };
+}
+
 function setupRequests(overrides: RequestOverrides = {}) {
   const results = [
     overrides.queues ??
@@ -115,7 +148,7 @@ function setupRequests(overrides: RequestOverrides = {}) {
         },
       ]),
     overrides.failed ?? makeUseRequest([]),
-    overrides.outbox ?? makeUseRequest([]),
+    overrides.outbox ?? makeUseRequest({ items: [], limit: 100 }),
     overrides.usage ??
       makeUseRequest({
         totals: { totalTokens: 12345, requests: 7, users: 3 },
@@ -123,6 +156,11 @@ function setupRequests(overrides: RequestOverrides = {}) {
     overrides.feedback ?? makeUseRequest(feedbackSummary()),
     overrides.security ?? makeUseRequest(securitySummary()),
     overrides.sla ?? makeUseRequest(slaQueue()),
+    // 第 8 个 hook 属于首页「整体效果」条：本期与对比期各取一次。
+    makeUseRequest({
+      current: insightsOverview(),
+      previous: insightsOverview(),
+    }),
   ];
   let index = 0;
   // The page re-renders after data timestamps are captured, so return the
@@ -149,20 +187,35 @@ describe('AiOpsOverviewPage', () => {
       },
     ]);
     mockGetAiFailed.mockResolvedValue([]);
-    mockGetOutbox.mockResolvedValue([]);
+    mockGetOutbox.mockResolvedValue({ items: [], limit: 100 });
     mockGetUsageSummary.mockResolvedValue({
       totals: { totalTokens: 12345, requests: 7, users: 3 },
     });
     mockGetFeedbackSummary.mockResolvedValue(feedbackSummary());
     mockSecuritySummary.mockResolvedValue(securitySummary());
     mockSlaQueue.mockResolvedValue(slaQueue());
+    mockInsightsOverview.mockResolvedValue(insightsOverview());
     setupRequests();
+  });
+
+  it('renders the overall effect strip with today vs yesterday comparison', () => {
+    render(<AiOpsOverviewPage />);
+
+    const strip = screen.getByTestId('effect-strip');
+    expect(within(strip).getByText('整体效果')).toBeTruthy();
+    // 转人工率与服务故障率在这组样本里都是 10.0%。
+    expect(within(strip).getAllByText('10.0%').length).toBe(2);
+    expect(within(strip).getAllByText(/昨日同期/).length).toBe(4);
+    expect(mockInsightsOverview).toHaveBeenCalledTimes(2);
   });
 
   it('requests today usage and renders real counts', () => {
     render(<AiOpsOverviewPage />);
     expect(screen.getByText('12')).toBeTruthy();
     expect(screen.getByText('12,345')).toBeTruthy();
+    // 指标提示用中文语义，不把原始枚举/英文短语暴露给运营
+    expect(screen.getByText('处理中 2 / 失败 1')).toBeTruthy();
+    expect(screen.getByText('7 次请求')).toBeTruthy();
 
     const call = mockGetUsageSummary.mock.calls[0]?.[0];
     expect(call.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
@@ -329,6 +382,43 @@ describe('AiOpsOverviewPage', () => {
       within(section).getByText('异常数据加载失败，暂无法确认是否无异常。'),
     ).toBeTruthy();
     expect(within(section).queryByText('今天暂无异常')).toBeNull();
+  });
+
+  it('失败类型提示使用中文，页面不出现原始枚举', () => {
+    setupRequests({
+      feedback: makeUseRequest(
+        feedbackSummary({
+          byFailureKind: [{ failureKind: 'MODEL_ERROR', count: 2 }],
+        }),
+      ),
+    });
+
+    render(<AiOpsOverviewPage />);
+
+    expect(screen.getByText('模型回答错误')).toBeTruthy();
+    expect(screen.queryByText(/MODEL_ERROR/)).toBeNull();
+    expect(screen.queryByText(/SERVICE_ERROR/)).toBeNull();
+    expect(screen.queryByText(/UNEXPECTED_TRANSFER/)).toBeNull();
+  });
+
+  it('队列不可用时显示未知，不把占位 0 当真实值', () => {
+    setupRequests({
+      queues: makeUseRequest([
+        {
+          name: 'ai-processing',
+          available: false,
+          waiting: 0,
+          active: 0,
+          failed: 0,
+          delayed: 0,
+          isPaused: false,
+        },
+      ]),
+    });
+
+    render(<AiOpsOverviewPage />);
+
+    expect(screen.getByText('队列状态未知（连接失败）')).toBeTruthy();
   });
 
   it('hides engineering quick links for VIEWER', () => {

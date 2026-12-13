@@ -48,35 +48,54 @@ describe('Sidebar 角色可见性', () => {
     useAuthStore.setState({ userInfo: null });
   });
 
-  it('VIEWER 看不到 AI Operations · 工程', () => {
+  it('VIEWER 的故障排查组只剩配置中心，运营组仍在', () => {
     setRole('VIEWER');
     renderSidebar();
 
-    expect(screen.queryByText('AI Operations · 工程')).toBeNull();
-    expect(screen.getByText('AI Operations · 业务')).toBeInTheDocument();
-    expect(screen.getByText('AI Operations · 今日')).toBeInTheDocument();
+    // 配置中心读权限对所有角色开放，因此组头仍在，但组内只有它。
+    expect(screen.getByText('质量工作台 · 故障排查')).toBeInTheDocument();
+    expect(
+      document.querySelector('a[href="/ai-ops/config"]'),
+    ).toBeInTheDocument();
+    expect(document.querySelector('a[href="/ai-ops/memory"]')).toBeNull();
+    expect(document.querySelector('a[href="/ai-ops/runtime"]')).toBeNull();
+    expect(screen.getByText('质量工作台 · 每天')).toBeInTheDocument();
+    expect(screen.getByText('质量工作台 · 从这里开始')).toBeInTheDocument();
   });
 
-  it('EDITOR 看不到 AI Operations · 工程', () => {
+  it('EDITOR 看不到运营与发版页，但保留配置中心与知识维护', () => {
     setRole('EDITOR');
     renderSidebar();
 
-    expect(screen.queryByText('AI Operations · 工程')).toBeNull();
-    expect(screen.queryByText('AI Operations · 业务')).toBeNull();
-    expect(screen.queryByText('AI Operations · 今日')).toBeNull();
+    expect(screen.getByText('质量工作台 · 故障排查')).toBeInTheDocument();
+    expect(
+      document.querySelector('a[href="/ai-ops/config"]'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('质量工作台 · 每天')).toBeNull();
+    expect(screen.queryByText('质量工作台 · 每次发版')).toBeNull();
+    expect(screen.queryByText('质量工作台 · 从这里开始')).toBeNull();
+    expect(screen.getByText('质量工作台 · 知识维护')).toBeInTheDocument();
   });
 
-  it('ADMIN 可以看到工程组', () => {
+  it('ADMIN 可以看到全部五个分区', () => {
     setRole('ADMIN');
     renderSidebar();
 
-    expect(screen.getByText('AI Operations · 工程')).toBeInTheDocument();
+    expect(screen.getByText('质量工作台 · 从这里开始')).toBeInTheDocument();
+    expect(screen.getByText('质量工作台 · 每天')).toBeInTheDocument();
+    expect(screen.getByText('质量工作台 · 每次发版')).toBeInTheDocument();
+    expect(screen.getByText('质量工作台 · 知识维护')).toBeInTheDocument();
+    expect(screen.getByText('质量工作台 · 故障排查')).toBeInTheDocument();
   });
 
-  it('角色未加载时不显示工程组', () => {
+  it('角色未加载时只显示配置中心，不闪现工程页', () => {
     useAuthStore.setState({ userInfo: null });
     renderSidebar();
 
-    expect(screen.queryByText('AI Operations · 工程')).toBeNull();
+    expect(screen.getByText('质量工作台 · 故障排查')).toBeInTheDocument();
+    expect(
+      document.querySelector('a[href="/ai-ops/config"]'),
+    ).toBeInTheDocument();
+    expect(document.querySelector('a[href="/ai-ops/memory"]')).toBeNull();
   });
 });

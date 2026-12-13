@@ -44,7 +44,7 @@ import {
 } from '@api/client/ai-customer/injection-detector';
 import { formatMessagePreview } from '@api/client/ai-customer/graph/utils/format-message-preview';
 import {
-  INTENT_LLM_FALLBACK_SCORE,
+  intentLlmFallbackScore,
   shouldUseLlmFallback,
 } from '@api/client/ai-customer/graph/config/intent-thresholds';
 
@@ -277,7 +277,7 @@ export const createIntentRouterNode = (
         `[intentRouter] intent fallback: ${JSON.stringify({
           reason: 'below_llm_fallback_threshold',
           topScore: Number(topScore.toFixed(2)),
-          threshold: INTENT_LLM_FALLBACK_SCORE,
+          threshold: intentLlmFallbackScore(),
           destination: 'llm_fallback',
         })}`,
       );

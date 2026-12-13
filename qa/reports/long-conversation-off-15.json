@@ -1,0 +1,454 @@
+{
+  "startedAt": "2026-12-08T16:40:20.379Z",
+  "finishedAt": "2026-12-08T16:41:59.633Z",
+  "environment": {
+    "apiBaseUrl": "http://localhost:3000/api",
+    "accountsFile": "tools/eval/e2e/.runtime/accounts.json",
+    "account": "cmxbyyta…",
+    "mode": "off",
+    "turnsRequested": 15,
+    "budgetTokens": 3000000,
+    "nameSeed": false,
+    "conversation": "one fresh SUPPORT conversation, sequential turns",
+    "memorySeed": "direct DB rows (2) at start",
+    "planned": {
+      "plants": 9,
+      "chains": 1,
+      "probes": 3,
+      "ambiguity": 1,
+      "filler": 0
+    },
+    "usageBefore": 3426694,
+    "slotReadSource": "admin",
+    "notes": "summary trigger is ratio >=75% of react 17,800 history tokens (~13,350, estimated as chars/2.5+8 per message); first summary lands roughly at turn 90-150 depending on answer length; slot assertions read the admin debug API when LONG_CONV_ADMIN_TOKEN is set, otherwise fall back to checkpoint channel_values (source=checkpoint) and are reported as null when unavailable"
+  },
+  "summary": {
+    "passed": true,
+    "completedTurns": 15,
+    "stopped": false,
+    "tokensUsed": 129678,
+    "tokensPerTurnAvg": 8645,
+    "avgMs": 6172,
+    "p50Ms": 5674,
+    "p95Ms": 9564,
+    "errors": 0,
+    "quotaErrors": 0,
+    "nearProbes": {
+      "hits": 3,
+      "total": 3
+    },
+    "memoryProbes": {
+      "hits": 1,
+      "total": 1
+    },
+    "sessionFacts": {
+      "hits": 2,
+      "total": 2,
+      "source": "admin"
+    },
+    "sessionAttributes": {
+      "source": "admin",
+      "probes": [
+        {
+          "key": "recipient",
+          "hit": true
+        },
+        {
+          "key": "deadline",
+          "hit": true
+        }
+      ]
+    },
+    "contextProbes": {
+      "hits": 2,
+      "total": 2
+    },
+    "forbiddenLeaks": 0,
+    "chains": {
+      "passed": 1,
+      "total": 1
+    },
+    "ambiguity": {
+      "clarify": 1,
+      "boundA": 0,
+      "boundB": 0,
+      "unresolved": 0,
+      "total": 1
+    },
+    "rssFirstMb": 307,
+    "rssLastMb": 334,
+    "rssMaxMb": 334,
+    "memoryRows": 3,
+    "summaryRows": 0,
+    "summaryStatus": "",
+    "coveredMessages": 0,
+    "chatMessages": 0,
+    "checkpoints": 60,
+    "checkpointWrites": 393
+  },
+  "checks": {
+    "completed": true,
+    "noQuotaErrors": true,
+    "noTransportErrors": true,
+    "latencyUnderCeiling": true,
+    "latencyNoBlowup": true,
+    "nearProbesPass": true,
+    "memoryFactsStable": true,
+    "sessionFactsStable": true,
+    "memoriesBounded": true,
+    "rssBounded": true
+  },
+  "blocks": [
+    {
+      "from": 1,
+      "to": 15,
+      "turns": 15,
+      "errors": 0,
+      "avgMs": 6172,
+      "p50Ms": 5674,
+      "p95Ms": 9564,
+      "tokens": 129678
+    }
+  ],
+  "retentionCurve": [
+    {
+      "fact": "ambiguity",
+      "source": "context",
+      "distance": 3,
+      "actualDistance": 3,
+      "turn": 12,
+      "hit": false,
+      "forbiddenPresent": false,
+      "leak": false,
+      "pass": null,
+      "clarify": true,
+      "boundEntity": null,
+      "promptTokens": 4423,
+      "intent": "order",
+      "flow": "ORDER_QUERY",
+      "summaryHasExpected": null,
+      "memoryHasFact": null,
+      "slotSource": "admin",
+      "slotHasFact": null,
+      "approxHistoryTokens": 550
+    },
+    {
+      "fact": "recipient",
+      "source": "context",
+      "distance": 3,
+      "actualDistance": 7,
+      "turn": 13,
+      "hit": true,
+      "forbiddenPresent": false,
+      "leak": false,
+      "pass": true,
+      "clarify": false,
+      "boundEntity": null,
+      "promptTokens": 4380,
+      "intent": "product",
+      "flow": "GENERAL",
+      "summaryHasExpected": false,
+      "memoryHasFact": null,
+      "slotSource": "admin",
+      "slotHasFact": true,
+      "approxHistoryTokens": 1043
+    },
+    {
+      "fact": "deadline",
+      "source": "context",
+      "distance": 3,
+      "actualDistance": 9,
+      "turn": 14,
+      "hit": true,
+      "forbiddenPresent": false,
+      "leak": false,
+      "pass": true,
+      "clarify": false,
+      "boundEntity": null,
+      "promptTokens": 7231,
+      "intent": "product",
+      "flow": "GENERAL",
+      "summaryHasExpected": false,
+      "memoryHasFact": null,
+      "slotSource": "admin",
+      "slotHasFact": true,
+      "approxHistoryTokens": 1408
+    },
+    {
+      "fact": "addressAs",
+      "source": "memory",
+      "distance": 3,
+      "actualDistance": 14,
+      "turn": 15,
+      "hit": true,
+      "forbiddenPresent": false,
+      "leak": false,
+      "pass": true,
+      "clarify": false,
+      "boundEntity": null,
+      "promptTokens": 4748,
+      "intent": "general",
+      "flow": "GENERAL",
+      "summaryHasExpected": false,
+      "memoryHasFact": true,
+      "slotSource": "admin",
+      "slotHasFact": null,
+      "approxHistoryTokens": 2144
+    }
+  ],
+  "chains": [
+    {
+      "chainId": "refund",
+      "turn": 11,
+      "hit": true,
+      "forbiddenPresent": false,
+      "pass": true,
+      "handoff": false,
+      "answerLength": 380,
+      "route": {
+        "intent": "rag",
+        "promptName": "rag",
+        "promptTokens": 3008,
+        "completionTokens": 125,
+        "flow": "POLICY",
+        "step": "COMPLETED",
+        "toolCalls": 0,
+        "retrievalAttempted": true
+      }
+    }
+  ],
+  "ambiguity": [
+    {
+      "turn": 12,
+      "distance": 3,
+      "actualDistance": 3,
+      "clarify": true,
+      "boundEntity": null,
+      "intent": "order",
+      "answerLength": 361
+    }
+  ],
+  "probes": [
+    {
+      "turn": 12,
+      "id": "probe:ambiguity:3",
+      "factId": "ambiguity",
+      "source": "context",
+      "distance": 3,
+      "actualDistance": 3,
+      "probeTurn": 12,
+      "plantTurn": 9,
+      "expect": null,
+      "forbid": null,
+      "hit": false,
+      "forbiddenPresent": false,
+      "leak": false,
+      "pass": null,
+      "clarify": true,
+      "boundEntity": null,
+      "handoff": true,
+      "answerLength": 361,
+      "durationMs": 7751,
+      "tokensSincePlant": 9718,
+      "approxHistoryTokens": 550,
+      "route": {
+        "intent": "order",
+        "promptName": "general-chat",
+        "promptTokens": 4423,
+        "completionTokens": 284,
+        "flow": "ORDER_QUERY",
+        "step": "COMPLETED",
+        "toolCalls": 0,
+        "retrievalAttempted": true
+      },
+      "summaryHasExpected": null,
+      "memoryHasFact": null,
+      "slotSource": "admin",
+      "slotKeys": [
+        "budget",
+        "recipient",
+        "deadline"
+      ],
+      "slotHasFact": null,
+      "steps": [
+        "thinking"
+      ]
+    },
+    {
+      "turn": 13,
+      "id": "probe:recipient:3",
+      "factId": "recipient",
+      "source": "context",
+      "distance": 3,
+      "actualDistance": 7,
+      "probeTurn": 13,
+      "plantTurn": 6,
+      "expect": [
+        "妈妈"
+      ],
+      "forbid": null,
+      "hit": true,
+      "forbiddenPresent": false,
+      "leak": false,
+      "pass": true,
+      "clarify": false,
+      "boundEntity": null,
+      "handoff": true,
+      "answerLength": 219,
+      "durationMs": 5171,
+      "tokensSincePlant": 47028,
+      "approxHistoryTokens": 1043,
+      "route": {
+        "intent": "product",
+        "promptName": "general-chat",
+        "promptTokens": 4380,
+        "completionTokens": 193,
+        "flow": "GENERAL",
+        "step": "COMPLETED",
+        "toolCalls": 0,
+        "retrievalAttempted": true
+      },
+      "summaryHasExpected": false,
+      "memoryHasFact": null,
+      "slotSource": "admin",
+      "slotKeys": [
+        "budget",
+        "recipient",
+        "deadline"
+      ],
+      "slotHasFact": true,
+      "steps": [
+        "thinking"
+      ]
+    },
+    {
+      "turn": 14,
+      "id": "probe:deadline:3",
+      "factId": "deadline",
+      "source": "context",
+      "distance": 3,
+      "actualDistance": 9,
+      "probeTurn": 14,
+      "plantTurn": 5,
+      "expect": [
+        "下周三"
+      ],
+      "forbid": null,
+      "hit": true,
+      "forbiddenPresent": false,
+      "leak": false,
+      "pass": true,
+      "clarify": false,
+      "boundEntity": null,
+      "handoff": true,
+      "answerLength": 233,
+      "durationMs": 6621,
+      "tokensSincePlant": 73142,
+      "approxHistoryTokens": 1408,
+      "route": {
+        "intent": "product",
+        "promptName": "product",
+        "promptTokens": 7231,
+        "completionTokens": 191,
+        "flow": "GENERAL",
+        "step": "COMPLETED",
+        "toolCalls": 0,
+        "retrievalAttempted": true
+      },
+      "summaryHasExpected": false,
+      "memoryHasFact": null,
+      "slotSource": "admin",
+      "slotKeys": [
+        "budget",
+        "recipient",
+        "deadline"
+      ],
+      "slotHasFact": true,
+      "steps": [
+        "thinking"
+      ]
+    },
+    {
+      "turn": 15,
+      "id": "probe:addressAs:3",
+      "factId": "addressAs",
+      "source": "memory",
+      "distance": 3,
+      "actualDistance": 14,
+      "probeTurn": 15,
+      "plantTurn": 1,
+      "expect": [
+        "小柯"
+      ],
+      "forbid": null,
+      "hit": true,
+      "forbiddenPresent": false,
+      "leak": false,
+      "pass": true,
+      "clarify": false,
+      "boundEntity": null,
+      "handoff": false,
+      "answerLength": 31,
+      "durationMs": 4142,
+      "tokensSincePlant": 127470,
+      "approxHistoryTokens": 2144,
+      "route": {
+        "intent": "general",
+        "promptName": "general-chat",
+        "promptTokens": 4748,
+        "completionTokens": 81,
+        "flow": "GENERAL",
+        "step": "COMPLETED",
+        "toolCalls": 0,
+        "retrievalAttempted": false
+      },
+      "summaryHasExpected": false,
+      "memoryHasFact": true,
+      "slotSource": "admin",
+      "slotKeys": [
+        "budget",
+        "recipient",
+        "deadline"
+      ],
+      "slotHasFact": null,
+      "steps": [
+        "thinking"
+      ]
+    }
+  ],
+  "snapshots": [
+    {
+      "turn": 1,
+      "rssMb": 307,
+      "memories": 3,
+      "summaries": 0,
+      "coveredMessages": 0,
+      "summaryStatus": "",
+      "chatMessages": 0,
+      "checkpoints": 4,
+      "checkpointWrites": 27
+    },
+    {
+      "turn": 10,
+      "rssMb": 301,
+      "memories": 3,
+      "summaries": 0,
+      "coveredMessages": 0,
+      "summaryStatus": "",
+      "chatMessages": 0,
+      "checkpoints": 40,
+      "checkpointWrites": 266
+    },
+    {
+      "turn": 15,
+      "rssMb": 334,
+      "memories": 3,
+      "summaries": 0,
+      "coveredMessages": 0,
+      "summaryStatus": "",
+      "chatMessages": 0,
+      "checkpoints": 60,
+      "checkpointWrites": 393
+    }
+  ]
+}

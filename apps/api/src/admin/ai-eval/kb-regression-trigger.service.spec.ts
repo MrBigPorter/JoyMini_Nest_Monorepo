@@ -7,6 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { setAiConfigRuntime } from '@api/admin/ai-config/ai-config.runtime';
 import { KbRegressionStatus } from './kb-regression.util';
 import { KbRegressionTriggerService } from './kb-regression-trigger.service';
 
@@ -88,6 +89,23 @@ function setup(
     get: (key: string) => env[key as keyof typeof env],
   } as unknown as ConfigService;
 
+  // 开关走配置中心运行时（env 仅兜底）；单测没有 DI 容器，直接注入解析结果。
+  setAiConfigRuntime({
+    getEntrySync: (key: string) =>
+      key === 'switches.evalTrigger'
+        ? {
+            key,
+            value: env.EVAL_TRIGGER_ENABLED === 'true',
+            version: 0,
+            source: 'env' as const,
+            stale: false,
+            highRisk: true,
+            appliesAt: 'runtime' as const,
+            fetchedAt: 0,
+          }
+        : undefined,
+  });
+
   const prisma = {
     evalTriggerRequest: {
       create: jest.fn(async ({ data }: { data: Record<string, unknown> }) =>
@@ -137,6 +155,8 @@ function setup(
 }
 
 describe('KbRegressionTriggerService', () => {
+  afterEach(() => setAiConfigRuntime(null));
+
   it('rejects when the trigger switch is off', async () => {
     const { service, datasetService } = setup({
       env: { EVAL_TRIGGER_ENABLED: 'false' },

@@ -165,6 +165,19 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return await this.client.getDel(key);
   }
 
+  /** 发布一条消息（配置中心失效广播用）。 */
+  async publish(channel: string, message: string): Promise<number> {
+    return await this.client.publish(channel, message);
+  }
+
+  /**
+   * 复制一个独立连接（订阅需要专用连接，不能复用主连接）。
+   * 返回的客户端仍处于未连接状态，由调用方负责 connect/quit。
+   */
+  duplicateClient(): RedisClientType {
+    return this.client.duplicate();
+  }
+
   /**
    * withTimeout — 给任何 Redis 操作加超时
    * Redis 变慢时不至于让请求卡死

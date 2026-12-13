@@ -15,6 +15,8 @@ import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUserId } from '@api/common/decorators/user.decorator';
+import { Audit } from '@api/common/audit/audit.decorator';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { AiAnalysisService } from './ai-analysis.service';
 
 export class RunAnalysisDto {
@@ -58,6 +60,11 @@ export class AiAnalysisController {
   @Post('runs')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @ApiOperation({ summary: '跑一个 UTC 日窗口的问题事件与指标（幂等）' })
+  @Audit({
+    module: AUDIT_MODULE.CLUSTERS,
+    action: AUDIT_ACTION.CLUSTER_RUN_ANALYSIS,
+    targetParam: 'date',
+  })
   run(@Body() dto: RunAnalysisDto, @CurrentUserId() adminId: string) {
     return this.service.runWindow(dto.date, adminId);
   }

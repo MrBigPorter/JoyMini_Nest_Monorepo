@@ -1,4 +1,4 @@
-import { AiInsightsService } from './ai-insights.service';
+import { AiInsightsService, resolveInsightRange } from './ai-insights.service';
 
 /**
  * #118 P1-4 回归：
@@ -190,5 +190,71 @@ describe('AiInsightsService 消息来源', () => {
     const res = await service.overview(RANGE);
 
     expect(res.messages).toEqual({ ai: 8, user: 10, human: 3 });
+  });
+});
+
+describe('AiInsightsService 统计区间解析（同日同时段对比）', () => {
+  it('仅日期保持 UTC 整天口径，返回日期字符串', async () => {
+    const { service, prisma } = makeService();
+
+    const res = await service.overview({ from: '2026-12-11', to: '2026-12-11' });
+
+    const where = prisma.conversation.count.mock.calls[0][0].where;
+    expect(where.createdAt.gte.toISOString()).toBe('2026-12-11T00:00:00.000Z');
+    expect(where.createdAt.lte.toISOString()).toBe('2026-12-11T23:59:59.999Z');
+    expect(res.range).toEqual({
+      from: '2026-12-11',
+      to: '2026-12-11',
+      timezone: 'UTC',
+    });
+  });
+
+  it('完整 ISO 时间按给定时刻精确截取，返回完整 ISO 区间', async () => {
+    const { service, prisma } = makeService();
+
+    const res = await service.overview({
+      from: '2026-12-12T00:00:00Z',
+      to: '2026-12-12T10:00:00Z',
+    });
+
+    const where = prisma.conversation.count.mock.calls[0][0].where;
+    expect(where.createdAt.gte.toISOString()).toBe('2026-12-12T00:00:00.000Z');
+    expect(where.createdAt.lte.toISOString()).toBe('2026-12-12T10:00:00.000Z');
+    expect(res.range).toEqual({
+      from: '2026-12-12T00:00:00.000Z',
+      to: '2026-12-12T10:00:00.000Z',
+      timezone: 'UTC',
+    });
+  });
+
+  it('日期 + 完整时间混合输入：日期端仍取当天起止，整体按精确区间返回', async () => {
+    const { service, prisma } = makeService();
+
+    const res = await service.overview({
+      from: '2026-12-11',
+      to: '2026-12-12T10:00:00Z',
+    });
+
+    const where = prisma.conversation.count.mock.calls[0][0].where;
+    expect(where.createdAt.gte.toISOString()).toBe('2026-12-11T00:00:00.000Z');
+    expect(where.createdAt.lte.toISOString()).toBe('2026-12-12T10:00:00.000Z');
+    expect(res.range.from).toBe('2026-12-11T00:00:00.000Z');
+    expect(res.range.to).toBe('2026-12-12T10:00:00.000Z');
+  });
+
+  it('resolveInsightRange 为同日同时段给出等长窗口', () => {
+    const today = resolveInsightRange(
+      '2026-12-12T00:00:00Z',
+      '2026-12-12T10:00:00Z',
+    );
+    const yesterday = resolveInsightRange(
+      '2026-12-11T00:00:00Z',
+      '2026-12-11T10:00:00Z',
+    );
+
+    expect(today.end.getTime() - today.start.getTime()).toBe(
+      yesterday.end.getTime() - yesterday.start.getTime(),
+    );
+    expect(today.precise).toBe(true);
   });
 });

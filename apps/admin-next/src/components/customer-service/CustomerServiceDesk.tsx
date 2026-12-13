@@ -5,7 +5,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useRequest } from 'ahooks';
 import { MessageSquare } from 'lucide-react';
 import { PageHeader } from '@/components/scaffold/PageHeader';
-import { chatApi } from '@/api';
+import { chatApi, aiQualityApi } from '@/api';
 import type {
   ChatConversation,
   ChatMessage,
@@ -66,6 +66,7 @@ export function CustomerServiceDesk({
   const {
     data,
     loading,
+    error: listError,
     run: refreshList,
   } = useRequest(
     () => chatApi.getConversations(queryParams, { trace: false }),
@@ -77,6 +78,13 @@ export function CustomerServiceDesk({
 
   const conversations = React.useMemo(() => data?.list ?? [], [data?.list]);
   const total = data?.total ?? 0;
+
+  // SLA 阈值与转人工队列页同源；加载失败/未就绪时为 null，
+  // 列表只显示等待时长，不判断超时（不能把「未知」显示成「未超时」）。
+  const { data: slaConfig } = useRequest(aiQualityApi.slaThreshold, {
+    retryCount: 0,
+  });
+  const slaThresholdMinutes = slaConfig?.thresholdMinutes ?? null;
   // 用布尔值作为 effect 依赖：列表每次轮询都会产生新数组，
   // 直接依赖数组会导致兜底请求被反复取消。
   const hasDeepLinkMatch = React.useMemo(
@@ -220,6 +228,7 @@ export function CustomerServiceDesk({
           conversations={conversations}
           selectedConv={selectedConv}
           loading={loading}
+          error={listError}
           total={total}
           page={page}
           keyword={keyword}
@@ -236,6 +245,8 @@ export function CustomerServiceDesk({
           onPageChangeAction={setPage}
           onSelectConversationAction={handleSelectConv}
           onRefreshAction={refreshList}
+          onRetryAction={refreshList}
+          slaThresholdMinutes={slaThresholdMinutes}
         />
 
         {/* 右侧：聊天窗口 */}

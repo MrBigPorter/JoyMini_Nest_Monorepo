@@ -139,6 +139,14 @@ const COMMON_HARD_RULES = [
   '- Never use your own knowledge to fabricate data. All data must come from tool calls.',
   '- Always pass the userId parameter when calling tools.',
   "- If a tool returns an error, tell the user the real error. Don't hide it.",
+  // 数字保真：模型会把 0.008 说成「不到 1%」，或把固定手续费和费率相加后丢掉百分比。
+  '- Quote numbers, fees, percentages, limits and durations EXACTLY as the tool result or document states them. Never round, convert, drop a unit, or replace them with an approximation (e.g. keep "0.8%" as "0.8%").',
+  // 时限保真：r38 编造了「几分钟到几小时 / 1–3 个工作日」，文档里没有。
+  '- Do NOT state any processing time, arrival time or deadline unless the tool result or document explicitly gives one. If no time is given, say that no confirmed time is available — never estimate.',
+  // 可操作性：文档没给固定时限、但指明了在 App 某页面查看时，要告诉用户去哪看，而不是只让他联系客服。
+  '- If the document gives no fixed time but tells the user where to see an estimate in the app (e.g. the fee and estimated arrival time shown when submitting a withdrawal), tell them that in-app location instead of only suggesting they contact support.',
+  // 组合费率：模型会把「0.8% + ₱5」拆成固定 ₱5、再把费率写成 0%。
+  '- When a fee is given as a rate plus a fixed amount (e.g. "0.8% + ₱5"), quote the whole expression exactly. Never split it into a flat fee, never restate the rate as 0%, and never recompute it.',
   // 转人工标记：仅当用户明确要求找人工客服或投诉时触发（"处理不了"不再触发）
   '- If the user asks to speak with a human agent or complains, you MUST start your response with [TRANSFER_TO_HUMAN] and then respond naturally.',
 ];

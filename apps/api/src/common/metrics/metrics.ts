@@ -169,6 +169,23 @@ registerMetric(
   'counter',
 );
 registerMetric(
+  'ai_checkpoint_retention_deleted_total',
+  'Checkpoint threads deleted by cleanup scope (idle/orphan/account/leave)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_checkpoint_retention_failed_total',
+  'Checkpoint thread deletions that failed by cleanup scope',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_checkpoint_retention_orphan_backlog',
+  'Checkpoint threads with no owning conversation after the last cleanup run',
+  'gauge',
+);
+registerMetric(
   'ai_grounding_gate_decisions_total',
   'Grounding gate decisions by decision (allow/degrade) and mode (shadow/enforce)',
   'counter',
@@ -221,6 +238,12 @@ registerMetric(
   true,
 );
 registerMetric(
+  'ai_audit_baseline_total',
+  'Governance audit records written by the interceptor baseline fallback',
+  'counter',
+  true,
+);
+registerMetric(
   'ai_prompt_resolve_failures_total',
   'Prompt override reads that failed and fell back to code defaults',
   'counter',
@@ -235,6 +258,40 @@ registerMetric(
 registerMetric(
   'ai_claim_guard_total',
   'Completion claims without an executed action (result=rewritten)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_context_tokens_total',
+  'Estimated context tokens by segment and answer path',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_context_trim_total',
+  'Context trims by reason and answer path',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_context_trimmed_groups_total',
+  'Message groups dropped by context trimming',
+  'counter',
+);
+registerMetric(
+  'ai_context_trimmed_tokens_total',
+  'Tokens released by context trimming',
+  'counter',
+);
+registerMetric(
+  'ai_context_estimate_fallback_total',
+  'Context estimates that fell back to conservative counting',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_context_budget_exceeded_total',
+  'Rounds where protected context exceeded the input budget or the system/tools segment cap',
   'counter',
   true,
 );
@@ -257,6 +314,93 @@ registerMetric(
 registerMetric(
   'handoff_returns_total',
   'Conversations returned from human to AI by reason',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_summary_generated_total',
+  'Rolling summary generation outcomes (ok/discarded/failed/skipped)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_summary_failed_total',
+  'Rolling summary failures by reason (timeout/parse_failed/llm_error/empty)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_summary_injected_total',
+  'Rolling summary injections by answer path',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_summary_cursor_clamped_total',
+  'Rolling summary cursors clamped because they exceeded the current message count',
+  'counter',
+);
+registerMetric(
+  'ai_summary_coverage_lag_messages',
+  'Latest conversation seqId minus the summary mirrored covered seqId',
+  'gauge',
+);
+registerMetric(
+  'ai_memory_extract_total',
+  'Memory extraction outcomes (ok/sensitive/timeout/parse_failed/llm_error/skipped)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_memory_consolidate_total',
+  'Memory merge verdicts (ADD/UPDATE/DELETE/NO_OP/failed)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_memory_key_gate_total',
+  'Extracted memory keys changed by schema gate (allow_unknown/dropped_unknown/disabled/kind_corrected/business)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_memory_injected_items',
+  'Memory items injected into the current answer context',
+  'gauge',
+);
+registerMetric(
+  'ai_session_fact_extracted_total',
+  'Session fact slots written by user-statement extraction (key/source)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_session_fact_dropped_total',
+  'Session fact candidates dropped before writing (reason)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_session_fact_conflict_total',
+  'User fact candidates that collided with a tool fact key and were not written (key)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_session_fact_truncated_total',
+  'Session fact slots dropped from injection because of key or char caps (stage)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_session_attribute_llm_total',
+  'Session attribute LLM extraction outcomes (ok / fallback:<reason>)',
+  'counter',
+  true,
+);
+registerMetric(
+  'ai_session_attribute_llm_latency_ms_total',
+  'Cumulative session attribute LLM latency in ms; average = total / count',
   'counter',
   true,
 );

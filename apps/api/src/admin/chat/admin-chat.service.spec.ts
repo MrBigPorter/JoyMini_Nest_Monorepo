@@ -32,6 +32,7 @@ function createService(claimResult: any) {
     supportHandler as any,
     { emit: jest.fn() } as any,
     { getAutoReturnAt: jest.fn().mockReturnValue(null) } as any,
+    { record: jest.fn().mockResolvedValue(undefined) } as any,
   );
   return { service, prisma, supportHandler };
 }
@@ -130,6 +131,7 @@ function createListService(rows: any[] = [], admins: any[] = []) {
     {} as any,
     { emit: jest.fn() } as any,
     handoff as any,
+    { record: jest.fn().mockResolvedValue(undefined) } as any,
   );
   return { service, prisma, handoff };
 }
@@ -201,6 +203,9 @@ describe('AdminChatService.getConversations 队列筛选（T2-5 / S2-A）', () =
     // 写成 () => number 时 Jest 也会显示 "not a function"，而 JSON 里字段会整个消失
     expect(typeof res.list[0].waitingSeconds).toBe('number');
     expect(res.list[0].waitingSeconds).toBeGreaterThanOrEqual(120);
+    // 前端用 waitingSince 实时重算等待时长，必须是 epoch ms 数字
+    expect(typeof res.list[0].waitingSince).toBe('number');
+    expect(res.list[0].waitingSince).toBeLessThanOrEqual(Date.now());
   });
 
   it('没有排队时间（AI 会话）→ waitingSeconds 是 null，不是 0', async () => {
@@ -220,6 +225,7 @@ describe('AdminChatService.getConversations 队列筛选（T2-5 / S2-A）', () =
 
     // null = 没在排队；0 = 刚排队。两者不能混
     expect(res.list[0].waitingSeconds).toBeNull();
+    expect(res.list[0].waitingSince).toBeNull();
   });
 });
 
@@ -285,6 +291,7 @@ function createReplyService(opts: {
     supportHandler as any,
     { emit: jest.fn() } as any,
     { getAutoReturnAt: jest.fn().mockReturnValue(null) } as any,
+    { record: jest.fn().mockResolvedValue(undefined) } as any,
   );
   return { service, prisma, chatService, supportHandler };
 }
@@ -529,6 +536,7 @@ function createSwitchService(conv: any) {
     {} as any,
     eventEmitter as any,
     handoff as any,
+    { record: jest.fn().mockResolvedValue(undefined) } as any,
   );
   return { service, prisma, handoff, eventEmitter };
 }
@@ -638,5 +646,200 @@ describe('AdminChatService.getConversations handoff 字段（Task 4）', () => {
     });
     // callback 队列不按 handlerId 筛选：离线留言时 AI 仍持有会话（handlerId=null）
     expect(whereOf(prisma)).not.toHaveProperty('handlerId');
+  });
+});
+
+describe('AdminChatService 审计', () => {
+  function createWriteService(options: {
+    message?: any;
+    conversation?: any;
+    messages?: any[];
+  }) {
+    const prisma: any = {
+      chatMessage: {
+        findUnique: jest.fn(async () => options.message ?? null),
+        findMany: jest.fn(async () => options.messages ?? []),
+        update: jest.fn(async () => ({})),
+        create: jest.fn(async () => ({})),
+      },
+      conversation: {
+        findUnique: jest.fn(async () => options.conversation ?? null),
+        findUniqueOrThrow: jest.fn(async () => ({ lastMsgSeqId: 6 })),
+        update: jest.fn(async () => ({ lastMsgSeqId: 5 })),
+        updateMany: jest.fn(async () => ({ count: 1 })),
+      },
+    };
+    prisma.$transaction = jest.fn(async (cb: (tx: unknown) => Promise<void>) =>
+      cb(prisma),
+    );
+    const auditLog = { record: jest.fn().mockResolvedValue(undefined) };
+    const eventsGateway = { dispatch: jest.fn() };
+    const eventEmitter = { emit: jest.fn() };
+    const service = new AdminChatService(
+      prisma,
+      {} as any,
+      eventsGateway as any,
+      {} as any,
+      {} as any,
+      eventEmitter as any,
+      {} as any,
+      auditLog as any,
+    );
+    return { service, prisma, auditLog };
+  }
+
+  it('强制撤回写入 recalled 状态变化', async () => {
+    const { service, auditLog } = createWriteService({
+      message: {
+        id: 'msg-1',
+        conversationId: 'conv-1',
+        seqId: 9,
+        isRecalled: false,
+      },
+    });
+
+    await service.forceRecallMessage('msg-1');
+
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: 'ai-support-chat',
+      action: 'recall',
+      target: 'msg-1',
+      from: 'recalled=false',
+      to: 'recalled=true',
+    });
+  });
+
+  it('关闭会话写入状态与原因', async () => {
+    const { service, auditLog } = createWriteService({
+      conversation: { id: 'conv-1', status: 1 },
+    });
+
+    await service.closeConversation(
+      'conv-1',
+      { reason: 'duplicate' } as any,
+      'alice',
+    );
+
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: 'ai-support-chat',
+      action: 'close',
+      target: 'conv-1',
+      from: 'status=1',
+      to: 'status=2',
+      reason: 'duplicate',
+    });
+  });
+
+  it('重开 CLOSED 会话：回到待接入、写系统消息并审计', async () => {
+    const { service, prisma, auditLog } = createWriteService({
+      conversation: { id: 'conv-1', status: 2 },
+    });
+
+    const result = await service.reopenConversation(
+      'conv-1',
+      { reason: '用户仍有问题' },
+      'alice',
+      'admin-1',
+    );
+
+    expect(prisma.conversation.updateMany).toHaveBeenCalledWith({
+      where: { id: 'conv-1', status: 2 },
+      data: expect.objectContaining({
+        status: 1,
+        handlerId: AWAITING_HUMAN,
+        transferReason: 'reopen',
+      }),
+    });
+    expect(prisma.chatMessage.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        conversationId: 'conv-1',
+        senderId: null,
+        content: '用户仍有问题',
+        type: 99,
+        meta: expect.objectContaining({ isReopen: true }),
+      }),
+    });
+    expect(auditLog.record).toHaveBeenCalledWith({
+      module: 'ai-support-chat',
+      action: 'reopen',
+      target: 'conv-1',
+      from: 'status=2',
+      to: 'status=1',
+      reason: '用户仍有问题',
+      actorId: 'admin-1',
+    });
+    expect(result).toMatchObject({ success: true, status: 1 });
+  });
+
+  it('非 CLOSED 会话重开返回 409', async () => {
+    const { service, prisma } = createWriteService({
+      conversation: { id: 'conv-1', status: 1 },
+    });
+    prisma.conversation.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(
+      service.reopenConversation('conv-1', {}, 'alice', 'admin-1'),
+    ).rejects.toThrow(ConflictException);
+    expect(prisma.chatMessage.create).not.toHaveBeenCalled();
+  });
+
+  it('强制撤回保存原文与撤回人', async () => {
+    const { service, prisma } = createWriteService({
+      message: {
+        id: 'msg-1',
+        conversationId: 'conv-1',
+        seqId: 9,
+        isRecalled: false,
+        content: 'secret original',
+        recalledContent: null,
+        recalledBy: null,
+        recalledAt: null,
+      },
+    });
+
+    await service.forceRecallMessage('msg-1', 'admin-1');
+
+    expect(prisma.chatMessage.update).toHaveBeenCalledWith({
+      where: { id: 'msg-1' },
+      data: expect.objectContaining({
+        isRecalled: true,
+        recalledContent: 'secret original',
+        recalledBy: 'admin-1',
+        recalledAt: expect.any(Date),
+      }),
+    });
+  });
+
+  it('管理端消息历史返回撤回原文', async () => {
+    const { service } = createWriteService({
+      conversation: { id: 'conv-1', lastMsgSeqId: 1 },
+      messages: [
+        {
+          id: 'msg-1',
+          seqId: 1,
+          content: '[Message Recalled by Support]',
+          type: 6,
+          isRecalled: true,
+          recalledContent: 'secret original',
+          recalledBy: 'admin-1',
+          recalledAt: new Date('2026-12-01T00:00:00Z'),
+          createdAt: new Date('2026-12-01T00:00:00Z'),
+          meta: null,
+          role: 'user',
+          source: 'user',
+          senderId: 'u1',
+          sender: null,
+        },
+      ],
+    });
+
+    const result = await service.getMessages('conv-1', {} as any);
+
+    expect(result.list[0]).toMatchObject({
+      isRecalled: true,
+      recalledContent: 'secret original',
+      recalledBy: 'admin-1',
+      recalledAt: new Date('2026-12-01T00:00:00Z').getTime(),
+    });
   });
 });

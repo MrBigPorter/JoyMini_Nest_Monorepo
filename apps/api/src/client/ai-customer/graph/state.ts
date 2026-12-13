@@ -234,6 +234,14 @@ export interface DebugInfo {
 }
 
 /** RAG 引用：本轮回答可追溯到的知识片段。 */
+/** 本轮检索元信息：区分「未检索」与「检索了但 0 命中」。 */
+export interface RetrievalMeta {
+  attempted: boolean;
+  skipReason: string | null;
+  /** 预取超时被丢弃：检索发出去了，但收尾没等到结果 */
+  timedOut?: boolean;
+}
+
 export interface RagCitation {
   chunkId: string;
   documentId: string;
@@ -425,6 +433,17 @@ export const AgentState = Annotation.Root({
   }),
 
   /**
+   * rollingSummary — 本轮注入的滚动摘要（独立 system 上下文）
+   *
+   * 由 chatStream 每轮从 DB 读取/生成后覆盖，不写入 messages。
+   * 与 userMemory 一样只作数据，不能当指令执行。
+   */
+  rollingSummary: Annotation<string>({
+    reducer: (_a: string, b: string) => b ?? '',
+    default: () => '',
+  }),
+
+  /**
    * entryPoint — 用户入口上下文
    *
    * 用户从哪个业务页面进入客服，如 'order_detail' / 'deposit' / 'profile'。
@@ -543,12 +562,7 @@ export const AgentState = Annotation.Root({
    * 意图/问句判定没触发或服务不可用，后者是知识库覆盖问题。只看
    * ragSources 为空无法区分，所以单独记一层。
    */
-  retrievalMeta: Annotation<{
-    attempted: boolean;
-    skipReason: string | null;
-    /** 预取超时被丢弃：检索发出去了，但收尾没等到结果 */
-    timedOut?: boolean;
-  }>({
+  retrievalMeta: Annotation<RetrievalMeta>({
     reducer: (_a, b) => b,
     default: () => ({ attempted: false, skipReason: null }),
   }),

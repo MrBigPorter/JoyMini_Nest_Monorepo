@@ -42,7 +42,7 @@ const SAMPLE_ARGS: Record<string, Record<string, any>> = {
     label: 'Office',
     isDefault: false,
   },
-  deleteAddress: { addressId: 'addr-1' },
+  deleteAddress: { addressId: 'addr-1', label: '碧瑶宿舍' },
 };
 
 describe('ACTION_CATALOG · 单一动作目录', () => {
@@ -146,6 +146,30 @@ describe('ACTION_CATALOG · 单一动作目录', () => {
       addressId: 'addr-1',
       contactName: 'Ann',
     });
+  });
+
+  it('deleteAddress 卡片展示地址标签，执行参数仍只含 addressId', () => {
+    const entry = getCatalogEntryByTool('deleteAddress')!;
+
+    const fields = entry.buildFields({
+      addressId: 'addr-1',
+      label: '碧瑶宿舍',
+    });
+    expect(fields).toEqual(
+      expect.arrayContaining([{ label: '标签', value: '碧瑶宿舍' }]),
+    );
+    expect(entry.buildSummary({ addressId: 'addr-1', label: '碧瑶宿舍' }))
+      .toMatchObject({ action: 'delete_address', label: '碧瑶宿舍' });
+
+    // 展示字段不能泄漏进执行参数：删除只需要 addressId。
+    expect(
+      entry.buildParams({ addressId: 'addr-1', label: '碧瑶宿舍' }),
+    ).toEqual({ addressId: 'addr-1' });
+
+    // 模型没带标签时保持原行为，不渲染空字段。
+    expect(entry.buildFields({ addressId: 'addr-1' })).toEqual([
+      { label: '地址ID', value: 'addr-1' },
+    ]);
   });
 
   it('只有提现需要 OTP', () => {

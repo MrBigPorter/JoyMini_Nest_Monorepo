@@ -1,10 +1,11 @@
 'use client';
 
 import React from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { Button, cn } from '@repo/ui';
 import { Plus, ChevronLeft } from 'lucide-react';
 import { Breadcrumbs } from '@/components/UIComponents';
+import { getRouteDescription } from '@/routes';
 
 interface PageHeaderProps {
   /** 页面大标题 */
@@ -84,6 +85,10 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   tertiaryButtonVariant = 'primary',
 }) => {
   const router = useRouter();
+  const pathname = usePathname();
+  // 页面说明只认路由表：页面传了就以传入为准，否则按 pathname 取，
+  // 避免每个页面各写一份文案后漂移。
+  const resolvedDescription = description ?? getRouteDescription(pathname);
 
   const handleBack = () => {
     if (onBack) {
@@ -118,8 +123,8 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
         <h1 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">
           {title}
         </h1>
-        {description && (
-          <p className="text-gray-500 text-sm mt-1">{description}</p>
+        {resolvedDescription && (
+          <p className="text-gray-500 text-sm mt-1">{resolvedDescription}</p>
         )}
       </div>
 

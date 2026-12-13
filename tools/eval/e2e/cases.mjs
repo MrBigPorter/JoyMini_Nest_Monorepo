@@ -19,6 +19,29 @@ export const GOLDEN_FILES = Object.freeze([
   "tools/eval/rag/golden.realistic.jsonl",
 ]);
 
+/** 预期答案上限：与判官单源预算一致，超过就不能作为参照物送进去。 */
+export const EXPECTED_ANSWER_MAX_CHARS = 4000;
+
+/**
+ * 读取并校验 `expectedAnswer`：
+ * - 缺省 / null / 空白 → null（判官侧会标 missing_reference）
+ * - 非字符串 → 直接报错，避免数字/对象混进数据集
+ * - 超过预算 → 直接拒绝，不静默截断（截断后的参照会改变判定语义）
+ */
+function parseExpectedAnswer(row, location) {
+  const value = row?.expectedAnswer;
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    throw new Error(`${location} expectedAnswer 必须是字符串`);
+  }
+  if (value.length > EXPECTED_ANSWER_MAX_CHARS) {
+    throw new Error(
+      `${location} expectedAnswer 超长（${value.length} > ${EXPECTED_ANSWER_MAX_CHARS}）`,
+    );
+  }
+  return value.trim() ? value : null;
+}
+
 /** 解析 jsonl；跳过空行，保留行号方便定位坏数据。 */
 export function parseGoldenLines(text, { file = "golden" } = {}) {
   const items = [];
@@ -42,6 +65,7 @@ export function parseGoldenLines(text, { file = "golden" } = {}) {
         expectedDocIds: Array.isArray(row.expectedDocIds)
           ? row.expectedDocIds.filter((item) => typeof item === "string")
           : [],
+        expectedAnswer: parseExpectedAnswer(row, `${file}:${index + 1}`),
         domain: typeof row.domain === "string" ? row.domain : "unknown",
         lang: typeof row.lang === "string" ? row.lang : "mixed",
         sourceType: typeof row.sourceType === "string" ? row.sourceType : "golden",
@@ -78,6 +102,8 @@ export function buildKnowledgeCases(items, { limit = 0 } = {}) {
     question: item.query,
     turns: [item.query],
     expectedDocIds: item.expectedDocIds,
+    // 负样本（无 expectedDocIds）不参与 B 判定，允许没有预期答案。
+    expectedAnswer: item.expectedAnswer ?? null,
     domain: item.domain,
     lang: item.lang,
     sourceType: item.sourceType,
@@ -130,6 +156,9 @@ export function pairMultiTurn(items, { maxPairs = 20 } = {}) {
           expectedDocIds: [
             ...new Set([...first.expectedDocIds, ...second.expectedDocIds]),
           ],
+          // 判官只看最后一轮（第二轮）的问句与回答，参照也必须是第二题的答案；
+          // 拿第一题的答案去判最后一轮等于换了题。
+          expectedAnswer: second.expectedAnswer ?? null,
           domain: first.domain === second.domain ? first.domain : "mixed",
           lang: first.lang,
           sourceType: "paired-golden",

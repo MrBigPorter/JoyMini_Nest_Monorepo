@@ -69,8 +69,9 @@ export class PaymentConfigItemDto {
     example: '0.008',
   })
   @Expose()
-  @DecimalToString()
-  @FieldMeta({ label: { zh: '手续费率', en: 'Fee Rate' } })
+  // 费率保留 4 位：默认 2 位会把 0.0080 四舍五入成 0.01，模型会说成 1%。
+  @DecimalToString(4)
+  @FieldMeta({ label: { zh: '手续费率', en: 'Fee Rate' }, type: 'percent' })
   feeRate!: string;
 
   @ApiProperty({ description: '是否允许输入自定义金额', example: true })

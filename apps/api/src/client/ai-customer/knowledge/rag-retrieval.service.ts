@@ -1,10 +1,25 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { incCounter } from '@api/common/metrics/metrics';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { AiService } from '@api/common/ai/ai.service';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
 import { emitStage } from '@api/common/logger/structured-logger';
 import { ConfigService } from '@nestjs/config';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
+import {
+  RagQueryRouterService,
+  RouteResult,
+  type QueryMode,
+} from './rag-query-router.service';
+import { isNonEnglishQuery, normalizeNonEnglishQuery } from './query-language';
+import { safeEstimateText } from '@api/client/ai-customer/graph/utils/context-manager';
+
+// 检索测试与调用方一直从这里取归一化工具；实现已移到 query-language.ts。
+export {
+  isNonEnglishQuery,
+  normalizeNonEnglishQuery,
+  TAGALOG_TRIGGER_WORDS,
+} from './query-language';
 
 /**
  * CJK 连续片段。JS 的 `\w` 只含 [A-Za-z0-9_]，中文会被当成标点删掉，
@@ -18,6 +33,9 @@ const MAX_QUERY_TOKENS = 40;
 
 /** RRF 平滑常数：标准默认 60，只看排名、不比较跨层原始分 */
 const RRF_K = 60;
+
+/** broad 模式每层 section 召回上限：两层合并后送短文本重排。 */
+const BROAD_COLLECT_K = 20;
 
 /**
  * 中文停用二元组：只滤掉纯疑问/客套的组合，不按单字过滤，
@@ -58,6 +76,15 @@ export interface RetrievedChunk {
   chunkIndex: number;
   /** 匹配到的段落内容（短而精确） */
   content: string;
+  /** 所属章节 id；章节级入库前的历史分块为空 */
+  sectionId?: string;
+  /** 章节在文档内的序号（组内排序用） */
+  sectionIndex?: number;
+  /** 章节标题路径（`H1 > H2`）；历史分块可为空 */
+  headingPath?: string;
+  /** 分块内容在章节内的字符区间（覆盖不足时按区间拼回） */
+  charStart?: number;
+  charEnd?: number;
   /** 所属文档 ID */
   documentId: string;
   /** 文档标题 */
@@ -72,10 +99,48 @@ export interface RetrievedChunk {
   priority: string;
   /** 内容类型（policy / how-to / faq / ...） */
   contentType: string;
-  /** 相似度分数（pgvector: 0~1 余弦相似度 / ES BM25: 0~∞ / 关键字: 0.5 固定值） */
+  /** 相似度分数（pgvector: 0~1 余弦相似度 / BM25: 0~∞ / 关键字: 0.5 固定值） */
   score: number;
   /** RRF 融合分（仅内部降级排序使用；reranker 可用时不参与） */
   rrfScore?: number;
+  /**
+   * 结果形态。document = broad 模式按整篇装配（chunkId 为 `doc:<documentId>`），
+   * 装配层据此跳过按条数均分。
+   */
+  resultKind?: 'chunk' | 'document';
+  /** broad 模式实际装入的章节 headingPath */
+  includedSections?: string[];
+  /** broad 模式因预算放不下而整节省略的 headingPath */
+  omittedSections?: string[];
+}
+
+/**
+ * section 召回候选（broad 模式内部使用）。
+ * 与 RetrievedChunk 分开：召回阶段只有摘要与章节元数据，正文在装配阶段才读取。
+ */
+interface SectionCandidate {
+  sectionId: string;
+  documentId: string;
+  documentVersion: number;
+  sectionIndex: number;
+  headingPath: string;
+  /** 章节标题（H2 自身），不是文档标题 */
+  title: string;
+  summary: string;
+  domain: string;
+  docId: string;
+  keywords: string[];
+  priority: string;
+  contentType: string;
+  score: number;
+  rrfScore?: number;
+}
+
+/** 按文档聚合后的 broad 候选 */
+interface BroadDocumentGroup {
+  documentId: string;
+  score: number;
+  sections: SectionCandidate[];
 }
 
 /** 分层召回明细：每层按返回顺序去重后的 docId，以及该层原始命中数 */
@@ -86,14 +151,27 @@ export interface RetrievalLayerDebug {
 
 /** 检索的分层调试信息（只在管理端 debug=true 时返回） */
 export interface RetrievalDebug {
+  /** 本轮查询模式：泛问进文档模式，其余走片段检索 */
+  mode: QueryMode;
   layers: {
     vector: RetrievalLayerDebug;
-    meili: RetrievalLayerDebug;
-    chunk: RetrievalLayerDebug;
-    doc: RetrievalLayerDebug;
+    fulltext: RetrievalLayerDebug;
+    /** broad 降级：摘要缺失时用 headingPath / 首段做的词面兜底召回 */
+    headingFallback?: RetrievalLayerDebug;
+    /** 仅当旧关键词层回滚开关打开时出现 */
+    legacy?: {
+      chunk: RetrievalLayerDebug;
+      doc: RetrievalLayerDebug;
+    };
   };
   /** 合并去重后的候选数（rerank 前） */
   candidates: number;
+  /** 实际送入重排的候选数 */
+  rerankInput: number;
+  /** 重排是否因超时降级 */
+  rerankTimedOut: boolean;
+  /** 候选按文档归并后的分组数 */
+  groups: number;
   /** 最终返回条数 */
   returned: number;
   /** rerank 前的最高原始分（混合量纲，仅供排查） */
@@ -116,6 +194,16 @@ export interface RetrievalDebug {
     blocked: number;
     reason: string;
   } | null;
+  /**
+   * broad 模式的装配结果。mode=broad 但降级走 specific 时，
+   * documents / sections 为空，只带 degradedReason。
+   */
+  broad?: {
+    documents: number;
+    includedSections: string[];
+    omittedSections: string[];
+    degradedReason?: string;
+  };
 }
 
 export interface RetrievalOptions {
@@ -164,6 +252,15 @@ export function mergeChunksByChunkId(
   return Array.from(merged.values());
 }
 
+/** 组内还原顺序：章节序号 → 分块序号 → 章节内字符起点。 */
+function compareRetrievalOrder(a: RetrievedChunk, b: RetrievedChunk): number {
+  const sectionA = a.sectionIndex ?? Number.MAX_SAFE_INTEGER;
+  const sectionB = b.sectionIndex ?? Number.MAX_SAFE_INTEGER;
+  if (sectionA !== sectionB) return sectionA - sectionB;
+  if (a.chunkIndex !== b.chunkIndex) return a.chunkIndex - b.chunkIndex;
+  return (a.charStart ?? 0) - (b.charStart ?? 0);
+}
+
 // =============================================================================
 // Service
 // =============================================================================
@@ -171,24 +268,16 @@ export function mergeChunksByChunkId(
 /**
  * RAG 知识库检索服务。
  *
- * 4 层降级策略（优雅降级，不抛异常）：
- *   Layer 1 — pgvector 语义检索（bge-m3 多语言 embedding）
+ * 默认两层召回（优雅降级，不抛异常）：
+ *   Layer 1 — pgvector 语义检索（多语言 embedding）
  *     跨语言："退货" → vector → 匹配 "Refund Policy" 段落
- *     查询粒度：chunk 级别（~500 字），精准定位
- *     失败场景：Ollama 宕机、chunk 未向量化、查询太短
+ *     查询粒度：chunk 级别，精准定位
  *
- *   Layer 1.5 — Elasticsearch BM25 全文检索（新增）
- *     概率检索模型，比 ILIKE 更智能（IDF 自动降权常见词）
- *     多字段加权搜索（title^3 + content^1）
- *     失败场景：ES 容器未启动、索引不存在
+ *   Layer 2 — Meilisearch BM25 全文检索
+ *     关键词精确匹配；非英文问句先搜归一化串再回退原串
  *
- *   Layer 2 — Chunk 关键字检索（ILIKE 模糊匹配）
- *     精确命中：用户提到具体数字/货号时比向量准确
- *     覆盖场景：ES 不可用但 PostgreSQL 正常
- *
- *   Layer 3 — 完整文档关键字检索（原始 Phase 1 逻辑）
- *     兜底：前三层都找不到时，在整篇文档里搜索
- *     场景：新文档刚上传、chunk 还没生成
+ * 旧的 ILIKE 子串层与整篇文档兜底层默认停用，仅保留
+ * `retrieval.legacyKeywordLayer.enabled` 回滚开关。
  */
 @Injectable()
 export class RagRetrievalService {
@@ -199,14 +288,20 @@ export class RagRetrievalService {
     private readonly aiService: AiService,
     private readonly meilisearchService: MeilisearchService,
     private readonly configService: ConfigService,
+    /**
+     * 查询路由。测试与旧调用方可以不传；缺省时一律按 specific 处理，
+     * 这样路由本身不可用不会影响片段检索。
+     */
+    @Optional()
+    private readonly queryRouter?: RagQueryRouterService,
   ) {}
 
   // ===========================================================================
-  // 公有方法：4 层降级检索
+  // 公有方法：两层召回 + 重排
   // ===========================================================================
 
   /**
-   * 检索知识库，自动执行 4 层降级。
+   * 检索知识库：向量 + 全文召回，合并后重排。
    *
    * @param query   用户问题原文（中文/英文/混合）
    * @param options
@@ -245,7 +340,18 @@ export class RagRetrievalService {
     if (!query || query.trim().length === 0) {
       return {
         results: [],
-        debug: this.buildDebug([], [], [], [], [], 0, 0, useRerank),
+        debug: this.buildDebug({
+          mode: 'specific',
+          vectorResults: [],
+          fulltextResults: [],
+          finalResults: [],
+          candidates: 0,
+          rerankInput: 0,
+          rerankTimedOut: false,
+          groups: 0,
+          topScoreBeforeRerank: 0,
+          rerank: useRerank,
+        }),
       };
     }
 
@@ -254,27 +360,62 @@ export class RagRetrievalService {
     // 本次检索的起点，两个出口都用它算 latencyMs（#89 FR-6）
     const startedAt = Date.now();
 
+    // ── 查询路由 ──
+    // 泛问命中文档模式后走章节覆盖；其余（含开关关闭、路由异常）保持
+    // 片段检索。路由本身失败只影响「能不能走 broad」，不影响原链路。
+    const route = await this.resolveRoute(query, domain);
+    const mode = route.mode;
+
+    let broadDebug: RetrievalDebug['broad'];
+    if (mode === 'broad') {
+      const outcome = await this.retrieveBroadDetailed(query, {
+        domain,
+        topK,
+        useRerank,
+      });
+      if (outcome.ok) {
+        return { results: outcome.results, debug: outcome.debug };
+      }
+      // broad 不可用不返回空答案：退回 specific，并把原因写进 debug。
+      // mode 仍保留路由结论（broad），便于在 trace 里区分「没判成 broad」
+      // 与「判成 broad 但降级」两种情况。
+      broadDebug = {
+        documents: 0,
+        includedSections: [],
+        omittedSections: [],
+        degradedReason: outcome.degradedReason,
+      };
+      this.logger.warn(
+        `[retrieveBroad] degraded to specific: ${outcome.degradedReason}`,
+      );
+    }
+
     // =====================================================================
-    // Hybrid Retrieval: 从所有层收集结果，合并去重，再重排序
+    // Hybrid Retrieval: 向量 + 全文两层，合并去重后重排序
     // =====================================================================
     // 为什么不是 early-return（找到一层就返回）？
-    //   不同检索层擅长不同场景：
     //   - pgvector: 跨语言语义匹配（"退货" ↔ "Refund Policy"）
-    //   - ES BM25: 关键词精确匹配，IDF 降权常见词
-    //   - ILIKE: 精确子串匹配（货号、数字）
-    //   - 全文搜索: 兜底（新文档无 chunk）
-    //   合并后 reranker 能从更多候选中选出最相关的 topK。
+    //   - 全文 BM25: 关键词精确匹配，IDF 降权常见词
+    //   合并后 reranker 能从更多候选中选出最相关的文档。
     //
-    // topK 放大系数：每层请求 topK * 4 个候选，给 reranker 更多选择空间。
+    // ILIKE 子串层与整篇兜底层已默认停用：子串匹配会对助词产生噪声，
+    // 整篇兜底在章节级入库后没有可服务文档。仅保留配置开关临时回滚。
+    //
+    // 候选池：每层至少 30 条、最多 40 条，再受 topK 放大与配置上限约束。
+    // 整池都送进 reranker，不在召回阶段提前丢掉长尾候选。
     // =====================================================================
-    const collectK = Math.max(topK * 4, 20); // 至少收集 20 个候选
+    const collectK = Math.min(
+      this.rerankMaxCandidates(),
+      Math.max(30, topK * 8),
+    );
+    const legacyKeywordLayer = this.legacyKeywordLayerEnabled();
 
     // 原问句 + 变体（如英文改写）。只有一个问句时行为与旧实现完全一致。
     const queryList = buildQueryList(query, queryVariants);
     const tokensByQuery = queryList.map((q) => this.tokenize(q));
     const tokens = Array.from(new Set(tokensByQuery.flat()));
 
-    // 四层并发跑完所有问法，再在层内合并：不同问法的分数量纲相同
+    // 两层并发跑完所有问法，再在层内合并：不同问法的分数量纲相同
     // （同一模型/同一索引），取最高分不会把两套分数混在一起。
     const [vectorResults, rawMeiliResults, chunkResults, docResults] =
       await Promise.all([
@@ -282,32 +423,36 @@ export class RagRetrievalService {
         Promise.all(
           queryList.map((q) => this.vectorSearch(q, domain, collectK)),
         ).then(mergeChunksByChunkId),
-        // -------------------- Layer 1.5: Meilisearch BM25 全文检索 --------------------
+        // -------------------- Layer 2: Meilisearch BM25 全文检索 --------------------
+        // 非英文问句先搜归一化串（`ano ang rules ng platform` → `rules platform`），
+        // 0 命中再搜原串；两者都返回时按 chunkId 合并取高分。
         Promise.all(
-          queryList.map((q) =>
-            this.meilisearchService.searchChunks(q, domain, collectK),
-          ),
+          queryList.map((q) => this.searchFulltext(q, domain, collectK)),
         ).then(mergeChunksByChunkId),
-        // -------------------- Layer 2: Chunk 关键字检索 --------------------
-        Promise.all(
-          tokensByQuery.map((queryTokens) =>
-            queryTokens.length > 0
-              ? this.keywordSearchChunks(queryTokens, domain, collectK)
-              : Promise.resolve([] as RetrievedChunk[]),
-          ),
-        ).then(mergeChunksByChunkId),
-        // -------------------- Layer 3: 完整文档关键字检索 --------------------
-        Promise.all(
-          queryList.map((q, index) =>
-            this.keywordSearchDocs(
-              q,
-              tokensByQuery[index],
-              domain,
-              collectK,
-              minScore,
-            ),
-          ),
-        ).then(mergeChunksByChunkId),
+        // -------------------- 旧层：Chunk 关键字检索（仅回滚开关打开时） --------------------
+        legacyKeywordLayer
+          ? Promise.all(
+              tokensByQuery.map((queryTokens) =>
+                queryTokens.length > 0
+                  ? this.keywordSearchChunks(queryTokens, domain, collectK)
+                  : Promise.resolve([] as RetrievedChunk[]),
+              ),
+            ).then(mergeChunksByChunkId)
+          : Promise.resolve([] as RetrievedChunk[]),
+        // -------------------- 旧层：完整文档关键字检索（仅回滚开关打开时） --------------------
+        legacyKeywordLayer
+          ? Promise.all(
+              queryList.map((q, index) =>
+                this.keywordSearchDocs(
+                  q,
+                  tokensByQuery[index],
+                  domain,
+                  collectK,
+                  minScore,
+                ),
+              ),
+            ).then(mergeChunksByChunkId)
+          : Promise.resolve([] as RetrievedChunk[]),
       ]);
 
     // Meili 是异步索引副本：文档删除后索引可能还没清掉（或清理失败）。
@@ -364,39 +509,51 @@ export class RagRetrievalService {
     // 各层命中数：看"哪一层没货"比看总耗时更能定位问题
     const layers = {
       vector: vectorResults.length,
-      meili: meiliResults.length,
-      chunk: chunkResults.length,
-      doc: docResults.length,
+      fulltext: meiliResults.length,
+      ...(legacyKeywordLayer
+        ? { legacy: { chunk: chunkResults.length, doc: docResults.length } }
+        : {}),
     };
 
     if (merged.length === 0) {
       this.logger.debug('[retrieve] No results from any layer');
       emitStage('retrieval', {
+        mode,
         layers,
         candidates: 0,
+        rerankInput: 0,
+        rerankTimedOut: false,
+        groups: 0,
         returned: 0,
         topScore: 0,
         latencyMs: Date.now() - startedAt,
       });
       return {
         results: [],
-        debug: this.buildDebug(
+        debug: this.buildDebug({
+          mode,
           vectorResults,
-          meiliResults,
-          chunkResults,
-          docResults,
-          [],
-          0,
-          0,
-          useRerank,
-        ),
+          fulltextResults: meiliResults,
+          legacyChunkResults: legacyKeywordLayer ? chunkResults : undefined,
+          legacyDocResults: legacyKeywordLayer ? docResults : undefined,
+          finalResults: [],
+          candidates: 0,
+          rerankInput: 0,
+          rerankTimedOut: false,
+          groups: 0,
+          topScoreBeforeRerank: 0,
+          rerank: useRerank,
+          broad: broadDebug,
+        }),
       };
     }
 
     this.logger.log(
       `[retrieve] Layer raw results (before dedup): ` +
-        `vec:${vectorResults.length}, meili:${meiliResults.length}, ` +
-        `chunk:${chunkResults.length}, doc:${docResults.length}` +
+        `vec:${vectorResults.length}, fulltext:${meiliResults.length}` +
+        (legacyKeywordLayer
+          ? `, legacy-chunk:${chunkResults.length}, legacy-doc:${docResults.length}`
+          : '') +
         ` | merged: ${merged.length} unique chunks`,
     );
 
@@ -414,10 +571,20 @@ export class RagRetrievalService {
       0,
     );
 
+    const rerankInput = merged.length;
     const rerankOutcome = useRerank
-      ? await this.rerank(query, merged, topK)
-      : { results: this.fallbackSort(merged, topK), used: false };
+      ? await this.rerank(query, merged)
+      : {
+          results: this.fallbackSort(merged, topK),
+          used: false,
+          timedOut: false,
+        };
     merged = rerankOutcome.results;
+
+    // 重排后的候选是 500 字碎片；同文档多段先归并成一条，
+    // 门卫与最终截断都按「文档」而不是「碎片」判断。
+    const grouped = await this.groupByDocument(merged);
+    merged = grouped;
 
     // ── 相关性门卫 ──
     // 旧规则是「关键词层命中就放行」，但英文/Taglish 负样本会被 account /
@@ -435,12 +602,18 @@ export class RagRetrievalService {
         meiliResults.length > 0,
       topVectorScore,
     );
-    merged = gate.results;
+    // 按组最高分截断到 topK 个文档，同一文档不占多个结果位。
+    merged = gate.results.slice(0, topK);
     const gateThreshold = gate.lexicalMinScore;
+    const groups = grouped.length;
 
     emitStage('retrieval', {
+      mode,
       layers,
       candidates,
+      rerankInput,
+      rerankTimedOut: rerankOutcome.timedOut,
+      groups,
       returned: merged.length,
       // 两个分不能混：rerank 前的分是混合量纲，只看它判断不了最终质量
       topScoreBeforeRerank: Number(topScore.toFixed(4)),
@@ -459,50 +632,86 @@ export class RagRetrievalService {
 
     return {
       results: merged,
-      debug: this.buildDebug(
+      debug: this.buildDebug({
+        mode,
         vectorResults,
-        meiliResults,
-        chunkResults,
-        docResults,
-        merged,
+        fulltextResults: meiliResults,
+        legacyChunkResults: legacyKeywordLayer ? chunkResults : undefined,
+        legacyDocResults: legacyKeywordLayer ? docResults : undefined,
+        finalResults: merged,
         candidates,
-        topScore,
-        useRerank,
-        {
+        rerankInput,
+        rerankTimedOut: rerankOutcome.timedOut,
+        groups,
+        topScoreBeforeRerank: topScore,
+        rerank: useRerank,
+        relevanceGate: {
           applied: gate.applied,
           threshold: gateThreshold,
           floor: gate.floor,
           blocked: gate.blocked,
           reason: gate.reason,
         },
-      ),
+        broad: broadDebug,
+      }),
     };
   }
 
-  /** 汇总四层的召回明细；docId 按层内出现顺序去重。 */
-  private buildDebug(
-    vectorResults: RetrievedChunk[],
-    meiliResults: RetrievedChunk[],
-    chunkResults: RetrievedChunk[],
-    docResults: RetrievedChunk[],
-    finalResults: RetrievedChunk[],
-    candidates: number,
-    topScoreBeforeRerank: number,
-    rerank: boolean,
-    relevanceGate: RetrievalDebug['relevanceGate'] = null,
-  ): RetrievalDebug {
+  /** 汇总各层召回明细；docId 按层内出现顺序去重。 */
+  private buildDebug(input: {
+    mode: QueryMode;
+    vectorResults: RetrievedChunk[];
+    fulltextResults: RetrievedChunk[];
+    legacyChunkResults?: RetrievedChunk[];
+    legacyDocResults?: RetrievedChunk[];
+    finalResults: RetrievedChunk[];
+    candidates: number;
+    rerankInput: number;
+    rerankTimedOut: boolean;
+    groups: number;
+    topScoreBeforeRerank: number;
+    rerank: boolean;
+    relevanceGate?: RetrievalDebug['relevanceGate'];
+    broad?: RetrievalDebug['broad'];
+  }): RetrievalDebug {
+    const {
+      mode,
+      vectorResults,
+      fulltextResults,
+      legacyChunkResults,
+      legacyDocResults,
+      finalResults,
+      candidates,
+      rerankInput,
+      rerankTimedOut,
+      groups,
+      topScoreBeforeRerank,
+      rerank,
+      relevanceGate = null,
+      broad,
+    } = input;
     const layer = (chunks: RetrievedChunk[]) => ({
       count: chunks.length,
       docIds: [...new Set(chunks.map((c) => c.docId))],
     });
     return {
+      mode,
       layers: {
         vector: layer(vectorResults),
-        meili: layer(meiliResults),
-        chunk: layer(chunkResults),
-        doc: layer(docResults),
+        fulltext: layer(fulltextResults),
+        ...(legacyChunkResults || legacyDocResults
+          ? {
+              legacy: {
+                chunk: layer(legacyChunkResults ?? []),
+                doc: layer(legacyDocResults ?? []),
+              },
+            }
+          : {}),
       },
       candidates,
+      rerankInput,
+      rerankTimedOut,
+      groups,
       returned: finalResults.length,
       topScoreBeforeRerank: Number.isFinite(topScoreBeforeRerank)
         ? Number(topScoreBeforeRerank.toFixed(4))
@@ -512,6 +721,7 @@ export class RagRetrievalService {
       ),
       rerank,
       relevanceGate,
+      ...(broad ? { broad } : {}),
     };
   }
 
@@ -562,6 +772,168 @@ export class RagRetrievalService {
   }
 
   // ===========================================================================
+  // 文档归并与章节还原
+  // ===========================================================================
+
+  /**
+   * 按 documentId 分组：组内按章节/分块顺序还原，组分数取组内最高分。
+   * 同一文档不再占多个结果位。
+   */
+  private async groupByDocument(
+    chunks: RetrievedChunk[],
+  ): Promise<RetrievedChunk[]> {
+    if (chunks.length === 0) return [];
+
+    const groups = new Map<string, RetrievedChunk[]>();
+    for (const chunk of chunks) {
+      const list = groups.get(chunk.documentId) ?? [];
+      list.push(chunk);
+      groups.set(chunk.documentId, list);
+    }
+
+    const sections = await this.fetchSections(chunks);
+    const grouped: RetrievedChunk[] = [];
+
+    for (const list of groups.values()) {
+      const ordered = [...list].sort(compareRetrievalOrder);
+      const top = ordered.reduce(
+        (best, chunk) => (chunk.score > best.score ? chunk : best),
+        ordered[0],
+      );
+      grouped.push({
+        ...top,
+        content: this.assembleGroupContent(ordered, sections),
+        score: top.score,
+      });
+    }
+
+    // 保持输入顺序：候选列表已由 reranker（或 RRF 回退）排好，
+    // 每组第一次出现的位置就是该文档的最高排名。
+    return grouped;
+  }
+
+  /** 批量取章节正文；Prisma delegate 缺失或查询失败时退回按分块拼接。 */
+  private async fetchSections(
+    chunks: RetrievedChunk[],
+  ): Promise<Map<string, { content: string }>> {
+    const sectionIds = [
+      ...new Set(chunks.map((c) => c.sectionId).filter(Boolean)),
+    ] as string[];
+    if (sectionIds.length === 0) return new Map();
+
+    const delegate = (this.prisma as any).documentSection;
+    if (!delegate || typeof delegate.findMany !== 'function') {
+      this.logger.warn(
+        '[grouping] DocumentSection delegate unavailable, falling back to chunk join',
+      );
+      return new Map();
+    }
+
+    try {
+      const rows: Array<{ id: string; content: string }> =
+        await delegate.findMany({
+          where: { id: { in: sectionIds } },
+          select: { id: true, content: true },
+        });
+      return new Map(rows.map((row) => [row.id, { content: row.content }]));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(
+        `[grouping] section fetch failed, falling back to chunk join: ${message}`,
+      );
+      return new Map();
+    }
+  }
+
+  /**
+   * 组内按**命中分数**降序拼装，命中节永远排在最前。
+   *
+   * 下游 `buildRagDocuments` 按每文档预算从头部截断：如果这里按文档顺序拼，
+   * 低分的前文先把预算吃掉，真正命中的后段小节会被切掉（退货损坏、退券、
+   * COD 拒收都因此丢过答案）。组内排序仍用 `compareRetrievalOrder` 保证
+   * 同分时稳定，章节内的分块顺序不受影响。
+   */
+  private assembleGroupContent(
+    ordered: RetrievedChunk[],
+    sections: Map<string, { content: string }>,
+  ): string {
+    const parts: string[] = [];
+    const emittedSections = new Set<string>();
+    const byRelevance = [...ordered].sort(
+      (a, b) => b.score - a.score || compareRetrievalOrder(a, b),
+    );
+
+    for (const chunk of byRelevance) {
+      const section = chunk.sectionId
+        ? sections.get(chunk.sectionId)
+        : undefined;
+      if (chunk.sectionId && section) {
+        if (emittedSections.has(chunk.sectionId)) continue;
+        emittedSections.add(chunk.sectionId);
+        // 章节内仍按文档顺序还原，避免同一节里的分块乱序。
+        const sectionChunks = ordered.filter(
+          (c) => c.sectionId === chunk.sectionId,
+        );
+        parts.push(this.restoreSection(section.content, sectionChunks));
+        continue;
+      }
+      parts.push(chunk.content);
+    }
+
+    return parts.join('\n\n…\n\n');
+  }
+
+  /**
+   * 选中分块覆盖章节 ≥60% 时取章节全文（字符数作为 token 代理）；
+   * 否则按 charStart/charEnd 拼接，缺口显式标 `…`。
+   */
+  private restoreSection(
+    sectionContent: string,
+    chunks: RetrievedChunk[],
+  ): string {
+    if (!sectionContent) return chunks.map((c) => c.content).join('\n…\n');
+
+    const coveredChars = chunks.reduce(
+      (sum, chunk) => sum + chunk.content.length,
+      0,
+    );
+    if (coveredChars / sectionContent.length >= 0.6) {
+      return sectionContent;
+    }
+
+    const ranges = chunks
+      .filter(
+        (chunk) =>
+          typeof chunk.charStart === 'number' &&
+          typeof chunk.charEnd === 'number',
+      )
+      .map((chunk) => ({
+        start: Math.max(0, chunk.charStart as number),
+        end: Math.min(sectionContent.length, chunk.charEnd as number),
+      }))
+      .filter((range) => range.end > range.start)
+      .sort((a, b) => a.start - b.start);
+
+    if (ranges.length === 0) {
+      return chunks.map((chunk) => chunk.content).join('\n…\n');
+    }
+
+    const merged: Array<{ start: number; end: number }> = [];
+    for (const range of ranges) {
+      const last = merged[merged.length - 1];
+      if (last && range.start <= last.end) {
+        last.end = Math.max(last.end, range.end);
+      } else {
+        merged.push({ ...range });
+      }
+    }
+
+    return merged
+      .map((range) => sectionContent.slice(range.start, range.end))
+      .join('\n…\n');
+  }
+
+  // ===========================================================================
   // Layer 1: pgvector 语义检索
   // ===========================================================================
   //
@@ -602,6 +974,11 @@ export class RagRetrievalService {
           dc.id               AS chunk_id,
           dc.chunk_index      AS chunk_index,
           dc.content          AS content,
+          dc.section_id       AS section_id,
+          dc.section_index    AS section_index,
+          dc.heading_path     AS heading_path,
+          dc.char_start       AS char_start,
+          dc.char_end         AS char_end,
           kd.id               AS document_id,
           kd.title            AS title,
           kd.domain           AS domain,
@@ -639,6 +1016,11 @@ export class RagRetrievalService {
         chunkId: r.chunk_id,
         chunkIndex: r.chunk_index,
         content: r.content,
+        sectionId: r.section_id ?? undefined,
+        sectionIndex: r.section_index ?? undefined,
+        headingPath: r.heading_path ?? undefined,
+        charStart: r.char_start ?? undefined,
+        charEnd: r.char_end ?? undefined,
         documentId: r.document_id,
         title: r.title,
         domain: r.domain,
@@ -655,6 +1037,30 @@ export class RagRetrievalService {
       this.logger.warn(`[vectorSearch] pgvector query failed: ${message}`);
       return [];
     }
+  }
+
+  /**
+   * 全文检索：非英文问句先归一化再搜，归一化 0 命中才回退原串。
+   * 纯英文查询只搜一次，行为与改动前一致。
+   */
+  private async searchFulltext(
+    query: string,
+    domain: string | undefined,
+    collectK: number,
+  ): Promise<RetrievedChunk[]> {
+    const normalized = normalizeNonEnglishQuery(query);
+    if (normalized) {
+      const hits = await this.meilisearchService.searchChunks(
+        normalized,
+        domain,
+        collectK,
+      );
+      if (hits.length > 0) return hits;
+      this.logger.debug(
+        `[searchFulltext] normalized query "${normalized}" returned 0 hits, retrying original`,
+      );
+    }
+    return this.meilisearchService.searchChunks(query, domain, collectK);
   }
 
   // ===========================================================================
@@ -702,6 +1108,11 @@ export class RagRetrievalService {
           dc.id               AS chunk_id,
           dc.chunk_index      AS chunk_index,
           dc.content          AS content,
+          dc.section_id       AS section_id,
+          dc.section_index    AS section_index,
+          dc.heading_path     AS heading_path,
+          dc.char_start       AS char_start,
+          dc.char_end         AS char_end,
           kd.id               AS document_id,
           kd.title            AS title,
           kd.domain           AS domain,
@@ -746,6 +1157,11 @@ export class RagRetrievalService {
         chunkId: r.chunk_id,
         chunkIndex: r.chunk_index,
         content: r.content,
+        sectionId: r.section_id ?? undefined,
+        sectionIndex: r.section_index ?? undefined,
+        headingPath: r.heading_path ?? undefined,
+        charStart: r.char_start ?? undefined,
+        charEnd: r.char_end ?? undefined,
         documentId: r.document_id,
         title: r.title,
         domain: r.domain,
@@ -769,6 +1185,12 @@ export class RagRetrievalService {
   // 原始 Phase 1 retrieve() 逻辑的保留版。
   // 在 KnowledgeDocument 上做全表扫描 + JS 评分。
   // 性能最差但覆盖最全：即使 chunk 完全不存在也能查到。
+  //
+  // 只兜底「当前版本还没有 chunk」的文档：有 chunk 的文档一律走前三层的
+  // 切片检索。整篇正文当一条结果会同时踩两个坑——
+  //   1. 和切片抢 topK 名额，长文档后半篇的切片反而进不来；
+  //   2. 装配阶段按结果条数均分预算，整篇会被截断（约 1955 字符），
+  //      长文档后半篇到不了模型（2026-12-10「平台规则」只答到第 3 步）。
   // ===========================================================================
 
   private async keywordSearchDocs(
@@ -788,7 +1210,13 @@ export class RagRetrievalService {
       // 版本过滤：这一层读的是 Document.content（最新写入的正文），不是某一版的 chunk。
       // 正在暂存新版本的文档（version > activeVersion）如果参与，就会把还没上线的
       // 正文提前返回给用户——那正是"规则改了但用户看到的是新版/旧版对不上"的另一条路径。
-      const docs = allDocs.filter((d) => d.activeVersion === d.version);
+      let docs = allDocs.filter((d) => d.activeVersion === d.version);
+
+      if (docs.length === 0) return [];
+
+      // 有「当前对外版本」chunk 的文档交给切片层，整篇兜底不参与。
+      const chunkedDocIds = await this.findDocsWithActiveVersionChunks(docs);
+      docs = docs.filter((doc) => !chunkedDocIds.has(doc.id));
 
       if (docs.length === 0) return [];
 
@@ -845,6 +1273,39 @@ export class RagRetrievalService {
       this.logger.warn(`[keywordSearchDocs] failed: ${message}`);
       return [];
     }
+  }
+
+  /**
+   * 找出「当前对外版本已经有 chunk」的文档 id。
+   *
+   * 判断条件是 chunk.documentVersion === document.activeVersion：
+   * 只有这一版 chunk 会被切片层检索到。文档如果只残留旧版本 chunk，
+   * 切片层查不到，仍然需要整篇兜底。
+   */
+  private async findDocsWithActiveVersionChunks(
+    docs: Array<{ id: string; activeVersion: number }>,
+  ): Promise<Set<string>> {
+    const rows = await this.prisma.$queryRawUnsafe<
+      Array<{ document_id: string; document_version: number }>
+    >(
+      `SELECT DISTINCT document_id, document_version
+         FROM document_chunks
+        WHERE document_id = ANY($1::varchar[])`,
+      docs.map((doc) => doc.id),
+    );
+
+    const versionsByDoc = new Map<string, Set<number>>();
+    for (const row of rows ?? []) {
+      const versions = versionsByDoc.get(row.document_id) ?? new Set<number>();
+      versions.add(Number(row.document_version));
+      versionsByDoc.set(row.document_id, versions);
+    }
+
+    return new Set(
+      docs
+        .filter((doc) => versionsByDoc.get(doc.id)?.has(doc.activeVersion))
+        .map((doc) => doc.id),
+    );
   }
 
   // ===========================================================================
@@ -1027,6 +1488,8 @@ export class RagRetrievalService {
    * 真实问法校准：离题负样本 top ≤0.016，正样本最低 0.036。
    */
   private relevanceFloor(): number {
+    const configured = getAiConfig('retrieval.relevanceFloor');
+    if (typeof configured === 'number') return configured;
     const raw = Number(
       this.configService.get<string>('RAG_RELEVANCE_FLOOR', '0.03'),
     );
@@ -1047,6 +1510,8 @@ export class RagRetrievalService {
    * 且关键词层没命中时作为第三证据使用。
    */
   private cjkVectorAnchor(): number {
+    const configured = getAiConfig('retrieval.cjkVectorAnchor');
+    if (typeof configured === 'number') return configured;
     const raw = Number(
       this.configService.get<string>('RAG_CJK_VECTOR_ANCHOR', '0.6'),
     );
@@ -1058,6 +1523,8 @@ export class RagRetrievalService {
    * 中文问英文知识库属于跨语言匹配，分数量纲和拉丁文不同，不能共用 0.03。
    */
   private cjkRelevanceFloor(): number {
+    const configured = getAiConfig('retrieval.cjkRelevanceFloor');
+    if (typeof configured === 'number') return configured;
     const raw = Number(
       this.configService.get<string>('RAG_CJK_RELEVANCE_FLOOR', '0.131'),
     );
@@ -1070,6 +1537,8 @@ export class RagRetrievalService {
    * 负样本在这个区间里的基本都是“有话题词、但不是知识库问题”。
    */
   private lexicalAnchorMinScore(): number {
+    const configured = getAiConfig('retrieval.lexicalMinScore');
+    if (typeof configured === 'number') return configured;
     const raw = Number(
       this.configService.get<string>('RAG_LEXICAL_MIN_SCORE', '0.15'),
     );
@@ -1084,7 +1553,7 @@ export class RagRetrievalService {
     if (tokens.length === 0) return true; // 没有可判断的词，不据此拒绝
 
     const haystacks = chunks.map((c) =>
-      `${c.title} ${c.content} ${c.keywords.join(' ')}`.toLowerCase(),
+      `${c.title} ${c.headingPath ?? ''} ${c.content} ${c.keywords.join(' ')}`.toLowerCase(),
     );
     return tokens.some((token) => {
       if (!/^[a-z0-9]+$/.test(token)) {
@@ -1098,37 +1567,868 @@ export class RagRetrievalService {
   private async rerank(
     query: string,
     chunks: RetrievedChunk[],
-    topK: number,
-  ): Promise<{ results: RetrievedChunk[]; used: boolean }> {
-    if (chunks.length === 0) return { results: chunks, used: false };
+  ): Promise<{ results: RetrievedChunk[]; used: boolean; timedOut: boolean }> {
+    if (chunks.length === 0) {
+      return { results: chunks, used: false, timedOut: false };
+    }
 
-    const documents = chunks.map((c) => c.content);
+    // 标题与章节路径给 reranker 更多上下文：单看 500 字碎片，
+    // 同一文档里的相似小节很难区分。
+    const documents = chunks.map((c) =>
+      [c.title, c.headingPath, c.content].filter(Boolean).join('\n'),
+    );
 
-    const results = await this.aiService.rerank(query, documents);
+    const timeoutMs = this.rerankTimeoutMs();
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+    let results: Awaited<ReturnType<AiService['rerank']>> | null = null;
+
+    try {
+      results = await Promise.race([
+        this.aiService.rerank(query, documents),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve(null);
+          }, timeoutMs);
+        }),
+      ]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(
+        `[rerank] reranker failed, falling back to RRF order: ${message}`,
+      );
+      return {
+        results: this.fallbackSort(chunks),
+        used: false,
+        timedOut: false,
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    if (timedOut) {
+      this.logger.warn(
+        `[rerank] timed out after ${timeoutMs}ms with ${chunks.length} candidates, falling back to RRF order`,
+      );
+      return {
+        results: this.fallbackSort(chunks),
+        used: true,
+        timedOut: true,
+      };
+    }
 
     if (!results || results.length === 0) {
       this.logger.warn(
         '[rerank] AiService.rerank returned empty/null, falling back to unranked results',
       );
-      return { results: this.fallbackSort(chunks, topK), used: false };
+      return {
+        results: this.fallbackSort(chunks),
+        used: false,
+        timedOut: false,
+      };
     }
 
-    // 按 reranker 分数降序排列，取 topK
+    // 全池排序，不在这里按 topK 切片：后面按文档归并后再截断。
     const reranked = results
       .filter((r) => r.index >= 0 && r.index < chunks.length)
       .sort((a, b) => b.relevance_score - a.relevance_score)
-      .slice(0, topK)
       .map((r) => ({
         ...chunks[r.index],
         score: r.relevance_score, // 用 reranker 分数覆盖原始分数
       }));
 
     this.logger.log(
-      `[rerank] Reranker re-ranked ${chunks.length} chunks → top ${reranked.length} ` +
+      `[rerank] Reranker re-ranked ${chunks.length} chunks → ${reranked.length} candidates ` +
         `(top score: ${reranked[0]?.score.toFixed(4) ?? 'N/A'})`,
     );
 
-    return { results: reranked, used: true };
+    return { results: reranked, used: true, timedOut: false };
+  }
+
+  /** 重排超时：默认 1800ms，超时回退 RRF 顺序。 */
+  private rerankTimeoutMs(): number {
+    const configured = getAiConfig('retrieval.rerankTimeoutMs');
+    return typeof configured === 'number' ? configured : 1800;
+  }
+
+  /**
+   * 旧 ILIKE 关键词层回滚开关，默认关闭。
+   * 子串匹配对菲语助词（ang/ng）会产生噪声命中，配置中心可临时打开。
+   */
+  private legacyKeywordLayerEnabled(): boolean {
+    return getAiConfig('retrieval.legacyKeywordLayer.enabled') === true;
+  }
+
+  /**
+   * 泛问题文档模式总开关，默认开启。
+   * 关闭后所有查询都走片段检索，用于一键回退。
+   */
+  private broadModeEnabled(): boolean {
+    return getAiConfig('retrieval.broadMode.enabled') !== false;
+  }
+
+  /**
+   * 解析本轮查询模式。任何异常都收敛为 specific：
+   * 泛问判定不可靠时，宁可回答得窄一点，也不能因为路由把检索打空。
+   */
+  private async resolveRoute(
+    query: string,
+    domain?: string,
+  ): Promise<RouteResult> {
+    if (!this.broadModeEnabled()) {
+      return { mode: 'specific', reason: 'broad_mode_disabled', signals: [] };
+    }
+    if (!this.queryRouter) {
+      return { mode: 'specific', reason: 'router_unavailable', signals: [] };
+    }
+    return this.queryRouter.route(query, domain);
+  }
+
+  // ===========================================================================
+  // broad 模式：section 召回 → 短文本重排 → 按文档聚合 → H2 aspect → 整节装配
+  // ===========================================================================
+  //
+  // 泛问题要的是「覆盖」，不是「最相似的 500 字」。所以这里换一套取数单元：
+  //   召回层：section 摘要 BM25 + 摘要向量（都是短文本，权重稳定）
+  //   选择层：按文档聚合，选 1–2 篇；文档内按 H2 aspect 展开整节
+  //   装配层：整省或整省省略，绝不切半张表
+  //
+  // 任一环节不可用都返回 degradedReason，由调用方退回 specific，不返回空答案。
+  // ===========================================================================
+
+  private async retrieveBroadDetailed(
+    query: string,
+    options: { domain?: string; topK: number; useRerank: boolean },
+  ): Promise<
+    | { ok: true; results: RetrievedChunk[]; debug: RetrievalDebug }
+    | { ok: false; degradedReason: string }
+  > {
+    const { domain, topK, useRerank } = options;
+    const startedAt = Date.now();
+
+    const [fulltext, vector] = await Promise.all([
+      this.searchSectionFulltext(query, domain, BROAD_COLLECT_K),
+      this.sectionVectorSearch(query, domain, BROAD_COLLECT_K),
+    ]);
+
+    const merged = this.mergeSectionCandidates([fulltext, vector]);
+    let degradedReason: string | undefined;
+    let headingFallback: SectionCandidate[] = [];
+    if (merged.length === 0) {
+      // 摘要缺失（或 section 索引尚未建好）时的兜底召回：
+      // 直接用 headingPath / 标题 / 首段做词面匹配，保证本轮仍有证据可用。
+      headingFallback = await this.sectionHeadingFallbackSearch(
+        query,
+        domain,
+        BROAD_COLLECT_K,
+      );
+      if (headingFallback.length === 0) {
+        return { ok: false, degradedReason: 'section_recall_empty' };
+      }
+      merged.push(...this.mergeSectionCandidates([headingFallback]));
+      degradedReason = 'summary_missing_fallback';
+    }
+
+    // Meili / 向量结果可能来自已删或停用文档，按权威表复核后再用。
+    const live = await this.filterLiveSectionCandidates(merged);
+    if (live.length === 0) {
+      return { ok: false, degradedReason: 'section_docs_unavailable' };
+    }
+
+    const topScoreBeforeRerank = Math.max(...live.map((c) => c.score));
+    const topVectorScore = vector.reduce(
+      (max, item) => Math.max(max, item.score),
+      0,
+    );
+
+    const rerankOutcome = useRerank
+      ? await this.rerankSections(query, live)
+      : {
+          results: this.sortSectionsByRrf(live),
+          used: false,
+          timedOut: false,
+        };
+    if (rerankOutcome.timedOut) {
+      // 非致命降级：仍用 RRF 顺序装配，但把原因带进 debug。
+      degradedReason = 'rerank_timeout';
+    }
+    const ranked = rerankOutcome.results;
+
+    const groups = this.groupSectionsByDocument(ranked);
+    const selected = this.selectBroadDocuments(
+      groups,
+      this.broadMaxDocuments(),
+      this.broadLeadThreshold(),
+      topK,
+    );
+
+    const results: RetrievedChunk[] = [];
+    for (const group of selected) {
+      const assembled = await this.assembleBroadDocument(group);
+      if (assembled) results.push(assembled);
+    }
+
+    if (results.length === 0) {
+      return { ok: false, degradedReason: 'section_content_missing' };
+    }
+
+    const includedSections = results.flatMap(
+      (result) => result.includedSections ?? [],
+    );
+    const omittedSections = results.flatMap(
+      (result) => result.omittedSections ?? [],
+    );
+
+    const layerSummary = {
+      vector: { count: vector.length, docIds: this.sectionDocIds(vector) },
+      fulltext: {
+        count: fulltext.length,
+        docIds: this.sectionDocIds(fulltext),
+      },
+      ...(headingFallback.length > 0
+        ? {
+            headingFallback: {
+              count: headingFallback.length,
+              docIds: this.sectionDocIds(headingFallback),
+            },
+          }
+        : {}),
+    };
+
+    emitStage('retrieval', {
+      mode: 'broad',
+      layers: layerSummary,
+      candidates: merged.length,
+      rerankInput: live.length,
+      rerankTimedOut: rerankOutcome.timedOut,
+      groups: selected.length,
+      returned: results.length,
+      topScoreBeforeRerank: Number(topScoreBeforeRerank.toFixed(4)),
+      topVectorScore: Number(topVectorScore.toFixed(4)),
+      topScoreAfterRerank: Number((results[0]?.score ?? 0).toFixed(4)),
+      rerank: useRerank,
+      broad: {
+        documents: results.length,
+        included: includedSections.length,
+        omitted: omittedSections.length,
+        ...(degradedReason ? { degradedReason } : {}),
+      },
+      latencyMs: Date.now() - startedAt,
+    });
+
+    return {
+      ok: true,
+      results,
+      debug: {
+        mode: 'broad',
+        layers: layerSummary,
+        candidates: merged.length,
+        rerankInput: live.length,
+        rerankTimedOut: rerankOutcome.timedOut,
+        groups: selected.length,
+        returned: results.length,
+        topScoreBeforeRerank: Number.isFinite(topScoreBeforeRerank)
+          ? Number(topScoreBeforeRerank.toFixed(4))
+          : 0,
+        topVectorScore: Number(topVectorScore.toFixed(4)),
+        rerank: useRerank,
+        relevanceGate: null,
+        broad: {
+          documents: results.length,
+          includedSections,
+          omittedSections,
+          ...(degradedReason ? { degradedReason } : {}),
+        },
+      },
+    };
+  }
+
+  /**
+   * section 全文召回：沿用非英文归一化，先搜归一化串，0 命中再搜原串。
+   * 索引方法不存在（旧装配 / 测试替身）时返回空，由调用方降级。
+   */
+  private async searchSectionFulltext(
+    query: string,
+    domain: string | undefined,
+    topK: number,
+  ): Promise<SectionCandidate[]> {
+    const service = this.meilisearchService as unknown as {
+      searchSections?: (q: string, d?: string, k?: number) => Promise<any[]>;
+    };
+    if (typeof service.searchSections !== 'function') return [];
+
+    const toCandidates = (hits: any[]): SectionCandidate[] =>
+      (hits ?? []).map((hit) => ({
+        sectionId: hit.sectionId || hit.id || '',
+        documentId: hit.documentId || '',
+        documentVersion: Number(hit.documentVersion ?? 1),
+        sectionIndex: Number(hit.sectionIndex ?? 0),
+        headingPath: hit.headingPath || '',
+        title: hit.title || '',
+        summary: hit.summary || '',
+        domain: hit.domain || '',
+        docId: hit.docId || '',
+        keywords: Array.isArray(hit.keywords) ? hit.keywords : [],
+        priority: hit.priority || '',
+        contentType: hit.contentType || '',
+        score: typeof hit.score === 'number' ? hit.score : 0,
+      }));
+
+    try {
+      const normalized = normalizeNonEnglishQuery(query);
+      if (normalized) {
+        const hits = await service.searchSections(normalized, domain, topK);
+        if (hits.length > 0) return toCandidates(hits);
+      }
+      const hits = await service.searchSections(query, domain, topK);
+      return toCandidates(hits);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(`[broad] section fulltext failed: ${message}`);
+      return [];
+    }
+  }
+
+  /**
+   * summary 向量召回：只查当前对外版本、未删除且有摘要向量的 section。
+   * 失败返回空，由另一层与降级路径兜住。
+   */
+  private async sectionVectorSearch(
+    query: string,
+    domain: string | undefined,
+    topK: number,
+  ): Promise<SectionCandidate[]> {
+    try {
+      const vec = await this.aiService.generateEmbedding(query, {
+        task: 'retrieval.query',
+      });
+      if (!vec || vec.length === 0) return [];
+
+      const vectorStr = `[${vec.join(',')}]`;
+      let sql = `
+        SELECT
+          ds.id               AS section_id,
+          ds.section_index    AS section_index,
+          ds.heading_path     AS heading_path,
+          ds.title            AS title,
+          ds.summary          AS summary,
+          ds.document_id      AS document_id,
+          ds.document_version AS document_version,
+          kd.domain           AS domain,
+          kd.doc_id           AS doc_id,
+          (kd.keywords || kd.auto_keywords) AS keywords,
+          kd.priority         AS priority,
+          kd.content_type     AS content_type,
+          1 - (ds.summary_embedding <=> $1::vector) AS similarity
+        FROM document_sections ds
+        JOIN knowledge_documents kd ON kd.id = ds.document_id
+        WHERE ds.summary_embedding IS NOT NULL
+          AND kd.is_active = true
+          AND kd.deleted_at IS NULL
+          AND ds.document_version = kd.active_version
+      `;
+      const params: any[] = [vectorStr];
+
+      if (domain) {
+        params.push(domain);
+        sql += ` AND kd.domain = $${params.length}::varchar`;
+      }
+
+      sql += ` ORDER BY similarity DESC LIMIT $${params.length + 1}::smallint`;
+      params.push(topK);
+
+      const rows: any[] = await this.prisma.$queryRawUnsafe(sql, ...params);
+      return (rows ?? []).map((row) => ({
+        sectionId: row.section_id,
+        documentId: row.document_id,
+        documentVersion: Number(row.document_version),
+        sectionIndex: Number(row.section_index ?? 0),
+        headingPath: row.heading_path ?? '',
+        title: row.title ?? '',
+        summary: row.summary ?? '',
+        domain: row.domain ?? '',
+        docId: row.doc_id ?? '',
+        keywords: this.parsePgArray(row.keywords),
+        priority: row.priority ?? '',
+        contentType: row.content_type ?? '',
+        score: Number(row.similarity),
+      }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(`[broad] section vector search failed: ${message}`);
+      return [];
+    }
+  }
+
+  /**
+   * 摘要缺失时的词面兜底召回：直接查 PG 的 section 行，
+   * 用 headingPath / 标题 / 正文前 300 字匹配查询词。
+   *
+   * 为什么需要它：section 索引只收录有摘要的行（indexSections 会跳过
+   * 无摘要 section），新库/摘要失败时 broad 会一层都召不回。兜底层保证
+   * 这种状态下本轮仍能按章节覆盖回答，而不是整轮降级成片段检索。
+   */
+  private async sectionHeadingFallbackSearch(
+    query: string,
+    domain: string | undefined,
+    topK: number,
+  ): Promise<SectionCandidate[]> {
+    const tokens = this.tokenize(query);
+    if (tokens.length === 0) return [];
+
+    try {
+      const patterns = tokens.map((token) => `%${token}%`);
+      // 命中词项越多越靠前；同分按 sectionIndex，保持章节顺序。
+      const hitScore = tokens
+        .map(
+          (_, i) =>
+            `(CASE WHEN ds.heading_path ILIKE $${i + 1}::varchar THEN 1 ELSE 0 END` +
+            ` + CASE WHEN ds.title ILIKE $${i + 1}::varchar THEN 1 ELSE 0 END` +
+            ` + CASE WHEN left(ds.content, 300) ILIKE $${i + 1}::varchar THEN 0.5 ELSE 0 END)`,
+        )
+        .join(' + ');
+      const conditions = tokens
+        .map(
+          (_, i) =>
+            `(ds.heading_path ILIKE $${i + 1}::varchar OR ds.title ILIKE $${i + 1}::varchar OR left(ds.content, 300) ILIKE $${i + 1}::varchar)`,
+        )
+        .join(' OR ');
+
+      let sql = `
+        SELECT
+          ds.id               AS section_id,
+          ds.section_index    AS section_index,
+          ds.heading_path     AS heading_path,
+          ds.title            AS title,
+          COALESCE(ds.summary, left(ds.content, 300)) AS summary,
+          ds.document_id      AS document_id,
+          ds.document_version AS document_version,
+          kd.domain           AS domain,
+          kd.doc_id           AS doc_id,
+          (kd.keywords || kd.auto_keywords) AS keywords,
+          kd.priority         AS priority,
+          kd.content_type     AS content_type,
+          0.5::float8         AS similarity
+        FROM document_sections ds
+        JOIN knowledge_documents kd ON kd.id = ds.document_id
+        WHERE (${conditions})
+          AND kd.is_active = true
+          AND kd.deleted_at IS NULL
+          AND ds.document_version = kd.active_version
+      `;
+      const params: any[] = [...patterns];
+
+      if (domain) {
+        params.push(domain);
+        sql += ` AND kd.domain = $${params.length}::varchar`;
+      }
+
+      sql += ` ORDER BY (${hitScore}) DESC, ds.section_index ASC LIMIT $${params.length + 1}::smallint`;
+      params.push(topK);
+
+      const rows: any[] = await this.prisma.$queryRawUnsafe(sql, ...params);
+      this.logger.log(
+        `[broad.fallback] ${rows?.length ?? 0} section(s) matched by heading/first paragraph`,
+      );
+      return (rows ?? []).map((row) => ({
+        sectionId: row.section_id,
+        documentId: row.document_id,
+        documentVersion: Number(row.document_version),
+        sectionIndex: Number(row.section_index ?? 0),
+        headingPath: row.heading_path ?? '',
+        title: row.title ?? '',
+        summary: row.summary ?? '',
+        domain: row.domain ?? '',
+        docId: row.doc_id ?? '',
+        keywords: this.parsePgArray(row.keywords),
+        priority: row.priority ?? '',
+        contentType: row.content_type ?? '',
+        score: 0.5,
+      }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(`[broad.fallback] heading search failed: ${message}`);
+      return [];
+    }
+  }
+
+  /**
+   * 两层 section 候选按 sectionId 合并：分数取 max，RRF 分累加。
+   * 与 chunk 层同口径：层内量纲一致，跨层只比排名。
+   */
+  private mergeSectionCandidates(
+    lists: SectionCandidate[][],
+  ): SectionCandidate[] {
+    const merged = new Map<string, SectionCandidate>();
+    const rrf = new Map<string, number>();
+
+    for (const list of lists) {
+      [...list]
+        .sort((a, b) => b.score - a.score)
+        .forEach((candidate, index) => {
+          const key =
+            candidate.sectionId ||
+            `${candidate.documentId}:${candidate.sectionIndex}`;
+          rrf.set(key, (rrf.get(key) ?? 0) + 1 / (RRF_K + index + 1));
+          const existing = merged.get(key);
+          if (!existing || candidate.score > existing.score) {
+            merged.set(key, candidate);
+          }
+        });
+    }
+
+    return Array.from(merged.entries()).map(([key, candidate]) => ({
+      ...candidate,
+      rrfScore: rrf.get(key) ?? 0,
+    }));
+  }
+
+  /** 与 chunk 层同样的存活校验：Meili / 向量结果必须对应未删除、启用的文档。 */
+  private async filterLiveSectionCandidates(
+    candidates: SectionCandidate[],
+  ): Promise<SectionCandidate[]> {
+    const documentIds = Array.from(
+      new Set(candidates.map((c) => c.documentId).filter(Boolean)),
+    );
+    if (documentIds.length === 0) return [];
+
+    try {
+      const alive = await this.prisma.knowledgeDocument.findMany({
+        where: { id: { in: documentIds }, deletedAt: null, isActive: true },
+        select: { id: true },
+      });
+      const aliveIds = new Set(alive.map((doc) => doc.id));
+      return candidates.filter((c) => aliveIds.has(c.documentId));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(
+        `[broad] section liveness check failed, dropping all: ${message}`,
+      );
+      return [];
+    }
+  }
+
+  /**
+   * 对 section 摘要做短文本重排；超时或失败回退 RRF 顺序。
+   * rerank 输入只含标题路径 + 摘要：泛问题看的是「这一节讲什么」，
+   * 不需要 500 字正文。
+   */
+  private async rerankSections(
+    query: string,
+    sections: SectionCandidate[],
+  ): Promise<{
+    results: SectionCandidate[];
+    used: boolean;
+    timedOut: boolean;
+  }> {
+    if (sections.length === 0) {
+      return { results: sections, used: false, timedOut: false };
+    }
+
+    const documents = sections.map((section) =>
+      [section.title, section.headingPath, section.summary]
+        .filter(Boolean)
+        .join('\n'),
+    );
+
+    const timeoutMs = this.rerankTimeoutMs();
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+    let results: Awaited<ReturnType<AiService['rerank']>> | null = null;
+
+    try {
+      results = await Promise.race([
+        this.aiService.rerank(query, documents),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve(null);
+          }, timeoutMs);
+        }),
+      ]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(
+        `[broad.rerank] failed, falling back to RRF order: ${message}`,
+      );
+      return {
+        results: this.sortSectionsByRrf(sections),
+        used: false,
+        timedOut: false,
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    if (timedOut) {
+      this.logger.warn(
+        `[broad.rerank] timed out after ${timeoutMs}ms, falling back to RRF order`,
+      );
+      return {
+        results: this.sortSectionsByRrf(sections),
+        used: true,
+        timedOut: true,
+      };
+    }
+
+    if (!results || results.length === 0) {
+      return {
+        results: this.sortSectionsByRrf(sections),
+        used: false,
+        timedOut: false,
+      };
+    }
+
+    const reranked = results
+      .filter((r) => r.index >= 0 && r.index < sections.length)
+      .sort((a, b) => b.relevance_score - a.relevance_score)
+      .map((r) => ({
+        ...sections[r.index],
+        score: r.relevance_score,
+      }));
+
+    return { results: reranked, used: true, timedOut: false };
+  }
+
+  private sortSectionsByRrf(sections: SectionCandidate[]): SectionCandidate[] {
+    return [...sections].sort(
+      (a, b) => (b.rrfScore ?? b.score) - (a.rrfScore ?? a.score),
+    );
+  }
+
+  /** 按文档聚合：组分数取组内最高 section 分数。 */
+  private groupSectionsByDocument(
+    sections: SectionCandidate[],
+  ): BroadDocumentGroup[] {
+    const groups = new Map<string, BroadDocumentGroup>();
+    for (const section of sections) {
+      const group = groups.get(section.documentId) ?? {
+        documentId: section.documentId,
+        score: 0,
+        sections: [],
+      };
+      group.sections.push(section);
+      group.score = Math.max(group.score, section.score);
+      groups.set(section.documentId, group);
+    }
+    return Array.from(groups.values()).sort((a, b) => b.score - a.score);
+  }
+
+  /**
+   * 选 1–2 篇：第一名领先第二名超过阈值时只选 1 篇，否则再选第二篇。
+   * 始终不超过配置上限与调用方 topK。
+   */
+  private selectBroadDocuments(
+    groups: BroadDocumentGroup[],
+    maxDocuments: number,
+    leadThreshold: number,
+    topK: number,
+  ): BroadDocumentGroup[] {
+    if (groups.length === 0) return [];
+
+    const limit = Math.max(
+      1,
+      Math.min(maxDocuments, Math.floor(topK) || 1, groups.length),
+    );
+    let count = 1;
+    if (
+      limit > 1 &&
+      groups.length > 1 &&
+      groups[0].score - groups[1].score <= leadThreshold
+    ) {
+      count = 2;
+    }
+    return groups.slice(0, Math.min(count, limit));
+  }
+
+  /**
+   * 装配一篇文档：读 active 版本全部 section，按 H2 分组选 aspect，
+   * 按分数顺序整节装入，超预算整节省略。
+   */
+  private async assembleBroadDocument(
+    group: BroadDocumentGroup,
+  ): Promise<RetrievedChunk | null> {
+    const delegate = (this.prisma as any).documentSection;
+    if (!delegate || typeof delegate.findMany !== 'function') return null;
+
+    const top = group.sections[0];
+    if (!top) return null;
+
+    // Prisma 模型字段是 camelCase（列名由 @map 映射），这里不能用 SQL 列名。
+    let rows: Array<{
+      id: string;
+      sectionIndex: number;
+      headingLevel: number;
+      headingPath: string;
+      title: string;
+      content: string;
+    }>;
+    try {
+      rows = await delegate.findMany({
+        where: {
+          documentId: group.documentId,
+          documentVersion: top.documentVersion,
+        },
+        select: {
+          id: true,
+          sectionIndex: true,
+          headingLevel: true,
+          headingPath: true,
+          title: true,
+          content: true,
+        },
+        orderBy: { sectionIndex: 'asc' },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(
+        `[broad] section content fetch failed for ${group.documentId}: ${message}`,
+      );
+      return null;
+    }
+    if (!rows || rows.length === 0) return null;
+
+    const documentTitle = await this.fetchDocumentTitle(
+      group,
+      rows[0].headingPath,
+    );
+    const scoreById = new Map(
+      group.sections.map((section) => [section.sectionId, section.score]),
+    );
+
+    // H2 aspect 分组：H2 独立成组；更深的标题归入最近的 H1/H2。
+    // 当前 parser 只产出 H1/H2 行，这里的分支是给未来结构留的口子。
+    const aspects: Array<{
+      headingPath: string;
+      content: string;
+      score: number;
+      firstIndex: number;
+    }> = [];
+    let current: (typeof aspects)[number] | null = null;
+    for (const row of rows) {
+      if (current && row.headingLevel >= 3) {
+        current.content = [current.content, row.content]
+          .filter(Boolean)
+          .join('\n\n');
+        current.score = Math.max(current.score, scoreById.get(row.id) ?? 0);
+        continue;
+      }
+      current = {
+        headingPath: row.headingPath || row.title,
+        content: row.content ?? '',
+        score: scoreById.get(row.id) ?? 0,
+        firstIndex: row.sectionIndex,
+      };
+      aspects.push(current);
+    }
+
+    aspects.sort((a, b) => b.score - a.score || a.firstIndex - b.firstIndex);
+
+    const budget = this.broadBudgetTokens();
+    let used = 0;
+    const included: Array<{ headingPath: string; content: string }> = [];
+    const omitted: string[] = [];
+
+    for (const aspect of aspects) {
+      const tokens =
+        safeEstimateText(aspect.content || aspect.headingPath).tokens + 4;
+      // 整节省略：不切半张表，也不留下无正文的空标题。
+      if (used + tokens > budget) {
+        omitted.push(aspect.headingPath);
+        continue;
+      }
+      used += tokens;
+      included.push({
+        headingPath: aspect.headingPath,
+        content: aspect.content,
+      });
+    }
+
+    if (included.length === 0) return null;
+
+    const parts = [`## ${documentTitle}`];
+    for (const section of included) {
+      const heading = section.headingPath.replace(/^(.+?)\s*>\s*/, '');
+      parts.push(`### ${heading}\n${section.content}`);
+    }
+    if (omitted.length > 0) {
+      parts.push(`[omitted: ${omitted.join('；')}]`);
+    }
+
+    return {
+      chunkId: `doc:${group.documentId}`,
+      chunkIndex: -1,
+      content: parts.join('\n\n'),
+      documentId: group.documentId,
+      title: documentTitle,
+      domain: top.domain,
+      docId: top.docId,
+      keywords: top.keywords,
+      priority: top.priority,
+      contentType: top.contentType,
+      score: group.score,
+      resultKind: 'document',
+      includedSections: included.map((section) => section.headingPath),
+      omittedSections: omitted,
+    };
+  }
+
+  /** 文档标题：优先查库，失败时退回 headingPath 的根 / docId。 */
+  private async fetchDocumentTitle(
+    group: BroadDocumentGroup,
+    headingPath: string,
+  ): Promise<string> {
+    const delegate = (this.prisma as any).knowledgeDocument;
+    if (delegate && typeof delegate.findUnique === 'function') {
+      try {
+        const doc = await delegate.findUnique({
+          where: { id: group.documentId },
+          select: { title: true },
+        });
+        if (doc?.title) return doc.title;
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unknown error';
+        this.logger.warn(
+          `[broad] document title fetch failed for ${group.documentId}: ${message}`,
+        );
+      }
+    }
+    const root = headingPath?.split('>')[0]?.trim();
+    return root || group.sections[0]?.docId || 'Document';
+  }
+
+  private sectionDocIds(candidates: SectionCandidate[]): string[] {
+    return [...new Set(candidates.map((c) => c.docId).filter(Boolean))];
+  }
+
+  /** broad 预算：默认 2200 token（轮次 2500 预留 manifest 开销）。 */
+  private broadBudgetTokens(): number {
+    const configured = getAiConfig('retrieval.broadBudgetTokens');
+    return typeof configured === 'number' && configured > 0 ? configured : 2200;
+  }
+
+  /** broad 最多返回几篇文档：默认 2。 */
+  private broadMaxDocuments(): number {
+    const configured = getAiConfig('retrieval.broadMaxDocuments');
+    return typeof configured === 'number' && configured > 0
+      ? Math.floor(configured)
+      : 2;
+  }
+
+  /** 第一名领先阈值：默认 0.15，超过则只选一篇。 */
+  private broadLeadThreshold(): number {
+    const configured = getAiConfig('retrieval.broadLeadThreshold');
+    return typeof configured === 'number' && configured >= 0
+      ? configured
+      : 0.15;
+  }
+
+  /** 重排候选上限：默认 40，配置中心可调。 */
+  private rerankMaxCandidates(): number {
+    const configured = getAiConfig('retrieval.rerankMaxCandidates');
+    return typeof configured === 'number' ? configured : 40;
   }
 
   /**
@@ -1140,11 +2440,12 @@ export class RagRetrievalService {
    */
   private fallbackSort(
     chunks: RetrievedChunk[],
-    topK: number,
+    topK?: number,
   ): RetrievedChunk[] {
-    return [...chunks]
-      .sort((a, b) => (b.rrfScore ?? b.score) - (a.rrfScore ?? a.score))
-      .slice(0, topK);
+    const sorted = [...chunks].sort(
+      (a, b) => (b.rrfScore ?? b.score) - (a.rrfScore ?? a.score),
+    );
+    return topK === undefined ? sorted : sorted.slice(0, topK);
   }
 
   // ===========================================================================

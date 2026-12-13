@@ -8,8 +8,10 @@ import {
   hitAt3Rate,
   isApplicableJudged,
   isJudgeError,
+  isMissingReference,
   judgeAgreement,
   judgeErrorKinds,
+  judgeModelAgreement,
   judgeErrorRate,
   METRIC_SPEC_VERSION,
   p95Latency,
@@ -30,27 +32,38 @@ const notApplicable = {
   reason: "no_sources",
   errorKind: "not_applicable",
 };
+const missingReference = {
+  faithful: null,
+  score: null,
+  reason: "missing_reference",
+  errorKind: "not_applicable",
+  referenceKind: "missing",
+};
 
-test("版本号固定为 3", () => {
-  assert.equal(METRIC_SPEC_VERSION, 3);
+test("版本号固定为 4", () => {
+  assert.equal(METRIC_SPEC_VERSION, 4);
 });
 
-test("answerAccuracy：correct/(correct+incorrect)，judge_error 与不适用不进分母", () => {
+test("answerAccuracy：correct/(correct+incorrect)，judge_error/不适用/缺参照不进分母", () => {
   const result = answerAccuracy([
     correct,
     correct,
     incorrect,
     judgeFailure("timeout"),
     notApplicable,
+    missingReference,
   ]);
   assert.deepEqual(result, {
     judged: 3,
     correct: 2,
     incorrect: 1,
+    missingReference: 1,
     accuracy: 2 / 3,
   });
   assert.equal(isApplicableJudged(judgeFailure("timeout")), false);
   assert.equal(isApplicableJudged(notApplicable), false);
+  assert.equal(isApplicableJudged(missingReference), false);
+  assert.equal(isMissingReference(missingReference), true);
 });
 
 test("judgeErrorRate：只统计判官失败；harness/not_applicable/未调用不进分母", () => {
@@ -60,6 +73,7 @@ test("judgeErrorRate：只统计判官失败；harness/not_applicable/未调用�
     judgeFailure("timeout"),
     judgeFailure("rate_limit"),
     notApplicable,
+    missingReference,
     { faithful: null, errorKind: "harness", reason: "harness_error" },
   ]);
   assert.equal(bucket.failures, 2);
@@ -132,6 +146,64 @@ test("judgeAgreement：全票一致 / 有 ≥2 次成功；2:1 与成功不足�
   assert.equal(splitOnly.measured, 2);
   assert.equal(splitOnly.unanimous, 0);
   assert.equal(splitOnly.disagreements, 1);
+});
+
+test("judgeModelAgreement：measured 原样读取，not_computable 与缺字段不冒充 0", () => {
+  const measured = judgeModelAgreement({
+    judgeModelAgreement: {
+      status: "measured",
+      value: 0,
+      sampleSize: 2,
+      evaluators: ["v-b", "v-a", "v-a"],
+    },
+  });
+  assert.deepEqual(measured, {
+    status: "measured",
+    value: 0,
+    sampleSize: 2,
+    evaluators: ["v-a", "v-b"],
+  });
+
+  const notComputable = judgeModelAgreement({
+    judgeModelAgreement: {
+      status: "not_computable",
+      value: null,
+      sampleSize: 0,
+      evaluators: ["v-a"],
+    },
+  });
+  assert.deepEqual(notComputable, {
+    status: "not_computable",
+    value: null,
+    sampleSize: 0,
+    evaluators: ["v-a"],
+  });
+
+  // 缺字段 / summary 本身为空 / 结构不合法，统统按不可计算处理
+  assert.deepEqual(judgeModelAgreement({}), {
+    status: "not_computable",
+    value: null,
+    sampleSize: 0,
+    evaluators: [],
+  });
+  assert.deepEqual(judgeModelAgreement(null), {
+    status: "not_computable",
+    value: null,
+    sampleSize: 0,
+    evaluators: [],
+  });
+  assert.equal(
+    judgeModelAgreement({
+      judgeModelAgreement: { status: "measured", value: null, sampleSize: 3 },
+    }).status,
+    "not_computable",
+  );
+  assert.equal(
+    judgeModelAgreement({
+      judgeModelAgreement: { status: "measured", value: 1, sampleSize: 0 },
+    }).status,
+    "not_computable",
+  );
 });
 
 test("answeredRate：兜底话术不算已答，分母是全部轮次", () => {

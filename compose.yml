@@ -58,18 +58,26 @@ services:
       - backend_nm:/app/node_modules
     environment:
       CHOKIDAR_USEPOLLING: "true"
+      # 执行者指纹来源标注（写入 ai_eval_runs.executor）
+      EXECUTOR_ENV_SOURCE: "container/deploy/.env.dev"
+      # 评测队列消费者显式开启（默认即开；用于与宿主机 dev-api 区分）
+      AI_EVAL_CONSUMER_ENABLED: "true"
       # macOS bind mount 下 tsc watch 收不到文件事件，改用轮询
       TSC_WATCHFILE: UsePolling
       # 启动后把代码 prompt 同步进 DB（运营手工版本不会被覆盖）
       PROMPT_SYNC_ON_START: "true"
+      # 全局限流每分钟上限：dev 放大到 600，避免 e2e 验收被 60/分拖慢；
+      # 生产不设此变量，仍走默认 60。
+      THROTTLE_LIMIT_PER_MIN: "${THROTTLE_LIMIT_PER_MIN:-600}"
       # 本地 admin-next 可能用 localhost 或 127.0.0.1 打开，两者都放行
       CORS_ORIGIN: "http://localhost:4001,http://127.0.0.1:4001,http://localhost:4002,http://127.0.0.1:4002,http://localhost:4003,http://127.0.0.1:4003,https://admin-dev.joyminis.com,https://dev.joyminis.com,https://blog-dev.joyminis.com,https://blog-admin-dev.joyminis.com"
       # AI 回答反馈入口开关（默认关闭，验证后开启）
       AI_FEEDBACK_UI_ENABLED: "${AI_FEEDBACK_UI_ENABLED:-false}"
       # 注入检测：本地联调可设 log，命中写 ai_security_events
       AI_INJECTION_DETECTION_MODE: "${AI_INJECTION_DETECTION_MODE:-off}"
-      # LIVE 评测必须指定一个真实测试用户，避免工具查询落到不存在的用户
-      AI_EVAL_LIVE_USER_ID: "${AI_EVAL_LIVE_USER_ID:-}"
+      # LIVE 评测用户：配置中心 eval.liveUserId 优先，deploy/.env.dev 的
+      # AI_EVAL_LIVE_USER_ID 作为兜底。不要在这里用 ${VAR:-} 注入，否则
+      # 会覆盖 env_file，且容器重建时丢失。
       # 本地验收：会话 token 配额（默认 50k 只够约 10 轮，容易在长验收中被截断）
       AI_SESSION_TOKEN_LIMIT: "${AI_SESSION_TOKEN_LIMIT:-200000}"
     depends_on:

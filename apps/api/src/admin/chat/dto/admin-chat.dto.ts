@@ -62,3 +62,9 @@ export class CloseConversationDto {
   @IsString()
   reason?: string;
 }
+
+export class ReopenConversationDto {
+  @IsOptional()
+  @IsString()
+  reason?: string;
+}

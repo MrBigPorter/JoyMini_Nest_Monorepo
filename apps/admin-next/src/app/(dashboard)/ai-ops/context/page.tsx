@@ -101,7 +101,9 @@ function errorMessage(error: unknown): string {
 const SNAPSHOT_ERROR_MESSAGES: Record<string, string> = {
   graph_not_initialized:
     'AI 图谱尚未初始化，暂时读不到会话上下文，请稍后重试。',
-  thread_not_found: '未找到该会话的 checkpoint（会话不存在或尚未产生对话）。',
+  conversation_not_found:
+    '会话记录已被删除（仅链路追踪保留），无法读取上下文。',
+  thread_not_found: '该会话尚未产生对话（暂无 checkpoint）。',
   inspect_failed: '读取会话上下文失败，请稍后重试。',
 };
 
@@ -109,24 +111,16 @@ function snapshotErrorMessage(code: string): string {
   return SNAPSHOT_ERROR_MESSAGES[code] ?? `读取上下文失败（${code}）`;
 }
 
+// 与 graph state 的 flowState schema 对齐（state.ts）：只有这三个字段。
+// step 本身即状态（IDLE/FILLING/CONFIRMING/QUERYING/RAG/COMPLETED/FAILED），
+// 不再另设 status 行；真正的槽位在 contextState.slots，归右卡片。
 const FLOW_ROWS: Array<{ label: string; keys: string[] }> = [
-  { label: '流程', keys: ['flow', 'activeFlow'] },
-  { label: '流程类型', keys: ['flowType', 'type'] },
+  { label: '流程', keys: ['activeFlow'] },
   { label: '步骤', keys: ['step'] },
-  { label: '状态', keys: ['status'] },
-  { label: '槽位', keys: ['slots', 'data'] },
+  { label: '流程数据', keys: ['data'] },
 ];
 
-const KNOWN_FLOW_KEYS = new Set([
-  'flow',
-  'activeFlow',
-  'flowType',
-  'type',
-  'step',
-  'status',
-  'slots',
-  'data',
-]);
+const KNOWN_FLOW_KEYS = new Set(['activeFlow', 'step', 'data']);
 
 const MESSAGE_ROLE_LABELS: Record<string, string> = {
   human: '用户',
@@ -158,6 +152,25 @@ const ACTION_STATUS_CLASS: Record<string, string> = {
   FAILED: 'bg-red-100 text-red-700 dark:bg-red-500/20 dark:text-red-300',
   TRANSFERRED: 'bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300',
 };
+
+/**
+ * 槽位只读分类。来源由后端计算（slotSources），前端不维护键清单，
+ * 避免管理端与后端两份白名单漂移；未知来源与旧快照一律归「其他」。
+ */
+type SlotGroup = 'user' | 'tool' | 'other';
+
+const SLOT_GROUP_ORDER: SlotGroup[] = ['user', 'tool', 'other'];
+
+const SLOT_GROUP_LABELS: Record<SlotGroup, string> = {
+  user: '会话事实',
+  tool: '工具事实',
+  other: '其他',
+};
+
+function slotGroupOf(key: string, sources: JsonObject | null): SlotGroup {
+  const value = sources?.[key];
+  return value === 'user' || value === 'tool' ? value : 'other';
+}
 
 const cardClass =
   'rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900';
@@ -262,11 +275,29 @@ export default function AiContextPage() {
   const extraFlowKeys = Object.keys(flowState).filter(
     (key) => !KNOWN_FLOW_KEYS.has(key) && hasContent(flowState[key]),
   );
+  // 只渲染有值的行：不存在的字段不再用「未提供」占位。
+  const flowRows = FLOW_ROWS.map((row) => ({
+    row,
+    value: pick(flowState, row.keys),
+  })).filter(({ value }) => hasContent(value));
   const slotEntries = isObject(contextState.slots)
     ? Object.entries(contextState.slots).filter(([, value]) =>
         hasContent(value),
       )
     : [];
+  // 旧快照没有 slotSources 字段：全部按「其他」展示，不猜测来源。
+  const slotSources = isObject(
+    (snapshot as unknown as JsonObject | null)?.slotSources,
+  )
+    ? ((snapshot as unknown as JsonObject).slotSources as JsonObject)
+    : null;
+  const slotGroups = SLOT_GROUP_ORDER.map((group) => ({
+    key: group,
+    label: SLOT_GROUP_LABELS[group],
+    entries: slotEntries.filter(
+      ([key]) => slotGroupOf(key, slotSources) === group,
+    ),
+  })).filter((group) => group.entries.length > 0);
   const corrections = Array.isArray(contextState.corrections)
     ? contextState.corrections
     : [];
@@ -304,10 +335,7 @@ export default function AiContextPage() {
   if (!allowed) {
     return (
       <div className="space-y-5 p-4">
-        <PageHeader
-          title="会话上下文"
-          description="查看这个会话在办什么、卡在哪、AI 理解了什么、有没有待确认操作"
-        />
+        <PageHeader title="会话上下文" />
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
           当前角色为 {role || 'viewer'}，无权查看会话上下文。请联系管理员开通
           Context 读取权限。
@@ -318,10 +346,7 @@ export default function AiContextPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="会话上下文"
-        description="查看这个会话在办什么、卡在哪、AI 理解了什么、有没有待确认操作"
-      />
+      <PageHeader title="会话上下文" />
 
       <div className="flex flex-wrap items-center gap-2">
         <input
@@ -380,7 +405,7 @@ export default function AiContextPage() {
       ) : null}
 
       {loading ? (
-        <div className="py-6 text-center text-sm text-gray-400">Loading...</div>
+        <div className="py-6 text-center text-sm text-gray-400">加载中…</div>
       ) : !queryId ? (
         <div className="py-6 text-center text-sm text-gray-400">
           输入 conversationId 查询
@@ -468,26 +493,15 @@ export default function AiContextPage() {
                     按业务字段汇总，原始结构见页面底部。
                   </p>
                   <dl className="mt-3 divide-y divide-gray-100 text-sm dark:divide-white/5">
-                    {FLOW_ROWS.map((row) => {
-                      const value = pick(flowState, row.keys);
-                      return (
-                        <div
-                          key={row.label}
-                          className="grid grid-cols-[88px_1fr] gap-3 py-2"
-                        >
-                          <dt className="text-gray-500">{row.label}</dt>
-                          <dd
-                            className={
-                              hasContent(value)
-                                ? 'break-words'
-                                : 'text-gray-400'
-                            }
-                          >
-                            {readable(value)}
-                          </dd>
-                        </div>
-                      );
-                    })}
+                    {flowRows.map(({ row, value }) => (
+                      <div
+                        key={row.label}
+                        className="grid grid-cols-[88px_1fr] gap-3 py-2"
+                      >
+                        <dt className="text-gray-500">{row.label}</dt>
+                        <dd className="break-words">{readable(value)}</dd>
+                      </div>
+                    ))}
                     {extraFlowKeys.map((key) => (
                       <div
                         key={key}
@@ -500,6 +514,11 @@ export default function AiContextPage() {
                       </div>
                     ))}
                   </dl>
+                  {flowRows.length === 0 && extraFlowKeys.length === 0 ? (
+                    <div className="mt-3 text-sm text-gray-400">
+                      该会话没有进行中的流程数据。
+                    </div>
+                  ) : null}
                 </section>
 
                 <section className={cardClass}>
@@ -527,23 +546,37 @@ export default function AiContextPage() {
                     </div>
 
                     <div>
-                      <div className="text-xs text-gray-500">槽位 slots</div>
+                      <div className="text-xs text-gray-500">
+                        槽位 slots
+                        <span className="ml-2 font-normal text-gray-400">
+                          只读 · 按来源分组
+                        </span>
+                      </div>
                       {slotEntries.length === 0 ? (
                         <div className="mt-1 text-gray-400">未提供</div>
                       ) : (
-                        <ul className="mt-1 space-y-1">
-                          {slotEntries.map(([key, value]) => (
-                            <li
-                              key={key}
-                              className="flex flex-wrap gap-x-2 break-words"
-                            >
-                              <span className="font-mono text-xs text-gray-500">
-                                {key}
-                              </span>
-                              <span>{readable(value)}</span>
-                            </li>
+                        <div className="mt-1 space-y-2">
+                          {slotGroups.map((group) => (
+                            <div key={group.key}>
+                              <div className="text-[11px] font-medium text-gray-400">
+                                {group.label}（{group.entries.length}）
+                              </div>
+                              <ul className="mt-1 space-y-1">
+                                {group.entries.map(([key, value]) => (
+                                  <li
+                                    key={key}
+                                    className="flex flex-wrap gap-x-2 break-words"
+                                  >
+                                    <span className="font-mono text-xs text-gray-500">
+                                      {key}
+                                    </span>
+                                    <span>{readable(value)}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
                           ))}
-                        </ul>
+                        </div>
                       )}
                     </div>
 

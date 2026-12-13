@@ -35,7 +35,6 @@ import { createAdminApi, readBackendEnv } from "./admin.mjs";
 import { confirmReplyFor, createAnswerDriver } from "./answers.mjs";
 import { createClientSession } from "./client.mjs";
 import {
-  GOLDEN_FILES,
   buildActionCases,
   buildBoundaryCases,
   buildKnowledgeCases,
@@ -45,6 +44,13 @@ import {
   pairMultiTurn,
   selectSubsetFromFullRun,
 } from "./cases.mjs";
+import {
+  buildGoldenFingerprintParts,
+  loadDataset,
+  resolveDatasetName,
+  resolveDatasetSource,
+  resolveRunVersionIds,
+} from "./dataset-source.mjs";
 import { prepareFixtures } from "./fixtures.mjs";
 import {
   citedDocIdsFor,
@@ -67,6 +73,7 @@ import {
   buildExternalSnapshot,
   buildKnowledgeCreateFields,
   buildKnowledgeIngestFields,
+  buildRunVersionFields,
   compareSummaryWithRecord,
   readServerCommitSha,
   summarizeExternalResults,
@@ -132,8 +139,8 @@ function gitInfo() {
  * - codeVersion：服务端 health 的 commitSha 优先（部署真值），其次
  *   `GIT_SHA`（CI 里没有 .git 也能记），最后本地 git sha
  * - gateMode：发布门禁当前模式（shadow 时数字与 enforce 不可直接对比）
- * - judgeSpecVersion：判官输入规范版本（Phase 2 起默认 v2，v1 仅回滚用）
- * - metricSpecVersion：指标定义版本（当前为 3）
+ * - judgeSpecVersion：判官输入规范版本（v5 起默认；v1–v4 仅历史对照用）
+ * - metricSpecVersion：指标定义版本（当前为 4，见 METRICS.md）
  */
 export function buildRunMetadata({
   env = process.env,
@@ -145,7 +152,7 @@ export function buildRunMetadata({
     codeVersion:
       serverCommitSha || env.GIT_SHA || git.fullSha || git.sha || "unknown",
     gateMode: readEnv("AI_GROUNDING_GATE") || "shadow",
-    judgeSpecVersion: readEnv("EVAL_JUDGE_SPEC") || "v2",
+    judgeSpecVersion: readEnv("EVAL_JUDGE_SPEC") || "v5",
     metricSpecVersion: env.E2E_METRIC_SPEC_VERSION || HARNESS_METRIC_SPEC_VERSION,
   };
 }
@@ -399,6 +406,8 @@ function baseResult(testCase) {
     domain: testCase.domain ?? null,
     sourceType: testCase.sourceType ?? null,
     manualQuestion: Boolean(testCase.manualQuestion),
+    /** v5 correctness 的参照物；随 detail.json 落盘，供离线重判复用。 */
+    expectedAnswer: testCase.expectedAnswer ?? null,
     status: "ok",
     startedAt: new Date().toISOString(),
     rounds: [],
@@ -640,8 +649,7 @@ function assignCases(build, sets) {
   return out;
 }
 
-function buildCases(config, fixtureSets = []) {
-  const allGoldens = loadGoldens();
+function buildCases(config, fixtureSets = [], allGoldens = loadGoldens()) {
   const withDocs = allGoldens.filter((item) => item.expectedDocIds.length > 0);
   const sets = fixtureSets.length > 0 ? fixtureSets : [{ slots: {} }];
 
@@ -690,6 +698,44 @@ function buildCases(config, fixtureSets = []) {
   return built;
 }
 
+/**
+ * 读取冻结语料固定文件（landing-50/corpus.json）；读不到只返回 null，
+ * 校验失败时仍能按指纹本身报错，漂移明细作为附加信息。
+ */
+function readCorpusPin(file) {
+  if (!file) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** 对比固定文件与当前语料，列出变更/新增/移除的文档。 */
+function describeCorpusDrift(pinned, current) {
+  if (!pinned?.documents || !Array.isArray(current?.docs)) return "";
+  const currentByDoc = new Map(current.docs.map((doc) => [doc.docId, doc]));
+  const lines = [];
+  for (const [docId, pin] of Object.entries(pinned.documents)) {
+    const now = currentByDoc.get(docId);
+    if (!now) {
+      lines.push(`${docId}: 已从语料移除`);
+      continue;
+    }
+    if (now.activeVersion !== pin.activeVersion) {
+      lines.push(`${docId}: v${pin.activeVersion} → v${now.activeVersion}`);
+    } else if (now.activeChunkHash !== pin.activeChunkHash) {
+      lines.push(`${docId}: 内容变更（v${now.activeVersion}）`);
+    }
+  }
+  for (const docId of currentByDoc.keys()) {
+    if (!pinned.documents[docId]) lines.push(`${docId}: 新增文档`);
+  }
+  return lines.length
+    ? `\n漂移文档：\n${lines.map((line) => `  - ${line}`).join("\n")}`
+    : "";
+}
+
 // ── 主流程 ────────────────────────────────────────────────────────────
 
 export async function main(env = process.env) {
@@ -710,12 +756,59 @@ export async function main(env = process.env) {
 
   const runtime = { config, logger, transport, admin, stats, pool: null, fixtureSets: [] };
 
+  // ── 数据集来源：DB（默认）或显式 JSONL；DB 失败回退 JSONL 并标 degraded ──
+  const datasetSelection = resolveDatasetSource(env);
+  const datasetName = resolveDatasetName(env);
+  const dataset = await loadDataset({
+    ...datasetSelection,
+    api: admin,
+    datasetName,
+    logger,
+  });
+  logger.log(
+    `数据集来源：${dataset.source}（${dataset.items.length} 条）` +
+      (dataset.degraded ? `｜降级：${dataset.reason}` : ""),
+  );
+
+  // 冻结题集先校验语料指纹：在任何建号/前置数据之前失败，避免跑一半才发现漂移。
+  // 该校验与 E2E_DISABLE_EXTERNAL_SYNC 独立。
+  const requiredCorpusFingerprint =
+    env.E2E_REQUIRE_CORPUS_FINGERPRINT?.trim() || null;
+  if (requiredCorpusFingerprint) {
+    let corpus;
+    try {
+      corpus = await admin.getCorpusFingerprint();
+    } catch (error) {
+      throw new Error(
+        `E2E_REQUIRE_CORPUS_FINGERPRINT 已设置，但读取语料指纹失败：` +
+          `${error?.message ?? error}`,
+      );
+    }
+    const actual = corpus?.fingerprint ?? null;
+    if (!actual) {
+      throw new Error(
+        "E2E_REQUIRE_CORPUS_FINGERPRINT 已设置，但接口未返回语料指纹",
+      );
+    }
+    if (actual !== requiredCorpusFingerprint) {
+      const drift = describeCorpusDrift(
+        readCorpusPin(env.E2E_CORPUS_PIN_FILE),
+        corpus,
+      );
+      throw new Error(
+        `语料指纹不匹配：期望 ${requiredCorpusFingerprint}，实际 ${actual}。` +
+          `先按 landing-50/README.md 恢复并重新固定语料。${drift}`,
+      );
+    }
+    logger.log(`语料指纹校验通过：${actual}`);
+  }
+
   logger.log(`目标：${config.apiBaseUrl}（${config.businessId} / ${config.trafficSource}）`);
 
-  const fingerprintParts = [];
-  for (const relative of GOLDEN_FILES) {
-    fingerprintParts.push(fs.readFileSync(path.join(REPO_ROOT, relative), "utf8"));
-  }
+  const fingerprintParts = buildGoldenFingerprintParts({
+    source: dataset.source,
+    items: dataset.items,
+  });
 
   const health = await runtime.transport.request("/v1/health");
   const healthy = health?.ok === true || health?.status === "ok";
@@ -754,7 +847,7 @@ export async function main(env = process.env) {
     );
   }
 
-  const allGoldens = loadGoldens();
+  const allGoldens = dataset.items;
   const positives = allGoldens.filter((item) => item.expectedDocIds.length > 0);
   logger.log(
     `题库：${allGoldens.length} 条（正样本 ${positives.length} / 负样本 ${allGoldens.length - positives.length}）`,
@@ -832,7 +925,7 @@ export async function main(env = process.env) {
   runtime.fixtureSets = fixtureSets;
 
   // ── 用例清单 ──
-  const allCases = buildCases(config, fixtureSets).map((testCase) => {
+  const allCases = buildCases(config, fixtureSets, allGoldens).map((testCase) => {
     const fixture = fixtureSets[testCase.fixtureIndex ?? 0] ?? null;
     const pinned =
       fixture && ["action", "read", "boundary"].includes(testCase.kind)
@@ -916,15 +1009,32 @@ export async function main(env = process.env) {
     }
   }
   let externalRunId = null;
+  let runVersions = null;
   if (!externalSyncEnabled) {
     logger.log("E2E_DISABLE_EXTERNAL_SYNC=1：跳过外部评测运行写入");
   } else if (syncCases.length === 0) {
     logger.warn("没有可登记的用例，跳过外部评测运行");
+  } else if (dataset.degraded) {
+    // 服务端也会拒（createExternalRun 的降级守卫）；harness 先在本地拦住，
+    // 避免一次注定 400 的请求，同时明确告诉使用者为什么没有运行记录。
+    logger.warn(
+      `数据集处于降级状态（${dataset.reason ?? "jsonl fallback"}），跳过外部评测运行登记；JSON 报告仍会生成`,
+    );
   } else {
     try {
+      // 运行必须钉住数据集版本与映射版本；解析失败就不登记运行（JSON 报告照常）。
+      runVersions = await resolveRunVersionIds(admin, { datasetName, logger });
+      logger.log(
+        `运行钉版本：数据集 v${runVersions.datasetVersion ?? "?"}` +
+          `（${runVersions.datasetVersionId}），映射 v${runVersions.variableMappingVersion ?? "?"}` +
+          `（${runVersions.variableMappingVersionId}）`,
+      );
       const run = await admin.createExternalEvalRun({
+        ...buildRunVersionFields(runVersions),
         datasetFingerprint: snapshot.datasetFingerprint,
         cases: snapshot.cases,
+        datasetSource: dataset.source,
+        datasetDegraded: dataset.degraded,
         ...runMetadata,
         ...buildKnowledgeCreateFields({
           scope: config.scope,
@@ -1025,6 +1135,7 @@ export async function main(env = process.env) {
         admin: runtime.admin,
         question: last?.question ?? item.question ?? "",
         answer: last?.reply?.content ?? "",
+        expectedAnswer: item.expectedAnswer ?? null,
         expectedDocIds: item.expectedDocIds,
         citedDocIds: citedDocIdsFor(
           item.expectedDocIds,
@@ -1091,6 +1202,8 @@ export async function main(env = process.env) {
         externalRun.baselineRunId = record?.baselineRunId ?? null;
         externalRun.isBaseline = Boolean(record?.isBaseline);
         externalRun.summary = summary;
+        // 运行钉住的配置快照（库内回读），报告按它渲染，不跟随当前激活版本。
+        externalRun.pinnedVersions = record?.pinnedVersions ?? null;
         externalRun.consistency = compareSummaryWithRecord(
           summarizeExternalResults(payload, {
             scope: config.scope,
@@ -1145,6 +1258,13 @@ export async function main(env = process.env) {
     // 指纹必须覆盖「本次登记的用例集」，否则同一 golden 文件下按 kind 过滤运行
     // 会撞上上次物化的数据集，行数校验直接失败。
     datasetFingerprint: snapshot.datasetFingerprint,
+    datasetSource: dataset.source,
+    datasetDegraded: dataset.degraded,
+    datasetDegradedReason: dataset.reason,
+    datasetVersionId: runVersions?.datasetVersionId ?? null,
+    datasetVersion: runVersions?.datasetVersion ?? null,
+    variableMappingVersionId: runVersions?.variableMappingVersionId ?? null,
+    variableMappingVersion: runVersions?.variableMappingVersion ?? null,
     ...runMetadata,
     externalRun,
     chatModel,

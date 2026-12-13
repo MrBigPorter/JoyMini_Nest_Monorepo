@@ -25,15 +25,53 @@ function ratio(numerator: number, denominator: number): number {
   return denominator > 0 ? Number((numerator / denominator).toFixed(3)) : 0;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 含 `T` 的值按给定时刻解析；仅日期维持 UTC 整天口径。 */
+function hasTime(value: string | undefined): boolean {
+  return value ? value.includes('T') : false;
+}
+
+export interface InsightRange {
+  start: Date;
+  end: Date;
+  /** 任一输入带时间时，返回精确时刻而不是日期字符串。 */
+  precise: boolean;
+}
+
+/**
+ * 解析统计区间：`YYYY-MM-DD` 仍按当天 00:00:00.000Z–23:59:59.999Z，
+ * 完整 ISO 时间按给定时刻精确截取；`to` 缺省为当前时刻。
+ */
+export function resolveInsightRange(
+  from: string | undefined,
+  to: string | undefined,
+  now: Date = new Date(),
+): InsightRange {
+  const end = to
+    ? hasTime(to)
+      ? new Date(to)
+      : new Date(`${to}T23:59:59.999Z`)
+    : now;
+  const start = from
+    ? hasTime(from)
+      ? new Date(from)
+      : new Date(`${from}T00:00:00.000Z`)
+    : new Date(end.getTime() - 7 * DAY_MS);
+
+  return { start, end, precise: hasTime(from) || hasTime(to) };
+}
+
 @Injectable()
 export class AiInsightsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async overview(query: QueryInsightsDto) {
-    const end = query.to ? new Date(`${query.to}T23:59:59.999Z`) : new Date();
-    const start = query.from
-      ? new Date(`${query.from}T00:00:00.000Z`)
-      : new Date(end.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const {
+      start,
+      end,
+      precise,
+    } = resolveInsightRange(query.from, query.to);
     const range = { gte: start, lte: end };
 
     const [
@@ -146,8 +184,8 @@ export class AiInsightsService {
 
     return {
       range: {
-        from: start.toISOString().slice(0, 10),
-        to: end.toISOString().slice(0, 10),
+        from: precise ? start.toISOString() : start.toISOString().slice(0, 10),
+        to: precise ? end.toISOString() : end.toISOString().slice(0, 10),
         timezone: 'UTC',
       },
       conversations,

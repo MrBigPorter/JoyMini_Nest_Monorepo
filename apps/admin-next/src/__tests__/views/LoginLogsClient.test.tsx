@@ -8,6 +8,7 @@ const mockGetList = vi.hoisted(() => vi.fn());
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: mockReplace }),
+  usePathname: () => '/login-logs',
   useSearchParams: () => new URLSearchParams('userId=u-1&loginStatus=1'),
 }));
 vi.mock('@/api', () => ({

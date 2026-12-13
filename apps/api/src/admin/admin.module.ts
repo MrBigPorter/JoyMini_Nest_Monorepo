@@ -42,6 +42,7 @@ import { AiMemoryAdminModule } from '@api/admin/ai-memory/ai-memory-admin.module
 import { AiSecurityAdminModule } from '@api/admin/ai-security/ai-security.module';
 import { AiInsightsAdminModule } from '@api/admin/ai-insights/ai-insights.module';
 import { AiContextAdminModule } from '@api/admin/ai-context/ai-context.module';
+import { AiConfigModule } from '@api/admin/ai-config/ai-config.module';
 
 @Module({
   imports: [
@@ -88,6 +89,7 @@ import { AiContextAdminModule } from '@api/admin/ai-context/ai-context.module';
     AiSecurityAdminModule,
     AiInsightsAdminModule,
     AiContextAdminModule,
+    AiConfigModule,
   ],
   providers: [],
   controllers: [],

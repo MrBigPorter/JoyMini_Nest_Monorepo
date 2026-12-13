@@ -4,6 +4,7 @@ import {
   injectionDetectionMode,
   isInjectionDetectionEnabled,
   resetInjectionWarningForTest,
+  resolveInjectionMode,
 } from './injection-detector';
 
 describe('injection-detector（3.x）', () => {
@@ -11,9 +12,11 @@ describe('injection-detector（3.x）', () => {
   const originalMode = process.env.AI_INJECTION_DETECTION_MODE;
   beforeEach(() => resetInjectionWarningForTest());
   afterEach(() => {
-    if (originalEnabled === undefined) delete process.env.AI_INJECTION_DETECTION_ENABLED;
+    if (originalEnabled === undefined)
+      delete process.env.AI_INJECTION_DETECTION_ENABLED;
     else process.env.AI_INJECTION_DETECTION_ENABLED = originalEnabled;
-    if (originalMode === undefined) delete process.env.AI_INJECTION_DETECTION_MODE;
+    if (originalMode === undefined)
+      delete process.env.AI_INJECTION_DETECTION_MODE;
     else process.env.AI_INJECTION_DETECTION_MODE = originalMode;
     jest.restoreAllMocks();
   });
@@ -71,7 +74,7 @@ describe('injection-detector（3.x）', () => {
     expect(injectionDetectionMode()).toBe('log');
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('injection detection is weakened'),
+      expect.stringContaining('detection is weakened'),
     );
 
     process.env.AI_INJECTION_DETECTION_MODE = 'off';
@@ -93,9 +96,61 @@ describe('injection-detector（3.x）', () => {
 
     expect(injectionDetectionMode()).toBe('enforce');
     expect(injectionDetectionMode()).toBe('enforce');
-    expect(warn).toHaveBeenCalledTimes(1);
+    // 配置中心回落时也会 warn，这里只数 detector 自己的告警。
+    const invalidWarnings = warn.mock.calls
+      .map(([message]) => String(message))
+      .filter((message) => message.includes('not one of off|log|enforce'));
+    expect(invalidWarnings).toHaveLength(1);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('not one of off|log|enforce'),
     );
+  });
+
+  describe('resolveInjectionMode：detector 与安全汇总共享生效值', () => {
+    it('off：生效值 off，配置一致', () => {
+      process.env.AI_INJECTION_DETECTION_MODE = 'off';
+      expect(resolveInjectionMode()).toEqual({
+        mode: 'off',
+        configured: 'off',
+        mismatch: false,
+        source: 'env',
+        stale: false,
+      });
+    });
+
+    it('enforce：生效值 enforce，配置一致', () => {
+      process.env.AI_INJECTION_DETECTION_MODE = 'ENFORCE ';
+      expect(resolveInjectionMode()).toEqual({
+        mode: 'enforce',
+        configured: 'enforce',
+        mismatch: false,
+        source: 'env',
+        stale: false,
+      });
+    });
+
+    it('未配置：生效 enforce，configured 为 null 且不算不一致', () => {
+      delete process.env.AI_INJECTION_DETECTION_MODE;
+      delete process.env.AI_INJECTION_DETECTION_ENABLED;
+      expect(resolveInjectionMode()).toEqual({
+        mode: 'enforce',
+        configured: null,
+        mismatch: false,
+        source: 'default',
+        stale: false,
+      });
+    });
+
+    it('拼错的值：生效 enforce，但 mismatch=true 供页面提示', () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      process.env.AI_INJECTION_DETECTION_MODE = 'strict';
+      expect(resolveInjectionMode()).toEqual({
+        mode: 'enforce',
+        configured: 'strict',
+        mismatch: true,
+        source: 'default',
+        stale: false,
+      });
+    });
   });
 });

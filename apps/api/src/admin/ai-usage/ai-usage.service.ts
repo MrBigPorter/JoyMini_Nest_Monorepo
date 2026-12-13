@@ -1,5 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import {
+  loadPriceTable,
+  resolvePriceEntry,
+} from '@api/common/ai/model-pricing';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 import { QueryAiUsageDto } from './dto/query-ai-usage.dto';
 
 const DEFAULT_DAYS = 30;
@@ -40,8 +45,16 @@ export class AiUsageService {
       }),
     ]);
 
-    const dailyLimit = this.numberEnv('AI_DAILY_TOKEN_LIMIT', 200_000);
-    const sessionLimit = this.numberEnv('AI_SESSION_TOKEN_LIMIT', 50_000);
+    const dailyLimit = this.configNumber(
+      'usage.dailyTokenLimit',
+      'AI_DAILY_TOKEN_LIMIT',
+      200_000,
+    );
+    const sessionLimit = this.configNumber(
+      'usage.sessionTokenLimit',
+      'AI_SESSION_TOKEN_LIMIT',
+      50_000,
+    );
     const dailyCostLimit = this.numberEnv('AI_DAILY_COST_LIMIT', 0);
     const pricing = this.getPricing();
     const cost = this.calculateCost(
@@ -156,7 +169,11 @@ export class AiUsageService {
       const current = maxDailyByUser.get(row.userId) ?? 0;
       if (dayTokens > current) maxDailyByUser.set(row.userId, dayTokens);
     }
-    const dailyLimit = this.numberEnv('AI_DAILY_TOKEN_LIMIT', 200_000);
+    const dailyLimit = this.configNumber(
+      'usage.dailyTokenLimit',
+      'AI_DAILY_TOKEN_LIMIT',
+      200_000,
+    );
 
     return {
       list: groups.map((g) => {
@@ -221,7 +238,11 @@ export class AiUsageService {
       }),
     ]);
 
-    const dailyLimit = this.numberEnv('AI_DAILY_TOKEN_LIMIT', 200_000);
+    const dailyLimit = this.configNumber(
+      'usage.dailyTokenLimit',
+      'AI_DAILY_TOKEN_LIMIT',
+      200_000,
+    );
     return {
       user: user
         ? { ...user, phone: this.maskPhone(user.phone) }
@@ -256,14 +277,57 @@ export class AiUsageService {
     return { from: start, to: end };
   }
 
+  /**
+   * 取价顺序：显式 env 单价（历史口径）→ 当前聊天模型的默认/覆盖价目。
+   * 历史用量没有 model 维度，默认价目只能按当前模型统一折算，属估算值。
+   */
   private getPricing() {
-    const inputPer1M = this.numberEnv('AI_PRICE_INPUT_PER_1M', 0);
-    const outputPer1M = this.numberEnv('AI_PRICE_OUTPUT_PER_1M', 0);
+    const envInput = this.numberEnv('AI_PRICE_INPUT_PER_1M', 0);
+    const envOutput = this.numberEnv('AI_PRICE_OUTPUT_PER_1M', 0);
+    const envCurrency = (process.env.AI_COST_CURRENCY ?? 'USD')
+      .trim()
+      .toUpperCase();
+
+    if (envInput > 0 || envOutput > 0) {
+      return {
+        inputPer1M: envInput,
+        outputPer1M: envOutput,
+        currency: envCurrency,
+        configured: true,
+        source: 'env' as const,
+        model: null as string | null,
+      };
+    }
+
+    const configuredModel = getAiConfig('llm.model');
+    const model =
+      typeof configuredModel === 'string' && configuredModel.trim()
+        ? configuredModel.trim()
+        : null;
+    const table = loadPriceTable(process.env);
+    const entry = resolvePriceEntry(table, model);
+    if (entry) {
+      const rate =
+        entry.currency === 'USD' ? 1 : table.fxToUsd.get(entry.currency);
+      if (rate) {
+        return {
+          inputPer1M: Number((entry.inputPer1M * rate).toFixed(6)),
+          outputPer1M: Number((entry.outputPer1M * rate).toFixed(6)),
+          currency: 'USD',
+          configured: true,
+          source: 'default' as const,
+          model,
+        };
+      }
+    }
+
     return {
-      inputPer1M,
-      outputPer1M,
-      currency: process.env.AI_COST_CURRENCY ?? 'USD',
-      configured: inputPer1M > 0 || outputPer1M > 0,
+      inputPer1M: 0,
+      outputPer1M: 0,
+      currency: envCurrency,
+      configured: false,
+      source: null,
+      model,
     };
   }
 
@@ -286,6 +350,13 @@ export class AiUsageService {
   private numberEnv(key: string, fallback: number): number {
     const value = Number(process.env[key]);
     return Number.isFinite(value) ? value : fallback;
+  }
+
+  /** 配置中心优先，未覆盖时回落到环境变量 / 默认值。 */
+  private configNumber(key: string, envKey: string, fallback: number): number {
+    const configured = getAiConfig(key);
+    if (typeof configured === 'number') return configured;
+    return this.numberEnv(envKey, fallback);
   }
 
   private maskPhone(phone?: string | null): string | null {

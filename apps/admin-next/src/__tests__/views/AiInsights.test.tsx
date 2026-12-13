@@ -69,7 +69,10 @@ const overview = {
   notes: ['口径为 UTC'],
 };
 
-function wire(result: any = makeUseRequest(overview)) {
+// 页面默认并发取「本期 / 对比期」两个等长区间，这里让两期都返回同一份样本。
+const payload = { current: overview, previous: overview };
+
+function wire(result: any = makeUseRequest(payload)) {
   mockUseRequest.mockImplementation((service: unknown) => {
     if (typeof service === 'function') void (service as () => unknown)();
     return result;
@@ -98,16 +101,16 @@ describe('AiInsightsPage', () => {
   it('renders 114 §8 rates with Chinese labels and fraction', () => {
     render(<AiInsightsPage />);
 
-    expect(screen.getByText('模型错误率')).toBeTruthy();
-    expect(screen.getByText('80.0%')).toBeTruthy();
+    expect(screen.getAllByText('模型错误率').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('80.0%').length).toBeGreaterThan(0);
     expect(screen.getByText('分子/分母：4 / 5')).toBeTruthy();
 
-    expect(screen.getByText('服务故障率')).toBeTruthy();
-    expect(screen.getByText('20.0%')).toBeTruthy();
+    expect(screen.getAllByText('服务故障率').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('20.0%').length).toBeGreaterThan(0);
     expect(screen.getByText('分子/分母：1 / 5')).toBeTruthy();
 
-    expect(screen.getByText('误转率')).toBeTruthy();
-    expect(screen.getByText('25.0%')).toBeTruthy();
+    expect(screen.getAllByText('误转率').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('25.0%').length).toBeGreaterThan(0);
     expect(screen.getByText('分子/分母：1 / 4')).toBeTruthy();
 
     // 人工消息不再恒为 0；疑似误转单独展示
@@ -137,7 +140,7 @@ describe('AiInsightsPage', () => {
     ).toBe('/customer-service');
   });
 
-  it('shows 0.0% instead of NaN when denominators are 0', () => {
+  it('shows 暂无样本 instead of 0.0% when denominators are 0', () => {
     const zeroOverview = {
       ...overview,
       transfers: {
@@ -154,12 +157,14 @@ describe('AiInsightsPage', () => {
         misTransfer: { numerator: 0, denominator: 0, rate: 0 },
       },
     };
-    wire(makeUseRequest(zeroOverview));
+    wire(makeUseRequest({ current: zeroOverview, previous: zeroOverview }));
 
     render(<AiInsightsPage />);
 
     expect(screen.queryByText(/NaN/)).toBeNull();
-    expect(screen.getAllByText('0.0%').length).toBeGreaterThanOrEqual(3);
+    // 没有样本时不能显示 0.0%：那会被读成「错误率极低」。
+    expect(screen.queryByText('0.0%')).toBeNull();
+    expect(screen.getAllByText('暂无样本').length).toBeGreaterThanOrEqual(3);
   });
 
   it('validates from <= to and does not call the API with an invalid range', async () => {

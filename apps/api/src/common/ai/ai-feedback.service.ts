@@ -6,6 +6,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import {
   deriveExplicit,
   deriveImplicit,
@@ -146,7 +148,10 @@ export class AiFeedbackService {
   private readonly logger = new Logger(AiFeedbackService.name);
   private static readonly DEDUPE_WINDOW_MS = 10 * 60 * 1000;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditLog: AuditLogService,
+  ) {}
 
   /**
    * 反馈回链 trace：优先按 AI 消息/触发消息匹配，找不到再退回会话最近一条。
@@ -367,12 +372,22 @@ export class AiFeedbackService {
     );
 
     return {
-      list: withContext.map((row) => ({
-        ...row,
-        transferReason:
-          conversationMap.get(row.conversationId)?.transferReason ?? null,
-        handlerId: conversationMap.get(row.conversationId)?.handlerId ?? null,
-      })),
+      list: withContext.map((row) => {
+        // 离线转人工只写反馈（metadata.reason），不写会话的 transferReason；
+        // 用反馈自带的 reason 兜底，避免质检页把「转人工原因」显示成「-」。
+        const meta = row.metadata as { reason?: unknown } | null;
+        const metadataReason =
+          row.signal === 'transferred' && typeof meta?.reason === 'string'
+            ? meta.reason
+            : null;
+        return {
+          ...row,
+          transferReason:
+            conversationMap.get(row.conversationId)?.transferReason ??
+            metadataReason,
+          handlerId: conversationMap.get(row.conversationId)?.handlerId ?? null,
+        };
+      }),
       total,
       page,
       pageSize,
@@ -558,10 +573,12 @@ export class AiFeedbackService {
       takeOver?: boolean;
     },
     adminId: string,
+    options: { audit?: boolean } = {},
   ) {
     // 读→派生→写必须在同一事务里：分成两步时，两个管理员能写出
     // 「verdict=correct + resolution=EXCLUDED」这类互相矛盾的行。
-    return this.prisma.$transaction(async (tx) => {
+    let beforeState: string | undefined;
+    const updated = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.aiAnswerFeedback.findUnique({
         where: { id },
         select: {
@@ -582,6 +599,7 @@ export class AiFeedbackService {
       if (!existing) {
         throw new NotFoundException('Feedback not found');
       }
+      beforeState = `${existing.reviewStatus}/${existing.resolution ?? '-'}`;
       if (
         input.expectedVersion != null &&
         input.expectedVersion !== existing.version
@@ -724,6 +742,20 @@ export class AiFeedbackService {
 
       return updated;
     });
+
+    // 分诊是普通写操作：审计失败不阻塞主流程（fail-open）。
+    if (options.audit !== false) {
+      await this.auditLog.record({
+        module: AUDIT_MODULE.FEEDBACK,
+        action: AUDIT_ACTION.FEEDBACK_TRIAGE,
+        target: id,
+        from: beforeState,
+        to: `${updated.reviewStatus}/${updated.resolution ?? '-'}`,
+        reason: input.note ?? null,
+      });
+    }
+
+    return updated;
   }
 
   /**
@@ -935,10 +967,12 @@ export class AiFeedbackService {
         continue;
       }
       try {
+        // 逐条不写审计：整批只留一条聚合记录。
         await this.updateTriage(
           id,
           { reviewStatus: 'IGNORED', resolution: 'EXCLUDED' },
           adminId,
+          { audit: false },
         );
         succeeded.push(id);
       } catch (err) {
@@ -951,6 +985,15 @@ export class AiFeedbackService {
         });
       }
     }
+
+    // 批量接口一条聚合审计：动作 + 目标数量 + 成功/跳过数。
+    await this.auditLog.record({
+      module: AUDIT_MODULE.FEEDBACK,
+      action: AUDIT_ACTION.FEEDBACK_BATCH_EXCLUDE,
+      target: ids.join(',').slice(0, 500),
+      from: `requested=${unique.length}`,
+      to: `excluded=${succeeded.length},skipped=${skipped.length}`,
+    });
 
     this.logger.log(
       `[Feedback] batch-exclude admin=${adminId} succeeded=${succeeded.length} skipped=${skipped.length}`,

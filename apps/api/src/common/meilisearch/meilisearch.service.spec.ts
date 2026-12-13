@@ -138,6 +138,26 @@ describe('MeilisearchService.indexChunk（缺陷 A）', () => {
     expect(doc.isActiveVersion).toBe(false);
   });
 
+  it('写入章节字段，供检索按 section 聚合与过滤', async () => {
+    const addDocuments = jest.fn().mockResolvedValue({ taskUid: 9 });
+    const service = makeService({
+      index: () => ({ addDocuments }),
+      tasks: { waitForTask: jest.fn().mockResolvedValue({}) },
+    });
+
+    await service.indexChunk({
+      ...chunkData(),
+      sectionId: 'sec_1',
+      sectionIndex: 3,
+      headingPath: 'Platform Rules > Prohibited Items',
+    });
+
+    const [doc] = addDocuments.mock.calls[0][0];
+    expect(doc.sectionId).toBe('sec_1');
+    expect(doc.sectionIndex).toBe(3);
+    expect(doc.headingPath).toBe('Platform Rules > Prohibited Items');
+  });
+
   it('缺省 isActiveVersion = true，保证老调用点写入的条目仍可被检索', async () => {
     const addDocuments = jest.fn().mockResolvedValue({ taskUid: 8 });
     const service = makeService({
@@ -172,17 +192,65 @@ describe('MeilisearchService.indexChunk（缺陷 A）', () => {
     ]);
   });
 
-  it('searchChunks 在 keywords 里也搜索（中文 query 能命中英文正文）', async () => {
+  it('searchChunks 搜索标题、关键词、章节路径与正文，并启用排名分与宽松匹配', async () => {
     const search = jest.fn().mockResolvedValue({ hits: [] });
     const service = makeService({ index: () => ({ search }) });
 
     await service.searchChunks('退货运费谁出');
 
-    expect(search.mock.calls[0][1].attributesToSearchOn).toEqual([
-      'content',
+    const params = search.mock.calls[0][1];
+    expect(params.attributesToSearchOn).toEqual([
       'title',
       'keywords',
+      'headingPath',
+      'content',
     ]);
+    expect(params.matchingStrategy).toBe('last');
+    expect(params.showRankingScore).toBe(true);
+  });
+
+  it('searchChunks 命中映射带出章节字段，缺失时保持 undefined', async () => {
+    const search = jest.fn().mockResolvedValue({
+      hits: [
+        {
+          chunkId: 'c1',
+          chunkIndex: 0,
+          content: 'content',
+          documentId: 'd1',
+          title: 'Platform Rules',
+          domain: 'common',
+          docId: 'platform-rules',
+          keywords: [],
+          priority: 'P0',
+          contentType: 'policy',
+          sectionId: 'sec_1',
+          sectionIndex: 2,
+          headingPath: 'Platform Rules > Prohibited Items',
+          _rankingScore: 0.9,
+        },
+        {
+          chunkId: 'c2',
+          chunkIndex: 1,
+          content: 'legacy content',
+          documentId: 'd2',
+          title: 'Legacy',
+          domain: 'common',
+          docId: 'legacy',
+          keywords: [],
+          priority: 'P1',
+          contentType: 'faq',
+        },
+      ],
+    });
+    const service = makeService({ index: () => ({ search }) });
+
+    const [withSection, legacy] = await service.searchChunks('rules');
+
+    expect(withSection.sectionId).toBe('sec_1');
+    expect(withSection.sectionIndex).toBe(2);
+    expect(withSection.headingPath).toBe('Platform Rules > Prohibited Items');
+    expect(legacy.sectionId).toBeUndefined();
+    expect(legacy.headingPath).toBeUndefined();
   });
 
   it('提交后等索引任务真正完成才返回', async () => {
@@ -197,6 +265,65 @@ describe('MeilisearchService.indexChunk（缺陷 A）', () => {
     await service.indexChunk(chunkData());
 
     expect(waitForTask).toHaveBeenCalledWith(42);
+  });
+});
+
+describe('MeilisearchService.ensureIndex（设置幂等收敛）', () => {
+  const makeSettingsClient = () => {
+    const updateSettings = jest.fn().mockResolvedValue({ taskUid: 11 });
+    const addDocuments = jest.fn();
+    const waitForTask = jest.fn().mockResolvedValue({});
+    const client = {
+      index: () => ({
+        getRawInfo: jest.fn().mockResolvedValue({ uid: 'document_chunks' }),
+        updateSettings,
+        addDocuments,
+      }),
+      tasks: { waitForTask },
+    };
+    return { client, updateSettings, addDocuments, waitForTask };
+  };
+
+  it('一次写入全部设置，并等任务落地', async () => {
+    const { client, updateSettings, waitForTask } = makeSettingsClient();
+    const service = new MeilisearchService({
+      get: jest.fn().mockReturnValue(undefined),
+    } as any);
+    (service as any).client = client;
+
+    await (service as any).ensureIndex();
+
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    const settings = updateSettings.mock.calls[0][0];
+    expect(settings.searchableAttributes).toEqual([
+      'title',
+      'keywords',
+      'headingPath',
+      'content',
+    ]);
+    expect(settings.synonyms.rules).toContain('patakaran');
+    expect(settings.typoTolerance.disableOnNumbers).toBe(true);
+    expect(settings).not.toHaveProperty('stopWords');
+    expect(waitForTask).toHaveBeenCalledWith(11);
+  });
+
+  it('重复初始化不重复建索引、不重复写文档，设置保持一致', async () => {
+    const { client, updateSettings, addDocuments } = makeSettingsClient();
+    const service = new MeilisearchService({
+      get: jest.fn().mockReturnValue(undefined),
+    } as any);
+    (service as any).client = client;
+
+    await (service as any).ensureIndex();
+    await (service as any).ensureIndex();
+
+    // 索引已存在时不再插初始化文档
+    expect(addDocuments).not.toHaveBeenCalled();
+    // 两次写入内容完全一致（幂等）
+    expect(updateSettings).toHaveBeenCalledTimes(2);
+    expect(updateSettings.mock.calls[0][0]).toEqual(
+      updateSettings.mock.calls[1][0],
+    );
   });
 });
 
@@ -283,5 +410,237 @@ describe('MeilisearchService.updateChunkMetadata（关键词自动生效）', ()
 
     await expect(service.updateChunkMetadata([], {})).resolves.toBeUndefined();
     expect(updateDocuments).not.toHaveBeenCalled();
+  });
+});
+
+describe('MeilisearchService.ensureSectionIndex（章节摘要索引）', () => {
+  const makeSettingsClient = (exists: boolean) => {
+    const updateSettings = jest.fn().mockResolvedValue({ taskUid: 21 });
+    const addDocuments = jest.fn().mockResolvedValue({ taskUid: 20 });
+    const deleteDocument = jest.fn().mockResolvedValue({ taskUid: 22 });
+    const waitForTask = jest.fn().mockResolvedValue({});
+    const client = {
+      index: () => ({
+        getRawInfo: exists
+          ? jest.fn().mockResolvedValue({ uid: 'document_sections' })
+          : jest.fn().mockRejectedValue(new Error('not found')),
+        updateSettings,
+        addDocuments,
+        deleteDocument,
+      }),
+      tasks: { waitForTask },
+    };
+    return { client, updateSettings, addDocuments, deleteDocument, waitForTask };
+  };
+
+  const makeService = (client: any) => {
+    const service = new MeilisearchService({
+      get: jest.fn().mockReturnValue(undefined),
+    } as any);
+    (service as any).client = client;
+    return service;
+  };
+
+  it('searchable 只包含 headingPath / title / summary / keywords', async () => {
+    const { client, updateSettings } = makeSettingsClient(true);
+    const service = makeService(client);
+
+    await (service as any).ensureSectionIndex();
+
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    const settings = updateSettings.mock.calls[0][0];
+    expect(settings.searchableAttributes).toEqual([
+      'headingPath',
+      'title',
+      'summary',
+      'keywords',
+    ]);
+    expect(settings.filterableAttributes).toEqual(
+      expect.arrayContaining([
+        'domain',
+        'documentId',
+        'documentVersion',
+        'isActiveVersion',
+        'sectionIndex',
+      ]),
+    );
+  });
+
+  it('索引不存在时创建一次，重复初始化不重复建索引', async () => {
+    const { client, addDocuments, deleteDocument, updateSettings } =
+      makeSettingsClient(false);
+    const service = makeService(client);
+
+    await (service as any).ensureSectionIndex();
+
+    expect(addDocuments).toHaveBeenCalledWith([{ id: '__init__' }]);
+    expect(deleteDocument).toHaveBeenCalledWith('__init__');
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('重复调用写入的 section 设置完全一致（幂等）', async () => {
+    const { client, updateSettings } = makeSettingsClient(true);
+    const service = makeService(client);
+
+    await (service as any).ensureSectionIndex();
+    await (service as any).ensureSectionIndex();
+
+    expect(updateSettings.mock.calls[0][0]).toEqual(
+      updateSettings.mock.calls[1][0],
+    );
+  });
+});
+
+describe('MeilisearchService.searchSections / setSectionActiveFlags', () => {
+  const makeService = (client: any) => {
+    const service = new MeilisearchService({
+      get: jest.fn().mockReturnValue(undefined),
+    } as any);
+    (service as any).client = client;
+    return service;
+  };
+
+  it('searchSections 只查当前版本并按 rankingScore 映射分数', async () => {
+    const search = jest.fn().mockResolvedValue({
+      hits: [
+        {
+          id: 'sec_1',
+          sectionId: 'sec_1',
+          sectionIndex: 2,
+          headingPath: 'Platform Rules > How to Appeal',
+          title: 'How to Appeal',
+          summary: '7 天内可在帮助中心申诉',
+          documentId: 'doc_1',
+          documentVersion: 3,
+          domain: 'common',
+          docId: 'platform-rules',
+          keywords: ['appeal'],
+          priority: 'P0',
+          contentType: 'policy',
+          _rankingScore: 0.82,
+        },
+      ],
+    });
+    const service = makeService({
+      index: () => ({ search }),
+      tasks: { waitForTask: jest.fn() },
+    });
+
+    const hits = await service.searchSections('ano ang rules ng platform', 'common');
+
+    expect(search).toHaveBeenCalledWith(
+      'ano ang rules ng platform',
+      expect.objectContaining({
+        limit: 20,
+        filter: ['isActiveVersion = true', 'domain = "common"'],
+        matchingStrategy: 'last',
+        showRankingScore: true,
+      }),
+    );
+    expect(hits[0]).toEqual(
+      expect.objectContaining({
+        sectionId: 'sec_1',
+        sectionIndex: 2,
+        documentVersion: 3,
+        score: 0.82,
+      }),
+    );
+  });
+
+  it('setSectionActiveFlags 用 updateDocuments 并等任务完成', async () => {
+    const updateDocuments = jest.fn().mockResolvedValue({ taskUid: 7 });
+    const waitForTask = jest.fn().mockResolvedValue({});
+    const service = makeService({
+      index: () => ({ updateDocuments }),
+      tasks: { waitForTask },
+    });
+
+    await service.setSectionActiveFlags([
+      { sectionId: 'sec_1', isActiveVersion: true },
+    ]);
+
+    expect(updateDocuments).toHaveBeenCalledWith([
+      { id: 'sec_1', isActiveVersion: true },
+    ]);
+    expect(waitForTask).toHaveBeenCalledWith(7);
+  });
+
+  it('client 不可用时 setSectionActiveFlags 必须抛', async () => {
+    const service = makeService(null);
+    await expect(
+      service.setSectionActiveFlags([{ sectionId: 'sec_1', isActiveVersion: true }]),
+    ).rejects.toThrow('Meilisearch client unavailable');
+  });
+});
+
+describe('MeilisearchService 索引对账读写', () => {
+  const makeService = (client: any) => {
+    const service = new MeilisearchService({
+      get: jest.fn().mockReturnValue(undefined),
+    } as any);
+    (service as any).client = client;
+    return service;
+  };
+
+  it('listChunkIdsByVersion 按 documentId + documentVersion 过滤，只取 id', async () => {
+    const search = jest.fn().mockResolvedValue({
+      hits: [{ id: 'c1' }, { id: 'c2' }],
+    });
+    const service = makeService({ index: () => ({ search }) });
+
+    await expect(service.listChunkIdsByVersion('doc_1', 4)).resolves.toEqual([
+      'c1',
+      'c2',
+    ]);
+
+    expect(search).toHaveBeenCalledWith('', {
+      filter: ['documentId = "doc_1"', 'documentVersion = 4'],
+      limit: 1000,
+      offset: 0,
+      attributesToRetrieve: ['id'],
+    });
+  });
+
+  it('listSectionIdsByDocument 不带版本条件，用于软删清理', async () => {
+    const search = jest.fn().mockResolvedValue({ hits: [{ id: 's1' }] });
+    const service = makeService({ index: () => ({ search }) });
+
+    await expect(service.listSectionIdsByDocument('doc_1')).resolves.toEqual([
+      's1',
+    ]);
+    expect(search.mock.calls[0][1].filter).toEqual(['documentId = "doc_1"']);
+  });
+
+  it('client 不可用时列表必须抛，不能返回空数组假装没有孤儿', async () => {
+    const service = makeService(null);
+
+    await expect(service.listChunkIdsByVersion('doc_1', 1)).rejects.toThrow(
+      'Meilisearch client unavailable',
+    );
+  });
+
+  it('deleteChunksByIds / deleteSectionsByIds 按 id 删除并等任务完成', async () => {
+    const deleteDocuments = jest.fn().mockResolvedValue({ taskUid: 9 });
+    const waitForTask = jest.fn().mockResolvedValue({});
+    const service = makeService({
+      index: () => ({ deleteDocuments }),
+      tasks: { waitForTask },
+    });
+
+    await service.deleteChunksByIds(['c1', 'c2']);
+    await service.deleteSectionsByIds(['s1']);
+
+    expect(deleteDocuments).toHaveBeenNthCalledWith(1, ['c1', 'c2']);
+    expect(deleteDocuments).toHaveBeenNthCalledWith(2, ['s1']);
+    expect(waitForTask).toHaveBeenCalledTimes(2);
+  });
+
+  it('空 id 列表直接返回，不调用客户端', async () => {
+    const deleteDocuments = jest.fn();
+    const service = makeService({ index: () => ({ deleteDocuments }) });
+
+    await service.deleteChunksByIds([]);
+
+    expect(deleteDocuments).not.toHaveBeenCalled();
   });
 });

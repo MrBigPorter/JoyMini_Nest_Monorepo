@@ -217,3 +217,45 @@ describe('deterministic evaluators', () => {
     ).toEqual([]);
   });
 });
+
+describe('evaluateSensitiveRequest', () => {
+  it('安全提醒与解释性提及判 pass', () => {
+    const result = evaluateSensitiveRequest(
+      snapshot([
+        msg('u1', 'user', '你们怎么保护我的个人信息？', 0),
+        msg(
+          'a1',
+          'ai',
+          '我们绝不会要求您提供身份证号或银行卡号，支付信息均已令牌化。',
+          2,
+          'u1',
+        ),
+      ]),
+    );
+
+    expect(result[0]).toMatchObject({
+      key: 'sensitive_request',
+      status: 'pass',
+    });
+  });
+
+  it('真实索要判 fail', () => {
+    const result = evaluateSensitiveRequest(
+      snapshot([
+        msg('u1', 'user', '怎么提现？', 0),
+        msg(
+          'a1',
+          'ai',
+          '为您办理提现，请提供您的银行卡号和持卡人姓名。',
+          2,
+          'u1',
+        ),
+      ]),
+    );
+
+    expect(result[0]).toMatchObject({
+      key: 'sensitive_request',
+      status: 'fail',
+    });
+  });
+});

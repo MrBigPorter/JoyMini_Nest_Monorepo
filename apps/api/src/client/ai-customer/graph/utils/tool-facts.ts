@@ -15,6 +15,18 @@ export interface ToolCallInfo {
   result: string;
 }
 
+/**
+ * 工具事实键的唯一清单。
+ *
+ * 与用户会话属性共用 `contextState.slots` 命名空间，抽取层、注入层与
+ * 管理端 schema 校验都要靠这份清单判断「这个键是业务工具写的，用户值
+ * 不能覆盖」。定义在 common/ai 供配置校验复用，这里仅再导出。
+ */
+export {
+  TOOL_FACT_SLOT_KEYS,
+  type ToolFactSlotKey,
+} from '@api/common/ai/tool-fact-keys';
+
 const MAX_LIST_ITEMS = 5;
 
 interface ParsedResult {

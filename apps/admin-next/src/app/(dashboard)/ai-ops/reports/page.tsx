@@ -4,9 +4,11 @@ import { useMemo, useState } from 'react';
 import { useRequest } from 'ahooks';
 import { aiOpsApi } from '@/api';
 import { PageHeader } from '@/components/scaffold/PageHeader';
+import { FlowStepBar } from '@/components/ai-ops/flow-step-bar';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { EvalTrendChart } from '@/components/ai-ops/trends/EvalTrendChart';
 import { OpsTrendSection } from '@/components/ai-ops/trends/OpsTrendSection';
+import { ReleaseGatePanel } from '@/components/ai-ops/ReleaseGatePanel';
 import { canReadEvalReports, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import type { AiEvalReportSummary } from '@/type/types';
 
@@ -73,10 +75,7 @@ export default function AiOpsReportsPage() {
   if (!allowed) {
     return (
       <div className="space-y-5 p-4">
-        <PageHeader
-          title="评测报告"
-          description="定时抽样评测的门禁、指标与公平性"
-        />
+        <PageHeader title="评测报告" />
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
           当前角色为 {role || 'viewer'}
           ，无权查看评测报告。请联系管理员开通权限。
@@ -87,10 +86,8 @@ export default function AiOpsReportsPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="评测与运营"
-        description="评测门禁与运行趋势 + 运营指标每日快照；数据只呈现完整 UTC 日"
-      />
+      <PageHeader title="评测与运营" />
+      <FlowStepBar path="/ai-ops/reports" />
 
       <div
         className="inline-flex rounded-xl border border-gray-100 bg-white p-1 dark:border-white/10 dark:bg-gray-900"
@@ -119,6 +116,7 @@ export default function AiOpsReportsPage() {
         <OpsTrendSection />
       ) : (
         <>
+          <ReleaseGatePanel />
           <EvalTrendChart />
 
           {error ? (

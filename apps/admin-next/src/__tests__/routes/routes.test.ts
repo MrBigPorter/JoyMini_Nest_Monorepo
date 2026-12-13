@@ -37,42 +37,111 @@ describe('routes 配置', () => {
     expect(analytics?.hidden).toBeFalsy();
   });
 
-  it('VIEWER 和 EDITOR 看不到工程组，ADMIN 可以看到', () => {
-    const viewerRoutes = getVisibleRoutes('viewer');
-    const editorRoutes = getVisibleRoutes('EDITOR');
-    const adminRoutes = getVisibleRoutes('ADMIN');
+  /**
+   * 三个角色在「质量工作台」各组里能看到的入口。
+   *
+   * - EDITOR 不是运营角色：除配置中心外整个 AI 工作台隐藏，避免点到必 403 的按钮；
+   * - VIEWER 可以读运营与知识类页面，但工程排查页（ENGINEERING_HIDDEN_ROLES）隐藏；
+   * - 角色未加载时全部隐藏，避免先闪后消失。
+   */
+  const qualityPaths = (role?: string) =>
+    getVisibleRoutes(role)
+      .filter((r) => r.group.startsWith('质量工作台'))
+      .map((r) => r.path);
 
-    expect(viewerRoutes.some((r) => r.group === 'AI Operations · 工程')).toBe(
-      false,
-    );
-    expect(editorRoutes.some((r) => r.group === 'AI Operations · 工程')).toBe(
-      false,
-    );
-    expect(adminRoutes.some((r) => r.group === 'AI Operations · 工程')).toBe(
-      true,
-    );
-    // EDITOR 不是运营角色：整个 AI Operations 隐藏，避免业务页 403。
-    expect(editorRoutes.some((r) => r.path.startsWith('/ai-ops'))).toBe(false);
+  it('EDITOR 在质量工作台只看到配置中心与知识维护', () => {
+    expect(qualityPaths('EDITOR')).toEqual([
+      '/knowledge',
+      '/knowledge/candidates',
+      '/ai-prompt',
+      '/intent-examples',
+      '/ai-ops/config',
+    ]);
+    expect(
+      getVisibleRoutes('EDITOR').some(
+        (r) => r.path.startsWith('/ai-ops') && r.path !== '/ai-ops/config',
+      ),
+    ).toBe(false);
   });
 
-  it('角色未加载时隐藏工程组，避免先闪后消失', () => {
+  it('VIEWER 看得到运营与知识入口，看不到工程排查页', () => {
+    const paths = qualityPaths('VIEWER');
+    expect(paths).toContain('/ai-ops');
+    expect(paths).toContain('/ai-ops/quality');
+    expect(paths).toContain('/ai-ops/eval');
+    expect(paths).toContain('/knowledge');
+    expect(paths).toContain('/ai-ops/config');
+    expect(paths).not.toContain('/ai-ops/runtime');
+    expect(paths).not.toContain('/ai-ops/reports');
+  });
+
+  it('ADMIN 看到全部 22 个质量工作台入口', () => {
+    expect(qualityPaths('ADMIN')).toHaveLength(22);
+  });
+
+  it('角色未加载时只暴露配置中心，避免工程页先闪后消失', () => {
     const visible = getVisibleRoutes(undefined);
 
-    expect(visible.some((r) => r.group === 'AI Operations · 工程')).toBe(false);
+    // 知识维护页不按角色隐藏；ai-ops 入口在角色未知时一律不显示。
+    expect(qualityPaths(undefined)).toEqual([
+      '/knowledge',
+      '/knowledge/candidates',
+      '/ai-prompt',
+      '/intent-examples',
+      '/ai-ops/config',
+    ]);
     expect(visible.some((r) => r.path === '/ai-ops')).toBe(false);
     expect(visible.some((r) => r.path === '/')).toBe(true);
   });
 
-  it('工程路由都标记了 VIEWER / EDITOR 隐藏', () => {
-    const engineering = routes.filter(
-      (r) => r.group === 'AI Operations · 工程',
+  it('故障排查组除配置中心外都标记了 VIEWER / EDITOR 隐藏', () => {
+    const troubleshooting = routes.filter(
+      (r) => r.group === '质量工作台 · 故障排查',
     );
 
-    expect(engineering).toHaveLength(11);
-    engineering.forEach((route) => {
+    expect(troubleshooting).toHaveLength(10);
+    const gated = troubleshooting.filter((r) => r.path !== '/ai-ops/config');
+    expect(gated).toHaveLength(9);
+    gated.forEach((route) => {
       expect(route.hiddenForRoles).toContain('VIEWER');
       expect(route.hiddenForRoles).toContain('EDITOR');
     });
+    // 配置中心是显式例外：读对所有角色开放。
+    expect(
+      troubleshooting.find((r) => r.path === '/ai-ops/config')?.hiddenForRoles,
+    ).toBeUndefined();
+  });
+
+  it('五个分区按运营节奏排列且数量固定', () => {
+    const counts = routes.reduce<Record<string, number>>((acc, r) => {
+      if (r.group.startsWith('质量工作台')) {
+        acc[r.group] = (acc[r.group] ?? 0) + 1;
+      }
+      return acc;
+    }, {});
+
+    expect(counts).toEqual({
+      '质量工作台 · 从这里开始': 1,
+      '质量工作台 · 每天': 3,
+      '质量工作台 · 每次发版': 4,
+      '质量工作台 · 知识维护': 4,
+      '质量工作台 · 故障排查': 10,
+    });
+  });
+
+  it('质量工作台每个入口都有一行说明且互不重复', () => {
+    // 页面标题下的说明只在 routes 里写一次，页面按 pathname 读取。
+    const entries = routes.filter((r) => r.group.startsWith('质量工作台'));
+    const descriptions = entries.map((r) => r.description);
+
+    entries.forEach((r) => {
+      expect(r.description, `${r.path} 缺少 description`).toBeTruthy();
+      expect(
+        r.description!.length,
+        `${r.path} 说明超过 30 字`,
+      ).toBeLessThanOrEqual(30);
+    });
+    expect(new Set(descriptions).size).toBe(descriptions.length);
   });
 
   it('所有 group 值合法', () => {
@@ -83,9 +152,11 @@ describe('routes 配置', () => {
       'Commerce',
       'Marketing',
       'Customer Service',
-      'AI Operations · 今日',
-      'AI Operations · 业务',
-      'AI Operations · 工程',
+      '质量工作台 · 从这里开始',
+      '质量工作台 · 每天',
+      '质量工作台 · 每次发版',
+      '质量工作台 · 知识维护',
+      '质量工作台 · 故障排查',
       'Analytics',
       'System',
     ];

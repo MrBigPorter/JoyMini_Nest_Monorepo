@@ -203,4 +203,62 @@ describe('ai-stream.handler 请求上下文', () => {
       status: 'ERROR',
     });
   });
+
+  it('属性抽取的 token 不进入用户可见流，usage 仍照常记账', async () => {
+    const graph = {
+      streamEvents: () =>
+        (async function* () {
+          yield {
+            event: 'on_chat_model_stream',
+            data: { chunk: { content: '{"attributes":' } },
+            name: 'fakeModel',
+            metadata: { langgraph_node: 'orchestrator' },
+            run_id: 'run-extract',
+            tags: ['attribute-extraction'],
+          };
+          yield {
+            event: 'on_chat_model_end',
+            data: {
+              output: {
+                usage_metadata: {
+                  input_tokens: 10,
+                  output_tokens: 5,
+                  total_tokens: 15,
+                },
+              },
+            },
+            name: 'fakeModel',
+            metadata: { langgraph_node: 'orchestrator' },
+            run_id: 'run-extract',
+            tags: ['attribute-extraction'],
+          };
+          yield {
+            event: 'on_chat_model_stream',
+            data: { chunk: { content: '您好，' } },
+            name: 'fakeModel',
+            metadata: { langgraph_node: 'orchestrator' },
+            run_id: 'run-answer',
+          };
+        })(),
+    };
+
+    const summary = await handleEventStream(
+      graph as any,
+      'thread-1',
+      'hello',
+      'user-42',
+      undefined,
+      undefined,
+      undefined,
+      registry,
+      gateway,
+      callbacks,
+    );
+
+    // 抽取 token 被过滤，只有正常回答的 token 推给用户
+    expect(callbacks.onToken).toHaveBeenCalledTimes(1);
+    expect(callbacks.onToken).toHaveBeenCalledWith('您好，');
+    // end 事件不过滤：usage 仍计入
+    expect(summary.totalTokens).toBe(15);
+  });
 });

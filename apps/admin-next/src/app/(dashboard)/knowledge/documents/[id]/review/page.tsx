@@ -35,7 +35,7 @@ export default function DocumentReviewPage() {
     return (
       <div className="flex items-center justify-center h-[80vh] text-gray-400">
         <Loader2 size={24} className="mr-2 animate-spin" />
-        Loading document...
+        加载文档中…
       </div>
     );
   }
@@ -43,12 +43,12 @@ export default function DocumentReviewPage() {
   if (error || !doc) {
     return (
       <div className="flex flex-col items-center justify-center h-[80vh] gap-4 text-gray-400">
-        <p className="text-red-500">{error || 'Document not found'}</p>
+        <p className="text-red-500">{error || '文档不存在'}</p>
         <button
           onClick={() => router.back()}
           className="rounded-xl border border-gray-200 px-4 py-2 text-sm hover:bg-gray-50 dark:border-white/10"
         >
-          Go back
+          返回
         </button>
       </div>
     );

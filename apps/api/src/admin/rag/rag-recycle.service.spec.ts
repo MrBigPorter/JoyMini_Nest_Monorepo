@@ -42,14 +42,14 @@ describe('RagRecycleService.purgeExpiredDeleted', () => {
     const meilisearch = {
       deleteChunksByDocument: jest.fn().mockResolvedValue(true),
     };
-    const operationLog = { log: jest.fn().mockResolvedValue(undefined) };
+    const auditLog = { recordTx: jest.fn().mockResolvedValue(undefined) };
 
     const service = new RagRecycleService(
       prisma as any,
       meilisearch as any,
-      operationLog as any,
+      auditLog as any,
     );
-    return { service, prisma, tx, meilisearch, operationLog };
+    return { service, prisma, tx, meilisearch, auditLog };
   }
 
   const doc = { id: 'doc-1', docId: 'refund-policy', locale: 'en' };
@@ -66,8 +66,8 @@ describe('RagRecycleService.purgeExpiredDeleted', () => {
     expect(args.take).toBe(100);
   });
 
-  it('先删 Meili，再在事务内删子表与文档，最后写 purge 日志', async () => {
-    const { service, tx, meilisearch, operationLog } = build([doc]);
+  it('先删 Meili，再在事务内删子表、文档并写聚合审计', async () => {
+    const { service, tx, meilisearch, auditLog } = build([doc]);
 
     const result = await service.purgeExpiredDeleted(NOW);
 
@@ -91,8 +91,14 @@ describe('RagRecycleService.purgeExpiredDeleted', () => {
         deletedAt: { lte: new Date(NOW.getTime() - 30 * DAY) },
       },
     });
-    expect(operationLog.log).toHaveBeenCalledWith(
-      expect.objectContaining({ module: 'knowledge-base', action: 'purge' }),
+    // 永久删除不可撤销：审计必须与删除在同一事务里写。
+    expect(auditLog.recordTx).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        module: 'knowledge-base',
+        action: 'purge',
+        target: 'doc-1',
+      }),
     );
 
     // Meili 必须先于事务执行，避免删掉数据库后 Meili 不可用留下孤儿索引。
@@ -103,17 +109,26 @@ describe('RagRecycleService.purgeExpiredDeleted', () => {
   });
 
   it('判定后被恢复（条件删除命中 0）：整笔事务回滚，不删数据', async () => {
-    const { service, tx, operationLog } = build([doc]);
+    const { service, tx, auditLog } = build([doc]);
     tx.knowledgeDocument.deleteMany.mockResolvedValue({ count: 0 });
 
     const result = await service.purgeExpiredDeleted(NOW);
 
     expect(result).toEqual({ documents: 0, skipped: 1 });
-    expect(operationLog.log).not.toHaveBeenCalled();
+    expect(auditLog.recordTx).not.toHaveBeenCalled();
+  });
+
+  it('审计写失败时整笔回滚：文档保留，计数为跳过', async () => {
+    const { service, auditLog } = build([doc]);
+    auditLog.recordTx.mockRejectedValue(new Error('audit down'));
+
+    const result = await service.purgeExpiredDeleted(NOW);
+
+    expect(result).toEqual({ documents: 0, skipped: 1 });
   });
 
   it('Meili 不可用时跳过该文档，保留数据等下次重试', async () => {
-    const { service, prisma, meilisearch, operationLog } = build([doc]);
+    const { service, prisma, meilisearch, auditLog } = build([doc]);
     meilisearch.deleteChunksByDocument.mockRejectedValue(
       new Error('meili down'),
     );
@@ -122,7 +137,7 @@ describe('RagRecycleService.purgeExpiredDeleted', () => {
 
     expect(result).toEqual({ documents: 0, skipped: 1 });
     expect(prisma.$transaction).not.toHaveBeenCalled();
-    expect(operationLog.log).not.toHaveBeenCalled();
+    expect(auditLog.recordTx).not.toHaveBeenCalled();
   });
 
   it('Meili client 不可用（返回 false）同样跳过，不删数据库', async () => {

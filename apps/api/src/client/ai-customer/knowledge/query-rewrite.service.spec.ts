@@ -59,6 +59,45 @@ describe('QueryRewriteService', () => {
     expect(runModel).not.toHaveBeenCalled();
   });
 
+  it('含 at 的纯英文问句不触发改写', async () => {
+    const runModel = jest.fn();
+    const service = new QueryRewriteService(llmConfig, undefined, {
+      runModel,
+    });
+    await expect(
+      service.rewrite('meet me at the station'),
+    ).resolves.toBeNull();
+    expect(runModel).not.toHaveBeenCalled();
+  });
+
+  it('菲语问句触发改写', async () => {
+    const runModel = jest.fn(async () => 'platform rules');
+    const service = new QueryRewriteService(llmConfig, undefined, {
+      runModel,
+    });
+    await expect(service.rewrite('ano ang rules ng platform')).resolves.toBe(
+      'platform rules',
+    );
+    expect(runModel).toHaveBeenCalledWith('ano ang rules ng platform');
+  });
+
+  it('改写超时返回 null，轮次不失败', async () => {
+    jest.useFakeTimers();
+    try {
+      const runModel = jest.fn(
+        () => new Promise<string>(() => undefined),
+      );
+      const service = new QueryRewriteService(llmConfig, undefined, {
+        runModel,
+      });
+      const pending = service.rewrite('按编号 #A123 查订单');
+      await jest.advanceTimersByTimeAsync(1_200);
+      await expect(pending).resolves.toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('中文问句改写并写缓存', async () => {
     const redis = fakeRedis();
     const runModel = jest.fn(async () => 'how to get lucky draw tickets');

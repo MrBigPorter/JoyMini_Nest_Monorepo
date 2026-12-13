@@ -6,8 +6,10 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
+import { AiCheckpointMaintenanceService } from '@api/client/ai-customer/checkpoint-retention/ai-checkpoint-maintenance.service';
 import { throwBiz } from '@api/common/exceptions/biz.exception';
 import { ERROR_KEYS } from '@api/common/error-codes.gen';
 import { otpHash, verifyOtpHash } from '@api/common/otp.util';
@@ -67,6 +69,12 @@ export class AuthService {
     private readonly jwt: JwtService,
     private readonly configService: ConfigService,
     private readonly emailService: EmailService,
+    /**
+     * 检查点清理（可选）：注销事务提交后解除被删会话的 thread 绑定。
+     * 未注入或开关关闭时 no-op，不影响注销主流程。
+     */
+    @Optional()
+    private readonly checkpointMaintenance?: AiCheckpointMaintenanceService,
   ) {}
 
   /**
@@ -165,7 +173,9 @@ export class AuthService {
         });
 
         // 7. 删除 trace（spans 走 onDelete: Cascade）。
-        const deletedTraces = await tx.aiTrace.deleteMany({ where: { userId } });
+        const deletedTraces = await tx.aiTrace.deleteMany({
+          where: { userId },
+        });
 
         // 8. 删除用户自己发送的消息与会话成员关系；其他成员消息保留。
         const deletedMessages = await tx.chatMessage.deleteMany({
@@ -185,10 +195,14 @@ export class AuthService {
                   messages: { none: {} },
                   members: { none: {} },
                 },
-                select: { id: true },
+                select: { id: true, threadId: true },
               })
             : [];
         const orphanedIds = orphaned.map((c) => c.id);
+        // 事务提交后据此清理检查点；事务内只收集，不做外部 IO。
+        const orphanedThreadIds = orphaned
+          .map((c) => c.threadId)
+          .filter((id): id is string => !!id);
         if (orphanedIds.length > 0) {
           // ConversationFlowBinding 没有指向 Conversation 的外键，需显式清理。
           await tx.conversationFlowBinding.deleteMany({
@@ -206,6 +220,8 @@ export class AuthService {
         const [memoryDeleted, summaryDeleted] = await Promise.all([
           tx.aiUserMemory.deleteMany({ where: { userId } }),
           tx.aiMemorySummary.deleteMany({ where: { userId } }),
+          // 变更历史含旧/新记忆值，属于注销必须清理的数据。
+          tx.aiMemoryEvent.deleteMany({ where: { userId } }),
         ]);
 
         // 11. 删除所有书签
@@ -231,11 +247,33 @@ export class AuthService {
           deletedMessages: deletedMessages.count,
           deletedMembers: deletedMembers.count,
           deletedConversations: orphanedIds.length,
+          orphanedThreadIds,
         };
       },
       // 大账号的消息/trace 可能较多，给批删留出足够时间。
       { maxWait: 5_000, timeout: 30_000 },
     );
+
+    // 事务已提交：再清理被删会话的检查点。失败只留痕，不回滚注销。
+    if (result.orphanedThreadIds.length > 0) {
+      try {
+        const cleanup = await this.checkpointMaintenance?.cleanupThreads(
+          result.orphanedThreadIds,
+          'account',
+        );
+        if (cleanup && (cleanup.deleted > 0 || cleanup.failed > 0)) {
+          this.logger.log(
+            `User ${userId} checkpoint cleanup: deleted=${cleanup.deleted}, failed=${cleanup.failed}`,
+          );
+        }
+      } catch (error) {
+        this.logger.warn(
+          `User ${userId} checkpoint cleanup failed (ignored): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
 
     this.logger.log(
       `User ${userId} account soft-deleted, ` +

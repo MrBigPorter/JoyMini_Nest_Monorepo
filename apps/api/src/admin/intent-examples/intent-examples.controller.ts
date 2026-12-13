@@ -5,9 +5,11 @@ import {
   Post,
   Body,
   Param,
+  Query,
   UseGuards,
   HttpCode,
   HttpStatus,
+  ParseIntPipe,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -19,12 +21,18 @@ import {
 import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
-import { Role } from '@lucky/shared';
+import { Audit } from '@api/common/audit/audit.decorator';
+import { AUDIT_ACTION, AUDIT_MODULE, Role } from '@lucky/shared';
 
 import { IntentExamplesService } from './intent-examples.service';
 import { CreateIntentExamplesDto } from './dto/create-intent-examples.dto';
 import { UpdateIntentExamplesDto } from './dto/update-intent-examples.dto';
 import { TestIntentClassificationDto } from './dto/test-intent-classification.dto';
+import {
+  ListIntentExampleVersionsDto,
+  RollbackIntentExampleVersionDto,
+} from './dto/intent-example-version.dto';
+import { CurrentUserId } from '@api/common/decorators/user.decorator';
 import {
   IntentExampleGroupResponseDto,
   UpdateIntentExamplesResponseDto,
@@ -58,6 +66,11 @@ export class IntentExamplesController {
 
   @Post()
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.INTENT_EXAMPLES,
+    action: AUDIT_ACTION.INTENT_CREATE,
+    targetParam: 'domain',
+  })
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary:
@@ -66,16 +79,22 @@ export class IntentExamplesController {
   @ApiCreatedResponse({ type: UpdateIntentExamplesResponseDto })
   async createDomain(
     @Body() dto: CreateIntentExamplesDto,
+    @CurrentUserId() actorId: string,
   ): Promise<UpdateIntentExamplesResponseDto> {
     return this.intentExamplesService.createDomain(
       dto.domain,
       dto.sentences,
-      // TODO: extract admin user ID from request context
+      actorId,
     );
   }
 
   @Put(':domain')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.INTENT_EXAMPLES,
+    action: AUDIT_ACTION.INTENT_REPLACE,
+    targetParam: 'domain',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
@@ -85,17 +104,65 @@ export class IntentExamplesController {
   async updateDomain(
     @Param('domain') domain: string,
     @Body() dto: UpdateIntentExamplesDto,
+    @CurrentUserId() actorId: string,
   ): Promise<UpdateIntentExamplesResponseDto> {
     return this.intentExamplesService.updateDomain(
       domain,
       dto.sentences,
       dto.mode ?? 'replace',
-      // TODO: extract admin user ID from request context
+      actorId,
+      dto.expectedVersion,
     );
+  }
+
+  // ==================== 版本快照 ====================
+
+  @Get(':domain/versions')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: 'List config snapshot versions of a domain' })
+  async listVersions(
+    @Param('domain') domain: string,
+    @Query() query: ListIntentExampleVersionsDto,
+  ) {
+    return this.intentExamplesService.listVersions(domain, query);
+  }
+
+  @Get(':domain/versions/:version')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: 'Get a config snapshot version with sentences' })
+  async getVersion(
+    @Param('domain') domain: string,
+    @Param('version', ParseIntPipe) version: number,
+  ) {
+    return this.intentExamplesService.getVersion(domain, version);
+  }
+
+  @Post(':domain/versions/:version/rollback')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.INTENT_EXAMPLES,
+    action: AUDIT_ACTION.INTENT_ROLLBACK,
+    targetParam: 'domain',
+    risk: 'high',
+  })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Restore a config snapshot as a new version' })
+  async rollbackVersion(
+    @Param('domain') domain: string,
+    @Param('version', ParseIntPipe) version: number,
+    @Body() dto: RollbackIntentExampleVersionDto,
+    @CurrentUserId() actorId: string,
+  ) {
+    return this.intentExamplesService.rollback(domain, version, dto, actorId);
   }
 
   @Post(':domain/reindex')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.INTENT_EXAMPLES,
+    action: AUDIT_ACTION.INTENT_REINDEX,
+    targetParam: 'domain',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Re-generate embeddings for a domain (e.g. after model change)',

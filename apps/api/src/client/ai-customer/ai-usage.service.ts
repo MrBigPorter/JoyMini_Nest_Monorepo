@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { RedisService } from '@api/common/redis/redis.service';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 
 /** 日 token 配额超限。调用方应转为人工/友好提示，而不是当成模型故障重试。 */
 export class QuotaExceededError extends Error {
@@ -69,6 +70,8 @@ export class AiUsageService {
   }
 
   private dailyLimit(): number {
+    const configured = getAiConfig('usage.dailyTokenLimit');
+    if (typeof configured === 'number') return configured;
     const raw = process.env.AI_DAILY_TOKEN_LIMIT;
     if (raw === undefined || raw === '') return 200_000;
     const parsed = Number(raw);
@@ -154,6 +157,8 @@ export class AiUsageService {
   // ══════════════════════════════════════════════════════════════
 
   private sessionLimit(): number {
+    const configured = getAiConfig('usage.sessionTokenLimit');
+    if (typeof configured === 'number') return configured;
     const raw = process.env.AI_SESSION_TOKEN_LIMIT;
     if (raw === undefined || raw === '') return 50_000;
     const parsed = Number(raw);

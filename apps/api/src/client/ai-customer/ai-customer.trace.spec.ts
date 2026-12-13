@@ -134,7 +134,12 @@ describe('AiCustomerService · trace coverage', () => {
 
     const input = recordTrace.mock.calls[0]![0] as any;
     expect(input.status).toBe('ERROR');
-    expect(input.spans[0]).toMatchObject({ type: 'llm', status: 'ERROR' });
+    expect(input.spans[0]).toMatchObject({
+      type: 'llm',
+      status: 'ERROR',
+      // 质检建议归因用：llm timeout 应被记录为 provider 超时故障。
+      metadata: { failureKind: 'timeout' },
+    });
     expect(renderMetrics()).toContain(
       'ai_trace_recorded_total{path="error",result="ok"} 1',
     );

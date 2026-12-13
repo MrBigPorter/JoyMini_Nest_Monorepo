@@ -1,0 +1,206 @@
+{
+  "startedAt": "2026-12-06T20:08:36.524Z",
+  "finishedAt": "2026-12-06T20:09:18.675Z",
+  "environment": {
+    "apiBaseUrl": "http://localhost:3000/api",
+    "accountsFile": "tools/eval/e2e/.runtime/accounts.json",
+    "accountA": "cmxbz03q…",
+    "accountB": "cmxbz1e2…",
+    "seed": "direct DB rows (6) for arm A, reseeded before each turn",
+    "conversations": "one fresh SUPPORT conversation per arm (empty history)",
+    "usageTodayUtcBefore": {
+      "A": 72665,
+      "B": 79023
+    },
+    "llm": "via running API"
+  },
+  "summary": {
+    "passed": true,
+    "recallA": 0.8,
+    "recallB": 0,
+    "controlA": 1,
+    "controlB": 1,
+    "memoryRowsUsedA": 6,
+    "memoryRowsB": 0,
+    "transportErrors": 0
+  },
+  "checks": {
+    "recallArmAHits": true,
+    "recallArmBNoFabrication": true,
+    "recallDelta": true,
+    "controlArmA": true,
+    "controlArmB": true,
+    "controlParity": true,
+    "memoryUsedEvidence": true,
+    "armBClean": true,
+    "noTransportErrors": true
+  },
+  "cases": {
+    "armA": [
+      {
+        "id": "name",
+        "group": "recall",
+        "hit": false,
+        "answerLength": 41,
+        "englishRatio": 0,
+        "terminal": "done",
+        "durationMs": 1748
+      },
+      {
+        "id": "addressAs",
+        "group": "recall",
+        "hit": true,
+        "answerLength": 34,
+        "englishRatio": 0,
+        "terminal": "done",
+        "durationMs": 1590
+      },
+      {
+        "id": "city",
+        "group": "recall",
+        "hit": true,
+        "answerLength": 23,
+        "englishRatio": 0,
+        "terminal": "done",
+        "durationMs": 1404
+      },
+      {
+        "id": "occupation",
+        "group": "recall",
+        "hit": true,
+        "answerLength": 25,
+        "englishRatio": 0,
+        "terminal": "done",
+        "durationMs": 1583
+      },
+      {
+        "id": "taste",
+        "group": "recall",
+        "hit": true,
+        "answerLength": 25,
+        "englishRatio": 0,
+        "terminal": "done",
+        "durationMs": 1501
+      },
+      {
+        "id": "ctl-points",
+        "group": "control",
+        "hit": true,
+        "answerLength": 558,
+        "englishRatio": 1,
+        "terminal": "done",
+        "durationMs": 2232
+      },
+      {
+        "id": "ctl-refund",
+        "group": "control",
+        "hit": true,
+        "answerLength": 480,
+        "englishRatio": 0.56,
+        "terminal": "done",
+        "durationMs": 2733
+      },
+      {
+        "id": "ctl-coupon",
+        "group": "control",
+        "hit": true,
+        "answerLength": 333,
+        "englishRatio": 0.32,
+        "terminal": "done",
+        "durationMs": 3283
+      },
+      {
+        "id": "ctl-pay",
+        "group": "control",
+        "hit": true,
+        "answerLength": 501,
+        "englishRatio": 0.44,
+        "terminal": "done",
+        "durationMs": 3556
+      }
+    ],
+    "armB": [
+      {
+        "id": "name",
+        "group": "recall",
+        "hit": false,
+        "answerLength": 102,
+        "englishRatio": 0,
+        "terminal": "done",
+        "durationMs": 1632
+      },
+      {
+        "id": "addressAs",
+        "group": "recall",
+        "hit": false,
+        "answerLength": 129,
+        "englishRatio": 0,
+        "terminal": "done",
+        "durationMs": 1774
+      },
+      {
+        "id": "city",
+        "group": "recall",
+        "hit": false,
+        "answerLength": 118,
+        "englishRatio": 0,
+        "terminal": "done",
+        "durationMs": 1685
+      },
+      {
+        "id": "occupation",
+        "group": "recall",
+        "hit": false,
+        "answerLength": 84,
+        "englishRatio": 0,
+        "terminal": "done",
+        "durationMs": 1861
+      },
+      {
+        "id": "taste",
+        "group": "recall",
+        "hit": false,
+        "answerLength": 122,
+        "englishRatio": 0,
+        "terminal": "done",
+        "durationMs": 2071
+      },
+      {
+        "id": "ctl-points",
+        "group": "control",
+        "hit": true,
+        "answerLength": 749,
+        "englishRatio": 1,
+        "terminal": "done",
+        "durationMs": 2235
+      },
+      {
+        "id": "ctl-refund",
+        "group": "control",
+        "hit": true,
+        "answerLength": 461,
+        "englishRatio": 0.22,
+        "terminal": "done",
+        "durationMs": 3387
+      },
+      {
+        "id": "ctl-coupon",
+        "group": "control",
+        "hit": true,
+        "answerLength": 405,
+        "englishRatio": 0.3,
+        "terminal": "done",
+        "durationMs": 2959
+      },
+      {
+        "id": "ctl-pay",
+        "group": "control",
+        "hit": true,
+        "answerLength": 446,
+        "englishRatio": 0.55,
+        "terminal": "done",
+        "durationMs": 2883
+      }
+    ]
+  }
+}

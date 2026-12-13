@@ -70,6 +70,7 @@ import {
   KnowledgeDocument,
   DocumentChunk,
   DocumentChunkDiff,
+  DocumentSectionManifest,
   CreateKnowledgeDocPayload,
   UpdateKnowledgeDocPayload,
   QueryKnowledgeDocParams,
@@ -666,14 +667,33 @@ export const adminOperationLogApi = {
   // 获取操作日志列表
   getList: (params: import('@/type/types').AdminOperationLogListParams) => {
     const { module, ...rest } = params;
+    // 后端按逗号拆分；显式 join 避免 axios 生成 module[]= 形式。
+    const moduleParam = Array.isArray(module) ? module.join(',') : module;
     return http.get<
       PaginatedResponse<import('@/type/types').AdminOperationLog>
     >('/v1/admin/operation-logs/list', {
       ...rest,
-      // 后端按逗号拆分；显式 join 避免 axios 生成 module[]= 形式
-      ...(module && module.length > 0 ? { module: module.join(',') } : {}),
+      ...(moduleParam ? { module: moduleParam } : {}),
     });
   },
+  // 获取审计分面（module/action 计数，默认 7 天窗口）
+  getFacets: (params?: { days?: number }) =>
+    http.get<import('@/type/types').AuditFacets>(
+      '/v1/admin/operation-logs/facets',
+      params,
+    ),
+  /** 按「模块 + 目标」查一条资源的完整变更历史（时间倒序） */
+  getTargetHistory: (params: {
+    module: string;
+    target: string;
+    limit?: number;
+  }) =>
+    http.get<{
+      list: import('@/type/types').AdminOperationLog[];
+      total: number;
+      module: string;
+      target: string;
+    }>('/v1/admin/operation-logs/target-history', params),
 };
 
 /**
@@ -773,6 +793,16 @@ export const chatApi = {
   ) =>
     http.patch<{ success: boolean; conversationId: string }>(
       `/v1/admin/chat/conversations/${conversationId}/close`,
+      data,
+    ),
+
+  /** PATCH /v1/admin/chat/conversations/:id/reopen — 重开已关闭会话 */
+  reopenConversation: (
+    conversationId: string,
+    data: { reason?: string } = {},
+  ) =>
+    http.patch<{ success: boolean; conversationId: string; status: number }>(
+      `/v1/admin/chat/conversations/${conversationId}/reopen`,
       data,
     ),
 
@@ -1243,9 +1273,17 @@ export const knowledgeApi = {
       { extraFields },
     ),
 
-  /** Get chunks for a document */
-  getChunks: (documentId: string) =>
-    http.get<DocumentChunk[]>(`/v1/admin/rag/documents/${documentId}/chunks`),
+  /** Get chunks for a document（默认当前 activeVersion，可指定历史版本） */
+  getChunks: (documentId: string, version?: number) =>
+    http.get<DocumentChunk[]>(
+      `/v1/admin/rag/documents/${documentId}/chunks`,
+      version != null ? { version } : undefined,
+    ),
+  /** Get the section manifest of the active version */
+  getSections: (documentId: string) =>
+    http.get<DocumentSectionManifest>(
+      `/v1/admin/rag/documents/${documentId}/sections`,
+    ),
   /** Server-side diff of the two latest chunk versions */
   getChunksDiff: (documentId: string) =>
     http.get<DocumentChunkDiff>(
@@ -1255,9 +1293,11 @@ export const knowledgeApi = {
   /** Re-chunk and re-embed a document */
   reindex: (documentId: string) =>
     http.post<{
-      successCount: number;
-      failCount: number;
-      errors: { chunkIndex: number; reason: string }[];
+      queued: boolean;
+      chunksCreated: number;
+      documentVersion: number;
+      /** 未入队原因（如正文为空）；queued=true 时为空 */
+      error?: string;
     }>(`/v1/admin/rag/documents/${documentId}/reindex`),
 
   /** Bulk reindex all active documents */
@@ -1352,6 +1392,45 @@ export const knowledgeApi = {
       `/v1/admin/rag/documents/${documentId}/content`,
       { content },
     ),
+
+  // ---- 正文版本快照 ----
+
+  /** GET /documents/:id/versions — 快照列表（版本倒序，游标分页） */
+  listVersions: (
+    documentId: string,
+    params?: { cursor?: number; pageSize?: number },
+  ) =>
+    http.get<
+      import('@/type/types').VersionListResponse<
+        import('@/type/types').KnowledgeDocumentVersionSummary
+      >
+    >(`/v1/admin/rag/documents/${documentId}/versions`, params),
+
+  /** GET /documents/:id/versions/:version — 单版本（含正文） */
+  getVersion: (documentId: string, version: number) =>
+    http.get<import('@/type/types').KnowledgeDocumentVersion>(
+      `/v1/admin/rag/documents/${documentId}/versions/${version}`,
+    ),
+
+  /** GET /documents/:id/versions/:version/diff — 快照 vs 当前正文 */
+  diffVersion: (documentId: string, version: number) =>
+    http.get<import('@/type/types').KnowledgeDocumentVersionDiff>(
+      `/v1/admin/rag/documents/${documentId}/versions/${version}/diff`,
+    ),
+
+  /**
+   * POST /documents/:id/versions/:version/rollback — 以旧正文创建新版本。
+   * expectedVersion 不匹配时返回 409（别人先改了）。
+   */
+  rollbackVersion: (
+    documentId: string,
+    version: number,
+    data: { expectedVersion: number; reason?: string },
+  ) =>
+    http.post<import('@/type/types').KnowledgeDocument>(
+      `/v1/admin/rag/documents/${documentId}/versions/${version}/rollback`,
+      data,
+    ),
 };
 
 /**
@@ -1413,6 +1492,23 @@ export const kbCandidatesApi = {
   rollbackKeyword: (id: string) =>
     http.post<{ documentId: string; keywords: string[] }>(
       `/v1/admin/kb-candidates/${id}/rollback-keyword`,
+    ),
+
+  /**
+   * 撤销已批准/已应用的候选：KEYWORD 走 30 天回滚，
+   * INTENT_EXAMPLE / GOLDEN_QUERY 走 7 天窗口，状态回到 PENDING。
+   */
+  undoApprove: (id: string, data: { reason?: string } = {}) =>
+    http.post<import('@/type/types').KbGenerationCandidateDetail>(
+      `/v1/admin/kb-candidates/${id}/undo-approve`,
+      data,
+    ),
+
+  /** 把已驳回的候选放回待审（PENDING） */
+  reopen: (id: string) =>
+    http.post<import('@/type/types').KbGenerationCandidateDetail>(
+      `/v1/admin/kb-candidates/${id}/reopen`,
+      {},
     ),
 
   /** Recent generation runs of a document */
@@ -1586,6 +1682,39 @@ export const intentExamplesApi = {
       `/v1/admin/intent-examples/${domain}/reindex`,
     ),
 
+  // ---- 域配置版本快照 ----
+
+  /** GET /:domain/versions — 配置快照列表（版本倒序，游标分页） */
+  listVersions: (
+    domain: string,
+    params?: { cursor?: number; pageSize?: number },
+  ) =>
+    http.get<
+      import('@/type/types').VersionListResponse<
+        import('@/type/types').IntentExampleVersionSummary
+      >
+    >(`/v1/admin/intent-examples/${domain}/versions`, params),
+
+  /** GET /:domain/versions/:version — 单版本（含 sentences JSON） */
+  getVersion: (domain: string, version: number) =>
+    http.get<import('@/type/types').IntentExampleVersion>(
+      `/v1/admin/intent-examples/${domain}/versions/${version}`,
+    ),
+
+  /**
+   * POST /:domain/versions/:version/rollback — 按快照重建域例句并重向量化。
+   * expectedVersion 不匹配时返回 409。
+   */
+  rollbackVersion: (
+    domain: string,
+    version: number,
+    data: { expectedVersion: number; reason?: string },
+  ) =>
+    http.post<import('@/type/types').UpdateIntentExamplesResponse>(
+      `/v1/admin/intent-examples/${domain}/versions/${version}/rollback`,
+      data,
+    ),
+
   /** Test intent classification with a sample input */
   testClassification: (
     data: import('@/type/types').TestClassificationPayload,
@@ -1603,38 +1732,61 @@ export const aiOpsApi = {
   /** GET /v1/admin/ai-eval/annotations/queue — 当前管理员标注队列 */
   getAnnotationQueue: (
     status: 'pending' | 'done' | 'all' = 'all',
-    worksheet?: string,
+    options: {
+      traffic?: import('@/type/types').AiAnnotationTraffic;
+      runId?: string;
+    } = {},
   ) =>
     http.get<{
       rows: import('@/type/types').AiAnnotationRow[];
       total: number;
       done: number;
+      meta?: {
+        source: 'production' | 'run';
+        runId?: string;
+        traffic?: import('@/type/types').AiAnnotationTraffic;
+        sampledConversations?: number;
+        reason?: string;
+      };
     }>('/v1/admin/ai-eval/annotations/queue', {
       status,
-      ...(worksheet ? { worksheet } : {}),
+      ...(options.traffic ? { traffic: options.traffic } : {}),
+      ...(options.runId ? { runId: options.runId } : {}),
     }),
-  /** GET /v1/admin/ai-eval/annotations/worksheets — 可选工作表 */
-  getAnnotationWorksheets: () =>
-    http.get<{ worksheets: string[] }>(
-      '/v1/admin/ai-eval/annotations/worksheets',
-    ),
   /** PATCH /v1/admin/ai-eval/annotations/:caseId/:turn — 保存标注 */
   saveAnnotation: (
     caseId: string,
     turn: number,
     labels: import('@/type/types').AiAnnotationLabels,
-    worksheet?: string,
   ) =>
     http.patch<import('@/type/types').AiAnnotationRow>(
       `/v1/admin/ai-eval/annotations/${encodeURIComponent(caseId)}/${turn}`,
       labels,
-      worksheet ? { params: { worksheet } } : undefined,
+    ),
+  /** POST /v1/admin/ai-eval/annotations/promote — 会话轮次提升为校准样本 */
+  promoteAnnotation: (data: {
+    conversationId: string;
+    turn: number;
+    expect: string | Record<string, unknown>;
+  }) =>
+    http.post<import('@/type/types').CalibrationSamplePromotion>(
+      '/v1/admin/ai-eval/annotations/promote',
+      data,
     ),
   /** GET /v1/admin/ai-eval/annotations/export — 导出 JSONL（兼容离线脚本） */
-  exportAnnotations: (worksheet?: string) =>
-    http.get<{ jsonl: string }>('/v1/admin/ai-eval/annotations/export', {
-      ...(worksheet ? { worksheet } : {}),
-    }),
+  exportAnnotations: () =>
+    http.get<{ jsonl: string }>('/v1/admin/ai-eval/annotations/export'),
+  /** GET /v1/admin/ai-eval/annotations/calibration — 会话集口径判官校准 */
+  getConversationCalibration: () =>
+    http.get<import('@/type/types').ConversationCalibration>(
+      '/v1/admin/ai-eval/annotations/calibration',
+    ),
+  /** GET /v1/admin/ai-eval/annotations/calibration/samples — 样本级判官校准 */
+  getSampleCalibration: (runId?: string) =>
+    http.get<import('@/type/types').SampleCalibration>(
+      '/v1/admin/ai-eval/annotations/calibration/samples',
+      runId ? { runId } : undefined,
+    ),
   /** GET /v1/admin/ai-eval/reports — 定时评测报告 */
   getEvalReports: (limit = 20) =>
     http.get<import('@/type/types').AiEvalReportSummary[]>(
@@ -1750,10 +1902,13 @@ export const aiOpsApi = {
     http.post(`/v1/admin/queues/ai/${messageId}/replay`),
 
   getOutbox: (status?: string, limit = 50) =>
-    http.get<import('@/type/types').AiOutboxItem[]>(
-      '/v1/admin/queues/ai/outbox',
-      { ...(status ? { status } : {}), limit },
-    ),
+    http.get<{
+      items: import('@/type/types').AiOutboxItem[];
+      limit: number;
+    }>('/v1/admin/queues/ai/outbox', {
+      ...(status ? { status } : {}),
+      limit,
+    }),
   replayOutbox: (messageId: string) =>
     http.post(`/v1/admin/queues/ai/outbox/${messageId}/replay`),
 
@@ -1857,11 +2012,107 @@ export const aiOpsApi = {
       memories: import('@/type/types').AiMemoryRow[];
       summaries: import('@/type/types').AiMemorySummaryRow[];
     }>(`/v1/admin/ai-memory/users/${userId}`),
+  getMemoryEvents: (id: string) =>
+    http.get<{
+      memory: {
+        id: string;
+        userId: string;
+        kind: string;
+        key: string;
+      };
+      events: import('@/type/types').AiMemoryEventRow[];
+    }>(`/v1/admin/ai-memory/${id}/events`),
+  getMemoryStats: (
+    params?: {
+      days?: number;
+      from?: string;
+      to?: string;
+      groupBy?: 'day';
+      topKeys?: number;
+    },
+    config?: { showError?: boolean },
+  ) =>
+    http.get<import('@/type/types').AiMemoryStats>(
+      '/v1/admin/ai-memory/stats',
+      params,
+      config,
+    ),
   restoreMemory: (id: string) =>
     http.patch(`/v1/admin/ai-memory/${id}/restore`),
   deleteMemory: (id: string) => http.delete(`/v1/admin/ai-memory/${id}`),
   deleteUserMemories: (userId: string) =>
     http.delete(`/v1/admin/ai-memory/users/${userId}`),
+};
+
+/**
+ * AI 配置中心（注册表 + DB 覆盖 + 版本历史）。
+ * 写接口的权限、边界和 confirm 校验都在后端，前端只按 schema 渲染控件与禁用态。
+ */
+export const aiConfigApi = {
+  /** GET /v1/admin/ai-config — 当前值（含来源/版本/stale） */
+  getValues: (group?: string) =>
+    http.get<{ items: import('@/type/types').AiConfigEntry[] }>(
+      '/v1/admin/ai-config',
+      group ? { group } : undefined,
+    ),
+  /** GET /v1/admin/ai-config/schema — 类型/边界/权限/生效时机 */
+  getSchema: () =>
+    http.get<{ items: import('@/type/types').AiConfigSchemaItem[] }>(
+      '/v1/admin/ai-config/schema',
+    ),
+  /** GET /v1/admin/ai-config/session-attributes/preview — 生效 schema + 抽取指令 */
+  getSessionAttributePreview: () =>
+    http.get<import('@/type/types').SessionAttributePreview>(
+      '/v1/admin/ai-config/session-attributes/preview',
+    ),
+  /** GET /v1/admin/ai-config/memory-keys/preview — 长期记忆键 schema + 策略 + 抽取指令 */
+  getMemoryKeyPreview: () =>
+    http.get<import('@/type/types').MemoryKeyPreview>(
+      '/v1/admin/ai-config/memory-keys/preview',
+    ),
+  /** GET /v1/admin/ai-config/:key/versions — 版本历史（倒序） */
+  getVersions: (key: string, params?: { cursor?: number; pageSize?: number }) =>
+    http.get<{
+      list: import('@/type/types').AiConfigVersionRow[];
+      nextCursor: number | null;
+    }>(`/v1/admin/ai-config/${encodeURIComponent(key)}/versions`, params),
+  /** PATCH /v1/admin/ai-config/:key — CAS 写入；版本不一致 409 */
+  update: (
+    key: string,
+    data: {
+      value: import('@/type/types').AiConfigValue;
+      expectedVersion: number;
+      reason?: string;
+      confirm?: boolean;
+    },
+  ) =>
+    http.patch<import('@/type/types').AiConfigWriteResult>(
+      `/v1/admin/ai-config/${encodeURIComponent(key)}`,
+      data,
+    ),
+  /** POST /v1/admin/ai-config/:key/rollback — 以历史版本创建新版本 */
+  rollback: (
+    key: string,
+    data: {
+      version: number;
+      expectedVersion: number;
+      reason?: string;
+      confirm?: boolean;
+    },
+  ) =>
+    http.post<import('@/type/types').AiConfigWriteResult>(
+      `/v1/admin/ai-config/${encodeURIComponent(key)}/rollback`,
+      data,
+    ),
+  /** POST /v1/admin/ai-config/:key/reset — 删除覆盖，回到 env/default */
+  reset: (
+    key: string,
+    data: { expectedVersion: number; reason?: string; confirm?: boolean },
+  ) =>
+    http.post<import('@/type/types').AiConfigWriteResult>(
+      `/v1/admin/ai-config/${encodeURIComponent(key)}/reset`,
+      data,
+    ),
 };
 
 /**
@@ -1917,7 +2168,10 @@ export const aiQualityApi = {
       '/v1/admin/ai-eval/datasets',
       data,
     ),
-  getDataset: (id: string, params?: { page?: number; pageSize?: number }) =>
+  getDataset: (
+    id: string,
+    params?: { page?: number; pageSize?: number; includeDeleted?: boolean },
+  ) =>
     http.get<
       import('@/type/types').EvalDataset & {
         cases: import('@/type/types').EvalCase[];
@@ -1955,12 +2209,146 @@ export const aiQualityApi = {
       answer?: string;
       expect?: Record<string, any>;
       expected?: string | Record<string, any>;
+      expectedAnswer?: string | null;
       metadata?: Record<string, any>;
       tags?: string[];
+      /** 前端读到的用例版本；不一致服务端返回 409 */
+      expectedCaseVersion?: number;
+      /** 审计原因 */
+      reason?: string;
     },
   ) => http.patch(`/v1/admin/ai-eval/datasets/${id}/cases/${caseId}`, data),
-  deleteCase: (id: string, caseId: string) =>
-    http.delete(`/v1/admin/ai-eval/datasets/${id}/cases/${caseId}`),
+  deleteCase: (id: string, caseId: string, params?: { reason?: string }) =>
+    http.delete(
+      `/v1/admin/ai-eval/datasets/${id}/cases/${caseId}`,
+      params ? { params } : undefined,
+    ),
+  restoreCase: (id: string, caseId: string, params?: { reason?: string }) =>
+    http.post(
+      `/v1/admin/ai-eval/datasets/${id}/cases/${caseId}/restore`,
+      {},
+      params ? { params } : undefined,
+    ),
+  listCaseVersions: (
+    datasetId: string,
+    caseId: string,
+    params?: { page?: number; pageSize?: number },
+  ) =>
+    http.get<import('@/type/types').EvalCaseVersionsResponse>(
+      `/v1/admin/ai-eval/datasets/${datasetId}/cases/${caseId}/versions`,
+      params,
+    ),
+
+  // ===== 评测配置面（evaluator / rule / assignment） =====
+  listEvaluators: () =>
+    http.get<import('@/type/types').EvalEvaluator[]>(
+      '/v1/admin/ai-eval/config/evaluators',
+    ),
+  listEvaluatorVersions: (evaluatorId: string) =>
+    http.get<import('@/type/types').EvalEvaluatorVersion[]>(
+      `/v1/admin/ai-eval/config/evaluators/${evaluatorId}/versions`,
+    ),
+  createEvaluator: (data: {
+    key: string;
+    name: string;
+    description?: string;
+    promptTemplate: string;
+    model: string;
+    vendor: string;
+    modelParams?: Record<string, any>;
+    outputDefinition?: Record<string, any>;
+    variableMapping?: Record<string, any>;
+  }) =>
+    http.post<import('@/type/types').EvalEvaluator>(
+      '/v1/admin/ai-eval/config/evaluators',
+      data,
+    ),
+  createEvaluatorVersion: (
+    evaluatorId: string,
+    data: {
+      promptTemplate: string;
+      model: string;
+      vendor: string;
+      modelParams?: Record<string, any>;
+      outputDefinition?: Record<string, any>;
+      variableMapping?: Record<string, any>;
+      reason?: string;
+      /** 前端读到的激活版本号；不一致服务端返回 409 */
+      expectedVersion?: number;
+      /** 内容指纹相同时显式强制新建 */
+      force?: boolean;
+    },
+  ) =>
+    http.post<
+      import('@/type/types').EvalEvaluatorVersion & { created?: boolean }
+    >(`/v1/admin/ai-eval/config/evaluators/${evaluatorId}/versions`, data),
+  activateEvaluatorVersion: (
+    evaluatorId: string,
+    versionId: string,
+    data?: { expectedVersion?: number; reason?: string },
+  ) =>
+    http.post<import('@/type/types').EvalEvaluator>(
+      `/v1/admin/ai-eval/config/evaluators/${evaluatorId}/versions/${versionId}/activate`,
+      data ?? {},
+    ),
+  deactivateEvaluator: (
+    evaluatorId: string,
+    data?: { expectedVersion?: number; reason?: string },
+  ) =>
+    http.post<import('@/type/types').EvalEvaluator>(
+      `/v1/admin/ai-eval/config/evaluators/${evaluatorId}/deactivate`,
+      data ?? {},
+    ),
+  deleteEvaluatorVersion: (versionId: string, params?: { reason?: string }) =>
+    http.delete(
+      `/v1/admin/ai-eval/config/versions/${versionId}`,
+      params ? { params } : undefined,
+    ),
+  restoreEvaluatorVersion: (versionId: string, params?: { reason?: string }) =>
+    http.post(
+      `/v1/admin/ai-eval/config/versions/${versionId}/restore`,
+      {},
+      params ? { params } : undefined,
+    ),
+
+  listRules: () =>
+    http.get<import('@/type/types').EvalRule[]>(
+      '/v1/admin/ai-eval/config/rules',
+    ),
+  appendRuleVersion: (data: {
+    ruleKey: string;
+    name: string;
+    targetObject: 'EXTERNAL_RUN' | 'INTERNAL_RUN' | 'DATASET_ITEM';
+    filter?: Record<string, any>;
+    sampling?: number;
+    delayMs?: number;
+    expectedVersion?: number;
+    reason?: string;
+  }) =>
+    http.post<import('@/type/types').EvalRule>(
+      '/v1/admin/ai-eval/config/rules',
+      data,
+    ),
+  assignRuleEvaluator: (
+    ruleId: string,
+    data: {
+      evaluatorVersionId: string;
+      expectedVersion?: number;
+      reason?: string;
+    },
+  ) =>
+    http.post<import('@/type/types').EvalRuleAssignment>(
+      `/v1/admin/ai-eval/config/rules/${ruleId}/assignments`,
+      data,
+    ),
+  disableRuleAssignment: (
+    assignmentId: string,
+    params?: { expectedVersion?: number; reason?: string },
+  ) =>
+    http.delete(
+      `/v1/admin/ai-eval/config/assignments/${assignmentId}`,
+      params ? { params } : undefined,
+    ),
   startRun: (
     id: string,
     data?: { mode?: 'STORED' | 'LIVE'; baselineRunId?: string },
@@ -2049,6 +2437,9 @@ export const aiQualityApi = {
       '/v1/admin/ai-security/summary',
       params,
     ),
+
+  slaThreshold: () =>
+    http.get<{ thresholdMinutes: number }>('/v1/admin/chat/sla/threshold'),
 
   slaQueue: () =>
     http.get<{

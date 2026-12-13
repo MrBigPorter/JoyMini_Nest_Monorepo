@@ -10,8 +10,10 @@ import { CacheModule } from '@nestjs/cache-manager';
 import { redisStore } from 'cache-manager-redis-yet';
 import { ClientModule } from '@api/client/client.module';
 import { AdminModule } from '@api/admin/admin.module';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { OtpThrottlerGuard } from '@api/common/guards/otp-throttler.guard';
+import { resolveThrottleLimitPerMin } from '@api/common/throttle/throttle-limit';
+import { AuditContextInterceptor } from '@api/common/audit/audit-context.interceptor';
 import { UploadModule } from '@api/common/upload/upload.module';
 import { PaymentModule } from '@api/common/payment/payment.module';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -34,6 +36,7 @@ import { AiQueueModule } from '@api/common/queue/ai-queue.module';
 import { AiTaskOutboxModule } from '@api/common/queue/ai-task-outbox.module';
 import { FlowVersioningModule } from '@api/client/ai-customer/flow-versioning/flow-versioning.module';
 import { AiConversationDebugModule } from '@api/client/ai-customer/debug/ai-conversation-debug.module';
+import { AiCheckpointRetentionModule } from '@api/client/ai-customer/checkpoint-retention/ai-checkpoint-retention.module';
 import { AiTracesModule } from '@api/admin/ai-traces/ai-traces.module';
 
 // 根模块（第2步，挂子模块、配置、JWT等）
@@ -48,6 +51,11 @@ const cacheRedisLogger = new Logger('CacheRedis');
       useFactory: (config: ConfigService) => ({
         connection: {
           url: config.get<string>('REDIS_URL'),
+          // Redis 断开时不要让 queue.add 把命令缓冲在本地内存里一直等：
+          // 入队失败必须快速暴露给调用方，页面才能在有限时间内提示重试。
+          enableOfflineQueue: false,
+          // 单条命令最多重试 1 次；配合入队侧的 3s 墙钟，避免请求挂到超时。
+          maxRetriesPerRequest: 1,
           socket: {
             connectTimeout: 10000,
             reconnectStrategy: (retries: number) => {
@@ -171,7 +179,14 @@ const cacheRedisLogger = new Logger('CacheRedis');
       },
     }),
     //全局默认 ttl: 60,     // 60s 窗口
-    ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 60 }]),
+    // 每分钟上限默认 60；仅 dev 可用 THROTTLE_LIMIT_PER_MIN 放大（AI 验收节流）
+    ThrottlerModule.forRoot([
+      {
+        name: 'default',
+        ttl: 60_000,
+        limit: resolveThrottleLimitPerMin(),
+      },
+    ]),
     //根模块，把业务模块“挂进来”。Nest 会读这些元数据，生成依赖图。
     RedisLockModule,
     MetricsModule,
@@ -196,6 +211,7 @@ const cacheRedisLogger = new Logger('CacheRedis');
     AiTaskOutboxModule,
     FlowVersioningModule,
     AiConversationDebugModule,
+    AiCheckpointRetentionModule,
     AiTracesModule,
     AiCustomerModule,
 
@@ -207,6 +223,8 @@ const cacheRedisLogger = new Logger('CacheRedis');
     AppService,
     //让限流生效：把 ThrottlerGuard 设为全局守卫，否则 @Throttle 不会拦截。
     { provide: APP_GUARD, useClass: OtpThrottlerGuard },
+    // 全局审计上下文：在 guard 之后建立身份上下文，成功后补基线审计。
+    { provide: APP_INTERCEPTOR, useClass: AuditContextInterceptor },
   ],
 })
 export class AppModule {}

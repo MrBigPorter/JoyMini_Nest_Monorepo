@@ -10,10 +10,11 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
-import { Role } from '@lucky/shared';
+import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { AdminJwtAuthGuard } from '@api/admin/auth/admin-jwt-auth.guard';
 import { RolesGuard } from '@api/admin/auth/roles.guard';
 import { Roles } from '@api/admin/auth/roles.decorator';
+import { Audit } from '@api/common/audit/audit.decorator';
 import { CurrentUserId } from '@api/common/decorators/user.decorator';
 import { KbKeywordAutoApplyService } from './kb-keyword-auto-apply.service';
 import { KbCandidatesService } from './kb-candidates.service';
@@ -23,6 +24,7 @@ import {
   ListKbCandidatesDto,
   RejectKbCandidateDto,
   RetargetKbCandidateDto,
+  UndoApproveKbCandidateDto,
 } from './dto/kb-candidate.dto';
 
 /**
@@ -56,6 +58,10 @@ export class KbCandidatesController {
 
   @Post('batch')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KB_CANDIDATES,
+    action: AUDIT_ACTION.KB_CANDIDATE_BATCH_REVIEW,
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Batch approve/reject (same kind, max 50, confirm required)',
@@ -66,6 +72,11 @@ export class KbCandidatesController {
 
   @Post('documents/:documentId/regenerate')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KB_CANDIDATES,
+    action: AUDIT_ACTION.KB_CANDIDATE_GENERATE,
+    targetParam: 'documentId',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Force a new candidate generation run' })
   regenerate(@Param('documentId') documentId: string) {
@@ -81,6 +92,11 @@ export class KbCandidatesController {
 
   @Post(':id/approve')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KB_CANDIDATES,
+    action: AUDIT_ACTION.KB_CANDIDATE_REVIEW,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Approve and apply a candidate' })
   approve(
@@ -93,6 +109,12 @@ export class KbCandidatesController {
 
   @Post(':id/reject')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KB_CANDIDATES,
+    action: AUDIT_ACTION.KB_CANDIDATE_REVIEW,
+    targetParam: 'id',
+    reasonParam: 'reason',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reject a candidate (reason required)' })
   reject(
@@ -103,8 +125,51 @@ export class KbCandidatesController {
     return this.candidatesService.reject(id, dto.reason, adminId);
   }
 
+  @Post(':id/undo-approve')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KB_CANDIDATES,
+    action: AUDIT_ACTION.KB_CANDIDATE_UNDO_APPROVE,
+    targetParam: 'id',
+    reasonParam: 'reason',
+    risk: 'high',
+  })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Undo an applied candidate (KEYWORD/INTENT_EXAMPLE/GOLDEN_QUERY)',
+    description:
+      'Reverts the side effect and moves the candidate back to PENDING. ' +
+      'Window: 30 days for keywords, 7 days for examples and golden queries.',
+  })
+  undoApprove(
+    @Param('id') id: string,
+    @Body() dto: UndoApproveKbCandidateDto,
+    @CurrentUserId() adminId: string,
+  ) {
+    return this.candidatesService.undoApprove(id, dto, adminId);
+  }
+
+  @Post(':id/reopen')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KB_CANDIDATES,
+    action: AUDIT_ACTION.KB_CANDIDATE_REOPEN,
+    targetParam: 'id',
+    risk: 'high',
+  })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Move a rejected candidate back to PENDING' })
+  reopen(@Param('id') id: string, @CurrentUserId() adminId: string) {
+    return this.candidatesService.reopen(id, adminId);
+  }
+
   @Post(':id/retarget')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KB_CANDIDATES,
+    action: AUDIT_ACTION.KB_CANDIDATE_REVIEW,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Retarget an INTENT_EXAMPLE candidate' })
   retarget(@Param('id') id: string, @Body() dto: RetargetKbCandidateDto) {
@@ -113,6 +178,11 @@ export class KbCandidatesController {
 
   @Post(':id/rollback-keyword')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KB_CANDIDATES,
+    action: AUDIT_ACTION.KB_CANDIDATE_ROLLBACK,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Roll back one auto-applied keyword candidate',

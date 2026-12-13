@@ -14,7 +14,9 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Role } from '@lucky/shared';
+import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
+import { Audit } from '@api/common/audit/audit.decorator';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -28,9 +30,13 @@ import { AiEvalDatasetService } from './ai-eval-dataset.service';
 import {
   AddEvalCasesDto,
   CreateEvalDatasetDto,
+  EvalCaseMutationQueryDto,
+  EvalDatasetQueryDto,
   StartEvalRunDto,
   UpdateEvalCaseDto,
+  UpdateEvalDatasetDto,
 } from './dto/eval-dataset.dto';
+import { ImportEvalCasesDto } from './dto/eval-import.dto';
 import {
   CreateExternalRunDto,
   IngestExternalResultsDto,
@@ -59,16 +65,14 @@ export class AiEvalController {
   ) {}
 
   /**
-   * 仅评测环境启用：
-   * - 显式 AI_EVAL_ENABLED=true，或
+   * 仅评测环境启用（配置中心优先，env 兜底）：
+   * - 配置中心显式开启，或
+   * - AI_EVAL_ENABLED=true，或
    * - NODE_ENV=development（本地评测）
    * 生产默认关闭，避免暴露判分入口。
    */
   private assertEnabled(): void {
-    const enabled =
-      process.env.AI_EVAL_ENABLED === 'true' ||
-      process.env.NODE_ENV === 'development';
-    if (!enabled) {
+    if (getAiConfig('switches.evalEnabled') !== true) {
       throw new ForbiddenException('AI eval is disabled');
     }
   }
@@ -98,6 +102,10 @@ export class AiEvalController {
   @Post('kb-regression/trigger')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @HttpCode(HttpStatus.ACCEPTED)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_RUN,
+  })
   @ApiOperation({ summary: '触发一次知识库子集回归' })
   async triggerKbRegression(
     @CurrentUserId() adminId: string,
@@ -116,6 +124,11 @@ export class AiEvalController {
 
   @Post('datasets')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_CREATE,
+    targetParam: 'name',
+  })
   @ApiOperation({ summary: '创建评测集' })
   async createDataset(
     @Body() dto: CreateEvalDatasetDto,
@@ -130,28 +143,73 @@ export class AiEvalController {
   @ApiOperation({ summary: '评测集详情' })
   async getDataset(
     @Param('id') id: string,
-    @Query() query: EvalPageQueryDto,
+    @Query() query: EvalDatasetQueryDto,
     @CurrentRole() role: string | null,
   ) {
-    const dataset = await this.datasetService.getDataset(id, query);
+    const dataset = await this.datasetService.getDataset(id, {
+      page: query.page,
+      pageSize: query.pageSize,
+      includeDeleted: query.includeDeleted === 'true',
+    });
     return redactSensitiveFields(dataset, role, [
       'cases.question',
       'cases.answer',
       'cases.expected',
+      'cases.expectedAnswer',
       'cases.expect',
     ]);
   }
 
+  @Patch('datasets/:id')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+    targetParam: 'id',
+  })
+  @ApiOperation({ summary: '更新评测集 schema/描述（只影响后续写入）' })
+  async updateDataset(
+    @Param('id') id: string,
+    @Body() dto: UpdateEvalDatasetDto,
+  ) {
+    this.assertEnabled();
+    return this.datasetService.updateDataset(id, dto);
+  }
+
   @Post('datasets/:id/cases')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+    targetParam: 'id',
+  })
   @ApiOperation({ summary: '批量添加评测用例' })
   async addCases(@Param('id') id: string, @Body() dto: AddEvalCasesDto) {
     this.assertEnabled();
     return this.datasetService.addCases(id, dto);
   }
 
+  @Post('datasets/:id/import')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_IMPORT,
+    targetParam: 'id',
+  })
+  @ApiOperation({ summary: '幂等导入评测用例（按 externalKey 去重）' })
+  async importCases(@Param('id') id: string, @Body() dto: ImportEvalCasesDto) {
+    this.assertEnabled();
+    return this.datasetService.importCases(id, dto);
+  }
+
   @Patch('datasets/:id/cases/:caseId')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+    targetParam: 'caseId',
+    risk: 'high',
+  })
   @ApiOperation({ summary: '编辑评测用例（期望答案/要点等）' })
   async updateCase(
     @Param('id') id: string,
@@ -164,14 +222,71 @@ export class AiEvalController {
 
   @Delete('datasets/:id/cases/:caseId')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+    targetParam: 'caseId',
+    risk: 'high',
+  })
   @ApiOperation({ summary: '删除评测用例' })
-  async deleteCase(@Param('id') id: string, @Param('caseId') caseId: string) {
+  async deleteCase(
+    @Param('id') id: string,
+    @Param('caseId') caseId: string,
+    @Query() query: EvalCaseMutationQueryDto,
+  ) {
     this.assertEnabled();
-    return this.datasetService.deleteCase(id, caseId);
+    return this.datasetService.deleteCase(id, caseId, query.reason);
+  }
+
+  @Post('datasets/:id/cases/:caseId/restore')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+    targetParam: 'caseId',
+    risk: 'high',
+  })
+  @ApiOperation({ summary: '恢复软删评测用例' })
+  async restoreCase(
+    @Param('id') id: string,
+    @Param('caseId') caseId: string,
+    @Query() query: EvalCaseMutationQueryDto,
+  ) {
+    this.assertEnabled();
+    return this.datasetService.restoreCase(id, caseId, query.reason);
+  }
+
+  @Get('datasets/:id/cases/:caseId/versions')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: '评测用例版本历史（不可变快照）' })
+  async listCaseVersions(
+    @Param('id') id: string,
+    @Param('caseId') caseId: string,
+    @Query() query: EvalPageQueryDto,
+    @CurrentRole() role: string | null,
+  ) {
+    this.assertEnabled();
+    const result = await this.datasetService.listCaseVersions(
+      id,
+      caseId,
+      query,
+    );
+    return redactSensitiveFields(result, role, [
+      'versions.question',
+      'versions.answer',
+      'versions.expected',
+      'versions.expectedAnswer',
+      'versions.expect',
+    ]);
   }
 
   @Post('datasets/:id/runs')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_RUN,
+    targetParam: 'id',
+  })
   @ApiOperation({
     summary: '启动一次批量评测（STORED 历史回答 / LIVE 实时跑 AI）',
   })
@@ -193,6 +308,10 @@ export class AiEvalController {
    */
   @Post('runs/external')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_RUN,
+  })
   @ApiOperation({ summary: '创建一次外部评测运行（harness 写入）' })
   async createExternalRun(
     @Body() dto: CreateExternalRunDto,
@@ -204,6 +323,11 @@ export class AiEvalController {
 
   @Post('runs/:id/external-results')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_RUN,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '写入外部评测结果并收尾' })
   async ingestExternalResults(
@@ -216,24 +340,28 @@ export class AiEvalController {
 
   @Post('runs/:id/promote')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_PROMOTE,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '把一次运行登记为当前评测基线' })
-  async promoteRun(
-    @Param('id') id: string,
-    @CurrentUserId() adminId: string,
-  ) {
+  async promoteRun(@Param('id') id: string, @CurrentUserId() adminId: string) {
     this.assertEnabled();
     return this.datasetService.promoteRun(id, adminId);
   }
 
   @Post('runs/:id/cancel')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_CANCEL,
+    targetParam: 'id',
+  })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '取消一次运行中的评测' })
-  async cancelRun(
-    @Param('id') id: string,
-    @CurrentUserId() adminId: string,
-  ) {
+  async cancelRun(@Param('id') id: string, @CurrentUserId() adminId: string) {
     // 取消是安全阀：即使功能开关已关闭，也要能停掉已在运行、仍在烧 token 的 run。
     return this.datasetService.cancelRun(id, adminId);
   }
@@ -248,6 +376,12 @@ export class AiEvalController {
 
   @Put('release-gate-mode')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_SET_RELEASE_GATE_MODE,
+    toParam: 'mode',
+    risk: 'high',
+  })
   @ApiOperation({ summary: '切换发布门禁模式（写审计）' })
   async setReleaseGateMode(
     @Body() dto: SetReleaseGateModeDto,
@@ -312,6 +446,43 @@ export class AiEvalController {
   ) {
     const calibration = await this.datasetService.getRunCalibration(id);
     // 同 run 详情口径：判官理由与题目可能带用户原文，VIEWER 只看结论。
+    return redactSensitiveFields(calibration, role, [
+      'disagreements.question',
+      'disagreements.judgeReason',
+      'disagreements.humanComment',
+    ]);
+  }
+
+  /**
+   * 会话集口径校准：只采用有运行/用例关联的会话标注。
+   * 无运行关联的标注不计入分母，由 `unavailable` 与 note 明示。
+   */
+  @Get('annotations/calibration')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: '判官校准（会话集口径）' })
+  async getConversationCalibration(@CurrentRole() role: string | null) {
+    const calibration = await this.datasetService.getConversationCalibration();
+    return redactSensitiveFields(calibration, role, [
+      'disagreements.question',
+      'disagreements.judgeReason',
+      'disagreements.humanComment',
+    ]);
+  }
+
+  /**
+   * 样本级校准：按「来源会话 + 轮次」配对同一校准样本上的判官结论与
+   * 最新人工标注。不传 runId 时读最近一条已完成的 STORED 判分运行。
+   */
+  @Get('annotations/calibration/samples')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: '判官校准（校准样本口径）' })
+  async getSampleCalibration(
+    @CurrentRole() role: string | null,
+    @Query('runId') runId?: string,
+  ) {
+    const calibration = await this.datasetService.getSampleCalibration({
+      runId: runId?.trim() || undefined,
+    });
     return redactSensitiveFields(calibration, role, [
       'disagreements.question',
       'disagreements.judgeReason',

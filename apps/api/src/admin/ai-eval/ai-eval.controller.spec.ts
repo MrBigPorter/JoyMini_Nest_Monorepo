@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/unbound-method -- 测试里把原型方法当值传给 Reflect.getMetadata，不存在 this 绑定风险 */
 import { ForbiddenException } from '@nestjs/common';
-import { Role } from '@lucky/shared';
+import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { ROLES_KEY } from '../auth/roles.decorator';
+import { AUDIT_METADATA_KEY } from '@api/common/audit/audit.decorator';
 import { AiEvalController } from './ai-eval.controller';
 
 function createController() {
@@ -121,7 +122,46 @@ function createController() {
       .mockImplementation(() => Promise.resolve(history())),
     getRunDiff: jest.fn().mockImplementation(() => Promise.resolve(diff())),
     getRunCalibration: jest.fn(),
+    getSampleCalibration: jest.fn(),
     getRunEvidence: jest.fn(),
+    updateDataset: jest
+      .fn()
+      .mockResolvedValue({ id: 'dataset-1', name: 'qa_dataset' }),
+    importCases: jest.fn().mockResolvedValue({
+      datasetId: 'dataset-1',
+      total: 1,
+      created: 1,
+      updated: 0,
+      skipped: [],
+      failed: [],
+    }),
+    restoreCase: jest.fn().mockResolvedValue({ id: 'dataset-1', cases: [] }),
+    listCaseVersions: jest.fn().mockResolvedValue({
+      caseId: 'case-1',
+      versions: [
+        {
+          caseId: 'case-1',
+          version: 2,
+          question: 'qa_eval_question_secret',
+          answer: 'qa_eval_answer_secret',
+          expected: '应说明退款时效',
+          expectedAnswer: null,
+          expect: { mustMention: ['退款'] },
+        },
+        {
+          caseId: 'case-1',
+          version: 1,
+          question: 'qa_eval_question_secret',
+          answer: 'qa_eval_answer_secret',
+          expected: null,
+          expectedAnswer: null,
+          expect: {},
+        },
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 10,
+    }),
     cancelRun: jest
       .fn()
       .mockResolvedValue({ id: 'run-1', status: 'CANCELLED' }),
@@ -223,7 +263,10 @@ describe('AiEvalController 角色边界', () => {
   });
 
   it('发布门禁读写仅允许 SUPER_ADMIN / ADMIN', () => {
-    for (const handler of ['getReleaseGateMode', 'setReleaseGateMode'] as const) {
+    for (const handler of [
+      'getReleaseGateMode',
+      'setReleaseGateMode',
+    ] as const) {
       const roles = Reflect.getMetadata(
         ROLES_KEY,
         AiEvalController.prototype[handler],
@@ -234,6 +277,67 @@ describe('AiEvalController 角色边界', () => {
       expect(roles).not.toContain(Role.VIEWER);
       expect(roles).not.toContain(Role.EDITOR);
     }
+  });
+
+  it('样本校准读取允许 VIEWER 并脱敏分歧明细', async () => {
+    const { controller, datasetService } = createController();
+    const roles = Reflect.getMetadata(
+      ROLES_KEY,
+      AiEvalController.prototype.getSampleCalibration,
+    ) as Role[];
+    expect(roles).toContain(Role.VIEWER);
+
+    datasetService.getSampleCalibration.mockResolvedValue({
+      scope: 'sample',
+      status: 'insufficientSample',
+      datasetId: 'ds-cal',
+      runId: 'run-cal',
+      n: 1,
+      disagreements: [
+        {
+          caseId: 'case-1',
+          conversationId: 'conv-1',
+          question: 'qa_eval_question_secret',
+          judgeVerdict: 'solved',
+          humanCorrectness: 'unsolved',
+          judgeReason: 'qa_eval_reason_secret',
+          humanComment: 'qa_eval_comment_secret',
+        },
+      ],
+    });
+
+    const result = await controller.getSampleCalibration(
+      Role.VIEWER,
+      ' run-cal ',
+    );
+
+    expect(datasetService.getSampleCalibration).toHaveBeenCalledWith({
+      runId: 'run-cal',
+    });
+    expect(result.disagreements[0]).toMatchObject({
+      caseId: 'case-1',
+      judgeVerdict: 'solved',
+      humanCorrectness: 'unsolved',
+      question: null,
+      judgeReason: null,
+      humanComment: null,
+    });
+    expect(result).toMatchObject({ status: 'insufficientSample', n: 1 });
+  });
+
+  it('样本校准未传 runId 时按最近一次运行读取', async () => {
+    const { controller, datasetService } = createController();
+    datasetService.getSampleCalibration.mockResolvedValue({
+      scope: 'sample',
+      status: 'noDataset',
+      disagreements: [],
+    });
+
+    await controller.getSampleCalibration(Role.ADMIN, '   ');
+
+    expect(datasetService.getSampleCalibration).toHaveBeenCalledWith({
+      runId: undefined,
+    });
   });
 
   it('发布门禁写入把模式、actor 与来源 IP 透传给服务', async () => {
@@ -789,5 +893,134 @@ describe('AiEvalController 判官校准', () => {
 
     expect(admin.disagreements[0].question).toBe('qa_eval_question_secret');
     expect(admin.disagreements[0].judgeReason).toBe('judge_reason_secret');
+  });
+});
+
+describe('AiEvalController 数据集 schema 与用例版本', () => {
+  const originalEvalFlag = process.env.AI_EVAL_ENABLED;
+
+  beforeAll(() => {
+    process.env.AI_EVAL_ENABLED = 'true';
+  });
+
+  afterAll(() => {
+    if (originalEvalFlag === undefined) delete process.env.AI_EVAL_ENABLED;
+    else process.env.AI_EVAL_ENABLED = originalEvalFlag;
+  });
+
+  it('schema 更新与用例恢复仅允许 SUPER_ADMIN / ADMIN', () => {
+    for (const handler of ['updateDataset', 'restoreCase'] as const) {
+      const roles = Reflect.getMetadata(
+        ROLES_KEY,
+        AiEvalController.prototype[handler],
+      ) as Role[];
+      expect(roles).toEqual(
+        expect.arrayContaining([Role.SUPER_ADMIN, Role.ADMIN]),
+      );
+      expect(roles).not.toContain(Role.VIEWER);
+      expect(roles).not.toContain(Role.EDITOR);
+    }
+  });
+
+  it('版本历史读取允许 VIEWER', () => {
+    const roles = Reflect.getMetadata(
+      ROLES_KEY,
+      AiEvalController.prototype.listCaseVersions,
+    ) as Role[];
+    expect(roles).toContain(Role.VIEWER);
+  });
+
+  it('更新数据集把 schema 原样透传给服务', async () => {
+    const { controller, datasetService } = createController();
+    const dto = {
+      inputSchema: { fields: { question: { type: 'string', required: true } } },
+    } as any;
+
+    await controller.updateDataset('dataset-1', dto);
+
+    expect(datasetService.updateDataset).toHaveBeenCalledWith('dataset-1', dto);
+  });
+
+  it('恢复用例把数据集与用例 id 透传给服务', async () => {
+    const { controller, datasetService } = createController();
+
+    await controller.restoreCase('dataset-1', 'case-1', {});
+
+    expect(datasetService.restoreCase).toHaveBeenCalledWith(
+      'dataset-1',
+      'case-1',
+      undefined,
+    );
+  });
+
+  it('版本历史透传分页参数，VIEWER 只看到脱敏内容', async () => {
+    const { controller, datasetService } = createController();
+
+    const viewer: any = await controller.listCaseVersions(
+      'dataset-1',
+      'case-1',
+      { page: 1, pageSize: 10 },
+      Role.VIEWER,
+    );
+
+    expect(datasetService.listCaseVersions).toHaveBeenCalledWith(
+      'dataset-1',
+      'case-1',
+      { page: 1, pageSize: 10 },
+    );
+    expect(viewer.total).toBe(2);
+    expect(viewer.versions[0].version).toBe(2);
+    expect(viewer.versions[0].question).toBeNull();
+    expect(viewer.versions[0].expectedAnswer).toBeNull();
+  });
+});
+
+describe('AiEvalController 幂等导入', () => {
+  const originalEvalFlag = process.env.AI_EVAL_ENABLED;
+
+  beforeAll(() => {
+    process.env.AI_EVAL_ENABLED = 'true';
+  });
+
+  afterAll(() => {
+    if (originalEvalFlag === undefined) delete process.env.AI_EVAL_ENABLED;
+    else process.env.AI_EVAL_ENABLED = originalEvalFlag;
+  });
+
+  it('仅允许 SUPER_ADMIN / ADMIN，且写入审计', () => {
+    const roles = Reflect.getMetadata(
+      ROLES_KEY,
+      AiEvalController.prototype.importCases,
+    ) as Role[];
+    expect(roles).toEqual(
+      expect.arrayContaining([Role.SUPER_ADMIN, Role.ADMIN]),
+    );
+    expect(roles).not.toContain(Role.VIEWER);
+    expect(roles).not.toContain(Role.EDITOR);
+
+    const audit = Reflect.getMetadata(
+      AUDIT_METADATA_KEY,
+      AiEvalController.prototype.importCases,
+    ) as { module: string; action: string; targetParam?: string };
+    expect(audit).toMatchObject({
+      module: AUDIT_MODULE.EVAL,
+      action: AUDIT_ACTION.EVAL_DATASET_IMPORT,
+      targetParam: 'id',
+    });
+  });
+
+  it('批次与数据集 id 原样转发给服务', async () => {
+    const { controller, datasetService } = createController();
+    const dto = {
+      cases: [{ externalKey: 'knowledge:r01', question: '怎么退款' }],
+    };
+
+    const result = await controller.importCases('dataset-1', dto);
+
+    expect(datasetService.importCases).toHaveBeenCalledWith(
+      'dataset-1',
+      dto,
+    );
+    expect(result).toMatchObject({ created: 1, failed: [] });
   });
 });

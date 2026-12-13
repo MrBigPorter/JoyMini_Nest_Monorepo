@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { MessageSquare, Search, RefreshCw } from 'lucide-react';
+import { AlertCircle, MessageSquare, Search, RefreshCw } from 'lucide-react';
 import type { ChatConversation } from '@/type/types';
 import { useTranslation } from '@/hooks/useTranslation';
 import { ConversationItem } from './index';
@@ -10,6 +10,8 @@ interface ConversationListProps {
   conversations: ChatConversation[];
   selectedConv: ChatConversation | null;
   loading: boolean;
+  /** 列表请求失败；失败时显示失败面板，不能伪装成「暂无会话」。 */
+  error?: Error | null;
   total: number;
   page: number;
   keyword: string;
@@ -24,12 +26,17 @@ interface ConversationListProps {
   onPageChangeAction: (page: number) => void;
   onSelectConversationAction: (conv: ChatConversation) => void;
   onRefreshAction: () => void;
+  /** 失败面板里的重试按钮；缺省时退回 onRefreshAction。 */
+  onRetryAction?: () => void;
+  /** 转人工 SLA 阈值（分钟）；null/未加载时只显示等待时长 */
+  slaThresholdMinutes?: number | null;
 }
 
 export function ConversationList({
   conversations,
   selectedConv,
   loading,
+  error,
   total,
   page,
   keyword,
@@ -42,6 +49,8 @@ export function ConversationList({
   onPageChangeAction,
   onSelectConversationAction,
   onRefreshAction,
+  onRetryAction,
+  slaThresholdMinutes,
 }: ConversationListProps) {
   const { t } = useTranslation();
   return (
@@ -124,17 +133,34 @@ export function ConversationList({
 
       {/* 列表 */}
       <div className="flex-1 overflow-y-auto p-2 space-y-1">
-        {loading && conversations.length === 0 && (
+        {error && conversations.length === 0 ? (
+          <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-red-500">
+            <AlertCircle size={24} />
+            <p className="text-sm font-medium">
+              {t('customerService.listLoadFailed')}
+            </p>
+            {error.message && (
+              <p className="max-w-full truncate text-[11px] text-red-400">
+                {error.message}
+              </p>
+            )}
+            <button
+              onClick={onRetryAction ?? onRefreshAction}
+              className="mt-1 rounded-lg border border-red-200 px-3 py-1 text-xs text-red-600 transition-colors hover:bg-red-50 dark:border-red-900/50 dark:hover:bg-red-950/30"
+            >
+              {t('customerService.retry')}
+            </button>
+          </div>
+        ) : loading && conversations.length === 0 ? (
           <div className="flex justify-center py-8 text-gray-400 text-sm">
             {t('customerService.loading')}
           </div>
-        )}
-        {!loading && conversations.length === 0 && (
+        ) : !loading && conversations.length === 0 ? (
           <div className="flex flex-col items-center py-12 text-gray-400">
             <MessageSquare size={28} className="mb-2 opacity-40" />
             <p className="text-sm">{t('customerService.noConversations')}</p>
           </div>
-        )}
+        ) : null}
         {conversations.map((conv) => {
           const unread = Math.max(
             0,
@@ -146,6 +172,7 @@ export function ConversationList({
               conv={conv}
               isActive={selectedConv?.id === conv.id}
               unreadCount={unread}
+              slaThresholdMinutes={slaThresholdMinutes}
               onClickAction={() => onSelectConversationAction(conv)}
             />
           );

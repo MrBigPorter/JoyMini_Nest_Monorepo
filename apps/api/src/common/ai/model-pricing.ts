@@ -157,7 +157,7 @@ export function loadPriceTable(
   return { models, global, fxToUsd };
 }
 
-function resolvePriceEntry(
+export function resolvePriceEntry(
   table: PriceTable,
   model: string | null,
 ): ModelPriceEntry | null {

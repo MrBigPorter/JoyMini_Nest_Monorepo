@@ -131,9 +131,9 @@ describe('AiFeedbackController 加入回归（quality-console-trust 3.1）', () 
     );
   });
 
-  it('评测开关关闭时拒绝沉淀，不落用例', async () => {
+  it('评测开关显式关闭时拒绝沉淀，不落用例', async () => {
     process.env.AI_FEEDBACK_UI_ENABLED = 'true';
-    delete process.env.AI_EVAL_ENABLED;
+    process.env.AI_EVAL_ENABLED = 'false';
     const { controller, service } = createController();
 
     await expect(

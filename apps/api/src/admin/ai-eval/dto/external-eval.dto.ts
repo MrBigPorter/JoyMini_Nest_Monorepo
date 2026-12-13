@@ -130,6 +130,34 @@ export class CreateExternalRunDto {
   @MaxLength(32)
   metricSpecVersion!: string;
 
+  /** 本次运行钉住的数据集版本 id（I2 起必填；历史运行不回填） */
+  @IsString()
+  @MaxLength(32)
+  datasetVersionId!: string;
+
+  /** 本次运行钉住的变量映射版本 id（I2 起必填；历史运行不回填） */
+  @IsString()
+  @MaxLength(32)
+  variableMappingVersionId!: string;
+
+  /**
+   * 数据集来源与降级状态（I1 双读开关）。
+   * harness 读 DB 失败回退 JSONL 时 `datasetDegraded=true`；
+   * 服务端拒绝用降级数据启动运行或登记基线。
+   */
+  @IsOptional()
+  @IsIn(['jsonl', 'db'])
+  datasetSource?: 'jsonl' | 'db';
+
+  @IsOptional()
+  @IsBoolean()
+  datasetDegraded?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  datasetDegradedReason?: string;
+
   /** 运行范围：全量或受影响子集；子集不得 promote */
   @IsOptional()
   @IsIn(['full', 'subset'])
@@ -270,6 +298,15 @@ export class ExternalEvalResultDto {
   @IsString()
   @MaxLength(32)
   traceId?: string;
+
+  /**
+   * 本条用例实际产生的会话 id（harness 走客户端链路时已知）。
+   * 用于把评测运行/用例回写到会话，供人工标注与判官校准配对。
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  conversationId?: string;
 
   @IsOptional()
   @IsInt()

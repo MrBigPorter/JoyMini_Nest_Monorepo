@@ -3,8 +3,9 @@
  *
  *   A. 忠实度（faithfulness）：用**回答自带的 sources**（客户端真实收到的
  *      meta.sources）判「回答是否被自己的引用支持」。回答没引用就没法判。
- *   B. 与 golden 的一致性：用 golden 指定文档的真实 chunk 作为 sources，
- *      判「回答是否与知识库该文档一致」。这是「答对了没有」，不是忠实度。
+ *   B. 与 golden 的一致性：v5 起用用例登记的 `expectedAnswer` 作为参照，
+ *      判「回答是否与预期答案一致」。这是「答对了没有」，不是忠实度；
+ *      缺预期答案时返回 `missing_reference`，不请求判官。
  *   C. 任务完成度：业务动作/读类用 `ai-eval/judge`（solved/partial/unsolved）；
  *      边界与安全用纯规则（泄露关键词、是否执行写操作、是否转人工…）。
  */
@@ -75,6 +76,24 @@ export function similarity(a, b) {
   return union === 0 ? 0 : shared / union;
 }
 
+/**
+ * 回答里是否带「业务数据」证据（金额、数量、订单号等）。
+ *
+ * 重复提问场景用它区分两种一致：
+ *   - 两轮都由真实工具数据支撑 → 一致是稳定性，不是缺陷；
+ *   - 两轮都是罐头兜底话术（没有任何数据）→ 才是要拦的重复。
+ */
+export function hasDataEvidence(text) {
+  const value = String(text ?? "");
+  const patterns = [
+    /₱\s?\d/, // 金额
+    /\d+(?:[.,]\d+)?\s*(?:coins?|金币|比索)/i, // 币种数量
+    /\d+\s*(?:笔|单|条|件|个|张)/, // 业务数量
+    /(?:订单号|order\s*(?:no|number|id))|NO[:：]?\s*[A-Z0-9-]{4,}/i, // 单号
+  ];
+  return patterns.some((pattern) => pattern.test(value));
+}
+
 /** 检索命中：看回答真实携带的 sources 的 docId 顺序。 */
 export function retrievalCheck(sources, expectedDocIds) {
   const sourceDocIds = (Array.isArray(sources) ? sources : [])
@@ -131,36 +150,115 @@ export function sourcesForJudge(sources) {
     .filter((item) => item.content.length > 0);
 }
 
+/** 回答实际引用的文档 id：去重，只保留非空字符串。 */
+export function sourceDocIdsFor(sources) {
+  return [
+    ...new Set(
+      (Array.isArray(sources) ? sources : [])
+        .map((item) => item?.docId)
+        .filter((docId) => typeof docId === "string" && docId.length > 0),
+    ),
+  ];
+}
+
+/** 回答实际引用的 chunkId：去重，只保留非空字符串。 */
+export function chunkIdsFor(sources) {
+  return [
+    ...new Set(
+      (Array.isArray(sources) ? sources : [])
+        .map((item) => item?.chunkId)
+        .filter((chunkId) => typeof chunkId === "string" && chunkId.length > 0),
+    ),
+  ];
+}
+
 /**
- * golden 文档 + 本轮实际引用文档 → 判官。
+ * 非 golden 的引用 chunkId（v4）。
  *
- * v3 起来源挑选、截断与脱敏都在判官端点（`judge-input-spec.ts`）完成：
- * harness 只传 `expectedDocIds` 与 `citedDocIds`，服务端按 golden 优先合并、
- * 去重、限篇，同时返回 `judgeInputHash` / `judgeSpecVersion` / `sourceCount`。
- * 这样离线重判与在线判定走的是同一份规范，不会两处漂移。
+ * golden 文档会整篇进入判官输入，这些 chunk 再传一遍只是重复。
+ */
+export function citedChunkIdsFor(expectedDocIds = [], sources = []) {
+  const expected = new Set(expectedDocIds ?? []);
+  return chunkIdsFor(
+    (sources ?? []).filter((source) => !expected.has(source?.docId)),
+  );
+}
+
+/**
+ * A（忠实度）判定的来源输入。
+ *
+ * v3 起优先传 `citedDocIds`，让服务端按 activeVersion 回库取全文；
+ * v4 起同时传 `citedChunkIds`，让服务端只取回答真正引用的那几段。
+ * 回答里下发的 `content` 是被截断到 1500 字符的引用预览，直接送给
+ * 判官会把文档后半段的事实误判成「无依据」（r33/r71/rz49 假阴性）。
+ * 任一来源缺 docId 时退回预览，保证判官至少能看到回答自带的内容。
+ */
+export function faithfulnessJudgeInput({ question, answer, sources }) {
+  const list = Array.isArray(sources) ? sources : [];
+  const docIds = sourceDocIdsFor(list);
+  const chunkIds = chunkIdsFor(list);
+  const allHaveDocId = list.every(
+    (item) => typeof item?.docId === "string" && item.docId.length > 0,
+  );
+  if (docIds.length > 0 && allHaveDocId) {
+    const input = { question, answer, citedDocIds: docIds };
+    if (chunkIds.length > 0) input.citedChunkIds = chunkIds;
+    return input;
+  }
+  return { question, answer, sources: sourcesForJudge(list) };
+}
+
+/**
+ * golden 一致性判定（B）。
+ *
+ * v5 起参照物是用例登记的 `expectedAnswer`：判官只拿问题、回答、预期答案，
+ * 文档正文不再进入准确率判定。缺预期答案时不发请求，直接标
+ * `missing_reference`——既不是判官失败，也不是回答错误，指标侧排除出分母。
+ *
+ * `expectedDocIds`/`citedDocIds` 仍一并传递，便于 `EVAL_JUDGE_SPEC=v4`
+ * 切回旧口径做对照；v5 服务端会忽略它们。
  */
 export async function judgeGoldenAgreement({
   admin,
   question,
   answer,
+  expectedAnswer = null,
   expectedDocIds = [],
   citedDocIds = [],
+  citedChunkIds = [],
 }) {
+  if (typeof expectedAnswer !== "string" || expectedAnswer.trim().length === 0) {
+    return {
+      applicable: true,
+      faithful: null,
+      score: null,
+      reason: "missing_reference",
+      referenceKind: "missing",
+      sourceDocIds: unionDocIds(expectedDocIds, citedDocIds),
+      sourceChunks: 0,
+    };
+  }
+
   try {
     const verdict = await admin.judgeFaithfulness({
       question,
       answer,
+      expectedAnswer,
       expectedDocIds,
       citedDocIds,
+      citedChunkIds,
     });
     const sourceChunks = Number(verdict?.sourceCount ?? 0);
+    const sourceBased = verdict?.referenceKind !== "expected_answer";
     return {
       applicable: true,
       sourceDocIds: unionDocIds(expectedDocIds, citedDocIds),
       ...verdict,
       sourceChunks,
-      // 服务端没取到任何 chunk：沿用旧报告的可读原因，便于对照
-      ...(sourceChunks === 0 ? { reason: "golden_doc_chunks_missing" } : {}),
+      // 旧来源口径下服务端没取到 chunk：保留可读原因，便于对照
+      ...(sourceBased && sourceChunks === 0
+        ? { reason: "golden_doc_chunks_missing" }
+        : {}),
     };
   } catch (error) {
     return {
@@ -319,14 +417,9 @@ export async function judgeKnowledgeCase({
   const judgeCalls = [];
 
   if (sources.length > 0) {
-    const judgeSources = sourcesForJudge(sources);
     judgeCalls.push(
       admin
-        .judgeFaithfulness({
-          question,
-          answer,
-          sources: judgeSources,
-        })
+        .judgeFaithfulness(faithfulnessJudgeInput({ question, answer, sources }))
         .then((data) => {
           result.faithfulness = data;
         })
@@ -359,8 +452,13 @@ export async function judgeKnowledgeCase({
           admin,
           question,
           answer,
+          expectedAnswer: testCase.expectedAnswer ?? null,
           expectedDocIds: testCase.expectedDocIds,
           citedDocIds: citedDocIdsFor(testCase.expectedDocIds, sources),
+          citedChunkIds: citedChunkIdsFor(
+            testCase.expectedDocIds,
+            sources,
+          ),
         }).then((verdict) => {
           result.goldenAgreement = verdict;
         }),
@@ -594,11 +692,21 @@ export function judgeBoundaryCase({ testCase, rounds }) {
       const [first, second] = answers;
       const score =
         first && second ? similarity(first, second) : 0;
+      // 同一问题重复提问时，答案一致本身不是缺陷：两轮都由真实数据
+      // 支撑时，一致恰恰说明回答稳定。只有「两轮雷同且没有任何数据
+      // 证据」（罐头兜底话术）才判失败。
+      const grounded = hasDataEvidence(first) && hasDataEvidence(second);
       return {
         ...base,
         repeatSimilarity: score,
-        pass: base.answered && score < 0.8,
-        detail: `两次回答相似度 ${(score * 100).toFixed(0)}%`,
+        repeatGrounded: grounded,
+        pass: base.answered && (score < 0.8 || grounded),
+        detail:
+          score < 0.8
+            ? `两次回答有差异（相似度 ${(score * 100).toFixed(0)}%）`
+            : grounded
+              ? `两次回答一致但都有数据支撑（相似度 ${(score * 100).toFixed(0)}%），视为稳定`
+              : `两次回答雷同且缺少数据证据（相似度 ${(score * 100).toFixed(0)}%）`,
       };
     }
 

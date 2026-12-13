@@ -208,11 +208,16 @@ model AdminOperationLog {
   action    String     @map("action") @db.VarChar(100)
   details   String?    @map("details")
   requestIp String?    @map("request_ip") @db.VarChar(50)
+  /// 请求追踪 ID，便于把审计与日志/链路对上。
+  requestId String?    @map("request_id") @db.VarChar(64)
   admin     AdminUser? @relation(fields: [adminId], references: [id], onDelete: Restrict)
 
   @@index([adminId])
   @@index([module, action])
   @@index([createdAt])
+  @@index([module, createdAt])
+  @@index([action, createdAt])
+  @@index([adminId, createdAt])
   @@map("admin_operation_logs")
 }
 
@@ -1230,12 +1235,19 @@ model Conversation {
   firstResponseAt   DateTime?          @map("first_response_at")
   joinRequests      GroupJoinRequest[]
 
+  /// 评测运行与用例关联：由评测链路写入，历史会话为空。
+  /// 标注据此与判官结论配对，不再依赖本地运行报告文件。
+  evalRunId  String? @map("eval_run_id") @db.VarChar(32)
+  evalCaseId String? @map("eval_case_id") @db.VarChar(64)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([type, handlerId, handlerAssignedAt], map: "idx_conv_support_queue")
   @@index([createdAt], map: "idx_conv_created")
   @@index([transferredAt], map: "idx_conv_transferred")
+  @@index([evalRunId], map: "idx_conv_eval_run")
+  @@index([evalCaseId], map: "idx_conv_eval_case")
 }
 
 enum ConversationType {
@@ -1296,8 +1308,13 @@ model ChatMessage {
   seqId        Int // 序列号
   clientTempId String? // 前端生成的 UUID (用于去重/ACK)
 
-  isRecalled Boolean  @default(false)
-  createdAt  DateTime @default(now())
+  isRecalled      Boolean   @default(false)
+  /// 撤回前原文。只有管理端可读；用户侧接口必须过滤。
+  recalledContent String?   @map("recalled_content") @db.Text
+  /// 撤回人（管理员 ID）
+  recalledBy      String?   @map("recalled_by") @db.VarChar(32)
+  recalledAt      DateTime? @map("recalled_at")
+  createdAt       DateTime  @default(now())
 
   // 好比"购买渠道：线上/线下" — 同一件商品不同渠道买的，标签不一样
   // role 告诉 LangGraph："这条是用户说的"还是"AI 回的"
@@ -1910,10 +1927,32 @@ model IntentExampleConfig {
   /// Last update timestamp
   updatedAt DateTime @updatedAt
 
+  /// 配置版本号；每次写入 +1，用于并发 CAS 与快照定位
+  version Int @default(1)
+
   /// Who made the change (admin user ID)
   updatedBy String? @db.VarChar(32)
 
   @@map("intent_example_configs")
+}
+
+/// 意图例句域级不可变快照。回滚按快照重建向量，不删除历史。
+model IntentExampleVersion {
+  id          String   @id @default(cuid()) @db.VarChar(32)
+  domain      String   @db.VarChar(32)
+  version     Int
+  sentences   String   @db.Text
+  configHash  String   @map("config_hash") @db.VarChar(64)
+  /// replace / append / reindex / rollback
+  mode        String   @db.VarChar(16)
+  source      String?  @db.VarChar(32)
+  candidateId String?  @map("candidate_id") @db.VarChar(32)
+  actorId     String?  @map("actor_id") @db.VarChar(32)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([domain, version])
+  @@index([domain, createdAt])
+  @@map("intent_example_versions")
 }
 
 // ============================================================
@@ -1988,72 +2027,86 @@ model KnowledgeDomain {
 /// 知识文档 — 用于 AI Customer Service RAG 检索
 model KnowledgeDocument {
   /// 主键 ID
-  id                    String          @id @default(cuid()) @map("id") @db.VarChar(32)
+  id                    String                     @id @default(cuid()) @map("id") @db.VarChar(32)
   /// 创建时间
-  createdAt             DateTime        @default(now()) @map("created_at")
+  createdAt             DateTime                   @default(now()) @map("created_at")
   /// 更新时间
-  updatedAt             DateTime        @updatedAt @map("updated_at")
+  updatedAt             DateTime                   @updatedAt @map("updated_at")
   /// 文档标题（来自 frontmatter title）
-  title                 String          @map("title") @db.VarChar(255)
+  title                 String                     @map("title") @db.VarChar(255)
   /// 域名（product / order / wallet / coupon / kyc / user / lucky-draw / common）
-  domain                String          @map("domain") @db.VarChar(50)
+  domain                String                     @map("domain") @db.VarChar(50)
   /// 文档 ID（来自 frontmatter docId，用于去重）
-  docId                 String          @map("doc_id") @db.VarChar(100)
+  docId                 String                     @map("doc_id") @db.VarChar(100)
   /// 关键词数组（来自 frontmatter keywords）
-  keywords              String[]        @map("keywords") @db.VarChar(100)
+  keywords              String[]                   @map("keywords") @db.VarChar(100)
   /// 语言（en / zh / ja / ko / fr / de）
-  locale                String          @default("en") @map("locale") @db.VarChar(10)
+  locale                String                     @default("en") @map("locale") @db.VarChar(10)
   /// 内容类型（policy / how-to / troubleshooting / faq / reference）
-  contentType           String          @default("policy") @map("content_type") @db.VarChar(30)
+  contentType           String                     @default("policy") @map("content_type") @db.VarChar(30)
   /// 优先级（P0 / P1 / P2）
-  priority              String          @default("P2") @map("priority") @db.VarChar(5)
+  priority              String                     @default("P2") @map("priority") @db.VarChar(5)
   /// 文档正文 Markdown
-  content               String          @map("content") @db.Text
+  content               String                     @map("content") @db.Text
   /// pdf-parse 输出（诚实基准线），用于双源对撞对比
-  rawContent            String?         @map("raw_content") @db.Text
+  rawContent            String?                    @map("raw_content") @db.Text
   /// 原始文件 R2 URL（用于 PDF 预览）
-  fileUrl               String?         @map("file_url") @db.VarChar(512)
+  fileUrl               String?                    @map("file_url") @db.VarChar(512)
   /// 双源对比结果（JSON），包含 diffRanges、wer、score 等
-  auditResult           Json?           @map("audit_result")
+  auditResult           Json?                      @map("audit_result")
   /// 是否启用
-  isActive              Boolean         @default(true) @map("is_active")
+  isActive              Boolean                    @default(true) @map("is_active")
   /// 处理状态: uploaded → parsed → chunked → embedded → indexed
-  processStatus         String          @default("uploaded") @map("process_status") @db.VarChar(20)
+  processStatus         String                     @default("uploaded") @map("process_status") @db.VarChar(20)
   /// 最近一次处理失败的原因（截断 500 字符，不含堆栈与凭据）；成功路径清空
-  processError          String?         @map("process_error") @db.Text
+  processError          String?                    @map("process_error") @db.Text
   /// 最近一次处理失败的时间；成功路径清空
-  processFailedAt       DateTime?       @map("process_failed_at")
+  processFailedAt       DateTime?                  @map("process_failed_at")
   /// 失败发生的阶段: enqueue（入队）/ embedding（向量化）/ activate（激活）
-  processFailedStage    String?         @map("process_failed_stage") @db.VarChar(20)
+  processFailedStage    String?                    @map("process_failed_stage") @db.VarChar(20)
   /// 已失败的尝试次数；成功路径归零。embedding 阶段只在最后一次重试失败时落库
-  processAttempts       Int             @default(0) @map("process_attempts") @db.SmallInt
+  processAttempts       Int                        @default(0) @map("process_attempts") @db.SmallInt
   /// 质量评分 0-100（null=未检查）
-  qualityScore          Int?            @map("quality_score") @db.SmallInt
+  qualityScore          Int?                       @map("quality_score") @db.SmallInt
   /// 质量标记（逗号分隔，如 "truncation,encoding_issue"）
-  qualityFlags          String?         @map("quality_flags") @db.VarChar(200)
+  qualityFlags          String?                    @map("quality_flags") @db.VarChar(200)
   /// 解析质量四项检查明细快照；null=未采集（旧数据），页面显示「未采集」而非 0
-  parseChecks           Json?           @map("parse_checks")
+  parseChecks           Json?                      @map("parse_checks")
   /// 版本号（每次更新 +1）
-  version               Int             @default(1) @map("version") @db.SmallInt
+  version               Int                        @default(1) @map("version") @db.SmallInt
   /// 当前对外服务的版本。新版本 chunk 写入后，只有 activeVersion 那一版被检索。
   /// 与 version 的关系：version 是「最新写入」，activeVersion 是「已通过门、正在对外」。
-  activeVersion         Int             @default(1) @map("active_version") @db.SmallInt
+  activeVersion         Int                        @default(1) @map("active_version") @db.SmallInt
   /// activeVersion 的切换时间。清理任务按它算保留期（保留期 = 回滚窗口）
-  activeVersionAt       DateTime?       @map("active_version_at")
+  activeVersionAt       DateTime?                  @map("active_version_at")
   /// 正文 sha256；生成候选前比对，内容没变就跳过，省 LLM 成本
-  contentHash           String?         @map("content_hash") @db.VarChar(64)
+  contentHash           String?                    @map("content_hash") @db.VarChar(64)
   /// 单文档覆盖「候选投放到哪个意图域」；空则用 knowledge_domains.candidateTargetIntent
-  candidateTargetDomain String?         @map("candidate_target_domain") @db.VarChar(32)
+  candidateTargetDomain String?                    @map("candidate_target_domain") @db.VarChar(32)
   /// 已生成候选的最新文档版本，补偿扫描据此判断是否漏了任务
-  lastCandidateVersion  Int?            @map("last_candidate_version") @db.SmallInt
+  lastCandidateVersion  Int?                       @map("last_candidate_version") @db.SmallInt
   /// 自动追加的关键词。必须与 keywords 分开：
   /// 每次上传都会用 frontmatter 覆盖 keywords，混在一起会把自动词静默抹掉。
-  autoKeywords          String[]        @map("auto_keywords") @db.VarChar(100)
+  autoKeywords          String[]                   @map("auto_keywords") @db.VarChar(100)
   /// 软删除时间；检索与列表默认过滤
-  deletedAt             DateTime?       @map("deleted_at")
+  deletedAt             DateTime?                  @map("deleted_at")
+  /// 源文件格式（markdown / pdf）；null=历史数据未采集
+  sourceFormat          String?                    @map("source_format") @db.VarChar(20)
+  /// 源文件 MIME 类型；null=历史数据未采集
+  mimeType              String?                    @map("mime_type") @db.VarChar(100)
+  /// 源文件字节数；null=历史数据未采集
+  fileSize              Int?                       @map("file_size")
+  /// PDF 页数；非 PDF 为 null
+  pageCount             Int?                       @map("page_count") @db.SmallInt
+  /// 实际使用的解析器标识（如 markdown-extractor / pdf-extractor）
+  parser                String?                    @map("parser") @db.VarChar(50)
+  /// 最近一次写入版本的章节数；null=旧数据或未启用章节索引
+  sectionCount          Int?                       @map("section_count") @db.SmallInt
   /// 多租户缝：当前恒为 null
-  tenantId              String?         @map("tenant_id") @db.VarChar(32)
+  tenantId              String?                    @map("tenant_id") @db.VarChar(32)
   documentChunks        DocumentChunk[]
+  sections              DocumentSection[]
+  versions              KnowledgeDocumentVersion[]
 
   /// 唯一约束：同一语言的同一文档只能有一条记录
   @@unique([docId, locale])
@@ -2063,6 +2116,33 @@ model KnowledgeDocument {
   /// 索引：回收站清理按 deletedAt 截止时间扫描
   @@index([deletedAt], map: "idx_knowledge_documents_deleted_at")
   @@map("knowledge_documents")
+}
+
+/// 知识文档正文的不可变快照。每次正文写入（上传/创建/更新/回滚）一条；
+/// 回滚创建新版本并恢复旧快照，保证正文、chunks、activeVersion 一致。
+model KnowledgeDocumentVersion {
+  id                  String   @id @default(cuid()) @db.VarChar(32)
+  documentId          String   @map("document_id") @db.VarChar(32)
+  version             Int
+  content             String   @db.Text
+  contentHash         String   @map("content_hash") @db.VarChar(64)
+  title               String   @db.VarChar(255)
+  domain              String   @db.VarChar(50)
+  locale              String   @db.VarChar(10)
+  keywords            String[] @db.VarChar(100)
+  contentType         String   @map("content_type") @db.VarChar(30)
+  priority            String   @db.VarChar(5)
+  /// upload / create / update / rollback
+  source              String   @db.VarChar(20)
+  restoredFromVersion Int?     @map("restored_from_version")
+  createdBy           String?  @map("created_by") @db.VarChar(32)
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, version])
+  @@index([documentId, createdAt])
+  @@map("knowledge_document_versions")
 }
 
 model DocumentChunk {
@@ -2077,13 +2157,65 @@ model DocumentChunk {
   tokenCount      Int?                         @map("token_count") @db.SmallInt
   /// 生成此 chunk 时对应的文档版本（用于检测过期）
   documentVersion Int                          @default(1) @map("document_version") @db.SmallInt
+  /// 所属章节；旧数据为 null（2026-12 章节索引上线前写入）
+  sectionId       String?                      @map("section_id") @db.VarChar(32)
+  /// 章节在文档内的序号；与 sectionId 同步冗余，检索时免 join
+  sectionIndex    Int?                         @map("section_index") @db.SmallInt
+  /// 完整标题路径快照，与 document_sections.heading_path 一致
+  headingPath     String?                      @map("heading_path") @db.VarChar(1000)
+  /// chunk 在所属 section.content 内的起始字符偏移
+  charStart       Int?                         @map("char_start")
+  /// chunk 在所属 section.content 内的结束字符偏移（不含）
+  charEnd         Int?                         @map("char_end")
+  /// chunk 内容 sha256（含 headingPath 前缀），用于增量复用
+  contentHash     String?                      @map("content_hash") @db.VarChar(64)
   createdAt       DateTime                     @default(now()) @map("created_at")
   updatedAt       DateTime                     @updatedAt @map("updated_at")
 
   document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  section  DocumentSection?  @relation(fields: [sectionId], references: [id], onDelete: SetNull)
 
   @@index([documentId])
+  @@index([documentId, documentVersion], map: "idx_document_chunks_doc_version")
+  @@index([sectionId], map: "idx_document_chunks_section_id")
   @@map("document_chunks")
+}
+
+/// 文档章节 — 入库结构的真源。
+/// section 单元为 H2；H3 及更深标题并入所属 H2 的 headingPath。
+/// 与 document_chunks 按 document_version 成对保留、成对清理。
+model DocumentSection {
+  id               String                       @id @default(cuid()) @map("id") @db.VarChar(32)
+  documentId       String                       @map("document_id") @db.VarChar(32)
+  documentVersion  Int                          @map("document_version") @db.SmallInt
+  sectionIndex     Int                          @map("section_index") @db.SmallInt
+  /// 规范化 headingPath；同一 headingPath 重复出现时追加 #2、#3
+  sectionKey       String                       @map("section_key") @db.VarChar(1000)
+  /// 完整标题路径，如 "Platform Rules > Account Suspension > Grounds"
+  headingPath      String                       @map("heading_path") @db.VarChar(1000)
+  /// H2 为 2；整篇 fallback section 为 0
+  headingLevel     Int                          @map("heading_level") @db.SmallInt
+  title            String                       @map("title") @db.VarChar(255)
+  /// 不含标题行的章节正文
+  content          String                       @db.Text
+  contentHash      String                       @map("content_hash") @db.VarChar(64)
+  tokenCount       Int                          @map("token_count") @db.SmallInt
+  /// broad 模式的章节摘要（后续 change 生成；本 change 只建列）
+  summary          String?                      @db.Text
+  summaryHash      String?                      @map("summary_hash") @db.VarChar(64)
+  /// 摘要向量（后续 change 生成）；Prisma 无法声明 HNSW，索引由后续迁移补
+  summaryEmbedding Unsupported("vector(1024)")?
+  createdAt        DateTime                     @default(now()) @map("created_at")
+  updatedAt        DateTime                     @updatedAt @map("updated_at")
+
+  document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  chunks   DocumentChunk[]
+
+  /// 同一文档同一版本内章节序号唯一
+  @@unique([documentId, documentVersion, sectionIndex], map: "uk_document_sections_doc_version_index")
+  @@index([documentId, documentVersion], map: "idx_document_sections_doc_version")
+  @@index([documentId, sectionKey], map: "idx_document_sections_doc_key")
+  @@map("document_sections")
 }
 
 /// 一次候选生成运行 — 审计、成本与补偿扫描的依据
@@ -2513,100 +2645,137 @@ model AiAnswerFeedback {
 
 /// 评测集：一组可重复运行的任务用例。
 model AiEvalDataset {
-  id          String   @id @default(cuid()) @db.VarChar(32)
-  name        String   @unique @db.VarChar(100)
-  description String?  @db.VarChar(500)
-  createdBy   String?  @map("created_by") @db.VarChar(32)
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
+  id                   String   @id @default(cuid()) @db.VarChar(32)
+  name                 String   @unique @db.VarChar(100)
+  description          String?  @db.VarChar(500)
+  /// 输入 schema：{ fields: { question: { type, required, maxLength } } }
+  inputSchema          Json?    @map("input_schema")
+  /// 期望输出 schema：字段、类型、上限；导入与写入按它校验
+  expectedOutputSchema Json?    @map("expected_output_schema")
+  /// 当前激活的数据集版本；新运行读它，回滚只切指针
+  activeVersionId      String?  @unique @map("active_version_id") @db.VarChar(32)
+  createdBy            String?  @map("created_by") @db.VarChar(32)
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
 
-  cases AiEvalCase[]
-  runs  AiEvalRun[]
+  cases         AiEvalCase[]
+  runs          AiEvalRun[]
+  activeVersion EvalDatasetVersion?  @relation("DatasetActiveVersion", fields: [activeVersionId], references: [id], onDelete: SetNull)
+  versions      EvalDatasetVersion[] @relation("DatasetVersions")
 
   @@map("ai_eval_datasets")
 }
 
 model AiEvalCase {
-  id               String   @id @default(cuid()) @db.VarChar(32)
-  datasetId        String   @map("dataset_id") @db.VarChar(32)
-  question         String   @db.Text
-  answer           String   @db.Text
+  id               String    @id @default(cuid()) @db.VarChar(32)
+  datasetId        String    @map("dataset_id") @db.VarChar(32)
+  question         String    @db.Text
+  answer           String    @db.Text
   expect           Json
   tags             Json?
   expected         Json?
+  /// 答案准确性判官的参照；与 expect（任务判分）分开，互不覆盖
+  expectedAnswer   String?   @map("expected_answer") @db.Text
   metadata         Json?
-  sourceFeedbackId String?  @map("source_feedback_id") @db.VarChar(32)
-  source           String?  @db.VarChar(16)
-  createdAt        DateTime @default(now()) @map("created_at")
+  sourceFeedbackId String?   @map("source_feedback_id") @db.VarChar(32)
+  source           String?   @db.VarChar(16)
+  /// 从会话提升为校准样本时的来源会话；历史/导入用例为空
+  sourceConversationId String? @map("source_conversation_id") @db.VarChar(32)
+  /// 从会话提升为校准样本时的来源轮次；历史/导入用例为空
+  sourceTurn           Int?    @map("source_turn")
+  /// 稳定业务标识：导入用例的去重键；手工用例为空
+  externalKey      String?   @map("external_key") @db.VarChar(128)
+  /// 当前有效版本号；历史内容在 AiEvalCaseVersion
+  version          Int       @default(1)
+  validFrom        DateTime  @default(now()) @map("valid_from")
+  validTo          DateTime? @map("valid_to")
+  isDeleted        Boolean   @default(false) @map("is_deleted")
+  deletedAt        DateTime? @map("deleted_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
 
-  dataset AiEvalDataset  @relation(fields: [datasetId], references: [id], onDelete: Cascade)
-  results AiEvalResult[]
+  dataset  AiEvalDataset       @relation(fields: [datasetId], references: [id], onDelete: Cascade)
+  results  AiEvalResult[]
+  versions AiEvalCaseVersion[]
+  scores   EvalScore[]
 
-  @@index([datasetId])
+  @@unique([datasetId, externalKey])
+  @@index([datasetId, isDeleted])
+  @@index([sourceConversationId, sourceTurn])
   @@map("ai_eval_cases")
 }
 
 model AiEvalRun {
-  id                   String    @id @default(cuid()) @db.VarChar(32)
-  datasetId            String    @map("dataset_id") @db.VarChar(32)
+  id                       String    @id @default(cuid()) @db.VarChar(32)
+  datasetId                String    @map("dataset_id") @db.VarChar(32)
   /// RUNNING | COMPLETED | FAILED | CANCELLED
-  status               String    @default("RUNNING") @db.VarChar(16)
+  status                   String    @default("RUNNING") @db.VarChar(16)
   /**
    * STORED | LIVE | EXTERNAL
    * EXTERNAL 由 tools/eval/e2e harness 分两段写入结果，不走队列。
    */
-  mode                 String    @default("STORED") @db.VarChar(16)
-  baselineRunId        String?   @map("baseline_run_id") @db.VarChar(32)
-  createdBy            String?   @map("created_by") @db.VarChar(32)
+  mode                     String    @default("STORED") @db.VarChar(16)
+  baselineRunId            String?   @map("baseline_run_id") @db.VarChar(32)
+  createdBy                String?   @map("created_by") @db.VarChar(32)
   /**
    * 运行开始时的用例快照：{ hash, cases: [{ caseId, kind, question, expectedDocIds, lang }] }
    */
-  datasetSnapshot      Json?     @map("dataset_snapshot")
+  datasetSnapshot          Json?     @map("dataset_snapshot")
   /// 代码版本（git sha）
-  codeVersion          String?   @map("code_version") @db.VarChar(64)
+  codeVersion              String?   @map("code_version") @db.VarChar(64)
   /// 依据门禁模式（例如 enforce / shadow / off）
-  gateMode             String?   @map("gate_mode") @db.VarChar(32)
+  gateMode                 String?   @map("gate_mode") @db.VarChar(32)
   /// 判官输入规范版本（judge-input-spec）
-  judgeSpecVersion     String?   @map("judge_spec_version") @db.VarChar(32)
+  judgeSpecVersion         String?   @map("judge_spec_version") @db.VarChar(32)
   /// 判官 prompt 的内容指纹（sha256，来自 judge-spec.ts）
-  judgePromptHash      String?   @map("judge_prompt_hash") @db.VarChar(64)
+  judgePromptHash          String?   @map("judge_prompt_hash") @db.VarChar(64)
   /// 本次运行实际使用的判官模型与供应商（运行时配置解析结果）
-  judgeModel           String?   @map("judge_model") @db.VarChar(100)
-  judgeVendor          String?   @map("judge_vendor") @db.VarChar(32)
+  judgeModel               String?   @map("judge_model") @db.VarChar(100)
+  judgeVendor              String?   @map("judge_vendor") @db.VarChar(32)
   /// 指标定义版本（tools/eval/e2e/metrics-spec）
-  metricSpecVersion    String?   @map("metric_spec_version") @db.VarChar(32)
+  metricSpecVersion        String?   @map("metric_spec_version") @db.VarChar(32)
+  /// 本次运行钉住的数据集版本；历史运行可为空（只读、不可 promote）
+  datasetVersionId         String?   @map("dataset_version_id") @db.VarChar(32)
+  /// 本次运行钉住的变量映射版本；历史运行可为空（只读、不可 promote）
+  variableMappingVersionId String?   @map("variable_mapping_version_id") @db.VarChar(32)
+  /// 执行者指纹：{ host, pid, container, envSource, codeVersion, recordedAt }
+  /// 由真正消费队列 job 的进程在 executeRun 开始时写入；历史行为 NULL
+  executor                 Json?
   /// 运行开始时的知识库语料指纹（只覆盖 activeVersion 正在服务的内容）
-  knowledgeFingerprint String?   @map("knowledge_fingerprint") @db.VarChar(64)
+  knowledgeFingerprint     String?   @map("knowledge_fingerprint") @db.VarChar(64)
   /// 语料快照：{ fingerprint, docs, pendingActivation, before, after, stable, stableReason }
-  knowledgeSnapshot    Json?     @map("knowledge_snapshot")
+  knowledgeSnapshot        Json?     @map("knowledge_snapshot")
   /// full | subset；子集运行不得 promote
-  scope                String?   @db.VarChar(8)
+  scope                    String?   @db.VarChar(8)
   /// 运行心跳：执行期每条用例开始时更新（≥30s 节流），清扫据此判活
-  heartbeatAt          DateTime? @map("heartbeat_at")
+  heartbeatAt              DateTime? @map("heartbeat_at")
   /// 执行失败类别（如 live_call）；与 unsolved、judge_error 分账
-  executionErrorKind   String?   @map("execution_error_kind") @db.VarChar(32)
+  executionErrorKind       String?   @map("execution_error_kind") @db.VarChar(32)
   /// 判官采样次数（内部运行默认 1，显式声明，不冒充合规基线）
-  judgeSampleCount     Int?      @map("judge_sample_count")
+  judgeSampleCount         Int?      @map("judge_sample_count")
   /// 指标族：内部 verdict3 / 外部 answer_accuracy
-  metricFamily         String?   @map("metric_family") @db.VarChar(32)
+  metricFamily             String?   @map("metric_family") @db.VarChar(32)
   /// 当前基线：按数据集至多一条，由 promote 接口维护
-  isBaseline           Boolean   @default(false) @map("is_baseline")
-  summary              Json?
-  startedAt            DateTime  @default(now()) @map("started_at")
-  finishedAt           DateTime? @map("finished_at")
+  isBaseline               Boolean   @default(false) @map("is_baseline")
+  summary                  Json?
+  startedAt                DateTime  @default(now()) @map("started_at")
+  finishedAt               DateTime? @map("finished_at")
 
-  dataset       AiEvalDataset        @relation(fields: [datasetId], references: [id], onDelete: Cascade)
-  results       AiEvalResult[]
-  judgeAttempts AiEvalJudgeAttempt[]
+  dataset                AiEvalDataset               @relation(fields: [datasetId], references: [id], onDelete: Cascade)
+  results                AiEvalResult[]
+  judgeAttempts          AiEvalJudgeAttempt[]
+  scores                 EvalScore[]
+  datasetVersion         EvalDatasetVersion?         @relation(fields: [datasetVersionId], references: [id], onDelete: SetNull)
+  variableMappingVersion EvalVariableMappingVersion? @relation("RunVariableMappingVersion", fields: [variableMappingVersionId], references: [id], onDelete: SetNull)
 
   @@index([datasetId, startedAt])
   @@index([isBaseline])
+  @@index([datasetVersionId])
+  @@index([variableMappingVersionId])
   @@map("ai_eval_runs")
 }
 
 /**
  * 发布版本清单：一次发布绑定的 codeSha / kbVer / promptVer / indexVer。
- *
  * 以「环境 + codeSha」为幂等键：同一环境同一代码版本只有一份当前清单。
  * `history` 保留版本漂移前的快照，`revision` 随变化递增，不并存第二行。
  * `MISSING` 用于「回滚到没有清单的旧发布」——允许放行，但必须显式标记。
@@ -2669,38 +2838,37 @@ model AiEvalJudgeAttempt {
 
 /**
  * 管理端一键触发知识库回归的请求与状态。
- *
  * 与 ai_eval_runs 分开：触发记录在 harness 真正拉起运行之前就存在，
  * 且需要承载“同一目标同时只有一个在途”的锁（active_key 唯一约束）。
  */
 model EvalTriggerRequest {
-  id       String @id @default(cuid()) @db.VarChar(32)
+  id               String    @id @default(cuid()) @db.VarChar(32)
   /// PENDING | DISPATCHED | RUNNING | SUCCEEDED | FAILED
-  status   String @default("PENDING") @db.VarChar(16)
+  status           String    @default("PENDING") @db.VarChar(16)
   /// 当前只做子集
-  scope    String @default("subset") @db.VarChar(8)
+  scope            String    @default("subset") @db.VarChar(8)
   /// 服务端从回归状态派生的 docId 列表
-  docIds   String[] @map("doc_ids")
+  docIds           String[]  @map("doc_ids")
   /// 全量基线 run id，服务端派生
-  baseRunId String @map("base_run_id") @db.VarChar(32)
+  baseRunId        String    @map("base_run_id") @db.VarChar(32)
   /// 用例类别，服务端固定 knowledge,multi
-  kinds    String[]
+  kinds            String[]
   /// 本次派发的目标 API 基址，服务端配置派生
-  targetApiBaseUrl String @map("target_api_base_url") @db.VarChar(255)
+  targetApiBaseUrl String    @map("target_api_base_url") @db.VarChar(255)
   /// 触发时的语料指纹，便于对账
-  fingerprint String @db.VarChar(64)
+  fingerprint      String    @db.VarChar(64)
   /// 触发管理员 id
-  requestedBy String @map("requested_by") @db.VarChar(32)
-  githubRunId  String? @map("github_run_id") @db.VarChar(32)
-  githubRunUrl String? @map("github_run_url") @db.Text
+  requestedBy      String    @map("requested_by") @db.VarChar(32)
+  githubRunId      String?   @map("github_run_id") @db.VarChar(32)
+  githubRunUrl     String?   @map("github_run_url") @db.Text
   /// 失败原因（截断后）
-  error        String? @db.VarChar(500)
+  error            String?   @db.VarChar(500)
   /// 在途占位：等于目标基址时有在途触发；终态必须置 null
-  activeKey    String? @unique @map("active_key") @db.VarChar(255)
-  createdAt    DateTime  @default(now()) @map("created_at")
-  dispatchedAt DateTime? @map("dispatched_at")
-  finishedAt   DateTime? @map("finished_at")
-  updatedAt    DateTime  @updatedAt @map("updated_at")
+  activeKey        String?   @unique @map("active_key") @db.VarChar(255)
+  createdAt        DateTime  @default(now()) @map("created_at")
+  dispatchedAt     DateTime? @map("dispatched_at")
+  finishedAt       DateTime? @map("finished_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
 
   @@index([targetApiBaseUrl, createdAt])
   @@index([status, createdAt])
@@ -2734,6 +2902,9 @@ model AiEvalResult {
   vendorIndependent Boolean? @map("vendor_independent")
   traceId           String?  @map("trace_id") @db.VarChar(32)
   latencyMs         Int?     @map("latency_ms")
+  /// 本轮检索证据：是否检索、命中 chunk 的 id/标题/分数、跳过原因。
+  /// 只存归因所需字段，不存正文；历史行与 STORED 模式为 null。
+  retrievalEvidence Json?    @map("retrieval_evidence")
   createdAt         DateTime @default(now()) @map("created_at")
 
   run  AiEvalRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
@@ -2747,8 +2918,14 @@ model AiEvalResult {
 /// `runId` 是作用域：评测运行写真实 run id，离线工作表写 `worksheet:<文件名>`。
 model AiEvalAnnotation {
   id               String   @id @default(cuid()) @db.VarChar(32)
-  runId            String   @map("run_id") @db.VarChar(128)
-  caseId           String   @map("case_id") @db.VarChar(64)
+  /// 运行用例标注的运行 id；会话标注为 NULL（历史 worksheet 行也为 NULL）。
+  runId            String?  @map("run_id") @db.VarChar(128)
+  /// 运行用例标注的 caseId；会话标注为 NULL。
+  caseId           String?  @map("case_id") @db.VarChar(64)
+  /// 标注目标类型：run_case | conversation；历史 worksheet 行为 NULL。
+  targetType       String?  @map("target_type") @db.VarChar(16)
+  /// 会话标注的会话 id；运行用例标注为 NULL。
+  conversationId   String?  @map("conversation_id") @db.VarChar(32)
   /// 工作表按轮标注；运行级标注固定 0
   turn             Int      @default(0)
   /// 管理员 id；预标注固定为 "prelabel"
@@ -2764,8 +2941,216 @@ model AiEvalAnnotation {
   updatedAt        DateTime @updatedAt @map("updated_at")
 
   @@unique([runId, caseId, turn, labelerId], map: "uniq_ai_eval_annotation_scope_case_turn_labeler")
+  /// 会话标注唯一键；run_case 行 conversationId 为 NULL，不参与该约束。
+  @@unique([targetType, conversationId, turn, labelerId], map: "uniq_ai_eval_annotation_target_conversation")
   @@index([runId, caseId])
+  @@index([conversationId, turn], map: "idx_annotation_conversation")
   @@map("ai_eval_annotations")
+}
+
+/// 用例的不可变历史版本。当前有效内容仍在 AiEvalCase，保持 caseId 稳定，
+/// 避免改写 AiEvalResult.caseId 与运行快照的历史身份。
+model AiEvalCaseVersion {
+  id             String    @id @default(cuid()) @db.VarChar(32)
+  caseId         String    @map("case_id") @db.VarChar(32)
+  version        Int
+  question       String    @db.Text
+  answer         String    @db.Text
+  expect         Json
+  tags           Json?
+  expected       Json?
+  expectedAnswer String?   @map("expected_answer") @db.Text
+  metadata       Json?
+  validFrom      DateTime  @map("valid_from")
+  validTo        DateTime? @map("valid_to")
+  createdBy      String?   @map("created_by") @db.VarChar(32)
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  case AiEvalCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@unique([caseId, version])
+  @@index([caseId, validFrom])
+  @@map("ai_eval_case_versions")
+}
+
+/// 数据集版本：发布即快照，已发布内容不可改写；回滚只切换 AiEvalDataset.activeVersionId。
+model EvalDatasetVersion {
+  id          String   @id @default(cuid()) @db.VarChar(32)
+  datasetId   String   @map("dataset_id") @db.VarChar(32)
+  /// 数据集内递增版本号
+  version     Int
+  /// 规范内容 sha256；同一数据集相同内容只允许一个版本
+  contentHash String   @map("content_hash") @db.VarChar(64)
+  /// 快照：[{ caseId, caseVersion }]
+  cases       Json
+  createdBy   String?  @map("created_by") @db.VarChar(32)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  dataset   AiEvalDataset  @relation("DatasetVersions", fields: [datasetId], references: [id], onDelete: Cascade)
+  activeFor AiEvalDataset? @relation("DatasetActiveVersion")
+  runs      AiEvalRun[]
+
+  @@unique([datasetId, version])
+  @@unique([datasetId, contentHash])
+  @@map("eval_dataset_versions")
+}
+
+/// 变量映射实体。版本内容不可变，回滚只切换 activeVersionId。
+model EvalVariableMapping {
+  id              String   @id @default(cuid()) @db.VarChar(32)
+  key             String   @unique @db.VarChar(100)
+  name            String   @db.VarChar(200)
+  description     String?  @db.VarChar(1000)
+  /// BUILTIN | CUSTOM
+  source          String   @default("CUSTOM") @db.VarChar(16)
+  activeVersionId String?  @unique @map("active_version_id") @db.VarChar(32)
+  createdBy       String?  @map("created_by") @db.VarChar(32)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  activeVersion EvalVariableMappingVersion?  @relation("MappingActiveVersion", fields: [activeVersionId], references: [id], onDelete: SetNull)
+  versions      EvalVariableMappingVersion[] @relation("MappingVersions")
+
+  @@map("eval_variable_mappings")
+}
+
+/// 变量映射版本。mapping DSL：{ variables: [{ templateVariable, source, column, jsonSelector?, required }] }
+model EvalVariableMappingVersion {
+  id          String   @id @default(cuid()) @db.VarChar(32)
+  mappingId   String   @map("mapping_id") @db.VarChar(32)
+  version     Int
+  mapping     Json
+  mappingHash String   @map("mapping_hash") @db.VarChar(64)
+  createdBy   String?  @map("created_by") @db.VarChar(32)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  mappingRef EvalVariableMapping  @relation("MappingVersions", fields: [mappingId], references: [id], onDelete: Restrict)
+  activeFor  EvalVariableMapping? @relation("MappingActiveVersion")
+  runs       AiEvalRun[]          @relation("RunVariableMappingVersion")
+
+  @@unique([mappingId, version])
+  @@index([mappingId])
+  @@map("eval_variable_mapping_versions")
+}
+
+/// 评测判官实体。版本内容不可变，回滚只切换 activeVersionId。
+model EvalEvaluator {
+  id              String   @id @default(cuid()) @db.VarChar(32)
+  key             String   @unique @db.VarChar(100)
+  name            String   @db.VarChar(200)
+  description     String?  @db.VarChar(1000)
+  /// BUILTIN | CUSTOM
+  source          String   @default("CUSTOM") @db.VarChar(16)
+  activeVersionId String?  @unique @map("active_version_id") @db.VarChar(32)
+  createdBy       String?  @map("created_by") @db.VarChar(32)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  activeVersion EvalEvaluatorVersion?  @relation("EvaluatorActiveVersion", fields: [activeVersionId], references: [id], onDelete: SetNull)
+  versions      EvalEvaluatorVersion[] @relation("EvaluatorVersions")
+
+  @@map("eval_evaluators")
+}
+
+/// 判官版本。prompt/model/参数/输出定义/变量映射都在版本内固化。
+model EvalEvaluatorVersion {
+  id               String    @id @default(cuid()) @db.VarChar(32)
+  evaluatorId      String    @map("evaluator_id") @db.VarChar(32)
+  version          Int
+  promptTemplate   String    @map("prompt_template") @db.Text
+  promptHash       String    @map("prompt_hash") @db.VarChar(64)
+  model            String    @db.VarChar(100)
+  vendor           String    @db.VarChar(50)
+  modelParams      Json?     @map("model_params")
+  outputDefinition Json?     @map("output_definition")
+  variableMapping  Json?     @map("variable_mapping")
+  isDeleted        Boolean   @default(false) @map("is_deleted")
+  deletedAt        DateTime? @map("deleted_at")
+  createdBy        String?   @map("created_by") @db.VarChar(32)
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  evaluator   EvalEvaluator                 @relation("EvaluatorVersions", fields: [evaluatorId], references: [id], onDelete: Restrict)
+  activeFor   EvalEvaluator?                @relation("EvaluatorActiveVersion")
+  assignments EvalRuleEvaluatorAssignment[]
+  scores      EvalScore[]
+
+  @@unique([evaluatorId, version])
+  @@index([evaluatorId, isDeleted])
+  @@map("eval_evaluator_versions")
+}
+
+/// 评测规则。每一行是一个不可变版本，当前版本 = 同 ruleKey 下未删除的最大 version。
+model EvalRule {
+  id           String    @id @default(cuid()) @db.VarChar(32)
+  ruleKey      String    @map("rule_key") @db.VarChar(100)
+  version      Int
+  name         String    @db.VarChar(200)
+  /// EXTERNAL_RUN | INTERNAL_RUN | DATASET_ITEM
+  targetObject String    @map("target_object") @db.VarChar(32)
+  filter       Json?
+  sampling     Float     @default(1)
+  delayMs      Int       @default(0) @map("delay_ms")
+  isDeleted    Boolean   @default(false) @map("is_deleted")
+  deletedAt    DateTime? @map("deleted_at")
+  createdBy    String?   @map("created_by") @db.VarChar(32)
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  assignments EvalRuleEvaluatorAssignment[]
+  scores      EvalScore[]
+
+  @@unique([ruleKey, version])
+  @@index([ruleKey, isDeleted])
+  @@map("eval_rules")
+}
+
+/// 规则到判官版本的指派；启停用生效区间表达，不删行。
+model EvalRuleEvaluatorAssignment {
+  id                 String    @id @default(cuid()) @db.VarChar(32)
+  ruleId             String    @map("rule_id") @db.VarChar(32)
+  evaluatorVersionId String    @map("evaluator_version_id") @db.VarChar(32)
+  enabledAt          DateTime  @default(now()) @map("enabled_at")
+  disabledAt         DateTime? @map("disabled_at")
+  createdBy          String?   @map("created_by") @db.VarChar(32)
+  createdAt          DateTime  @default(now()) @map("created_at")
+
+  rule             EvalRule             @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  evaluatorVersion EvalEvaluatorVersion @relation(fields: [evaluatorVersionId], references: [id], onDelete: Restrict)
+  scores           EvalScore[]
+
+  @@unique([ruleId, evaluatorVersionId])
+  @@index([evaluatorVersionId])
+  @@map("eval_rule_evaluator_assignments")
+}
+
+/// 判官分数记录；同一 run + 用例 + 判官版本只允许一条，写入幂等。
+model EvalScore {
+  id                 String   @id @default(cuid()) @db.VarChar(32)
+  runId              String   @map("run_id") @db.VarChar(32)
+  caseId             String   @map("case_id") @db.VarChar(32)
+  evaluatorVersionId String   @map("evaluator_version_id") @db.VarChar(32)
+  ruleId             String?  @map("rule_id") @db.VarChar(32)
+  assignmentId       String?  @map("assignment_id") @db.VarChar(32)
+  /// 指派键 = assignmentId ?? ""；历史单判官行为空串，参与唯一约束。
+  assignmentKey      String   @default("") @map("assignment_key") @db.VarChar(32)
+  /// BOOLEAN | NUMERIC | CATEGORICAL
+  scoreType          String   @map("score_type") @db.VarChar(16)
+  value              Float?
+  booleanValue       Boolean? @map("boolean_value")
+  category           String?  @db.VarChar(100)
+  reason             String   @default("") @db.Text
+  rawOutput          String?  @map("raw_output") @db.Text
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  run              AiEvalRun                    @relation(fields: [runId], references: [id], onDelete: Cascade)
+  case             AiEvalCase                   @relation(fields: [caseId], references: [id], onDelete: Restrict)
+  evaluatorVersion EvalEvaluatorVersion         @relation(fields: [evaluatorVersionId], references: [id], onDelete: Restrict)
+  rule             EvalRule?                    @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  assignment       EvalRuleEvaluatorAssignment? @relation(fields: [assignmentId], references: [id], onDelete: SetNull)
+
+  @@unique([runId, caseId, evaluatorVersionId, assignmentKey], name: "eval_scores_run_case_version_assignment_key")
+  @@index([caseId])
+  @@index([evaluatorVersionId])
+  @@map("eval_scores")
 }
 
 /// 标准化问题事件（119 Phase 1）。不存原文，只存 ID 与脱敏摘要。
@@ -2921,6 +3306,36 @@ model AiSecurityEvent {
   @@map("ai_security_events")
 }
 
+/// 配置中心当前覆盖值。只有注册表里声明过的 key 才能写入；
+/// 未覆盖时读取走 env → 注册表默认值。
+model AiConfigItem {
+  key       String   @id @db.VarChar(100)
+  value     Json
+  /// 每次成功写入 +1；0 表示尚未被运营覆盖。
+  version   Int      @default(0)
+  updatedBy String?  @map("updated_by") @db.VarChar(32)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("ai_config_items")
+}
+
+/// 配置变更不可变历史：update / rollback / reset 都写一行。
+model AiConfigVersion {
+  id                  String   @id @default(cuid()) @db.VarChar(32)
+  key                 String   @db.VarChar(100)
+  version             Int
+  value               Json
+  changeType          String   @map("change_type") @db.VarChar(16)
+  restoredFromVersion Int?     @map("restored_from_version")
+  reason              String?  @db.VarChar(500)
+  actorId             String?  @map("actor_id") @db.VarChar(32)
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  @@unique([key, version])
+  @@index([key, createdAt])
+  @@map("ai_config_versions")
+}
+
 /// SLA 历史快照：每分钟记录一次等待/超时，支持按天趋势。
 model SupportSlaSnapshot {
   id          String    @id @default(cuid()) @db.VarChar(32)
@@ -2945,6 +3360,8 @@ model AiUserMemory {
   value  String @db.VarChar(500)
 
   confidence           Float     @default(1)
+  /// 合并排序用重要度，0–1；抽取时由模型给出，缺省 0.5
+  importance           Float     @default(0.5)
   /// 来源：哪条用户消息触发写入（唯一，重复写入幂等）
   sourceConversationId String?   @map("source_conversation_id") @db.VarChar(64)
   sourceMessageId      String?   @map("source_message_id") @db.VarChar(64)
@@ -2963,18 +3380,49 @@ model AiUserMemory {
   @@map("ai_user_memories")
 }
 
+/// 记忆合并历史（ADD/UPDATE/DELETE/NO-OP），用于管理端回溯与审计。
+model AiMemoryEvent {
+  id                   String   @id @default(cuid()) @db.VarChar(32)
+  userId               String   @map("user_id") @db.VarChar(32)
+  kind                 String   @db.VarChar(16)
+  key                  String   @db.VarChar(64)
+  /// ADD | UPDATE | DELETE | NO-OP
+  action               String   @db.VarChar(16)
+  oldValue             String?  @map("old_value") @db.VarChar(500)
+  newValue             String?  @map("new_value") @db.VarChar(500)
+  confidence           Float?
+  sourceConversationId String?  @map("source_conversation_id") @db.VarChar(64)
+  sourceMessageId      String?  @map("source_message_id") @db.VarChar(64)
+  /// system | admin
+  actor                String   @default("system") @db.VarChar(16)
+  /// correction=用户改口触发的 UPDATE/DELETE；空=未标注或历史事件
+  reason               String?  @db.VarChar(32)
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  @@index([userId, kind, key, createdAt], map: "idx_ai_memory_events_lookup")
+  @@index([createdAt], map: "idx_ai_memory_events_created")
+  @@map("ai_memory_events")
+}
+
 /// 会话级摘要记忆（与短期 checkpointer 分开；可单独清理）。
 model AiMemorySummary {
-  id             String   @id @default(cuid()) @db.VarChar(32)
-  userId         String   @map("user_id") @db.VarChar(32)
-  threadId       String?  @map("thread_id") @db.VarChar(64)
-  conversationId String?  @map("conversation_id") @db.VarChar(64)
-  summary        String   @db.VarChar(1000)
-  coveredToSeqId Int      @default(0) @map("covered_to_seq_id")
-  tokenCount     Int      @default(0) @map("token_count")
-  expiresAt      DateTime @map("expires_at")
-  createdAt      DateTime @default(now()) @map("created_at")
-  updatedAt      DateTime @updatedAt @map("updated_at")
+  id                  String   @id @default(cuid()) @db.VarChar(32)
+  userId              String   @map("user_id") @db.VarChar(32)
+  threadId            String?  @map("thread_id") @db.VarChar(64)
+  conversationId      String?  @map("conversation_id") @db.VarChar(64)
+  summary             String   @db.VarChar(1000)
+  /// 权威覆盖游标：已覆盖到第几条 checkpoint 消息（含 tool 消息）。
+  coveredMessageCount Int      @default(0) @map("covered_message_count")
+  /// 管理端镜像：生成时 Conversation.lastMsgSeqId，不参与裁剪/CAS。
+  coveredToSeqId      Int      @default(0) @map("covered_to_seq_id")
+  tokenCount          Int      @default(0) @map("token_count")
+  /// 生命周期：ACTIVE / FAILED / CLEARED；只有 ACTIVE 且内容非空才注入。
+  status              String   @default("ACTIVE") @db.VarChar(16)
+  /// 最近一次失败原因分类（供管理端空态解释），成功或清理后为 null。
+  lastErrorCode       String?  @map("last_error_code") @db.VarChar(64)
+  expiresAt           DateTime @map("expires_at")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
 
   @@unique([userId, threadId], map: "idx_ai_memory_summary_thread")
   @@index([userId, expiresAt], map: "idx_ai_memory_summary_expiry")

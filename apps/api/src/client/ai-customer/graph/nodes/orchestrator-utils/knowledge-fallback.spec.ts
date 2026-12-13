@@ -1,5 +1,6 @@
 import {
   isInformationalQuestion,
+  shouldConsultKnowledge,
   shouldUseKnowledgeFallback,
 } from './knowledge-fallback';
 
@@ -30,10 +31,44 @@ describe('isInformationalQuestion', () => {
   );
 });
 
+describe('shouldConsultKnowledge', () => {
+  it.each([
+    'order',
+    'wallet',
+    'coupon',
+    'user',
+    'product',
+    'lucky-draw',
+    'kyc',
+    'rag',
+  ])('consultable 意图：%s', (intent) => {
+    expect(shouldConsultKnowledge(intent)).toBe(true);
+  });
+
+  it.each(['general', 'transfer', 'unknown', ''])(
+    '非 consultable 意图：%s',
+    (intent) => {
+      expect(shouldConsultKnowledge(intent)).toBe(false);
+    },
+  );
+
+  it('意图缺失 → 不预取', () => {
+    expect(shouldConsultKnowledge(undefined)).toBe(false);
+  });
+});
+
 describe('shouldUseKnowledgeFallback', () => {
+  it('动作请求被 Agent 拒绝 → 仍走知识兜底', () => {
+    expect(
+      shouldUseKnowledgeFallback([
+        { content: '不在我的服务范围，我这边无法为您处理。' },
+      ]),
+    ).toBe(true);
+  });
+
   it('信息题 + Agent 说不在范围 → 走知识兜底', () => {
     expect(
-      shouldUseKnowledgeFallback('团购要怎么参加？', [
+      shouldUseKnowledgeFallback([
         {
           content:
             '关于团购的参与方式，这属于下单购买流程，不在我的服务范围内，我这边无法为您处理。',
@@ -44,7 +79,7 @@ describe('shouldUseKnowledgeFallback', () => {
 
   it('“没有直接信息/怕误导”这类软拒绝也兜底', () => {
     expect(
-      shouldUseKnowledgeFallback('你们的隐私政策在哪里看？', [
+      shouldUseKnowledgeFallback([
         {
           content:
             '关于隐私政策的具体位置，我这边没有直接的信息可以查询，怕说错了误导你。',
@@ -55,7 +90,7 @@ describe('shouldUseKnowledgeFallback', () => {
 
   it('只给页脚/人工客服的软回答也兜底', () => {
     expect(
-      shouldUseKnowledgeFallback('你们的隐私政策在哪里看？', [
+      shouldUseKnowledgeFallback([
         {
           content:
             '您可以在网站或 App 的页面底部找到「隐私政策」链接，如果找不到建议联系人工客服。',
@@ -66,7 +101,7 @@ describe('shouldUseKnowledgeFallback', () => {
 
   it('“没有查看/解释功能”也兜底', () => {
     expect(
-      shouldUseKnowledgeFallback('我的个人数据会怎么使用？', [
+      shouldUseKnowledgeFallback([
         {
           content:
             '我这边没有权限查看或解释隐私政策的具体条款，建议你通过 App 内或人工客服确认。',
@@ -75,28 +110,32 @@ describe('shouldUseKnowledgeFallback', () => {
     ).toBe(true);
   });
 
-  it('动作请求不兜底', () => {
+  it('Agent 报错视为无可用事实 → 兜底', () => {
     expect(
-      shouldUseKnowledgeFallback('帮我提现 500 到银行卡', [
-        { content: '不在我的服务范围，我这边无法为您处理。' },
+      shouldUseKnowledgeFallback([
+        { content: '系统开小差了，请稍后再试。', success: false },
       ]),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it('正常回答不兜底', () => {
     expect(
-      shouldUseKnowledgeFallback('团购要怎么参加？', [
-        { content: '先选择商品，然后开团或加入已有团。' },
+      shouldUseKnowledgeFallback([
+        { content: '先选择商品，然后开团或加入已有团。', success: true },
       ]),
     ).toBe(false);
   });
 
   it('多 Agent 只要有一个正常回答就不兜底', () => {
     expect(
-      shouldUseKnowledgeFallback('团购怎么参加，顺便看余额', [
-        { content: '不在我的服务范围内。' },
-        { content: '您的余额是 ₱100。' },
+      shouldUseKnowledgeFallback([
+        { content: '不在我的服务范围内。', success: true },
+        { content: '您的余额是 ₱100。', success: true },
       ]),
     ).toBe(false);
+  });
+
+  it('没有 Agent 输出 → 不兜底', () => {
+    expect(shouldUseKnowledgeFallback([])).toBe(false);
   });
 });

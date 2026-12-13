@@ -664,25 +664,34 @@ Return JSON format:
       return null;
     }
 
-    // Find any provider that supports generateEmbedding() (dynamic discovery)
+    // Dynamic discovery + fallback chain. Infinity 排在 Jina 前面（本地 bge-m3 更快），
+    // 但 Infinity 不可用时必须退到下一个 provider；否则一次连接失败就让整题向量层为 0。
     // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-    const embeddingProvider = (this.providers as any[]).find(
+    const embeddingProviders = (this.providers as any[]).filter(
       (p: any) => typeof p.generateEmbedding === 'function' && p.isAvailable(),
     );
 
-    if (!embeddingProvider) {
+    if (embeddingProviders.length === 0) {
       this.logger.warn('No embedding-capable provider available');
       return null;
     }
 
-    try {
-      const embedding = await embeddingProvider.generateEmbedding(text, options);
-      return embedding as number[] | null;
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Unknown error';
-      this.logger.error(`Embedding generation failed: ${msg}`);
-      return null;
+    for (const provider of embeddingProviders) {
+      try {
+        const embedding = await provider.generateEmbedding(text, options);
+        if (Array.isArray(embedding) && embedding.length > 0) {
+          return embedding as number[];
+        }
+        this.logger.warn(
+          `Embedding provider ${provider.name} returned empty, trying next`,
+        );
+      } catch (e: unknown) {
+        const msg = e instanceof Error ? e.message : 'Unknown error';
+        this.logger.error(`Embedding generation failed (${provider.name}): ${msg}`);
+      }
     }
+
+    return null;
   }
 
   /**

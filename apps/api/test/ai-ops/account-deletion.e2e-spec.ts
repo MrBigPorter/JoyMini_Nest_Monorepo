@@ -10,22 +10,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { AuthService } from '@api/client/auth/auth.service';
-
-const QA_ENV_FILE = path.resolve(__dirname, '../../../../qa/.env.qa');
-function loadQaEnv(): void {
-  if (!fs.existsSync(QA_ENV_FILE)) return;
-  for (const line of fs.readFileSync(QA_ENV_FILE, 'utf8').split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq === -1) continue;
-    process.env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
-  }
-}
-loadQaEnv();
+import { createQaPrisma } from '../helpers/qa-db';
 
 const QA = 'qa_del_';
-const prisma = new PrismaService();
+// 复用 QA helper：解析正确端口并断言库名，避免连到漂移的 5433。
+const prisma = createQaPrisma() as unknown as PrismaService;
 // clearUserData only uses prisma/logger; the other deps are unused here.
 const auth = new AuthService(prisma, {} as never, {} as never, {} as never);
 
@@ -55,10 +44,7 @@ async function cleanup() {
   await prisma.user.deleteMany({ where: { id: { startsWith: QA } } });
   await prisma.aiSpan.deleteMany({
     where: {
-      OR: [
-        { id: { startsWith: QA } },
-        { traceId: { startsWith: QA } },
-      ],
+      OR: [{ id: { startsWith: QA } }, { traceId: { startsWith: QA } }],
     },
   });
   await prisma.aiTrace.deleteMany({ where: { id: { startsWith: QA } } });
@@ -69,6 +55,9 @@ async function cleanup() {
   await prisma.aiUserMemory.deleteMany({ where: { id: { startsWith: QA } } });
   await prisma.aiMemorySummary.deleteMany({
     where: { id: { startsWith: QA } },
+  });
+  await prisma.aiMemoryEvent.deleteMany({
+    where: { userId: { startsWith: QA } },
   });
 }
 
@@ -151,9 +140,21 @@ async function seed() {
   });
   await prisma.chatMember.createMany({
     data: [
-      { conversationId: `${QA}conv_exclusive`, userId: `${QA}user`, role: 'OWNER' },
-      { conversationId: `${QA}conv_shared`, userId: `${QA}user`, role: 'MEMBER' },
-      { conversationId: `${QA}conv_shared`, userId: `${QA}other`, role: 'MEMBER' },
+      {
+        conversationId: `${QA}conv_exclusive`,
+        userId: `${QA}user`,
+        role: 'OWNER',
+      },
+      {
+        conversationId: `${QA}conv_shared`,
+        userId: `${QA}user`,
+        role: 'MEMBER',
+      },
+      {
+        conversationId: `${QA}conv_shared`,
+        userId: `${QA}other`,
+        role: 'MEMBER',
+      },
     ],
   });
   await prisma.chatMessage.createMany({
@@ -262,6 +263,16 @@ async function seed() {
       expiresAt,
     },
   });
+  // 变更历史含旧/新记忆值，注销后不得残留。
+  await prisma.aiMemoryEvent.create({
+    data: {
+      userId: `${QA}user`,
+      kind: 'preference',
+      key: 'qa_language',
+      action: 'ADD',
+      newValue: 'zh',
+    },
+  });
   await prisma.aiMemorySummary.create({
     data: {
       id: `${QA}summary`,
@@ -303,26 +314,39 @@ describe('Account deletion — AI cascade + financial preservation', () => {
     ).toBeTruthy();
 
     // AI lineage, scores, feedback, memories.
-    expect(await prisma.aiTrace.findUnique({ where: { id: `${QA}trace` } }))
-      .toBeNull();
-    expect(await prisma.aiSpan.findUnique({ where: { id: `${QA}span` } }))
-      .toBeNull();
-    expect(await prisma.aiScore.findUnique({ where: { id: `${QA}score_llm` } }))
-      .toBeNull();
+    expect(
+      await prisma.aiTrace.findUnique({ where: { id: `${QA}trace` } }),
+    ).toBeNull();
+    expect(
+      await prisma.aiSpan.findUnique({ where: { id: `${QA}span` } }),
+    ).toBeNull();
+    expect(
+      await prisma.aiScore.findUnique({ where: { id: `${QA}score_llm` } }),
+    ).toBeNull();
     expect(
       await prisma.aiScore.findUnique({ where: { id: `${QA}score_human` } }),
     ).toBeNull();
     expect(
-      await prisma.aiAnswerFeedback.findUnique({ where: { id: `${QA}fb_user` } }),
+      await prisma.aiAnswerFeedback.findUnique({
+        where: { id: `${QA}fb_user` },
+      }),
     ).toBeNull();
     expect(
-      await prisma.aiAnswerFeedback.findUnique({ where: { id: `${QA}fb_conv` } }),
+      await prisma.aiAnswerFeedback.findUnique({
+        where: { id: `${QA}fb_conv` },
+      }),
     ).toBeNull();
     expect(
       await prisma.aiUserMemory.findUnique({ where: { id: `${QA}memory` } }),
     ).toBeNull();
     expect(
-      await prisma.aiMemorySummary.findUnique({ where: { id: `${QA}summary` } }),
+      await prisma.aiMemorySummary.findUnique({
+        where: { id: `${QA}summary` },
+      }),
+    ).toBeNull();
+    // 变更历史（含旧/新记忆值）随注销一并清理。
+    expect(
+      await prisma.aiMemoryEvent.findFirst({ where: { userId: `${QA}user` } }),
     ).toBeNull();
 
     // Own messages + memberships gone.

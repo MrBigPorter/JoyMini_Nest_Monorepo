@@ -40,7 +40,7 @@
 
 ### Requirement: 正文更新必须保留旧版本
 
-系统 SHALL 以追加新版本的方式更新正文，并在保留期内保留旧版本分块；MUST NOT 先删除旧分块再重建。回滚 SHALL 能在保留期内恢复上一激活版本。
+系统 SHALL 以追加新版本的方式更新正文、重建与重新切片，并在保留期内保留旧版本分块与章节；MUST NOT 先删除旧分块再重建，MUST NOT 以 `documentId` 单条件跨版本删除。回滚 SHALL 能在保留期内恢复上一激活版本，章节与分块按同一保留期成对清理。
 
 #### Scenario: 更新后可回滚
 
@@ -51,6 +51,59 @@
 
 - **WHEN** 运营通过内容更新接口修改正文
 - **THEN** 旧版本分块保留至保留期结束，不因更新被立即删除
+
+#### Scenario: 重建不删除旧版本
+
+- **WHEN** 运营触发重建或重新切片
+- **THEN** 旧 `activeVersion` 的章节与分块保留，直到新版本激活且保留期结束
+
+#### Scenario: 保留期结束成对清理
+
+- **WHEN** 某版本的保留期结束
+- **THEN** 该版本的章节与分块同时被清理，不出现只清分块或只清章节的残留
+
+### Requirement: 章节结构必须随分块持久化
+
+系统 SHALL 在每条正文写入路径（上传、创建、正文更新、重建、回滚、重新切片）于同一事务写入章节与分块；分块 MUST 带 `sectionIndex`、`headingPath`、`charStart`、`charEnd`。表格与代码块 MUST 作为原子块，MUST NOT 被分块边界切断。重建 MUST 生成新版本并保留旧版本章节与分块。
+
+#### Scenario: Markdown 章节解析
+
+- **WHEN** 一份含 H1–H6 标题的 Markdown 正文入库
+- **THEN** 每个分块都带有非空 `headingPath`，且不存在只含标题、没有正文的纯标题分块
+
+#### Scenario: 长表格不被切断
+
+- **WHEN** 一张表格超过单块 token 上限
+- **THEN** 分块在表格行边界切分，每个分块重复表头，单元格内容不被截断或丢失
+
+#### Scenario: 写入路径一致
+
+- **WHEN** 正文通过上传、创建、内容更新、重建、回滚或重新切片任一入口写入
+- **THEN** 章节与分块在同一事务内完成，任一步失败时两者都不落库
+
+#### Scenario: 重建保留旧版本
+
+- **WHEN** 重建完成新版本的章节与分块写入
+- **THEN** 旧版本的章节与分块仍可读取，直到保留期结束
+
+### Requirement: 章节清单必须可查询
+
+管理端 SHALL 按 `activeVersion` 返回有序章节清单（`sectionIndex`、`headingPath`、`title`、`tokenCount`），默认排除 `deletedAt` 非空文档；MUST NOT 返回其他版本或未激活的 staging 版本。
+
+#### Scenario: 查询章节清单
+
+- **WHEN** 管理员查询一份已激活文档的章节清单
+- **THEN** 清单按 `sectionIndex` 连续升序返回，字段完整
+
+#### Scenario: 多版本只返回激活版本
+
+- **WHEN** 文档同时存在 staging 版本与旧 activeVersion
+- **THEN** 章节清单只包含 `activeVersion` 的章节
+
+#### Scenario: 已删文档
+
+- **WHEN** 文档已软删，且请求未显式要求包含已删文档
+- **THEN** 请求返回未找到，不返回章节清单
 
 ### Requirement: 元数据编辑不得产生新内容版本
 
@@ -158,7 +211,7 @@
 
 ### Requirement: 处理失败必须持久化且完成状态不得提前写入
 
-系统 MUST 为入队、向量化、激活失败记录失败阶段、原因、时间与次数；MUST NOT 在向量化完成前写 `embedded`，MUST NOT 在激活成功前写 `indexed`；已删除文档的异步任务 MUST no-op。
+系统 MUST 为入队、向量化、激活失败记录失败阶段、原因、时间与次数；MUST NOT 在向量化完成前写 `embedded`，MUST NOT 在激活成功前写 `indexed`；已删除文档的异步任务 MUST no-op。入队依赖不可用时 MUST 在有限时间内返回可解释错误并记录失败，MUST NOT 挂起到请求超时，MUST NOT 返回 200 表示已入队。
 
 #### Scenario: 激活失败
 
@@ -180,6 +233,11 @@
 - **WHEN** 向量化与激活均成功
 - **THEN** 文档状态为 `indexed`，失败字段与失败次数被清空
 
+#### Scenario: 入队依赖不可用
+
+- **WHEN** Redis 或队列服务不可用，上传或重建尝试入队
+- **THEN** 请求 MUST 在有限时间内返回非 200 错误，文档 MUST 记录失败阶段与原因，MUST NOT 挂起
+
 ### Requirement: 删除与恢复必须受角色保护并写操作日志
 
 删除与恢复 MUST 仅对 ADMIN 与 SUPER_ADMIN 开放，VIEWER MUST 返回 403；两者 MUST 写操作日志，记录操作人、动作与目标文档。
@@ -193,3 +251,199 @@
 
 - **WHEN** 管理员执行删除或恢复
 - **THEN** 操作日志新增一条记录，包含操作人、动作与目标文档
+
+### Requirement: 文档创建必须自动进入处理流水线
+
+新建文档 SHALL 在创建成功后自动进入切片、向量化与索引流程，MUST NOT 要求运营再手动触发一次重建才可用。创建响应 MUST 反映文档处于处理中而非已完成。
+
+#### Scenario: 新建文档
+
+- **WHEN** 运营创建一份新文档
+- **THEN** 系统自动排队处理，文档状态从「处理中」走到 `indexed`，无需手动重建
+
+#### Scenario: 创建后查询
+
+- **WHEN** 创建成功后立即查看文档
+- **THEN** 页面 MUST 显示处理中状态，MUST NOT 显示「已完成」或 0 分块作为终态
+
+### Requirement: 重建必须返回排队结果且状态如实回落
+
+重建 SHALL 返回本次重建是否成功入队及分块数量；未入队时 MUST 返回失败原因，MUST NOT 返回成功提示。重建 SHALL 以 CAS 创建版本 +1 的 staging 版本，旧 `activeVersion` 在激活前继续服务；并发重建 MUST 只有一个成功。重建开始后文档状态 MUST 回落为处理中，完成前 MUST NOT 显示 `indexed`。
+
+#### Scenario: 重建成功
+
+- **WHEN** 运营点击重建且入队成功
+- **THEN** 响应包含分块数与排队状态，页面提示可读的成功结果，MUST NOT 出现 `undefined`
+
+#### Scenario: 重建失败
+
+- **WHEN** 重建入队失败
+- **THEN** 响应返回失败原因，页面显示失败并可重试
+
+#### Scenario: 并发重建
+
+- **WHEN** 两次重建请求同时提交
+- **THEN** 只有一个进入排队，另一个返回冲突且不产生第二份 staging 版本
+
+#### Scenario: 激活前继续服务
+
+- **WHEN** staging 版本尚未完成向量化与激活
+- **THEN** 检索与文档详情继续使用旧 `activeVersion`
+
+#### Scenario: 向量化未完成不激活
+
+- **WHEN** 新版本的向量化尚未完成
+- **THEN** 新版本 MUST NOT 被激活，文档状态 MUST NOT 显示 `indexed`
+
+### Requirement: 文档列表必须报告真实总量
+
+知识文档列表 SHALL 返回服务端总量并按页取数；页面 MUST 显示真实总量与分页控件，MUST NOT 把当前页条数当作总量。
+
+#### Scenario: 文档超过一页
+
+- **WHEN** 文档总数超过单页上限
+- **THEN** 页面 MUST 显示真实总量并允许翻页，MUST NOT 静默截断
+
+### Requirement: 知识写入口必须与角色一致
+
+知识库的上传、新建、编辑、重建、删除与恢复入口 SHALL 按当前角色渲染；无权限角色 MUST NOT 看到可点击的写入口，MUST NOT 出现点击后必然 403 的按钮。
+
+#### Scenario: VIEWER 查看知识库
+
+- **WHEN** VIEWER 打开知识库列表
+- **THEN** 上传、新建、编辑、重建、删除入口 MUST NOT 渲染，或渲染为禁用并说明无权限
+
+#### Scenario: 管理员查看知识库
+
+- **WHEN** ADMIN 打开知识库列表
+- **THEN** 写入口可见，操作结果有成功或失败反馈
+
+### Requirement: 知识正文版本必须可快照恢复
+
+系统 SHALL 在每次正文写入（上传、创建、正文更新、回滚）时于同一事务保存一条不可变正文快照，包含正文、哈希、标题、域、语言、关键词、内容类型、优先级、来源、恢复来源、操作者与时间；快照 MUST NOT 因分块保留期清理而删除。回滚 SHALL 创建新版本并恢复目标快照正文，重新切分与向量化后再切换对外版本；MUST NOT 直接指回旧分块。
+
+#### Scenario: 回滚恢复旧正文
+
+- **WHEN** 文档 v1 正文为 A，v2 被改为 B，运营回滚到 v1
+- **THEN** 系统创建 v3，正文为 A，分块按 A 重建并完成向量化后 activeVersion 为 3
+- **AND** v1、v2 快照仍可查询
+
+#### Scenario: 版本不匹配时拒绝回滚
+
+- **WHEN** 请求携带的 expectedVersion 与当前 version 不一致
+- **THEN** 返回 409，正文、分块与 activeVersion 均不变化
+
+### Requirement: 候选决策必须可撤销
+
+系统 SHALL 允许在撤销窗口内撤销已批准的候选：KEYWORD 在 30 天内；INTENT_EXAMPLE 删除来源为该候选的例句并生成新的 few-shot 快照；GOLDEN_QUERY 置为禁用并保留溯源。已拒绝的候选 SHALL 可直接回到待审状态。每次撤销 MUST 写审计。
+
+#### Scenario: 撤销误批准的意图例句
+
+- **WHEN** 运营撤销一条已批准且来源为 KB 候选的意图例句
+- **THEN** 该候选来源的例句被移除，few-shot 生成新版本，候选回到待审
+- **AND** 审计记录撤销前的候选状态与操作者
+
+#### Scenario: 超出窗口拒绝撤销
+
+- **WHEN** 运营尝试撤销超过 30 天的关键词候选
+- **THEN** 返回 409 或 400，候选与关键词保持不变
+
+### Requirement: 上传必须校验真实文件格式
+
+系统 SHALL 在上传入口校验文件真实格式：扩展名初筛（大小写不敏感）、magic bytes（PDF 必须以 `%PDF-` 开头）、文本编码（Markdown 必须为合法 UTF-8 且不含 NUL）、单文件大小上限与 PDF 页数上限；格式、编码或页数不合规 MUST 返回 422 且 MUST NOT 落库；大小超限 MUST 返回可读的 4xx。校验行为 MUST 可按配置在 reject / warn 之间切换。
+
+#### Scenario: 伪造 PDF 扩展名
+
+- **WHEN** 上传一个扩展名为 `.pdf` 但内容不是 PDF 的文件
+- **THEN** 接口返回 422 且知识库不产生新文档
+
+#### Scenario: PDF 超过页数上限
+
+- **WHEN** 上传页数超过 `ingest.maxPdfPages` 的 PDF
+- **THEN** 接口返回 422，并在错误信息中注明页数上限
+
+#### Scenario: 非法编码的 Markdown
+
+- **WHEN** 上传含 NUL 或非法 UTF-8 字节的 `.md` 文件
+- **THEN** 接口返回 422 且不落库
+
+#### Scenario: 合法文件通过
+
+- **WHEN** 上传扩展名大小写混排的合法 `.MD` 或 `.PDF` 文件
+- **THEN** 校验通过并进入后续解析流程
+
+### Requirement: 解析失败必须持久化并可运维
+
+系统 SHALL 为解析阶段设置可配置超时，并在解析失败（超时、异常、提取为空）时持久化 `processStatus='failed'`、`processFailedStage='parse'`、失败原因、失败时间与次数；同 `docId+locale` 的文档已存在时 MUST 只更新失败字段，MUST NOT 改动正文或版本；可以确定文档域但尚无记录时 MAY 创建不可检索的 stub（`isActive=false`、`activeVersion=0`），并在 422 响应中返回 documentId；MUST NOT 只返回 400 而不留任何可查状态。
+
+#### Scenario: 解析超时
+
+- **WHEN** PDF 解析超过 `ingest.parseTimeoutMs`
+- **THEN** 文档状态变为 failed、阶段为 parse，失败原因与次数可查且可重试
+
+#### Scenario: 已有文档解析失败
+
+- **WHEN** 同一 `docId+locale` 的文档已存在，而新上传文件解析失败
+- **THEN** 只更新该文档的失败字段，正文与 `activeVersion` 保持不变
+
+#### Scenario: 可确定域的新文档解析失败
+
+- **WHEN** 上传携带可解析的 domain 且解析失败，库中尚无对应文档
+- **THEN** 系统创建不可检索的 stub，并在 422 响应中返回 documentId
+
+#### Scenario: stub 不参与检索
+
+- **WHEN** 检索命中路径扫描知识库
+- **THEN** 失败 stub 不出现在向量层、全文层或章节索引的候选里
+
+### Requirement: 文档必须记录解析来源与格式元数据
+
+系统 SHALL 在每次成功解析后记录 `sourceFormat`、`mimeType`、`fileSize`、`pageCount`（仅 PDF）与 `parser`，并让文档详情接口返回这些字段；质量统计 MUST 能按格式区分 Markdown 与 PDF。
+
+#### Scenario: PDF 元数据
+
+- **WHEN** 成功上传一份 PDF
+- **THEN** 文档详情返回页数、文件大小、格式 `pdf` 与实际解析器名称
+
+#### Scenario: Markdown 元数据
+
+- **WHEN** 成功上传一份 Markdown
+- **THEN** 文档详情返回格式 `md`，页数为空，文件大小与实际一致
+
+### Requirement: 章节级增量必须复用未变内容
+
+系统 SHALL 在生成新版本时按 `sectionKey + contentHash` 与上一 active 版本比对：未变化的章节 MUST 复用其 chunk embedding、section 摘要与 `summary_embedding`，只对变化章节重新调用 embedding 与摘要模型；复用 MUST 幂等（重复任务不重复计费）；复用行 MUST 仍然写入 chunk 与 section 两个全文索引，MUST NOT 因增量标记被跳过。
+
+#### Scenario: 十节改一节
+
+- **WHEN** 新版本只有 1 个章节内容变化，其余 9 节未变
+- **THEN** 只对 1 个变化章节重新生成 embedding 与摘要，9 节复用既有结果
+
+#### Scenario: 全部未变
+
+- **WHEN** 新版本所有章节的 `sectionKey + contentHash` 都与上一版本相同
+- **THEN** 不产生新的 embedding 或摘要模型调用，复用行仍出现在两个索引中
+
+#### Scenario: 重复增量任务
+
+- **WHEN** 同一版本的增量处理任务被重复执行
+- **THEN** 结果与执行一次相同，不重复计费
+
+### Requirement: 索引必须可与数据库对账
+
+系统 SHALL 支持按文档对账 chunk 与 section 两个全文索引：以 PG active 版本的记录为准，删除 Meili 中同文档的孤儿记录、补齐缺失记录，且 MUST NOT 改变文档的 `activeVersion` 或索引中的版本标记；对账 MUST 幂等；激活流程 MAY 在成功后 best-effort 触发对账，对账失败 MUST 可观测且 MUST NOT 回滚或阻塞激活。
+
+#### Scenario: 删除旧版本残留
+
+- **WHEN** Meili 中残留了文档旧版本或已删除的 chunk / section
+- **THEN** 对账删除这些孤儿，两个索引的条数与 PG active 版本一致
+
+#### Scenario: 重复对账
+
+- **WHEN** 对同一文档连续执行两次对账
+- **THEN** 第二次不产生任何删除或新增，结果与第一次相同
+
+#### Scenario: Meili 不可用
+
+- **WHEN** 激活后触发对账时 Meili 不可用
+- **THEN** 对账失败被记录，激活结果与文档版本保持不变

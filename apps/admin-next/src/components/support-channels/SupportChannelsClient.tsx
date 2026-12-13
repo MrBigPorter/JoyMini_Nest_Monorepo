@@ -14,6 +14,10 @@ import { PageHeader } from '@/components/scaffold/PageHeader';
 import { SmartImage } from '@/components/ui/SmartImage';
 import { useToastStore } from '@/store/useToastStore';
 import { useTranslation } from '@/hooks/useTranslation';
+import {
+  canManageSupportChannels,
+  useAiOpsRole,
+} from '@/lib/ai-ops-permissions';
 
 type FilterStatus = 'ALL' | 'ACTIVE' | 'INACTIVE';
 type BusinessIdMode = 'builtin' | 'custom';
@@ -44,6 +48,9 @@ export function SupportChannels({
   initialQuery,
 }: SupportChannelsProps) {
   const { t } = useTranslation();
+  // VIEWER 只读：新建/编辑/启停要求 ADMIN/SUPER_ADMIN。
+  const role = useAiOpsRole();
+  const canWrite = canManageSupportChannels(role);
   const addToast = useToastStore((s) => s.addToast);
   const initialPage = initialQuery?.page ?? 1;
   const initialPageSize = initialQuery?.pageSize ?? 20;
@@ -253,14 +260,16 @@ export function SupportChannels({
               {t('supportChannels.filterPaused')}
             </option>
           </select>
-          <button
-            onClick={() => setCreating((v) => !v)}
-            className="h-9 px-3 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-sm"
-          >
-            {creating
-              ? t('supportChannels.cancel')
-              : t('supportChannels.newChannel')}
-          </button>
+          {canWrite && (
+            <button
+              onClick={() => setCreating((v) => !v)}
+              className="h-9 px-3 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-sm"
+            >
+              {creating
+                ? t('supportChannels.cancel')
+                : t('supportChannels.newChannel')}
+            </button>
+          )}
         </div>
 
         {creating && (
@@ -448,22 +457,24 @@ export function SupportChannels({
                       </span>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => onEdit(item)}
-                          className="h-8 px-2 rounded-md border border-gray-200 dark:border-white/10 text-xs"
-                        >
-                          {t('supportChannels.edit')}
-                        </button>
-                        <button
-                          onClick={() => onToggle(item)}
-                          className="h-8 px-2 rounded-md border border-gray-200 dark:border-white/10 text-xs"
-                        >
-                          {item.isActive
-                            ? t('supportChannels.pause')
-                            : t('supportChannels.resume')}
-                        </button>
-                      </div>
+                      {canWrite && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => onEdit(item)}
+                            className="h-8 px-2 rounded-md border border-gray-200 dark:border-white/10 text-xs"
+                          >
+                            {t('supportChannels.edit')}
+                          </button>
+                          <button
+                            onClick={() => onToggle(item)}
+                            className="h-8 px-2 rounded-md border border-gray-200 dark:border-white/10 text-xs"
+                          >
+                            {item.isActive
+                              ? t('supportChannels.pause')
+                              : t('supportChannels.resume')}
+                          </button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}

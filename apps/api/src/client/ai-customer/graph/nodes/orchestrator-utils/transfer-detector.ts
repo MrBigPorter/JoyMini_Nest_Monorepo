@@ -12,6 +12,26 @@ const EXPLICIT_TRANSFER_KEYWORDS = [
   'real person',
   'speak to agent',
 ];
+
+/**
+ * 咨询客服渠道（而不是要求转人工）的表达。
+ *
+ * 「怎么联系人工客服」「客服电话是多少」和「我要转人工」都会出现「人工客服」，
+ * 但前者要的是渠道信息，后者要的是人工接管。以前一律按子串命中转人工，
+ * 结果咨询类问题在检索之前就被短路，只剩离线留言。
+ *
+ * 判定先于 EXPLICIT_TRANSFER_KEYWORDS：只要出现「渠道名词 + 疑问/查询特征」，
+ * 就归咨询式，交给知识检索；「我要人工客服的电话」也按咨询式处理。
+ */
+const SUPPORT_CHANNEL_QUERY: RegExp[] = [
+  /客服.{0,2}(电话|热线|号码|联系方式|微信|邮箱|入口|中心)/i,
+  /(电话|热线|号码|联系方式).{0,4}客服/i,
+  /(怎么|如何|哪里|哪儿|在哪)[^，。!?？]{0,8}(联系|找到?|找)[^，。!?？]{0,4}客服/i,
+  /客服.{0,4}(在哪|在哪里|怎么联系|怎么找|如何联系)/i,
+  /(联系|找)[^，。!?？]{0,4}客服[^，。!?？]{0,6}(怎么|如何|流程|步骤|电话|方式|渠道|号码)/i,
+  /(how|where)\s+(can|do|to|i)[^.!?]{0,20}(contact|reach|find)[^.!?]{0,12}(support|human)/i,
+  /(contact|reach)[^.!?]{0,12}support[^.!?]{0,12}(phone|number|email|contact)/i,
+];
 /**
  * 负面情绪关键词 —— 分级，不用单一列表
  *
@@ -61,7 +81,15 @@ export interface TransferDecision {
     | 'explicit_request'
     | 'negative_sentiment'
     | 'repeated_attempts'
+    | 'support_consultation'
     | 'none';
+  /**
+   * 咨询式输入同时带有负面情绪信号。
+   *
+   * 咨询式本身不转人工；但情绪已经很重时，答案检索不到不能只给渠道指引，
+   * 仍需按负面情绪转人工。只在咨询式结果里出现。
+   */
+  negativeSentiment?: boolean;
 }
 
 /**
@@ -98,26 +126,36 @@ export function detectTransferRequest(
   // Implementation goes here
   // 先剥掉"垃圾袋/垃圾桶"这类商品复合词，避免把它们当成骂人（见上方注释）
   const lowerInput = stripProductCompounds(input.toLowerCase());
-  // 1. 明确关键词 → 强制转
+
+  // 负面情绪信号先算好：咨询式也要带走它，供检索未命中时兜底
+  const strongNegativeHit = STRONG_NEGATIVE_KEYWORDS.some((keyword) =>
+    lowerInput.includes(keyword),
+  );
+  // 单个弱词可能只是客套（"想确认下快递是不是太慢"），累计 ≥ 2 个才算真的不满
+  const weakHits = WEAK_NEGATIVE_KEYWORDS.filter((keyword) =>
+    lowerInput.includes(keyword),
+  ).length;
+  const negativeSentiment = strongNegativeHit || weakHits >= 2;
+
+  // 1. 咨询客服渠道 → 不转人工，交给编排层先检索
+  //    必须先于显式关键词判断，否则「怎么联系人工客服」会被当成转人工请求
+  if (SUPPORT_CHANNEL_QUERY.some((pattern) => pattern.test(lowerInput))) {
+    return {
+      shouldTransfer: false,
+      reason: 'support_consultation',
+      negativeSentiment,
+    };
+  }
+
+  // 2. 明确关键词 → 强制转
   if (
     EXPLICIT_TRANSFER_KEYWORDS.some((keyword) => lowerInput.includes(keyword))
   ) {
     return { shouldTransfer: true, reason: 'explicit_request' };
   }
 
-  // 2. 强负面词 → 单次命中即转
-  if (
-    STRONG_NEGATIVE_KEYWORDS.some((keyword) => lowerInput.includes(keyword))
-  ) {
-    return { shouldTransfer: true, reason: 'negative_sentiment' };
-  }
-
-  // 3. 弱负面词 → 至少命中 2 个才算真的不满
-  //    单个"太慢"很可能是"想确认下快递是不是太慢会退款吗"，交回 AI 处理更合适
-  const weakHits = WEAK_NEGATIVE_KEYWORDS.filter((keyword) =>
-    lowerInput.includes(keyword),
-  ).length;
-  if (weakHits >= 2) {
+  // 3. 强负面词单次即转；弱负面词累计 ≥ 2 个才转
+  if (negativeSentiment) {
     return { shouldTransfer: true, reason: 'negative_sentiment' };
   }
 
