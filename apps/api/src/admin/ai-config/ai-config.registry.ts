@@ -8,6 +8,10 @@ import {
   cloneDefaultMemoryKeySchema,
   normalizeMemoryKeySchema,
 } from '@api/common/ai/memory-key-schema';
+import {
+  cloneDefaultSensitiveDomainReplyConfig,
+  normalizeSensitiveDomainReplyConfig,
+} from '@api/common/ai/sensitive-domain-reply-schema';
 
 /**
  * AI 行为参数注册表（代码即契约）。
@@ -183,6 +187,21 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     minRole: ADMIN,
     requiresConfirm: false,
     highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'switches.sensitiveDomainRepliesEnabled',
+    group: 'switches',
+    label: '敏感业务域固定回复',
+    description:
+      '开启后 KYC / 人脸识别 / 证件上传 / 提现引导问句返回预置模板，不调用模型自由生成；关闭时全部回退现有 agent 路径。',
+    type: 'boolean',
+    defaultValue: true,
+    env: 'AI_SENSITIVE_DOMAIN_REPLIES_ENABLED',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    // 兜底开关：5s 快照 TTL，出问题要立刻关掉。
+    highRisk: true,
     appliesAt: 'runtime',
   }),
   define({
@@ -600,6 +619,21 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     max: 1440,
     unit: '分钟',
     env: 'SUPPORT_SLA_MINUTES',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'support.sensitiveDomainReplies',
+    group: 'support',
+    label: '敏感业务域固定回复模板',
+    description:
+      'KYC / 人脸识别 / 证件上传 / 提现引导的预置文案。zh / en 必须同时配置；只描述站内路径，不得索要敏感字段。',
+    type: 'json',
+    defaultValue: cloneDefaultSensitiveDomainReplyConfig() as unknown as AiConfigValue,
+    validate: (raw) =>
+      normalizeSensitiveDomainReplyConfig(raw) as AiConfigValidation,
     minRole: ADMIN,
     requiresConfirm: false,
     highRisk: false,

@@ -1421,3 +1421,106 @@ describe('orchestrator · 会话事实同轮可见', () => {
     expect(result.contextState.corrections).toHaveLength(1);
   });
 });
+
+describe('orchestrator · 敏感业务域确定性模板', () => {
+  const node = createOrchestratorNode({} as any, {} as any);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    delete process.env.AI_SENSITIVE_DOMAIN_REPLIES_ENABLED;
+  });
+
+  it('人脸识别不通过：直接返回模板，不进入 agent 流水线', async () => {
+    const result = await node(
+      makeState('人脸识别不通过怎么办', [{ label: 'kyc', score: 0.92 }], {
+        intent: 'kyc',
+      }),
+    );
+
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('光线');
+    expect(result.transferToHuman).toBe(false);
+    expect(result.promptBinding).toMatchObject({
+      name: 'sensitive_domain_template',
+      source: 'code',
+      agent: 'kyc_face_verification',
+    });
+    expect(runStandardAgent).not.toHaveBeenCalled();
+  });
+
+  it('证件上传失败：意图分数偏低也能命中（早于分数过滤）', async () => {
+    const result = await node(
+      makeState('身份证上传失败', [{ label: 'kyc', score: 0.2 }], {
+        intent: 'kyc',
+      }),
+    );
+
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('证件原件');
+    expect(result.promptBinding).toMatchObject({
+      agent: 'kyc_document_upload',
+    });
+  });
+
+  it('提现引导：返回站内路径，不转人工', async () => {
+    const result = await node(
+      makeState('怎么提现', [{ label: 'wallet', score: 0.9 }], {
+        intent: 'wallet',
+      }),
+    );
+
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('钱包');
+    expect(result.transferToHuman).toBe(false);
+  });
+
+  it('英文问句返回英文模板', async () => {
+    const result = await node(
+      makeState('How do I withdraw money?', [{ label: 'wallet', score: 0.9 }], {
+        intent: 'wallet',
+      }),
+    );
+
+    const last = result.messages[result.messages.length - 1];
+    expect(String(last.content)).toContain('Withdraw');
+    expect(String(last.content)).not.toContain('提现');
+  });
+
+  it('开关关闭：回退原有 agent 路径', async () => {
+    process.env.AI_SENSITIVE_DOMAIN_REPLIES_ENABLED = 'false';
+
+    const result = await node(
+      makeState('人脸识别不通过怎么办', [{ label: 'kyc', score: 0.92 }], {
+        intent: 'kyc',
+      }),
+    );
+
+    expect(runStandardAgent).toHaveBeenCalled();
+    expect(result.promptBinding?.name).not.toBe('sensitive_domain_template');
+  });
+
+  it('意图命中但无对应模板：回退原有 agent 路径', async () => {
+    const result = await node(
+      makeState('KYC 审核要多久', [{ label: 'kyc', score: 0.92 }], {
+        intent: 'kyc',
+      }),
+    );
+
+    expect(runStandardAgent).toHaveBeenCalled();
+    expect(result.promptBinding?.name).not.toBe('sensitive_domain_template');
+  });
+
+  it('动作请求不吸进模板：提现确认卡流程保持原样', async () => {
+    const result = await node(
+      makeState('我要提现 100 元', [{ label: 'wallet', score: 0.95 }], {
+        intent: 'wallet',
+      }),
+    );
+
+    expect(runStandardAgent).toHaveBeenCalled();
+    expect(result.promptBinding?.name).not.toBe('sensitive_domain_template');
+  });
+});

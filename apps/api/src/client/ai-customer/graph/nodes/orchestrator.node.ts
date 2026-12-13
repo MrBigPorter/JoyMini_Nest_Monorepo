@@ -104,6 +104,7 @@ import {
 } from './orchestrator-utils/turn-failure';
 import { detectTransferRequest } from './orchestrator-utils/transfer-detector';
 import { supportChannelGuide } from './orchestrator-utils/support-channel-guide';
+import { selectSensitiveDomainReply } from './orchestrator-utils/sensitive-domain-replies';
 import { updateContextState } from '@api/client/ai-customer/graph/utils/context-state-utils';
 import { resolveSessionAttributes } from '@api/client/ai-customer/graph/utils/session-attribute-extractor';
 import { collectToolFacts } from '@api/client/ai-customer/graph/utils/tool-facts';
@@ -114,6 +115,7 @@ import {
   resolveTargetFlowType,
 } from './orchestrator-utils/flow-state-utils';
 import { emitStage } from '@api/common/logger/structured-logger';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 
 // (AGENT_MAP + DEPENDENCY_MAP 已抽离到 config/orchestrator.config.ts)
 
@@ -576,6 +578,65 @@ export const createOrchestratorNode =
         slotCount: Object.keys(nextContextState.slots).length,
       })}`,
     );
+
+    // ================================================================
+    // 0.6 敏感业务域确定性模板（KYC / 人脸识别 / 证件上传 / 提现）
+    // ================================================================
+    // 这些引导问句让模型自由生成时容易写出「请提供身份证照片」，随后被
+    // 敏感闸门拦截并转人工。命中模板时直接返回预置文案，不调用模型。
+    // 任何一层不满足都返回 null，原流程一行不改；位置在转人工/澄清之后、
+    // 意图分数过滤之前，标签分数偏低但意图/标签仍是 kyc/wallet 的问句也能命中。
+    try {
+      const templateReply = selectSensitiveDomainReply({
+        intent: state.intent,
+        labels,
+        userText: userInput,
+        enabled: getAiConfig('switches.sensitiveDomainRepliesEnabled') === true,
+        pendingConfirm: state.pendingConfirm,
+        config: getAiConfig('support.sensitiveDomainReplies'),
+        warn: (message) => logger.warn(message),
+      });
+      if (templateReply) {
+        emitStage('intent', {
+          intent: state.intent || templateReply.templateKey,
+          labels: top3(labels),
+          fallback: 'sensitive_domain_template',
+          templateKey: templateReply.templateKey,
+          language: templateReply.language,
+          executionOrder: [],
+          latencyMs: Date.now() - nodeStartedAt,
+        });
+        logger.log(
+          `[orchestrator] sensitive domain template hit: ${templateReply.templateKey} (${templateReply.language})`,
+        );
+        return {
+          messages: [...state.messages, new AIMessage(templateReply.text)],
+          transferToHuman: false,
+          transferReason: '',
+          previousIntent: state.intent,
+          repeatCount: 0,
+          labels: [],
+          pendingConfirm: null,
+          ragSources: [],
+          retrievalMeta,
+          flowState: preserveFlowState(state),
+          contextState: nextContextState,
+          promptBinding: {
+            name: 'sensitive_domain_template',
+            version: null,
+            source: 'code',
+            agent: templateReply.templateKey,
+          },
+          promptBindings: [],
+          maxIterationsReached: false,
+        };
+      }
+    } catch (err: any) {
+      // 模板读取/渲染异常不能中断会话：记一条告警后继续原流程。
+      logger.warn(
+        `[orchestrator] sensitive domain template failed, falling back: ${err?.message ?? err}`,
+      );
+    }
 
     // ================================================================
     // 1. 空 labels → fallback 到 generalChat

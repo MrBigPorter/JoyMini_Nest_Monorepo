@@ -6,6 +6,7 @@ import {
   resolveFallbackValue,
   validateAiConfigValue,
 } from './ai-config.registry';
+import { cloneDefaultSensitiveDomainReplyConfig } from '@api/common/ai/sensitive-domain-reply-schema';
 
 function defOf(key: string) {
   const found = lookAiConfigDefinitionForTest(key);
@@ -248,6 +249,47 @@ describe('ai-config.registry', () => {
       value: true,
       source: 'default',
     });
+  });
+
+  it('敏感业务域固定回复默认开启，env 可关闭', () => {
+    const def = defOf('switches.sensitiveDomainRepliesEnabled');
+    expect(def.type).toBe('boolean');
+    expect(def.defaultValue).toBe(true);
+    expect(def.highRisk).toBe(true);
+    expect(resolveFallbackValue(def)).toEqual({
+      value: true,
+      source: 'default',
+    });
+
+    process.env.AI_SENSITIVE_DOMAIN_REPLIES_ENABLED = 'false';
+    expect(resolveFallbackValue(def)).toEqual({ value: false, source: 'env' });
+  });
+
+  it('敏感业务域回复模板写入经结构校验', () => {
+    const def = defOf('support.sensitiveDomainReplies');
+    expect(def.type).toBe('json');
+    expect(def.appliesAt).toBe('runtime');
+
+    const valid = validateAiConfigValue(
+      def,
+      cloneDefaultSensitiveDomainReplyConfig(),
+    );
+    expect(valid.ok).toBe(true);
+
+    const missingEn = validateAiConfigValue(def, {
+      version: 1,
+      templates: { withdrawal_guide: { zh: '提现入口在钱包。' } },
+    });
+    expect(missingEn.ok).toBe(false);
+
+    const unknownKey = validateAiConfigValue(def, {
+      version: 1,
+      templates: {
+        withdrawal_guide: { zh: '提现入口。', en: 'Withdraw here.' },
+        order_refund: { zh: '退款入口。', en: 'Refund here.' },
+      },
+    });
+    expect(unknownKey.ok).toBe(false);
   });
 
   it('章节级入库默认开启、热生效，可一键回退旧切分', () => {
