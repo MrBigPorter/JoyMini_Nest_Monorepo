@@ -56,6 +56,10 @@ function createPrisma() {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue(null),
     },
+    // 运行作用域先校验运行存在。
+    aiEvalRun: {
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
   };
 }
 
@@ -276,6 +280,131 @@ describe('AnnotationQueueService · 队列只读数据库', () => {
   });
 });
 
+describe('AnnotationQueueService · 按运行取数', () => {
+  let service: AnnotationQueueService;
+  let prisma: ReturnType<typeof createPrisma>;
+
+  beforeEach(() => {
+    prisma = createPrisma();
+    service = makeService(prisma);
+  });
+
+  function runConversation(id: string, evalCaseId: string) {
+    return { ...productionConversation(id), evalCaseId };
+  }
+
+  it('runId 存在时只取关联会话，保留真实来源并标记运行/用例', async () => {
+    prisma.aiEvalRun.findUnique.mockResolvedValue({ id: 'run-1' });
+    prisma.conversation.findMany.mockResolvedValue([
+      runConversation('conv-a', 'case-a'),
+      runConversation('conv-b', 'case-b'),
+      runConversation('conv-c', 'case-c'),
+    ]);
+    prisma.chatMessage.findMany.mockResolvedValue([
+      ...demoTurns('conv-a', '同一个问题'),
+      ...demoTurns('conv-b', '同一个问题'),
+      ...demoTurns('conv-c', '第三个问题'),
+    ]);
+
+    const result = await service.queue('admin-1', 'all', {
+      runId: 'run-1',
+      traffic: 'real',
+    });
+
+    expect(prisma.aiEvalRun.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'run-1' } }),
+    );
+    // 运行作用域忽略 traffic：查询条件只有 evalRunId。
+    expect(prisma.conversation.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { evalRunId: 'run-1' },
+        orderBy: [{ evalCaseId: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      }),
+    );
+    expect(prisma.conversation.findMany.mock.calls[0][0].where).not.toHaveProperty(
+      'AND',
+    );
+    // 首问重复不被去重，稳定按关联会话返回。
+    expect(result.rows.map((row) => row.caseId)).toEqual([
+      'conv-a',
+      'conv-b',
+      'conv-c',
+    ]);
+    expect(result.rows[0]).toMatchObject({
+      runId: 'run-1',
+      evalCaseId: 'case-a',
+      source: 'sim',
+    });
+    expect(result.meta).toMatchObject({ source: 'run', runId: 'run-1' });
+  });
+
+  it('运行不存在返回 404，不回退窗口采样', async () => {
+    prisma.aiEvalRun.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.queue('admin-1', 'all', { runId: 'missing' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.conversation.findMany).not.toHaveBeenCalled();
+  });
+
+  it('运行无关联会话返回 200 空集与原因', async () => {
+    prisma.aiEvalRun.findUnique.mockResolvedValue({ id: 'run-empty' });
+    prisma.conversation.findMany.mockResolvedValue([]);
+
+    const result = await service.queue('admin-1', 'all', {
+      runId: 'run-empty',
+    });
+
+    expect(result).toMatchObject({ rows: [], total: 0, done: 0 });
+    expect(result.meta).toMatchObject({
+      source: 'run',
+      runId: 'run-empty',
+      reason: '该运行没有关联会话',
+    });
+  });
+
+  it('关联会话超过 30 条时不截断', async () => {
+    prisma.aiEvalRun.findUnique.mockResolvedValue({ id: 'run-large' });
+    const ids = Array.from({ length: 31 }, (_, i) => `conv-${i}`);
+    prisma.conversation.findMany.mockResolvedValue(
+      ids.map((id) => runConversation(id, `case-${id}`)),
+    );
+    prisma.chatMessage.findMany.mockResolvedValue(
+      ids.flatMap((id) => demoTurns(id, `问题-${id}`)),
+    );
+
+    const result = await service.queue('admin-1', 'all', {
+      runId: 'run-large',
+    });
+
+    expect(result.rows).toHaveLength(31);
+    expect(result.meta.sampledConversations).toBe(31);
+  });
+
+  it('运行会话没有可标注轮次时给出原因', async () => {
+    prisma.aiEvalRun.findUnique.mockResolvedValue({ id: 'run-1' });
+    prisma.conversation.findMany.mockResolvedValue([
+      runConversation('conv-a', 'case-a'),
+    ]);
+    prisma.chatMessage.findMany.mockResolvedValue([]);
+
+    const result = await service.queue('admin-1', 'all', { runId: 'run-1' });
+
+    expect(result.rows).toEqual([]);
+    expect(result.meta.reason).toBe('该运行的会话中没有可标注的 AI 轮次');
+  });
+
+  it('运行作用域查询数据库失败返回 503', async () => {
+    prisma.aiEvalRun.findUnique.mockRejectedValue(
+      new Error('connect ECONNREFUSED'),
+    );
+
+    await expect(
+      service.queue('admin-1', 'all', { runId: 'run-1' }),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+});
+
 describe('AnnotationQueueService · 标签合并与落库', () => {
   let service: AnnotationQueueService;
   let prisma: ReturnType<typeof createPrisma>;
@@ -434,7 +563,7 @@ describe('AnnotationQueueService · 标签合并与落库', () => {
     expect(prisma.aiEvalAnnotation.upsert).not.toHaveBeenCalled();
   });
 
-  it('两人标注同一用例并存：查询只带自己的标注与预标注', async () => {
+  it('完成度全局共享：他人标过即已完成，多人标注展示最新一条与标注者', async () => {
     prisma.conversation.findMany.mockResolvedValue([
       productionConversation('conv-1'),
     ]);
@@ -444,29 +573,33 @@ describe('AnnotationQueueService · 标签合并与落库', () => {
         labelerId: 'admin-1',
         correctness: 'solved',
         comment: '我判解决',
+        updatedAt: new Date('2026-11-21T00:00:00Z'),
       }),
       annotationRow({
         id: 'ann-2',
         labelerId: 'admin-2',
         correctness: 'unsolved',
         comment: '我判没解决',
+        updatedAt: new Date('2026-11-21T01:00:00Z'),
       }),
     ]);
 
     const result = await service.queue('admin-1', 'all');
 
+    // 不按标注者过滤：别人标的自己也能看到完成状态。
     expect(prisma.aiEvalAnnotation.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({
+        where: {
           targetType: 'conversation',
           conversationId: { in: ['conv-1'] },
-          labelerId: { in: ['admin-1', PRELABEL_LABELER] },
-        }),
+        },
       }),
     );
-    expect(result.rows[0].labels.correctness).toBe('solved');
-    expect(result.rows[0].labels.comment).toBe('我判解决');
-    expect(result.rows[0].labelerId).toBe('admin-1');
+    expect(result.rows[0].status).toBe('done');
+    expect(result.rows[0].labels.correctness).toBe('unsolved');
+    expect(result.rows[0].labels.comment).toBe('我判没解决');
+    expect(result.rows[0].labelerId).toBe('admin-2');
+    expect(result.done).toBe(1);
   });
 
   it('两名管理员标注同一会话各自成行，唯一键包含标注者', async () => {

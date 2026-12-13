@@ -3112,11 +3112,11 @@ interface CalibrationBase {
   threshold: number;
   /** 可比对的人工标注数（判官有结论） */
   n: number;
-  /** 未纳入比对：预标注、判官失败、unsafe/abstain 等 */
+  /** 未纳入比对：预标注、标签为空等人工侧不可用项 */
   excluded: number;
-  /** 有标注但无法与判官结论配对：无运行关联、判官失败、非首轮等 */
+  /** 有标注但判官没有结论：判官失败、结果缺失、非首轮等 */
   unavailable: number;
-  /** 人/判官通过率（solved 占比）；样本不足时为 null，页面不得显示 */
+  /** 二元通过率：人工 solved、内部判官 solved、外部判官 correct；样本不足时 null */
   humanPassRate: number | null;
   judgePassRate: number | null;
   disagreements: RunCalibrationDisagreement[];
@@ -3141,12 +3141,37 @@ export type RunCalibration = CalibrationBase & {
     | { status: 'insufficientSample' }
   );
 
-/** 会话集口径校准：只采用有运行/用例关联的会话标注。 */
-export type ConversationCalibration = CalibrationBase & {
-  scope: 'conversation_set';
-  /** 有配对结论的会话数 */
+/**
+ * 会话集口径的一个指标族分组。内部解决度与外部答案正确性维度不同，
+ * 必须各自过门槛、各自算一致率，页面不得合成跨族百分比。
+ */
+export type ConversationCalibrationGroup = {
+  metricFamily: string;
+  /** 该族里有配对结论的会话数 */
   conversations: number;
-} & ({ status: 'ok'; agreements: number; agreementRate: number } | { status: 'insufficientSample' });
+  status: 'ok' | 'insufficientSample';
+  n: number;
+  excluded: number;
+  unavailable: number;
+  humanPassRate: number | null;
+  judgePassRate: number | null;
+  agreements?: number;
+  agreementRate?: number;
+  disagreements: RunCalibrationDisagreement[];
+  note: string;
+};
+
+/** 会话集口径校准：只采用有运行/用例关联的会话标注，按指标族分组。 */
+export type ConversationCalibration = {
+  scope: 'conversation_set';
+  threshold: number;
+  groups: ConversationCalibrationGroup[];
+  /** 有标注但无法定位运行/结果的条数（无关联、结果缺失）。 */
+  unlinked: number;
+  /** 人工侧不可校准的条数（非人工、预标注、标签为空）。 */
+  excluded: number;
+  note: string;
+};
 
 export interface EvalRun {
   id: string;
@@ -3484,6 +3509,10 @@ export interface AiAnnotationRow {
   caseId: string;
   turn: number;
   conversationId?: string;
+  /** 运行作用域下该会话所属运行；生产窗口样本为 null。 */
+  runId?: string | null;
+  /** 运行作用域下该会话对应的用例；生产窗口样本为 null。 */
+  evalCaseId?: string | null;
   source?: string;
   language?: string;
   intent?: string;

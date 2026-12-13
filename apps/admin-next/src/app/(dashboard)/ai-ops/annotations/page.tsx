@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useRequest } from 'ahooks';
 import { Button } from '@repo/ui';
 import { aiOpsApi } from '@/api';
@@ -63,6 +64,13 @@ function keyOf(row: AiAnnotationRow): string {
   return `${row.caseId}#${row.turn}`;
 }
 
+/** 指标族只用于展示：内部解决度与外部答案正确性不能合成一个百分比。 */
+function metricFamilyLabel(family: string): string {
+  if (family === 'verdict3') return '内部解决度';
+  if (family.startsWith('answer_accuracy')) return '外部答案正确性';
+  return family;
+}
+
 /** 保存失败要说清楚是「冲突」还是普通失败，否则标注者只会反复点保存。 */
 function saveErrorMessage(error: unknown): string {
   const status =
@@ -75,7 +83,9 @@ function saveErrorMessage(error: unknown): string {
   return message || '保存失败，请重试';
 }
 
-export default function AiAnnotationsPage() {
+function AiAnnotationsContent() {
+  const searchParams = useSearchParams();
+  const runId = searchParams.get('runId')?.trim() || null;
   const role = useAiOpsRole();
   const allowed = canAnnotate(role);
   const [filter, setFilter] = useState<'pending' | 'done' | 'all'>('pending');
@@ -90,9 +100,13 @@ export default function AiAnnotationsPage() {
     () =>
       aiOpsApi.getAnnotationQueue(
         filter,
-        traffic ? { traffic } : undefined,
+        runId
+          ? { runId }
+          : traffic
+            ? { traffic }
+            : undefined,
       ),
-    { ready: allowed, refreshDeps: [filter, traffic, allowed] },
+    { ready: allowed, refreshDeps: [filter, traffic, runId, allowed] },
   );
 
   // 会话集口径校准：只采用有运行关联的会话标注；保存后随完成数刷新。
@@ -157,6 +171,21 @@ export default function AiAnnotationsPage() {
       />
       <FlowStepBar path="/ai-ops/annotations" />
 
+      {runId ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200">
+          <span>
+            正在标注运行{' '}
+            <span className="font-mono text-xs">{runId}</span>
+          </span>
+          <a
+            href="/ai-ops/annotations"
+            className="ml-auto rounded border border-blue-300 px-2 py-0.5 text-xs hover:bg-blue-100 dark:border-blue-500/40 dark:hover:bg-blue-500/20"
+          >
+            清除运行筛选
+          </a>
+        </div>
+      ) : null}
+
       {error ? (
         <AiErrorBanner
           message="读取标注队列失败，请稍后重试。"
@@ -171,23 +200,9 @@ export default function AiAnnotationsPage() {
         >
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="font-semibold">判官校准（会话集）</span>
-            <span className="text-xs text-gray-500">
-              可比对人工标注 {calibration.n} 条
-              {calibration.status === 'ok' ? (
-                <>
-                  {calibration.humanPassRate != null
-                    ? ` · 人工通过率 ${calibration.humanPassRate}%`
-                    : ''}
-                  {calibration.judgePassRate != null
-                    ? ` · 判官通过率 ${calibration.judgePassRate}%`
-                    : ''}
-                  {` · 一致率 ${calibration.agreementRate}%`}
-                </>
-              ) : null}
-            </span>
-            {calibration.status === 'insufficientSample' ? (
+            {calibration.unlinked > 0 ? (
               <span className="rounded border border-amber-300 px-2 py-0.5 text-xs text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
-                样本不足（需 ≥{calibration.threshold} 条），不下结论
+                无法定位运行 {calibration.unlinked} 条
               </span>
             ) : null}
             {calibration.excluded > 0 ? (
@@ -195,34 +210,77 @@ export default function AiAnnotationsPage() {
                 未纳入比对 {calibration.excluded} 条
               </span>
             ) : null}
-            {calibration.unavailable > 0 ? (
-              <span className="rounded border border-amber-300 px-2 py-0.5 text-xs text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
-                不可校准 {calibration.unavailable} 条
-              </span>
-            ) : null}
           </div>
-          <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-gray-400">
-            <span>判官结论来源：测评运行结果</span>
-            <span>覆盖会话 {calibration.conversations} 个</span>
-          </div>
-          {calibration.disagreements.length > 0 ? (
-            <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs text-gray-600 dark:text-gray-300">
-              {calibration.disagreements.map((item) => (
-                <li
-                  key={`${item.conversationId ?? item.caseId}-${item.labelerId}`}
+          {calibration.groups.length === 0 ? (
+            <div className="mt-1 text-xs text-gray-400">
+              {calibration.note}
+            </div>
+          ) : (
+            <div className="mt-3 space-y-3">
+              {calibration.groups.map((group) => (
+                <div
+                  key={group.metricFamily}
+                  data-testid={`calibration-group-${group.metricFamily}`}
+                  className="rounded-lg border border-gray-100 p-3 dark:border-white/10"
                 >
-                  会话{' '}
-                  <span className="font-mono">
-                    {item.conversationId ?? item.caseId}
-                  </span>
-                  ：判官 {item.judgeVerdict} / 人工 {item.humanCorrectness}
-                  {item.judgeReason ? ` · 判官理由：${item.judgeReason}` : ''}
-                  {item.humanComment ? ` · 人工备注：${item.humanComment}` : ''}
-                </li>
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="font-medium">
+                      {metricFamilyLabel(group.metricFamily)}
+                    </span>
+                    <span className="text-xs text-gray-500">
+                      可比对 {group.n} 条 · 覆盖会话 {group.conversations} 个
+                    </span>
+                    {group.status === 'ok' ? (
+                      <span className="text-xs text-gray-500">
+                        {group.humanPassRate != null
+                          ? ` · 人工通过率 ${group.humanPassRate}%`
+                          : ''}
+                        {group.judgePassRate != null
+                          ? ` · 判官通过率 ${group.judgePassRate}%`
+                          : ''}
+                        {` · 一致率 ${group.agreementRate}%`}
+                      </span>
+                    ) : (
+                      <span className="rounded border border-amber-300 px-2 py-0.5 text-xs text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
+                        样本不足（需 ≥{calibration.threshold} 条），不下结论
+                      </span>
+                    )}
+                    {group.unavailable > 0 ? (
+                      <span className="rounded border border-amber-300 px-2 py-0.5 text-xs text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
+                        不可校准 {group.unavailable} 条
+                      </span>
+                    ) : null}
+                  </div>
+                  {group.disagreements.length > 0 ? (
+                    <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs text-gray-600 dark:text-gray-300">
+                      {group.disagreements.map((item) => (
+                        <li
+                          key={`${item.conversationId ?? item.caseId}-${item.labelerId}`}
+                        >
+                          会话{' '}
+                          <span className="font-mono">
+                            {item.conversationId ?? item.caseId}
+                          </span>
+                          ：判官 {item.judgeVerdict} / 人工{' '}
+                          {item.humanCorrectness}
+                          {item.judgeReason
+                            ? ` · 判官理由：${item.judgeReason}`
+                            : ''}
+                          {item.humanComment
+                            ? ` · 人工备注：${item.humanComment}`
+                            : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  <div className="mt-1 text-xs text-gray-400">
+                    {group.note}
+                  </div>
+                </div>
               ))}
-            </ul>
-          ) : null}
-          <div className="mt-1 text-xs text-gray-400">{calibration.note}</div>
+              <div className="text-xs text-gray-400">{calibration.note}</div>
+            </div>
+          )}
         </section>
       ) : null}
 
@@ -246,28 +304,33 @@ export default function AiAnnotationsPage() {
             {label}
           </Button>
         ))}
-        <label className="ml-2 flex items-center gap-2 text-sm text-gray-500">
-          流量来源
-          <select
-            className="rounded-lg border px-2 py-1.5 text-sm dark:border-white/10 dark:bg-gray-800"
-            value={traffic}
-            onChange={(event) => {
-              setTraffic(event.target.value as '' | AiAnnotationTraffic);
-              setSelectedKey(null);
-            }}
-          >
-            {TRAFFIC_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        {!runId ? (
+          <label className="ml-2 flex items-center gap-2 text-sm text-gray-500">
+            流量来源
+            <select
+              className="rounded-lg border px-2 py-1.5 text-sm dark:border-white/10 dark:bg-gray-800"
+              value={traffic}
+              onChange={(event) => {
+                setTraffic(event.target.value as '' | AiAnnotationTraffic);
+                setSelectedKey(null);
+              }}
+            >
+              {TRAFFIC_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <span className="ml-auto text-sm text-gray-500">
-          当前口径：
-          {data?.meta?.traffic
-            ? TRAFFIC_LABELS[data.meta.traffic]
-            : '环境默认'}{' '}
+          {runId
+            ? '当前口径：运行作用域（忽略流量筛选）'
+            : `当前口径：${
+                data?.meta?.traffic
+                  ? TRAFFIC_LABELS[data.meta.traffic]
+                  : '环境默认'
+              }`}{' '}
           · 已完成 {data?.done ?? 0} / {data?.total ?? 0}
         </span>
       </div>
@@ -304,6 +367,22 @@ export default function AiAnnotationsPage() {
                       <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] dark:bg-white/10">
                         {row.intent ?? 'unknown'}
                       </span>
+                      {row.runId ? (
+                        <span
+                          title={row.runId}
+                          className="rounded-full bg-indigo-100 px-2 py-0.5 font-mono text-[11px] text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300"
+                        >
+                          运行 {row.runId.slice(0, 8)}
+                        </span>
+                      ) : null}
+                      {row.evalCaseId ? (
+                        <span
+                          title={row.evalCaseId}
+                          className="rounded-full bg-cyan-100 px-2 py-0.5 text-[11px] text-cyan-700 dark:bg-cyan-500/20 dark:text-cyan-300"
+                        >
+                          用例 {row.evalCaseId}
+                        </span>
+                      ) : null}
                       <span
                         className={`rounded-full px-2 py-0.5 text-[11px] ${trafficBadgeClass(row.source)}`}
                       >
@@ -470,5 +549,21 @@ export default function AiAnnotationsPage() {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * `useSearchParams` 在 Next 的静态构建中必须位于 Suspense 边界内，
+ * 否则整页会退化为客户端渲染并在 build 阶段报错。
+ */
+export default function AiAnnotationsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-4 text-sm text-gray-400">加载中…</div>
+      }
+    >
+      <AiAnnotationsContent />
+    </Suspense>
   );
 }

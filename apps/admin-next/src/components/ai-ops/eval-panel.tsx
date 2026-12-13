@@ -1695,6 +1695,14 @@ export function EvalPanel() {
                 {showEvidence ? '收起发布证据' : '查看发布证据'}
               </Button>
             ) : null}
+            {runId && runData.status === 'COMPLETED' ? (
+              <a
+                href={`/ai-ops/annotations?runId=${encodeURIComponent(runId)}`}
+                className="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:text-gray-300 dark:hover:bg-white/5"
+              >
+                去标注该运行会话
+              </a>
+            ) : null}
             {runData.summary?.total != null ? (
               runData.mode === 'EXTERNAL' ? (
                 <span className="text-xs text-gray-500">

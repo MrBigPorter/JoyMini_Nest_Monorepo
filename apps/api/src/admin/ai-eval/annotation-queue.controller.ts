@@ -42,11 +42,13 @@ export class AnnotationQueueController {
     @CurrentUserId() adminId: string,
     @Query('status') status?: string,
     @Query('traffic') traffic?: string,
+    @Query('runId') runId?: string,
   ) {
     const normalized =
       status === 'pending' || status === 'done' ? status : 'all';
     return this.service.queue(adminId, normalized, {
       traffic: trafficMode(traffic),
+      runId: runId?.trim() || undefined,
     });
   }
 

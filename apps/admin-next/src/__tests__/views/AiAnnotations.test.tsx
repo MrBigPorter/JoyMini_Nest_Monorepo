@@ -11,6 +11,13 @@ const mockUseRequest = vi.hoisted(() => vi.fn());
 const mockQueue = vi.hoisted(() => vi.fn());
 const mockSave = vi.hoisted(() => vi.fn());
 const mockCalibration = vi.hoisted(() => vi.fn());
+const mockSearchParams = vi.hoisted(() => ({
+  current: new URLSearchParams(),
+}));
+
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => mockSearchParams.current,
+}));
 
 vi.mock('ahooks', () => ({
   useRequest: (...args: unknown[]) => mockUseRequest(...args),
@@ -37,8 +44,9 @@ vi.mock('@/components/scaffold/PageHeader', () => ({
 vi.mock('@repo/ui', () => repoUiMock);
 
 import AiAnnotationsPage from '@/app/(dashboard)/ai-ops/annotations/page';
+import type { AiAnnotationRow } from '@/type/types';
 
-const row = {
+const row: AiAnnotationRow = {
   caseId: 'case-1',
   turn: 1,
   conversationId: 'conv-1',
@@ -55,10 +63,17 @@ const row = {
   guidelineVersion: 'v1',
   prelabel: null,
   updatedAt: null,
+  runId: null,
+  evalCaseId: null,
 };
 
 function wireQueue(
-  data = { rows: [row], total: 1, done: 0 },
+  data: {
+    rows: AiAnnotationRow[];
+    total: number;
+    done: number;
+    meta?: Record<string, unknown>;
+  } = { rows: [row], total: 1, done: 0 },
   calibration: unknown = null,
 ) {
   const queue = makeUseRequest(data, false);
@@ -81,6 +96,7 @@ function wireQueue(
 describe('AiAnnotationsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockSearchParams.current = new URLSearchParams();
     mockQueue.mockResolvedValue({ rows: [row], total: 1, done: 0 });
     mockCalibration.mockResolvedValue(null);
     wireQueue();
@@ -132,46 +148,111 @@ describe('AiAnnotationsPage', () => {
     expect(screen.getByText('case-1#1 · order · 指南 v1')).toBeTruthy();
   });
 
-  it('展示会话集校准：样本量、人工与判官通过率、一致率与来源', () => {
+  it('展示会话集校准：按指标族分组给出样本量、通过率与一致率', () => {
     wireQueue(undefined, {
       scope: 'conversation_set',
-      status: 'ok',
       threshold: 20,
-      n: 22,
+      groups: [
+        {
+          metricFamily: 'verdict3',
+          conversations: 20,
+          status: 'ok',
+          n: 22,
+          excluded: 0,
+          unavailable: 2,
+          humanPassRate: 77.3,
+          judgePassRate: 86.4,
+          agreements: 17,
+          agreementRate: 77.3,
+          disagreements: [],
+          note: '一致率只用于评估判官口径。',
+        },
+      ],
+      unlinked: 1,
       excluded: 1,
-      unavailable: 2,
-      humanPassRate: 77.3,
-      judgePassRate: 86.4,
-      agreements: 17,
-      agreementRate: 77.3,
-      conversations: 20,
-      disagreements: [],
-      note: '一致率只用于评估判官口径，不进入任何指标或发布证据。',
+      note: '1 条标注无法定位运行结果，未计入任何分组。',
     });
     render(<AiAnnotationsPage />);
 
     const card = screen.getByTestId('conversation-calibration');
+    expect(within(card).getByText('内部解决度')).toBeTruthy();
     expect(within(card).getByText(/一致率 77.3%/)).toBeTruthy();
     expect(within(card).getByText(/人工通过率 77.3%/)).toBeTruthy();
     expect(within(card).getByText(/判官通过率 86.4%/)).toBeTruthy();
-    expect(within(card).getByText(/测评运行结果/)).toBeTruthy();
     expect(within(card).getByText(/覆盖会话 20 个/)).toBeTruthy();
     expect(within(card).getByText(/不可校准 2 条/)).toBeTruthy();
+    expect(within(card).getByText(/无法定位运行 1 条/)).toBeTruthy();
+  });
+
+  it('混族校准渲染两张分组卡，不合并成一个一致率', () => {
+    wireQueue(undefined, {
+      scope: 'conversation_set',
+      threshold: 20,
+      groups: [
+        {
+          metricFamily: 'answer_accuracy-v3',
+          conversations: 21,
+          status: 'ok',
+          n: 21,
+          excluded: 0,
+          unavailable: 0,
+          humanPassRate: 90.5,
+          judgePassRate: 95.2,
+          agreements: 20,
+          agreementRate: 95.2,
+          disagreements: [],
+          note: '外部族。',
+        },
+        {
+          metricFamily: 'verdict3',
+          conversations: 5,
+          status: 'insufficientSample',
+          n: 5,
+          excluded: 0,
+          unavailable: 0,
+          humanPassRate: null,
+          judgePassRate: null,
+          disagreements: [],
+          note: '样本不足（5/20）：不下结论。',
+        },
+      ],
+      unlinked: 0,
+      excluded: 0,
+      note: '标注覆盖 2 个指标族，已按族分别计算，未合并一致率。',
+    });
+    render(<AiAnnotationsPage />);
+
+    const card = screen.getByTestId('conversation-calibration');
+    expect(within(card).getByText('外部答案正确性')).toBeTruthy();
+    expect(within(card).getByText('内部解决度')).toBeTruthy();
+    expect(within(card).getByText(/一致率 95.2%/)).toBeTruthy();
+    // 样本不足的族只显示门槛提示，不出现该族百分比。
+    const internal = screen.getByTestId('calibration-group-verdict3');
+    expect(within(internal).getByText(/需 ≥20 条/)).toBeTruthy();
+    expect(within(internal).queryByText(/%/)).toBeNull();
   });
 
   it('样本不足时明示不可校准且不渲染任何百分比', () => {
     wireQueue(undefined, {
       scope: 'conversation_set',
-      status: 'insufficientSample',
       threshold: 20,
-      n: 10,
+      groups: [
+        {
+          metricFamily: 'verdict3',
+          conversations: 9,
+          status: 'insufficientSample',
+          n: 10,
+          excluded: 0,
+          unavailable: 3,
+          humanPassRate: null,
+          judgePassRate: null,
+          disagreements: [],
+          note: '样本不足（10/20）：不下结论，仅列出分歧明细供人工判断。',
+        },
+      ],
+      unlinked: 0,
       excluded: 0,
-      unavailable: 3,
-      humanPassRate: null,
-      judgePassRate: null,
-      conversations: 9,
-      disagreements: [],
-      note: '样本不足（10/20）：不下结论，仅列出分歧明细供人工判断。 另有 3 条标注缺少可配对的判官结论（无运行关联或判官失败），未计入校准。',
+      note: '一致率只用于评估判官口径。',
     });
     render(<AiAnnotationsPage />);
 
@@ -179,5 +260,41 @@ describe('AiAnnotationsPage', () => {
     expect(within(card).getByText(/需 ≥20 条/)).toBeTruthy();
     expect(within(card).getByText(/不可校准 3 条/)).toBeTruthy();
     expect(within(card).queryByText(/%/)).toBeNull();
+  });
+
+  it('带 runId 打开时只请求该运行并显示运行/用例徽标', async () => {
+    mockSearchParams.current = new URLSearchParams('runId=run-1');
+    mockQueue.mockResolvedValue({
+      rows: [
+        {
+          ...row,
+          runId: 'run-1',
+          evalCaseId: 'case-a',
+        },
+      ],
+      total: 1,
+      done: 0,
+      meta: { source: 'run', runId: 'run-1', sampledConversations: 1 },
+    });
+    wireQueue({
+      rows: [{ ...row, runId: 'run-1', evalCaseId: 'case-a' }],
+      total: 1,
+      done: 0,
+      meta: { source: 'run', runId: 'run-1', sampledConversations: 1 },
+    });
+    render(<AiAnnotationsPage />);
+
+    await waitFor(() => {
+      expect(mockQueue).toHaveBeenLastCalledWith('pending', {
+        runId: 'run-1',
+      });
+    });
+    expect(screen.getByText(/正在标注运行/)).toBeTruthy();
+    expect(screen.getByText('清除运行筛选')).toBeTruthy();
+    expect(screen.getByText(/运行 run-1/)).toBeTruthy();
+    expect(screen.getByText(/用例 case-a/)).toBeTruthy();
+    // 运行作用域忽略流量筛选：页面不再渲染流量下拉。
+    expect(screen.queryByText('流量来源')).toBeNull();
+    expect(screen.getByText(/运行作用域（忽略流量筛选）/)).toBeTruthy();
   });
 });

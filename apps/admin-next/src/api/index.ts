@@ -1723,6 +1723,7 @@ export const aiOpsApi = {
     status: 'pending' | 'done' | 'all' = 'all',
     options: {
       traffic?: import('@/type/types').AiAnnotationTraffic;
+      runId?: string;
     } = {},
   ) =>
     http.get<{
@@ -1730,13 +1731,16 @@ export const aiOpsApi = {
       total: number;
       done: number;
       meta?: {
-        source: 'production';
+        source: 'production' | 'run';
+        runId?: string;
         traffic?: import('@/type/types').AiAnnotationTraffic;
+        sampledConversations?: number;
         reason?: string;
       };
     }>('/v1/admin/ai-eval/annotations/queue', {
       status,
       ...(options.traffic ? { traffic: options.traffic } : {}),
+      ...(options.runId ? { runId: options.runId } : {}),
     }),
   /** PATCH /v1/admin/ai-eval/annotations/:caseId/:turn — 保存标注 */
   saveAnnotation: (

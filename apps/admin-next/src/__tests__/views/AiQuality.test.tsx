@@ -2134,6 +2134,65 @@ describe('AiQualityPage', () => {
     );
   });
 
+  it('运行完成后提供进入标注队列的入口，运行中不提供', async () => {
+    const completedRun = {
+      id: 'base-run-1',
+      datasetId: 'ds-1',
+      status: 'COMPLETED',
+      mode: 'STORED',
+      createdBy: 'admin',
+      summary: { total: 2, solved: 1, partial: 0, unsolved: 1, passRate: 0.5 },
+      startedAt: '2026-01-01T00:00:00.000Z',
+      finishedAt: '2026-01-01T01:00:00.000Z',
+      resultsTotal: 2,
+      page: 1,
+      pageSize: 50,
+      results: [],
+    };
+    const enterEval = wireEvalTab(evalDatasetDetail, completedRun);
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
+
+    const link = await screen.findByText('去标注该运行会话');
+    expect(link.closest('a')?.getAttribute('href')).toBe(
+      '/ai-ops/annotations?runId=base-run-1',
+    );
+  });
+
+  it('运行中不提供进入标注队列的入口', async () => {
+    const enterEval = wireEvalTab(evalDatasetDetail, {
+      id: 'running-run',
+      datasetId: 'ds-1',
+      status: 'RUNNING',
+      mode: 'LIVE',
+      createdBy: 'admin',
+      summary: { total: 2, processed: 0 },
+      startedAt: '2026-01-02T00:00:00.000Z',
+      finishedAt: null,
+      resultsTotal: 2,
+      page: 1,
+      pageSize: 50,
+      results: [],
+    });
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /running/ }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/运行 ID：running-run/)).toBeTruthy(),
+    );
+    expect(screen.queryByText('去标注该运行会话')).toBeNull();
+  });
+
   it('运行中只取第 1 页，且不提供结果翻页', async () => {
     const enterEval = wireEvalTab(evalDatasetDetail, {
       id: 'run-1',
@@ -2743,6 +2802,43 @@ describe('AiQualityPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
 
     expect(screen.getByText(/依据分型：未检查/)).toBeTruthy();
+  });
+
+  it('外部运行单条结果按 correct / incorrect / judge_error 显示中文结论', () => {
+    const cases = [
+      { id: 'r-ok', answerVerdict: 'correct', answerScore: 0.9 },
+      { id: 'r-bad', answerVerdict: 'incorrect', answerScore: 0.2 },
+      { id: 'r-err', answerVerdict: 'judge_error', answerScore: null },
+    ];
+    const enterEval = wireEvalTab(evalDatasetDetail, {
+      id: 'run-ext-verdict',
+      datasetId: 'ds-1',
+      status: 'COMPLETED',
+      mode: 'EXTERNAL',
+      baselineRunId: null,
+      createdBy: 'admin',
+      summary: { total: 3, correct: 1, incorrect: 1, judgeError: 1 },
+      startedAt: '2026-01-02T00:00:00.000Z',
+      finishedAt: '2026-01-02T00:10:00.000Z',
+      results: cases.map((item) => ({
+        ...item,
+        reason: 'why',
+        latencyMs: 12,
+        grounding: null,
+        case: evalDatasetDetail.cases[0],
+      })),
+    });
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    fireEvent.change(screen.getByLabelText('选择评测集'), {
+      target: { value: 'ds-1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
+
+    expect(screen.getByText(/^正确 · 分数 0\.9/)).toBeTruthy();
+    expect(screen.getByText(/^错误 · 分数 0\.2/)).toBeTruthy();
+    expect(screen.getByText(/^判官未判定 · 分数 -/)).toBeTruthy();
   });
 
   it('推断出的行诊断标注推断', () => {
