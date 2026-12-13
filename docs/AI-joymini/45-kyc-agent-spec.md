@@ -40,7 +40,7 @@
 **最终方案**:
 - Wallet Agent 保留 `isKycApproved` 工具（快速布尔值查询，提现前置检查）
 - 新增独立 KYC Agent，提供详细 KYC 状态查询 + 引导用户完成 KYC 流程
-- DEPENDENCY_MAP: `wallet → kyc`（提现前需要 KYC，如果未认证引导用户去 KYC Agent）
+- DEPENDENCY_MAP: `kyc → wallet`（key 是前置：提现前需要 KYC，kyc 先执行；未认证时引导用户去 KYC Agent）
 
 ---
 

@@ -16,6 +16,7 @@ import {
 } from '@api/client/ai-customer/graph/utils/context-budget';
 import { safeEstimateText } from '@api/client/ai-customer/graph/utils/context-manager';
 import { formatContextSummary } from '@api/client/ai-customer/graph/utils/context-manager';
+import { detectLanguage } from '@api/common/utils/language';
 
 /** 一个 Agent 的一轮输出；success/error 用于失败计数。 */
 export interface AgentOutput {
@@ -23,6 +24,32 @@ export interface AgentOutput {
   content: string;
   success?: boolean;
   error?: string;
+}
+
+/**
+ * 可进入合成输出的判据：失败 Agent 的固定错误文案不是事实，不能当答案素材。
+ * success 未显式设置时按成功处理（direct handler / 老调用方兼容）。
+ */
+function isUsableOutput(output: AgentOutput): boolean {
+  return (
+    output.success !== false &&
+    typeof output.content === 'string' &&
+    output.content.trim().length > 0
+  );
+}
+
+/** 失败/无输出时的兜底话术，跟随用户输入语言。 */
+function failureFallback(userInput: string): string {
+  return detectLanguage(userInput) === 'zh'
+    ? '抱歉，这部分内容暂时查询失败，请稍后重试或联系人工客服。'
+    : "Sorry, I couldn't retrieve that right now. Please try again later or contact customer support.";
+}
+
+/** 部分 Agent 失败时追加的提示，避免用户以为问题已经全部回答。 */
+function partialFailureNote(userInput: string): string {
+  return detectLanguage(userInput) === 'zh'
+    ? '\n\n（部分内容暂时无法查询，如需完整信息请稍后重试或转人工客服。）'
+    : '\n\n(Some information could not be retrieved right now. Please try again later or contact customer support.)';
 }
 
 /**
@@ -46,9 +73,7 @@ export function prepareSynthesizerInput(
   /** 只有一路输出时直接返回正文（不含标注），与原行为一致。 */
   single?: string;
 } {
-  const valid = agentOutputs.filter(
-    (output) => output.content && output.content.length > 0,
-  );
+  const valid = agentOutputs.filter(isUsableOutput);
   const turnBudget = CONTEXT_BUDGET_PROFILES.synthesizer.segmentBudgets.turn;
   const perOutputBudget = Math.max(
     1,
@@ -119,24 +144,36 @@ export async function synthesizeAnswers(
     rollingSummary?: string;
   } = {},
 ): Promise<string> {
-  const validOutputs = agentOutputs.filter(
-    (o) => o.content && o.content.length > 0,
+  // 失败 Agent 的固定错误文案不是事实：不送进合成器，也不当作答案。
+  const usableOutputs = agentOutputs.filter(isUsableOutput);
+  const hasFailedAgent = agentOutputs.some(
+    (o) => o.success === false && !!o.content?.trim(),
   );
-  if (validOutputs.length === 0) {
-    return 'Sorry, I could not find the information you requested. Please try again later or contact our customer support team for assistance.';
+
+  if (usableOutputs.length === 0) {
+    return failureFallback(userInput);
   }
-  const prepared = prepareSynthesizerInput(validOutputs, userMemory, context);
+
+  const prepared = prepareSynthesizerInput(usableOutputs, userMemory, context);
   reportContextBudget(prepared.report, logger);
+
+  let answer: string;
   if (prepared.single !== undefined) {
-    return prepared.single;
+    answer = prepared.single;
+  } else {
+    const model = createLlmFromConfig(llmConfig, { temperature: 0.5 });
+    const chain = SYNTHESIZER_PROMPT.pipe(model).pipe(
+      new StringOutputParser(),
+    );
+    answer = await chain.invoke({
+      agentOutput: prepared.agentOutput || 'No results found.',
+      userInput,
+      memory: prepared.context,
+    });
   }
-  const model = createLlmFromConfig(llmConfig, { temperature: 0.5 });
-  const chain = SYNTHESIZER_PROMPT.pipe(model).pipe(new StringOutputParser());
-  return chain.invoke({
-    agentOutput: prepared.agentOutput || 'No results found.',
-    userInput,
-    memory: prepared.context,
-  });
+
+  // 有 Agent 失败但仍有可用输出：给用户一句提示，避免误以为问题已全部回答。
+  return hasFailedAgent ? `${answer}${partialFailureNote(userInput)}` : answer;
 }
 
 /** 生成标准 Agent 错误提示文案 */

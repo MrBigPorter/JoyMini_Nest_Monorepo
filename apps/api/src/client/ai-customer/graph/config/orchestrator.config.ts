@@ -124,7 +124,7 @@ export const AGENT_MAP: Record<string, AgentEntry> = {
 //             （product 先执行，因为 coupon 需要知道买了什么商品）
 //
 // 格式: { "前置Agent": ["依赖者1", "依赖者2"] }
-// 执行结果: [前置, 依赖者1, 依赖者2, ...其他按分数排序]
+// 依赖解析是稳定拓扑排序：多个前置同时出现时都会被尊重，同层按分数排序。
 //
 // ── 规则说明 ──
 // product → coupon/wallet: 先知道商品信息，才能问优惠券/钱包
@@ -133,15 +133,13 @@ export const AGENT_MAP: Record<string, AgentEntry> = {
 // order → coupon/wallet: 先知道订单信息，才能问优惠券/钱包
 //   - 例: "我的订单#123 多少钱？能用优惠券吗？" → order 先查出订单金额
 //         coupon 后执行，知道订单金额才能算优惠
-// coupon → product: coupon 依赖 product
-//   - 例: "有什么优惠券？我要买包" → product 先查出包的信息
-//         coupon 后执行，知道要买什么才能推荐合适的券
+// kyc → wallet: 提现前需要 KYC，kyc 先执行，wallet 后执行
+//   - 依据: 45-kyc-agent-spec（"提现前需要 KYC，如果未认证引导用户去 KYC Agent"）
 //
 // ============================================================
 
 export const DEPENDENCY_MAP: Record<string, string[]> = {
   product: ['coupon', 'wallet'],
   order: ['coupon', 'wallet'],
-  coupon: ['product'],
-  wallet: ['kyc'],
+  kyc: ['wallet'],
 };
