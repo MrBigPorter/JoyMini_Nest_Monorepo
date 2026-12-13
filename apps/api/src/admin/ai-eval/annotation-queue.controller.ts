@@ -5,6 +5,7 @@ import {
   Param,
   ParseIntPipe,
   Patch,
+  Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -17,6 +18,7 @@ import { Roles } from '../auth/roles.decorator';
 import { CurrentUserId } from '@api/common/decorators/user.decorator';
 import { AnnotationQueueService } from './annotation-queue.service';
 import type { AnnotationTraffic } from './annotation-queue.service';
+import { PromoteAnnotationDto } from './dto/promote-annotation.dto';
 import { UpdateAnnotationDto } from './dto/update-annotation.dto';
 
 /** 未传或非法值时返回 undefined，由服务按环境取默认口径。 */
@@ -57,6 +59,30 @@ export class AnnotationQueueController {
   @ApiOperation({ summary: '导出当前管理员的已标注 JSONL（兼容离线脚本）' })
   async export(@CurrentUserId() adminId: string) {
     return { jsonl: await this.service.exportJsonl(adminId) };
+  }
+
+  /**
+   * 把一轮生产会话提升为校准样本。幂等：同期望返回原样本，
+   * 不同期望 409；保存标注与提升都不会触发判分。
+   */
+  @Post('promote')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.ANNOTATION_SAVE,
+    targetParam: 'conversationId',
+    risk: 'high',
+  })
+  @ApiOperation({ summary: '将会话轮次提升为校准样本' })
+  promote(
+    @CurrentUserId() adminId: string,
+    @Body() dto: PromoteAnnotationDto,
+  ) {
+    return this.service.promoteConversationTurn(adminId, {
+      conversationId: dto.conversationId,
+      turn: dto.turn,
+      expect: dto.expect,
+    });
   }
 
   @Patch(':caseId/:turn')

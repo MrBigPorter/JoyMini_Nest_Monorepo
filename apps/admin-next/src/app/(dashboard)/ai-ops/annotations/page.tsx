@@ -83,6 +83,29 @@ function saveErrorMessage(error: unknown): string {
   return message || '保存失败，请重试';
 }
 
+/** 提升失败：400 缺期望、409 已以不同期望提升，都必须说清原因。 */
+function promoteErrorMessage(error: unknown): string {
+  const status =
+    (error as { response?: { status?: number } })?.response?.status ??
+    (error as { status?: number })?.status;
+  if (status === 400) {
+    return '至少填写一条期望要点后再提升。';
+  }
+  if (status === 409) {
+    return '该轮次已提升为校准样本且期望不同，未覆盖原样本。';
+  }
+  const message = (error as { message?: string })?.message;
+  return message || '提升失败，请重试';
+}
+
+/** 期望要点按行拆分；每行一条 mustMention。 */
+function parseExpectLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 function AiAnnotationsContent() {
   const searchParams = useSearchParams();
   const runId = searchParams.get('runId')?.trim() || null;
@@ -94,6 +117,9 @@ function AiAnnotationsContent() {
   const [form, setForm] = useState<AiAnnotationLabels>(EMPTY_LABELS);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [expectText, setExpectText] = useState('');
+  const [promoting, setPromoting] = useState(false);
+  const [promoteError, setPromoteError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
 
   const { data, loading, error, refresh } = useRequest(
@@ -124,10 +150,13 @@ function AiAnnotationsContent() {
   useEffect(() => {
     if (!selected) {
       setForm(EMPTY_LABELS);
+      setExpectText('');
       return;
     }
     setForm({ ...selected.labels });
     setSaveError(null);
+    setExpectText('');
+    setPromoteError(null);
   }, [selectedKey, selected]);
 
   function selectNext() {
@@ -150,6 +179,30 @@ function AiAnnotationsContent() {
       setSaveError(saveErrorMessage(err));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function promote() {
+    if (!selected?.conversationId) return;
+    const mustMention = parseExpectLines(expectText);
+    if (mustMention.length === 0) {
+      setPromoteError('至少填写一条期望要点后再提升。');
+      return;
+    }
+    setPromoting(true);
+    setPromoteError(null);
+    try {
+      await aiOpsApi.promoteAnnotation({
+        conversationId: selected.conversationId,
+        turn: selected.turn,
+        expect: { mustMention },
+      });
+      await refresh();
+      setExpectText('');
+    } catch (err: any) {
+      setPromoteError(promoteErrorMessage(err));
+    } finally {
+      setPromoting(false);
     }
   }
 
@@ -383,6 +436,14 @@ function AiAnnotationsContent() {
                           用例 {row.evalCaseId}
                         </span>
                       ) : null}
+                      {row.sample ? (
+                        <span
+                          data-testid="sample-badge"
+                          className="rounded-full bg-teal-100 px-2 py-0.5 text-[11px] text-teal-700 dark:bg-teal-500/20 dark:text-teal-300"
+                        >
+                          已提升 v{row.sample.version}
+                        </span>
+                      ) : null}
                       <span
                         className={`rounded-full px-2 py-0.5 text-[11px] ${trafficBadgeClass(row.source)}`}
                       >
@@ -469,6 +530,69 @@ function AiAnnotationsContent() {
                       : ''}
                   </div>
                 ) : null}
+
+                <div
+                  data-testid="promote-sample"
+                  className="rounded-lg border border-teal-200 bg-teal-50/60 p-3 text-sm dark:border-teal-500/30 dark:bg-teal-500/10"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-teal-900 dark:text-teal-200">
+                      校准样本
+                    </span>
+                    {selected.sample ? (
+                      <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[11px] text-teal-700 dark:bg-teal-500/20 dark:text-teal-300">
+                        已提升 v{selected.sample.version}
+                        {selected.sample.isDeleted ? ' · 已下架' : ''}
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] text-gray-600 dark:bg-white/10 dark:text-gray-300">
+                        未提升
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-teal-800/80 dark:text-teal-200/80">
+                    把这一轮问答冻结成带期望的样本，判分后与人工标签配对。
+                    重复提升同期望返回原样本；不同期望会冲突且不覆盖。
+                  </p>
+                  {selected.conversationId ? (
+                    <div className="mt-2 space-y-2">
+                      <textarea
+                        data-testid="expect-input"
+                        className="w-full rounded-lg border border-teal-200 px-2 py-2 text-sm dark:border-teal-500/30 dark:bg-gray-800"
+                        rows={3}
+                        maxLength={1000}
+                        value={expectText}
+                        onChange={(event) => setExpectText(event.target.value)}
+                        placeholder={
+                          '每行一条必须出现的内容，例如：\n退款时效为 3-5 个工作日'
+                        }
+                      />
+                      {promoteError ? (
+                        <p
+                          role="alert"
+                          className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+                        >
+                          {promoteError}
+                        </p>
+                      ) : null}
+                      <Button
+                        data-testid="promote-button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void promote()}
+                        disabled={
+                          promoting || parseExpectLines(expectText).length === 0
+                        }
+                      >
+                        {promoting ? '提升中…' : '提升为校准样本'}
+                      </Button>
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-xs text-gray-500">
+                      运行作用域样本没有来源会话，暂不支持提升。
+                    </p>
+                  )}
+                </div>
 
                 <label className="block text-sm">
                   <span className="text-sm font-medium text-gray-700 dark:text-gray-200">

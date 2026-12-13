@@ -63,6 +63,12 @@ import {
   INTERNAL_METRIC_SPEC_VERSION,
 } from './judge-spec';
 import { PRELABEL_LABELER } from './annotation-labels';
+import {
+  CALIBRATION_DATASET_NAME,
+  CALIBRATION_LABELS,
+  computeCategoryAgreement,
+  type CalibrationLabel,
+} from './calibration';
 import { AddEvalCasesDto } from './dto/eval-dataset.dto';
 import { ImportEvalCasesDto, ImportEvalCaseDto } from './dto/eval-import.dto';
 import {
@@ -290,6 +296,73 @@ export type ConversationCalibration = {
   unlinked: number;
   /** 人工侧不可校准的条数（预标注、标签为空、非人工）。 */
   excluded: number;
+  note: string;
+};
+
+/**
+ * 分类一致性：判官与人工都落在 solved / partial / unsolved 时才进入
+ * 3×3 矩阵；人工 unsafe / abstain 单独计数排除。样本不足时不带任何
+ * 百分比，外部指标族明确标记不适用，避免把「没算」读成「0%」。
+ */
+export type CategoryAgreement =
+  | {
+      status: 'ok';
+      labels: CalibrationLabel[];
+      /** 分类样本量（≤ 二元 n）。 */
+      n: number;
+      agreements: number;
+      /** 分类一致率百分比（一位小数）。 */
+      agreementRate: number;
+      /** Cohen's κ（三位小数）；pe=1 时无定义，返回 null。 */
+      cohenKappa: number | null;
+      /** 按人工标签 support 加权的 F1（三位小数）。 */
+      weightedF1: number;
+      /** 行 = 判官，列 = 人工；零计数也返回。 */
+      matrix: Array<{
+        judge: CalibrationLabel;
+        human: CalibrationLabel;
+        count: number;
+      }>;
+      excludedLabels: { unsafe: number; abstain: number };
+      note: string;
+    }
+  | {
+      status: 'insufficientSample';
+      n: number;
+      excludedLabels: { unsafe: number; abstain: number };
+      note: string;
+    }
+  | { status: 'notApplicable'; note: string };
+
+/**
+ * 样本级校准：人工标签与判官结论按「来源会话 + 轮次」配对。
+ * 只读一次指定运行；没有运行或数据集时用状态字段表达，不伪造成 0%。
+ */
+export type SampleCalibration = {
+  scope: 'sample';
+  status: 'noDataset' | 'noRun' | 'ok' | 'insufficientSample';
+  threshold: number;
+  datasetId: string | null;
+  runId: string | null;
+  datasetVersionId: string | null;
+  judgeSpecVersion: string | null;
+  judgePromptHash: string | null;
+  judgeModel: string | null;
+  metricFamily: string | null;
+  /** 内部指标族的三分类对比；外部指标族返回 notApplicable。 */
+  categoryAgreement?: CategoryAgreement;
+  n: number;
+  excluded: number;
+  unavailable: number;
+  /** 有效会话标注，但对应轮次没有提升为样本。 */
+  unlinked: number;
+  /** 已提升样本在本次运行中没有判分结果。 */
+  unmatched: number;
+  humanPassRate: number | null;
+  judgePassRate: number | null;
+  agreements?: number;
+  agreementRate?: number;
+  disagreements: CalibrationDisagreement[];
   note: string;
 };
 
@@ -2812,6 +2885,309 @@ export class AiEvalDatasetService {
   }
 
   /**
+   * 样本级校准：在同一校准样本上配对判官结论与最新人工标注。
+   *
+   * 样本身份由 `sourceConversationId + sourceTurn` 决定；人工标签在查询时
+   * 取最新一条，样本内容保持提升时快照。只读一条运行（指定 runId 或最近
+   * 一条 COMPLETED STORED），不跨运行、跨指标族合并。未提升的标注与
+   * 缺少判分结果的样本分别计入 `unlinked` / `unmatched`，并写进 note。
+   */
+  async getSampleCalibration(
+    options: { runId?: string } = {},
+  ): Promise<SampleCalibration> {
+    const empty = (note: string): SampleCalibration => ({
+      scope: 'sample',
+      status: 'noDataset',
+      threshold: CALIBRATION_MIN_SAMPLE,
+      datasetId: null,
+      runId: null,
+      datasetVersionId: null,
+      judgeSpecVersion: null,
+      judgePromptHash: null,
+      judgeModel: null,
+      metricFamily: null,
+      n: 0,
+      excluded: 0,
+      unavailable: 0,
+      unlinked: 0,
+      unmatched: 0,
+      humanPassRate: null,
+      judgePassRate: null,
+      disagreements: [],
+      note,
+    });
+
+    try {
+      const dataset = await this.prisma.aiEvalDataset.findUnique({
+        where: { name: CALIBRATION_DATASET_NAME },
+        select: { id: true },
+      });
+      if (!dataset) {
+        return empty(
+          '尚未创建校准样本：请先在人工标注页把一轮历史会话提升为样本。',
+        );
+      }
+
+      const runSelect = {
+        id: true,
+        datasetId: true,
+        status: true,
+        mode: true,
+        datasetVersionId: true,
+        judgeSpecVersion: true,
+        judgePromptHash: true,
+        judgeModel: true,
+        summary: true,
+        results: {
+          select: {
+            caseId: true,
+            verdict: true,
+            answerVerdict: true,
+            judgeErrorKind: true,
+            reason: true,
+            case: {
+              select: {
+                question: true,
+                sourceConversationId: true,
+                sourceTurn: true,
+              },
+            },
+          },
+        },
+      } as const;
+
+      const run = options.runId
+        ? await this.prisma.aiEvalRun.findUnique({
+            where: { id: options.runId },
+            select: runSelect,
+          })
+        : await this.prisma.aiEvalRun.findFirst({
+            where: {
+              datasetId: dataset.id,
+              status: 'COMPLETED',
+              mode: 'STORED',
+            },
+            orderBy: [{ finishedAt: 'desc' }, { id: 'desc' }],
+            select: runSelect,
+          });
+
+      if (options.runId && !run) {
+        throw new NotFoundException('Eval run not found');
+      }
+      if (
+        options.runId &&
+        run &&
+        (run.datasetId !== dataset.id || run.mode !== 'STORED')
+      ) {
+        throw new BadRequestException(
+          '该运行不是校准数据集的 STORED 判分运行',
+        );
+      }
+      if (options.runId && run && run.status !== 'COMPLETED') {
+        throw new BadRequestException('校准判分尚未完成，请等待运行结束');
+      }
+
+      if (!run) {
+        return {
+          ...empty(
+            '尚无已完成的校准判分：请先提升样本，再显式运行一次 STORED 判分。',
+          ),
+          status: 'noRun',
+          datasetId: dataset.id,
+        };
+      }
+
+      const family = this.metricFamilyOf(run);
+      const promotedCases = await this.prisma.aiEvalCase.findMany({
+        where: {
+          datasetId: dataset.id,
+          isDeleted: false,
+          sourceConversationId: { not: null },
+          sourceTurn: { not: null },
+        },
+        select: { sourceConversationId: true, sourceTurn: true },
+      });
+      const promotedKeys = new Set(
+        promotedCases
+          .filter(
+            (item) =>
+              item.sourceConversationId !== null && item.sourceTurn !== null,
+          )
+          .map((item) => `${item.sourceConversationId}#${item.sourceTurn}`),
+      );
+
+      const resultByKey = new Map<
+        string,
+        (typeof run.results)[number]
+      >();
+      for (const result of run.results) {
+        const conversationId = result.case.sourceConversationId;
+        const turn = result.case.sourceTurn;
+        if (!conversationId || turn === null) continue;
+        resultByKey.set(`${conversationId}#${turn}`, result);
+      }
+
+      const conversationIds = [
+        ...new Set(
+          promotedCases
+            .map((item) => item.sourceConversationId)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ];
+      const annotations =
+        conversationIds.length === 0
+          ? []
+          : await this.prisma.aiEvalAnnotation.findMany({
+              where: {
+                targetType: 'conversation',
+                conversationId: { in: conversationIds },
+              },
+              orderBy: [
+                { conversationId: 'asc' },
+                { turn: 'asc' },
+                { labelerId: 'asc' },
+              ],
+              select: {
+                conversationId: true,
+                turn: true,
+                labelerId: true,
+                source: true,
+                correctness: true,
+                comment: true,
+                updatedAt: true,
+              },
+            });
+
+      type Candidate = {
+        conversationId: string;
+        turn: number;
+        labelerId: string;
+        correctness: string;
+        comment: string;
+        updatedAt: Date | null;
+      };
+      // 同一会话同一轮次多人标注只保留最新一条人工真值。
+      const candidateByKey = new Map<string, Candidate>();
+      let excluded = 0;
+      for (const annotation of annotations) {
+        if (
+          annotation.source !== 'human' ||
+          annotation.labelerId === PRELABEL_LABELER ||
+          !annotation.conversationId
+        ) {
+          excluded += 1;
+          continue;
+        }
+        const correctness = annotation.correctness ?? '';
+        if (!HUMAN_CORRECTNESS_VALUES.has(correctness)) {
+          excluded += 1;
+          continue;
+        }
+        const candidate: Candidate = {
+          conversationId: annotation.conversationId,
+          turn: annotation.turn,
+          labelerId: annotation.labelerId,
+          correctness,
+          comment: annotation.comment ?? '',
+          updatedAt: annotation.updatedAt,
+        };
+        const key = `${candidate.conversationId}#${candidate.turn}`;
+        const current = candidateByKey.get(key);
+        if (!current || isLaterHumanAnnotation(candidate, current)) {
+          candidateByKey.set(key, candidate);
+        }
+      }
+
+      const pairs: CalibrationPair[] = [];
+      let unavailable = 0;
+      let unlinked = 0;
+      let unmatched = 0;
+
+      for (const [key, annotation] of candidateByKey) {
+        // 未提升为样本的会话标注不得静默计入。
+        if (!promotedKeys.has(key)) {
+          unlinked += 1;
+          continue;
+        }
+        const result = resultByKey.get(key);
+        if (!result) {
+          // 已提升但本次运行没有该样本的结果（例如运行发生在提升之前）。
+          unmatched += 1;
+          continue;
+        }
+        const outcome = this.outcomeOfResult(result, family);
+        const judgeVerdict = this.rawVerdictOf(result, family);
+        if (outcome === 'undecided' || !judgeVerdict) {
+          unavailable += 1;
+          continue;
+        }
+        pairs.push({
+          caseId: result.caseId,
+          conversationId: annotation.conversationId,
+          question: result.case.question,
+          judgeVerdict,
+          humanCorrectness: annotation.correctness,
+          judgePass: outcome === 'pass',
+          humanPass: annotation.correctness === 'solved',
+          judgeReason: result.reason ?? null,
+          humanComment: annotation.comment,
+          labelerId: annotation.labelerId,
+        });
+      }
+
+      // 已提升但还没有任何人工标注的样本不计入 n；在 note 中说明，
+      // 避免管理员把「样本存在」误读成「已进入校准分母」。
+      const unlabeled = [...promotedKeys].filter(
+        (key) => !candidateByKey.has(key),
+      ).length;
+
+      const summary = this.summarizeCalibration(pairs, {
+        excluded,
+        unavailable,
+      });
+      const extras: string[] = [];
+      if (unlinked > 0) {
+        extras.push(`${unlinked} 条会话标注未提升为校准样本，未计入。`);
+      }
+      if (unmatched > 0) {
+        extras.push(
+          `${unmatched} 条已提升样本在本次运行中没有判分结果，未计入。`,
+        );
+      }
+      if (unlabeled > 0) {
+        extras.push(`${unlabeled} 条样本尚无可配对人工标注，未计入。`);
+      }
+      extras.push('人工标签取查询时最新值；一致率只用于评估判官口径。');
+
+      return {
+        ...summary,
+        scope: 'sample',
+        status: summary.status,
+        threshold: CALIBRATION_MIN_SAMPLE,
+        datasetId: dataset.id,
+        runId: run.id,
+        datasetVersionId: run.datasetVersionId ?? null,
+        judgeSpecVersion: run.judgeSpecVersion ?? null,
+        judgePromptHash: run.judgePromptHash ?? null,
+        judgeModel: run.judgeModel ?? null,
+        metricFamily: family,
+        categoryAgreement: this.categoryAgreementOf(pairs, family),
+        unlinked,
+        unmatched,
+        note: [summary.note, ...extras].join(' '),
+      };
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      this.logger.error(
+        `[eval] sample calibration failed: ${
+          error instanceof Error ? error.stack : String(error)
+        }`,
+      );
+      throw new ServiceUnavailableException('校准查询暂时不可用，请稍后重试');
+    }
+  }
+
+  /**
    * 会话集口径校准：只查会话目标的人工标注，按会话上的运行/用例关联
    * 与 `AiEvalResult` 配对，并按指标族分组。无运行关联、运行结果缺失
    * 计入 `unlinked`；非首轮、判官失败计入该族的 `unavailable`；两者都
@@ -3134,6 +3510,46 @@ export class AiEvalDatasetService {
       agreementRate: percentOf(agreements, n),
       disagreements,
       note: '一致率只用于评估判官口径，不进入任何指标或发布证据。',
+    };
+  }
+
+  /**
+   * 分类一致性只对内部 verdict3 有意义：外部运行按 answer_accuracy 二元
+   * 配对，返回 notApplicable 并保持二元结果不变。分类样本门槛与二元
+   * 共用 20 条，但分母可能更小（unsafe / abstain 被排除）。
+   */
+  private categoryAgreementOf(
+    pairs: CalibrationPair[],
+    family: string,
+  ): CategoryAgreement {
+    if (family !== INTERNAL_METRIC_FAMILY) {
+      return {
+        status: 'notApplicable',
+        note: '外部指标族按 answer_accuracy 二元配对，不适用三分类一致性。',
+      };
+    }
+
+    const stats = computeCategoryAgreement(pairs);
+    if (stats.n < CALIBRATION_MIN_SAMPLE) {
+      return {
+        status: 'insufficientSample',
+        n: stats.n,
+        excludedLabels: stats.excludedLabels,
+        note: `分类样本不足（${stats.n}/${CALIBRATION_MIN_SAMPLE}）：不下分类结论。`,
+      };
+    }
+
+    return {
+      status: 'ok',
+      labels: [...CALIBRATION_LABELS],
+      n: stats.n,
+      agreements: stats.agreements,
+      agreementRate: stats.agreementRate ?? 0,
+      cohenKappa: stats.cohenKappa,
+      weightedF1: stats.weightedF1 ?? 0,
+      matrix: stats.matrix,
+      excludedLabels: stats.excludedLabels,
+      note: '分类一致率、κ 与加权 F1 只用于评估判官口径，不进入指标或发布证据。',
     };
   }
 

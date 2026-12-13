@@ -469,6 +469,27 @@ export class AiEvalController {
     ]);
   }
 
+  /**
+   * 样本级校准：按「来源会话 + 轮次」配对同一校准样本上的判官结论与
+   * 最新人工标注。不传 runId 时读最近一条已完成的 STORED 判分运行。
+   */
+  @Get('annotations/calibration/samples')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: '判官校准（校准样本口径）' })
+  async getSampleCalibration(
+    @CurrentRole() role: string | null,
+    @Query('runId') runId?: string,
+  ) {
+    const calibration = await this.datasetService.getSampleCalibration({
+      runId: runId?.trim() || undefined,
+    });
+    return redactSensitiveFields(calibration, role, [
+      'disagreements.question',
+      'disagreements.judgeReason',
+      'disagreements.humanComment',
+    ]);
+  }
+
   /** 判官尝试留痕：原始输出已脱敏，但仍可能含用户原文，不对 VIEWER 开放。 */
   @Get('runs/:id/judge-attempts')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)

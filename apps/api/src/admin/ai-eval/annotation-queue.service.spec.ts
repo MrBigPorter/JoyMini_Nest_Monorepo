@@ -1,4 +1,9 @@
-import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,7 +35,8 @@ function annotationRow(overrides: Record<string, any>) {
 }
 
 function createPrisma() {
-  return {
+  const prisma = {
+    $queryRawUnsafe: jest.fn().mockResolvedValue([{ lock: '1' }]),
     aiEvalAnnotation: {
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(null),
@@ -41,6 +47,23 @@ function createPrisma() {
         .fn()
         .mockImplementation(async ({ data }: any) => annotationRow(data)),
       delete: jest.fn().mockResolvedValue(annotationRow({})),
+    },
+    aiEvalDataset: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: 'dataset-calibration' }),
+    },
+    aiEvalCase: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockImplementation(async ({ data }: any) => ({
+        id: 'case-1',
+        version: 1,
+        createdAt: new Date('2026-12-13T00:00:00Z'),
+        ...data,
+      })),
+    },
+    aiEvalCaseVersion: {
+      create: jest.fn().mockResolvedValue({ id: 'case-version-1' }),
     },
     conversation: {
       findMany: jest.fn().mockResolvedValue([]),
@@ -60,7 +83,10 @@ function createPrisma() {
     aiEvalRun: {
       findUnique: jest.fn().mockResolvedValue(null),
     },
+    $transaction: jest.fn(),
   };
+  prisma.$transaction.mockImplementation(async (fn: any) => fn(prisma));
+  return prisma;
 }
 
 function productionConversation(
@@ -107,10 +133,14 @@ function demoTurns(conversationId: string, firstUser = '你好，我的订单在
   ];
 }
 
-function makeService(prisma: ReturnType<typeof createPrisma>) {
-  return new AnnotationQueueService(prisma as any, {
+function makeService(
+  prisma: ReturnType<typeof createPrisma>,
+  auditLog = {
     record: jest.fn().mockResolvedValue(undefined),
-  } as any);
+    recordTx: jest.fn().mockResolvedValue({ id: 'audit-1' }),
+  },
+) {
+  return new AnnotationQueueService(prisma as any, auditLog as any);
 }
 
 describe('AnnotationQueueService · 队列只读数据库', () => {
@@ -810,5 +840,274 @@ describe('AnnotationQueueService · 标签合并与落库', () => {
       caseId: 'conv-2',
       labels: { correctness: 'unsolved', comment: '答错' },
     });
+  });
+});
+
+function promotedCase(overrides: Record<string, any> = {}) {
+  return {
+    id: 'case-existing',
+    datasetId: 'dataset-calibration',
+    externalKey: 'conv:conv-1:turn:1',
+    question: '你好，我的订单在哪',
+    answer: '订单已发货',
+    expect: { mustMention: ['订单已发货'] },
+    expected: null,
+    expectedAnswer: null,
+    metadata: null,
+    tags: [],
+    source: 'promotion',
+    sourceConversationId: 'conv-1',
+    sourceTurn: 1,
+    version: 1,
+    isDeleted: false,
+    createdAt: new Date('2026-12-13T00:00:00Z'),
+    updatedAt: new Date('2026-12-13T00:00:00Z'),
+    ...overrides,
+  };
+}
+
+describe('AnnotationQueueService · 提升为校准样本', () => {
+  let service: AnnotationQueueService;
+  let prisma: ReturnType<typeof createPrisma>;
+  let auditLog: {
+    record: jest.Mock;
+    recordTx: jest.Mock;
+  };
+
+  beforeEach(() => {
+    prisma = createPrisma();
+    auditLog = {
+      record: jest.fn().mockResolvedValue(undefined),
+      recordTx: jest.fn().mockResolvedValue({ id: 'audit-promote' }),
+    };
+    service = makeService(prisma, auditLog);
+    prisma.conversation.findUnique.mockResolvedValue(
+      productionConversation('conv-1'),
+    );
+    prisma.chatMessage.findMany.mockResolvedValue(demoTurns('conv-1'));
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'dataset-calibration',
+    });
+  });
+
+  it('首次提升冻结当轮问答并记录来源与审计', async () => {
+    const result = await service.promoteConversationTurn('admin-1', {
+      conversationId: 'conv-1',
+      turn: 1,
+      expect: '订单已发货',
+    });
+
+    expect(result).toMatchObject({
+      created: true,
+      datasetId: 'dataset-calibration',
+      caseId: 'case-1',
+      externalKey: 'conv:conv-1:turn:1',
+      sourceConversationId: 'conv-1',
+      sourceTurn: 1,
+      expect: { mustMention: ['订单已发货'] },
+      version: 1,
+    });
+    expect(prisma.aiEvalCase.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        datasetId: 'dataset-calibration',
+        externalKey: 'conv:conv-1:turn:1',
+        question: '你好，我的订单在哪',
+        answer: '订单已发货',
+        source: 'promotion',
+        sourceConversationId: 'conv-1',
+        sourceTurn: 1,
+      }),
+    });
+    expect(prisma.aiEvalCaseVersion.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        caseId: 'case-1',
+        version: 1,
+        question: '你好，我的订单在哪',
+        answer: '订单已发货',
+      }),
+    });
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalledWith(
+      expect.stringContaining('pg_advisory_xact_lock'),
+      'eval-promotion:dataset-calibration:conv:conv-1:turn:1',
+    );
+    expect(auditLog.recordTx).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        target: 'conv-1#1',
+        to: 'sample=case-1',
+        actorId: 'admin-1',
+      }),
+    );
+    // 提升不触发判分，也不创建运行。
+    expect(prisma.aiEvalRun.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('首次提升自动创建校准数据集', async () => {
+    prisma.aiEvalDataset.findUnique.mockResolvedValue(null);
+    prisma.aiEvalDataset.create.mockResolvedValue({
+      id: 'dataset-created',
+    });
+
+    const result = await service.promoteConversationTurn('admin-1', {
+      conversationId: 'conv-1',
+      turn: 1,
+      expect: { mustMention: ['订单已发货'] },
+    });
+
+    expect(prisma.aiEvalDataset.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ name: '标注校准样本' }),
+        select: { id: true },
+      }),
+    );
+    expect(result.datasetId).toBe('dataset-created');
+  });
+
+  it('同一期望重复提升返回原样本，不新增用例', async () => {
+    prisma.aiEvalCase.findUnique.mockResolvedValue(promotedCase());
+
+    const result = await service.promoteConversationTurn('admin-1', {
+      conversationId: 'conv-1',
+      turn: 1,
+      expect: { mustMention: ['订单已发货'] },
+    });
+
+    expect(result).toMatchObject({
+      created: false,
+      caseId: 'case-existing',
+      version: 1,
+    });
+    expect(prisma.aiEvalCase.create).not.toHaveBeenCalled();
+    expect(prisma.aiEvalCaseVersion.create).not.toHaveBeenCalled();
+    expect(auditLog.recordTx).not.toHaveBeenCalled();
+  });
+
+  it('期望不同以 409 拒绝，不覆盖原样本', async () => {
+    prisma.aiEvalCase.findUnique.mockResolvedValue(promotedCase());
+
+    await expect(
+      service.promoteConversationTurn('admin-1', {
+        conversationId: 'conv-1',
+        turn: 1,
+        expect: { mustMention: ['必须退款'] },
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(prisma.aiEvalCase.create).not.toHaveBeenCalled();
+  });
+
+  it('已下架样本以 409 拒绝，不自动恢复', async () => {
+    prisma.aiEvalCase.findUnique.mockResolvedValue(
+      promotedCase({ isDeleted: true }),
+    );
+
+    await expect(
+      service.promoteConversationTurn('admin-1', {
+        conversationId: 'conv-1',
+        turn: 1,
+        expect: { mustMention: ['订单已发货'] },
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('空期望以 400 拒绝，不落库', async () => {
+    await expect(
+      service.promoteConversationTurn('admin-1', {
+        conversationId: 'conv-1',
+        turn: 1,
+        expect: '',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.aiEvalCase.create).not.toHaveBeenCalled();
+    expect(prisma.aiEvalDataset.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('轮次不存在时以 404 拒绝', async () => {
+    await expect(
+      service.promoteConversationTurn('admin-1', {
+        conversationId: 'conv-1',
+        turn: 2,
+        expect: '订单已发货',
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.aiEvalCase.create).not.toHaveBeenCalled();
+  });
+
+  it('并发提升撞唯一键时重读并返回原样本，不抛 500', async () => {
+    prisma.aiEvalCase.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(promotedCase());
+    const conflict = Object.assign(new Error('Unique constraint failed'), {
+      code: 'P2002',
+    });
+    prisma.aiEvalCase.create.mockRejectedValueOnce(conflict);
+
+    const result = await service.promoteConversationTurn('admin-1', {
+      conversationId: 'conv-1',
+      turn: 1,
+      expect: { mustMention: ['订单已发货'] },
+    });
+
+    expect(result).toMatchObject({ created: false, caseId: 'case-existing' });
+    expect(prisma.aiEvalCase.findUnique).toHaveBeenCalledTimes(2);
+  });
+
+  it('保存标注与提升样本都不创建判分运行', async () => {
+    prisma.aiEvalCase.findUnique.mockResolvedValue(promotedCase());
+
+    await service.save('admin-1', 'conv-1', 1, {
+      correctness: 'solved',
+      comment: '',
+    });
+    await service.promoteConversationTurn('admin-1', {
+      conversationId: 'conv-1',
+      turn: 1,
+      expect: { mustMention: ['订单已发货'] },
+    });
+
+    // 判分只能由管理员显式触发运行；这两个写入口不碰运行表。
+    expect((prisma.aiEvalRun as any).create).toBeUndefined();
+    expect(prisma.aiEvalRun.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('标注队列一次性附带样本锚点，未提升的轮次显式为 null', async () => {    prisma.conversation.findMany.mockResolvedValue([
+      productionConversation('conv-1'),
+      productionConversation('conv-2'),
+    ]);
+    prisma.chatMessage.findMany.mockResolvedValue([
+      ...demoTurns('conv-1', '你好，订单一号'),
+      ...demoTurns('conv-2', '你好，订单二号'),
+    ]);
+    prisma.aiEvalCase.findMany.mockResolvedValue([
+      {
+        id: 'case-1',
+        externalKey: 'conv:conv-1:turn:1',
+        isDeleted: false,
+        version: 3,
+      },
+    ]);
+
+    const result = await service.queue('admin-1', 'all');
+
+    expect(prisma.aiEvalCase.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.aiEvalCase.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          datasetId: 'dataset-calibration',
+          externalKey: {
+            in: expect.arrayContaining([
+              'conv:conv-1:turn:1',
+              'conv:conv-2:turn:1',
+            ]),
+          },
+        },
+      }),
+    );
+    const byId = new Map(result.rows.map((row) => [row.caseId, row]));
+    expect(byId.get('conv-1')?.sample).toMatchObject({
+      caseId: 'case-1',
+      version: 3,
+      isDeleted: false,
+    });
+    expect(byId.get('conv-2')?.sample).toBeNull();
   });
 });

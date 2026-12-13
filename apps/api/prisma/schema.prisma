@@ -2679,6 +2679,10 @@ model AiEvalCase {
   metadata         Json?
   sourceFeedbackId String?   @map("source_feedback_id") @db.VarChar(32)
   source           String?   @db.VarChar(16)
+  /// 从会话提升为校准样本时的来源会话；历史/导入用例为空
+  sourceConversationId String? @map("source_conversation_id") @db.VarChar(32)
+  /// 从会话提升为校准样本时的来源轮次；历史/导入用例为空
+  sourceTurn           Int?    @map("source_turn")
   /// 稳定业务标识：导入用例的去重键；手工用例为空
   externalKey      String?   @map("external_key") @db.VarChar(128)
   /// 当前有效版本号；历史内容在 AiEvalCaseVersion
@@ -2696,6 +2700,7 @@ model AiEvalCase {
 
   @@unique([datasetId, externalKey])
   @@index([datasetId, isDeleted])
+  @@index([sourceConversationId, sourceTurn])
   @@map("ai_eval_cases")
 }
 

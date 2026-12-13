@@ -46,6 +46,7 @@ import type {
   AiFeedbackItem,
   AiFeedbackSummary,
   AiTraceDetail,
+  CategoryLabel,
   DocumentChunkDiff,
   DocumentChunkDiffEntry,
   EvalCaseHistory,
@@ -117,6 +118,13 @@ import type {
 
 /** 小样本门槛：低于它不构成发版证据（与判官校准最小样本一致）。 */
 export const EVAL_SMALL_SAMPLE_THRESHOLD = 20;
+
+/** 分类一致性矩阵的展示文案；title 仍保留原始 code。 */
+const CATEGORY_LABEL_TEXT: Record<CategoryLabel, string> = {
+  solved: '解决',
+  partial: '部分',
+  unsolved: '未解决',
+};
 
 export
 function kbTriggerErrorMessage(err: any): string {
@@ -727,6 +735,79 @@ export function EvalPanel() {
     (calibration.status === 'ok' || calibration.status === 'insufficientSample')
       ? calibration
       : null;
+
+  // 样本级校准：独立于当前数据集，读取校准数据集最近一次 STORED 判分。
+  // 判分只能由下面的按钮显式触发，保存标注/提升样本都不会自动开跑。
+  const [sampleStarting, setSampleStarting] = useState(false);
+  const [sampleRunId, setSampleRunId] = useState<string | null>(null);
+  const [sampleRunning, setSampleRunning] = useState(false);
+  const {
+    data: sampleCalibration,
+    error: sampleCalibrationError,
+    refresh: refreshSampleCalibration,
+  } = useRequest(aiOpsApi.getSampleCalibration);
+  const { data: sampleRun } = useRequest(
+    () =>
+      sampleRunId
+        ? aiQualityApi.getRun(sampleRunId, { page: 1, pageSize: 1 })
+        : Promise.resolve(null),
+    {
+      refreshDeps: [sampleRunId],
+      pollingInterval: sampleRunning ? 3000 : undefined,
+    },
+  );
+  const sampleRunStatus = (sampleRun as EvalRun | null | undefined)?.status;
+  // 只渲染真正的样本校准结果：旧后端/异常返回没有 scope 时不猜测、不崩。
+  const sampleCalibrationCard =
+    sampleCalibration?.scope === 'sample' ? sampleCalibration : null;
+  const categoryAgreement = sampleCalibrationCard?.categoryAgreement ?? null;
+  const categoryOk =
+    categoryAgreement?.status === 'ok' ? categoryAgreement : null;
+  useEffect(() => {
+    if (!sampleRunning || !sampleRunStatus) return;
+    if (
+      sampleRunStatus === 'COMPLETED' ||
+      sampleRunStatus === 'FAILED' ||
+      sampleRunStatus === 'CANCELLED'
+    ) {
+      setSampleRunning(false);
+      void refreshSampleCalibration();
+    }
+  }, [sampleRunning, sampleRunStatus, refreshSampleCalibration]);
+
+  const startSampleCalibration = async () => {
+    const calibrationDatasetId = sampleCalibrationCard?.datasetId;
+    if (!calibrationDatasetId || sampleStarting || sampleRunning) return;
+    if (
+      !window.confirm(
+        '确认对校准样本运行一次 STORED 判分？只调用判官模型，不调用聊天客服。',
+      )
+    ) {
+      return;
+    }
+    setSampleStarting(true);
+    try {
+      const created = await aiQualityApi.startRun(calibrationDatasetId, {
+        mode: 'STORED',
+      });
+      setSampleRunId(created.id);
+      setSampleRunning(true);
+      setMessage('校准判分已启动，完成后会自动刷新结果。');
+    } catch (err: any) {
+      if (err?.response?.status === 409) {
+        const existingId = err.response.data?.runId;
+        if (existingId) {
+          setSampleRunId(existingId);
+          setSampleRunning(true);
+        }
+        setMessage('校准数据集已有运行中的判分，请等待完成');
+      } else {
+        setMessage(err?.message ?? '启动校准判分失败');
+      }
+    } finally {
+      setSampleStarting(false);
+    }
+  };
   const loadCaseHistory = async (caseId: string) => {
     setHistoryError('');
     setHistory(null);
@@ -1529,6 +1610,239 @@ export function EvalPanel() {
             total={knownCasesTotal(ds)}
             onChange={setCasesPage}
           />
+        </div>
+      ) : null}
+
+      {sampleCalibrationCard ? (
+        <div
+          data-testid="sample-calibration"
+          className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <h3 className="text-sm font-semibold">样本校准</h3>
+            <span className="rounded-lg border px-2 py-0.5 text-xs dark:border-white/10">
+              {sampleCalibrationCard.status === 'ok'
+                ? '可校准'
+                : sampleCalibrationCard.status === 'insufficientSample'
+                  ? '样本不足'
+                  : sampleCalibrationCard.status === 'noRun'
+                    ? '尚未判分'
+                    : '尚无校准样本'}
+            </span>
+            <span className="text-xs text-gray-500">
+              校准口径：已提升样本 · 人工分取查询时最新值
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="ml-auto"
+              disabled={
+                !canWriteEval ||
+                sampleStarting ||
+                sampleRunning ||
+                !sampleCalibrationCard.datasetId
+              }
+              title={canWriteEval ? undefined : writeDisabledReason}
+              onClick={() => void startSampleCalibration()}
+            >
+              {sampleRunning
+                ? '判分中…'
+                : sampleStarting
+                  ? '启动中…'
+                  : '运行校准判分'}
+            </Button>
+          </div>
+
+          {sampleCalibrationCard.status === 'ok' ? (
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+              <span className="text-xs text-gray-500">
+                可比对样本 {sampleCalibrationCard.n} 条 · 一致{' '}
+                {sampleCalibrationCard.agreements} 条
+              </span>
+              {sampleCalibrationCard.humanPassRate != null ? (
+                <span className="text-xs text-gray-500">
+                  人工通过率 {sampleCalibrationCard.humanPassRate}%
+                </span>
+              ) : null}
+              {sampleCalibrationCard.judgePassRate != null ? (
+                <span className="text-xs text-gray-500">
+                  判官通过率 {sampleCalibrationCard.judgePassRate}%
+                </span>
+              ) : null}
+              <span className="rounded border border-emerald-300 px-2 py-0.5 text-xs text-emerald-700 dark:border-emerald-500/30 dark:text-emerald-300">
+                一致率 {sampleCalibrationCard.agreementRate}%
+              </span>
+            </div>
+          ) : sampleCalibrationCard.status === 'insufficientSample' ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+              <span className="rounded border border-amber-300 px-2 py-0.5 text-xs text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
+                样本不足（{sampleCalibrationCard.n}/{sampleCalibrationCard.threshold}
+                ），不下结论
+              </span>
+            </div>
+          ) : (
+            <p className="mt-2 text-xs text-gray-500">
+              {sampleCalibrationCard.note}
+            </p>
+          )}
+
+          {categoryAgreement ? (
+            <div
+              data-testid="category-agreement"
+              className="mt-3 border-t border-gray-100 pt-2 dark:border-white/10"
+            >
+              {categoryOk ? (
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                    <span className="text-xs text-gray-500">
+                      分类样本 {categoryOk.n} 条 · 对角一致 {categoryOk.agreements}{' '}
+                      条
+                    </span>
+                    <span className="rounded border border-emerald-300 px-2 py-0.5 text-xs text-emerald-700 dark:border-emerald-500/30 dark:text-emerald-300">
+                      分类一致率 {categoryOk.agreementRate}%
+                    </span>
+                    <span className="text-xs text-gray-500">
+                      Cohen's κ{' '}
+                      {categoryOk.cohenKappa == null
+                        ? '不适用（期望一致率为 1）'
+                        : categoryOk.cohenKappa.toFixed(3)}
+                    </span>
+                    <span className="text-xs text-gray-500">
+                      加权 F1 {categoryOk.weightedF1.toFixed(3)}
+                    </span>
+                  </div>
+                  <table className="text-xs">
+                    <thead>
+                      <tr className="text-gray-500">
+                        <th className="pr-2 text-left font-normal">
+                          判官 ＼ 人工
+                        </th>
+                        {categoryOk.labels.map((label) => (
+                          <th
+                            key={label}
+                            title={label}
+                            className="px-2 text-left font-normal"
+                          >
+                            {CATEGORY_LABEL_TEXT[label]}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {categoryOk.labels.map((judge) => (
+                        <tr key={judge}>
+                          <th
+                            title={judge}
+                            className="pr-2 text-left font-normal text-gray-500"
+                          >
+                            {CATEGORY_LABEL_TEXT[judge]}
+                          </th>
+                          {categoryOk.labels.map((human) => {
+                            const count =
+                              categoryOk.matrix.find(
+                                (item) =>
+                                  item.judge === judge && item.human === human,
+                              )?.count ?? 0;
+                            return (
+                              <td
+                                key={human}
+                                className={
+                                  judge === human
+                                    ? 'px-2 font-medium text-emerald-700 dark:text-emerald-300'
+                                    : 'px-2 text-gray-600 dark:text-gray-300'
+                                }
+                              >
+                                {count}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <span className="text-xs text-gray-500">
+                    分类排除：unsafe {categoryOk.excludedLabels.unsafe} 条 ·
+                    abstain {categoryOk.excludedLabels.abstain} 条
+                  </span>
+                  <p className="text-xs text-gray-400">{categoryOk.note}</p>
+                </div>
+              ) : categoryAgreement.status === 'insufficientSample' ? (
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <span className="rounded border border-amber-300 px-2 py-0.5 text-xs text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
+                    分类样本不足（{categoryAgreement.n}/
+                    {sampleCalibrationCard.threshold}），不下分类结论
+                  </span>
+                  <span className="text-xs text-gray-500">
+                    排除 unsafe {categoryAgreement.excludedLabels.unsafe} 条 ·
+                    abstain {categoryAgreement.excludedLabels.abstain} 条
+                  </span>
+                </div>
+              ) : (
+                <p className="mt-1 text-xs text-gray-500">
+                  分类一致性不适用：{categoryAgreement.note}
+                </p>
+              )}
+            </div>
+          ) : null}
+
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-gray-500">
+            {sampleCalibrationCard.runId ? (
+              <span>
+                运行{' '}
+                <span className="font-mono">
+                  {sampleCalibrationCard.runId.slice(0, 8)}
+                </span>
+              </span>
+            ) : null}
+            {sampleCalibrationCard.judgeSpecVersion ? (
+              <span>判官 {sampleCalibrationCard.judgeSpecVersion}</span>
+            ) : null}
+            {sampleCalibrationCard.metricFamily ? (
+              <span>
+                指标族{' '}
+                {sampleCalibrationCard.metricFamily === 'verdict3'
+                  ? '内部解决度'
+                  : sampleCalibrationCard.metricFamily}
+              </span>
+            ) : null}
+            {sampleCalibrationCard.unlinked > 0 ? (
+              <span>未提升 {sampleCalibrationCard.unlinked} 条</span>
+            ) : null}
+            {sampleCalibrationCard.unmatched > 0 ? (
+              <span>本次运行无结果 {sampleCalibrationCard.unmatched} 条</span>
+            ) : null}
+            {sampleCalibrationCard.unavailable > 0 ? (
+              <span>判官未判定 {sampleCalibrationCard.unavailable} 条</span>
+            ) : null}
+            {sampleCalibrationCard.excluded > 0 ? (
+              <span>人工侧不可用 {sampleCalibrationCard.excluded} 条</span>
+            ) : null}
+          </div>
+
+          {sampleCalibrationCard.disagreements.length > 0 ? (
+            <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs text-gray-600 dark:text-gray-300">
+              {sampleCalibrationCard.disagreements.map((item) => (
+                <li
+                  key={`${item.conversationId ?? item.caseId}-${item.labelerId}`}
+                >
+                  会话{' '}
+                  <span className="font-mono">
+                    {item.conversationId ?? item.caseId}
+                  </span>
+                  ：判官 {item.judgeVerdict} / 人工 {item.humanCorrectness}
+                  {item.judgeReason ? ` · 判官理由：${item.judgeReason}` : ''}
+                  {item.humanComment ? ` · 人工备注：${item.humanComment}` : ''}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="mt-1 text-xs text-gray-400">
+            {sampleCalibrationCard.note}
+          </div>
+        </div>
+      ) : sampleCalibrationError ? (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+          样本校准读取失败；旧后端或不支持该校准口径时不影响其他评测功能。
         </div>
       ) : null}
 

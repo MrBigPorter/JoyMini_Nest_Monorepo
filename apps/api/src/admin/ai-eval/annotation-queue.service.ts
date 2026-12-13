@@ -1,4 +1,6 @@
 import {
+  BadRequestException,
+  ConflictException,
   HttpException,
   Injectable,
   Logger,
@@ -33,6 +35,17 @@ import {
   trafficOf,
   type SamplingMessage,
 } from './production-sampling';
+import {
+  CALIBRATION_DATASET_NAME,
+  CALIBRATION_SOURCE,
+  calibrationExternalKey,
+  canonicalJson,
+  normalizePromotionExpectation,
+} from './calibration';
+import {
+  DEFAULT_EVAL_EXPECTED_OUTPUT_SCHEMA,
+  DEFAULT_EVAL_INPUT_SCHEMA,
+} from './eval-schema';
 
 export {
   ANNOTATION_GUIDELINE_VERSION,
@@ -64,7 +77,29 @@ export interface AnnotationRow {
   guidelineVersion: string | null;
   /** 预标注建议单独保留，人工改判后仍可追溯。 */
   prelabel: PrelabelSuggestion | null;
+  /** 该轮次已提升为校准样本时的样本锚点；未提升为 null。 */
+  sample?: AnnotationSampleLink | null;
   updatedAt: string | null;
+}
+
+/** 标注行对应的校准样本锚点；只暴露识别与状态，不带期望正文。 */
+export interface AnnotationSampleLink {
+  caseId: string;
+  externalKey: string;
+  isDeleted: boolean;
+  version: number;
+}
+
+/** 提升成功后的稳定返回；重复提升返回同一样本并标记 created=false。 */
+export interface CalibrationSamplePromotion {
+  created: boolean;
+  datasetId: string;
+  caseId: string;
+  externalKey: string;
+  sourceConversationId: string;
+  sourceTurn: number;
+  expect: Record<string, unknown>;
+  version: number;
 }
 
 /** 生产样本纳入哪些流量；默认值由环境决定（生产 real，其余 all）。 */
@@ -581,7 +616,66 @@ export class AnnotationQueueService {
             },
             orderBy: [{ conversationId: 'asc' }, { turn: 'asc' }],
           });
-    return mergeAnnotationRows(samples, saved, adminId);
+    return this.attachSampleLinks(
+      mergeAnnotationRows(samples, saved, adminId),
+    );
+  }
+
+  /**
+   * 标注行 → 校准样本锚点。整页只做一次批量查询，避免逐行往返；
+   * 未提升的行显式返回 null，页面据此区分「未提升 / 已提升」。
+   */
+  private async attachSampleLinks(
+    rows: AnnotationRow[],
+  ): Promise<AnnotationRow[]> {
+    const externalKeys = [
+      ...new Set(
+        rows
+          .filter((row) => row.conversationId)
+          .map((row) =>
+            calibrationExternalKey(row.conversationId as string, row.turn),
+          ),
+      ),
+    ];
+    if (externalKeys.length === 0) return rows;
+
+    const dataset = await this.prisma.aiEvalDataset.findUnique({
+      where: { name: CALIBRATION_DATASET_NAME },
+      select: { id: true },
+    });
+    if (!dataset) {
+      return rows.map((row) => ({ ...row, sample: null }));
+    }
+
+    const samples = await this.prisma.aiEvalCase.findMany({
+      where: { datasetId: dataset.id, externalKey: { in: externalKeys } },
+      select: {
+        id: true,
+        externalKey: true,
+        isDeleted: true,
+        version: true,
+      },
+    });
+    const byKey = new Map(
+      samples.map((sample) => [
+        sample.externalKey as string,
+        {
+          caseId: sample.id,
+          externalKey: sample.externalKey as string,
+          isDeleted: sample.isDeleted,
+          version: sample.version,
+        },
+      ]),
+    );
+
+    return rows.map((row) => ({
+      ...row,
+      sample: row.conversationId
+        ? (byKey.get(
+            calibrationExternalKey(row.conversationId, row.turn),
+          ) ?? null)
+        : null,
+    }));
   }
 
   private withStatus(
@@ -819,6 +913,206 @@ export class AnnotationQueueService {
         };
 
     return this.rowFromSave(adminId, sample, saved);
+  }
+
+  /**
+   * 把一轮生产会话提升为校准样本。
+   *
+   * 样本沿用 `AiEvalCase`：提升时冻结该轮问答，要求人工至少补一条期望，
+   * 并以 `(datasetId, externalKey)` 保证同一会话同一轮次幂等。重复提升
+   * 只有期望完全一致才返回原样本；期望不同以 409 拒绝，绝不静默覆盖。
+   */
+  async promoteConversationTurn(
+    adminId: string,
+    input: {
+      conversationId: string;
+      turn: number;
+      expect: unknown;
+    },
+  ): Promise<CalibrationSamplePromotion> {
+    const sample = await this.findProductionTurn(
+      input.conversationId,
+      input.turn,
+    );
+    if (!sample) throw new NotFoundException('Annotation row not found');
+
+    const expect = normalizePromotionExpectation(input.expect);
+    if (!expect) {
+      throw new BadRequestException(
+        '提升为校准样本需要至少一条期望要点',
+      );
+    }
+
+    const datasetId = await this.ensureCalibrationDataset(adminId);
+    const externalKey = calibrationExternalKey(
+      input.conversationId,
+      input.turn,
+    );
+    const expectedCanonical = canonicalJson(expect);
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        // 同一来源的并发提升串行化；唯一键仍作为最后一道兜底。
+        await tx.$queryRawUnsafe(
+          'SELECT pg_advisory_xact_lock(hashtext($1))::text',
+          `eval-promotion:${datasetId}:${externalKey}`,
+        );
+
+        const existing = await tx.aiEvalCase.findUnique({
+          where: {
+            datasetId_externalKey: { datasetId, externalKey },
+          },
+        });
+        if (existing) {
+          return this.promotionResultOf(
+            existing,
+            expect,
+            expectedCanonical,
+            externalKey,
+          );
+        }
+
+        const created = await tx.aiEvalCase.create({
+          data: {
+            datasetId,
+            externalKey,
+            question: sample.question,
+            answer: sample.answer,
+            expect: expect as Prisma.InputJsonValue,
+            expected: Prisma.JsonNull,
+            expectedAnswer: null,
+            metadata: Prisma.JsonNull,
+            tags: [],
+            source: CALIBRATION_SOURCE,
+            sourceConversationId: input.conversationId,
+            sourceTurn: input.turn,
+          },
+        });
+        await tx.aiEvalCaseVersion.create({
+          data: {
+            caseId: created.id,
+            version: created.version,
+            question: created.question,
+            answer: created.answer,
+            expect: created.expect as Prisma.InputJsonValue,
+            tags: (created.tags ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+            expected: Prisma.JsonNull,
+            expectedAnswer: null,
+            metadata: Prisma.JsonNull,
+            validFrom: created.createdAt,
+          },
+        });
+        await this.auditLog.recordTx(tx, {
+          module: AUDIT_MODULE.EVAL,
+          action: AUDIT_ACTION.ANNOTATION_SAVE,
+          target: `${input.conversationId}#${input.turn}`,
+          from: 'unpromoted',
+          to: `sample=${created.id}`,
+          actorId: adminId,
+        });
+
+        return {
+          created: true,
+          datasetId,
+          caseId: created.id,
+          externalKey,
+          sourceConversationId: input.conversationId,
+          sourceTurn: input.turn,
+          expect,
+          version: created.version,
+        };
+      });
+    } catch (error) {
+      if (!isPrismaUniqueConstraintError(error)) throw error;
+      // 并发请求同时通过查重时，唯一键只允许一个成功；另一方重读后
+      // 按同一套幂等规则返回原样本或 409，不把 500 抛给管理员。
+      const existing = await this.prisma.aiEvalCase.findUnique({
+        where: { datasetId_externalKey: { datasetId, externalKey } },
+      });
+      if (!existing) throw error;
+      return this.promotionResultOf(
+        existing,
+        expect,
+        expectedCanonical,
+        externalKey,
+      );
+    }
+  }
+
+  /** 首次创建校准数据集；并发首次创建撞唯一键时重读，不返回 500。 */
+  private async ensureCalibrationDataset(createdBy: string): Promise<string> {
+    const existing = await this.prisma.aiEvalDataset.findUnique({
+      where: { name: CALIBRATION_DATASET_NAME },
+      select: { id: true },
+    });
+    if (existing) return existing.id;
+
+    try {
+      const created = await this.prisma.aiEvalDataset.create({
+        data: {
+          name: CALIBRATION_DATASET_NAME,
+          description:
+            '从生产会话提升的校准样本；只用于评估判官口径，不进入质量指标。',
+          inputSchema: DEFAULT_EVAL_INPUT_SCHEMA as unknown as Prisma.InputJsonValue,
+          expectedOutputSchema:
+            DEFAULT_EVAL_EXPECTED_OUTPUT_SCHEMA as unknown as Prisma.InputJsonValue,
+          createdBy,
+        },
+        select: { id: true },
+      });
+      return created.id;
+    } catch (error) {
+      if (!isPrismaUniqueConstraintError(error)) throw error;
+      const raced = await this.prisma.aiEvalDataset.findUnique({
+        where: { name: CALIBRATION_DATASET_NAME },
+        select: { id: true },
+      });
+      if (!raced) throw error;
+      return raced.id;
+    }
+  }
+
+  /** 已有样本：已下架或期望不一致都显式失败；同期望返回原样本。 */
+  private promotionResultOf(
+    existing: {
+      id: string;
+      datasetId: string;
+      externalKey: string | null;
+      expect: Prisma.JsonValue;
+      version: number;
+      sourceConversationId: string | null;
+      sourceTurn: number | null;
+      isDeleted: boolean;
+    },
+    expect: Record<string, unknown>,
+    expectedCanonical: string,
+    externalKey: string,
+  ): CalibrationSamplePromotion {
+    if (existing.isDeleted) {
+      throw new ConflictException({
+        message: '该轮次已提升为校准样本，但样本已下架，未自动恢复',
+        caseId: existing.id,
+        externalKey,
+      });
+    }
+    if (canonicalJson(existing.expect) !== expectedCanonical) {
+      throw new ConflictException({
+        message: '该轮次已提升为校准样本且期望不同，未覆盖原样本',
+        caseId: existing.id,
+        externalKey,
+      });
+    }
+    return {
+      created: false,
+      datasetId: existing.datasetId,
+      caseId: existing.id,
+      externalKey,
+      sourceConversationId:
+        existing.sourceConversationId ?? '',
+      sourceTurn: existing.sourceTurn ?? 0,
+      expect,
+      version: existing.version,
+    };
   }
 
   private rowFromSave(

@@ -122,6 +122,7 @@ function createController() {
       .mockImplementation(() => Promise.resolve(history())),
     getRunDiff: jest.fn().mockImplementation(() => Promise.resolve(diff())),
     getRunCalibration: jest.fn(),
+    getSampleCalibration: jest.fn(),
     getRunEvidence: jest.fn(),
     updateDataset: jest
       .fn()
@@ -276,6 +277,67 @@ describe('AiEvalController 角色边界', () => {
       expect(roles).not.toContain(Role.VIEWER);
       expect(roles).not.toContain(Role.EDITOR);
     }
+  });
+
+  it('样本校准读取允许 VIEWER 并脱敏分歧明细', async () => {
+    const { controller, datasetService } = createController();
+    const roles = Reflect.getMetadata(
+      ROLES_KEY,
+      AiEvalController.prototype.getSampleCalibration,
+    ) as Role[];
+    expect(roles).toContain(Role.VIEWER);
+
+    datasetService.getSampleCalibration.mockResolvedValue({
+      scope: 'sample',
+      status: 'insufficientSample',
+      datasetId: 'ds-cal',
+      runId: 'run-cal',
+      n: 1,
+      disagreements: [
+        {
+          caseId: 'case-1',
+          conversationId: 'conv-1',
+          question: 'qa_eval_question_secret',
+          judgeVerdict: 'solved',
+          humanCorrectness: 'unsolved',
+          judgeReason: 'qa_eval_reason_secret',
+          humanComment: 'qa_eval_comment_secret',
+        },
+      ],
+    });
+
+    const result = await controller.getSampleCalibration(
+      Role.VIEWER,
+      ' run-cal ',
+    );
+
+    expect(datasetService.getSampleCalibration).toHaveBeenCalledWith({
+      runId: 'run-cal',
+    });
+    expect(result.disagreements[0]).toMatchObject({
+      caseId: 'case-1',
+      judgeVerdict: 'solved',
+      humanCorrectness: 'unsolved',
+      question: null,
+      judgeReason: null,
+      humanComment: null,
+    });
+    expect(result).toMatchObject({ status: 'insufficientSample', n: 1 });
+  });
+
+  it('样本校准未传 runId 时按最近一次运行读取', async () => {
+    const { controller, datasetService } = createController();
+    datasetService.getSampleCalibration.mockResolvedValue({
+      scope: 'sample',
+      status: 'noDataset',
+      disagreements: [],
+    });
+
+    await controller.getSampleCalibration(Role.ADMIN, '   ');
+
+    expect(datasetService.getSampleCalibration).toHaveBeenCalledWith({
+      runId: undefined,
+    });
   });
 
   it('发布门禁写入把模式、actor 与来源 IP 透传给服务', async () => {

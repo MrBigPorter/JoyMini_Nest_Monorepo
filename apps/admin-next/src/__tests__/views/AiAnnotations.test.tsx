@@ -11,6 +11,7 @@ const mockUseRequest = vi.hoisted(() => vi.fn());
 const mockQueue = vi.hoisted(() => vi.fn());
 const mockSave = vi.hoisted(() => vi.fn());
 const mockCalibration = vi.hoisted(() => vi.fn());
+const mockPromote = vi.hoisted(() => vi.fn());
 const mockSearchParams = vi.hoisted(() => ({
   current: new URLSearchParams(),
 }));
@@ -29,6 +30,7 @@ vi.mock('@/api', () => ({
     saveAnnotation: (...args: unknown[]) => mockSave(...args),
     getConversationCalibration: (...args: unknown[]) =>
       mockCalibration(...args),
+    promoteAnnotation: (...args: unknown[]) => mockPromote(...args),
   },
 }));
 
@@ -99,6 +101,16 @@ describe('AiAnnotationsPage', () => {
     mockSearchParams.current = new URLSearchParams();
     mockQueue.mockResolvedValue({ rows: [row], total: 1, done: 0 });
     mockCalibration.mockResolvedValue(null);
+    mockPromote.mockResolvedValue({
+      created: true,
+      datasetId: 'ds-cal',
+      caseId: 'cal-case-1',
+      externalKey: 'conv:conv-1:turn:1',
+      sourceConversationId: 'conv-1',
+      sourceTurn: 1,
+      expect: { mustMention: ['退款时效'] },
+      version: 1,
+    });
     wireQueue();
   });
 
@@ -260,6 +272,75 @@ describe('AiAnnotationsPage', () => {
     expect(within(card).getByText(/需 ≥20 条/)).toBeTruthy();
     expect(within(card).getByText(/不可校准 3 条/)).toBeTruthy();
     expect(within(card).queryByText(/%/)).toBeNull();
+  });
+
+  it('填写期望要点后提升为校准样本，按行拆分 mustMention', async () => {
+    render(<AiAnnotationsPage />);
+
+    fireEvent.click(screen.getByText('case-1#1'));
+
+    expect(screen.getByText('未提升')).toBeTruthy();
+    fireEvent.change(screen.getByTestId('expect-input'), {
+      target: { value: '退款时效 3-5 个工作日\n订单号必须出现' },
+    });
+    fireEvent.click(screen.getByText('提升为校准样本'));
+
+    await waitFor(() => {
+      expect(mockPromote).toHaveBeenCalledWith({
+        conversationId: 'conv-1',
+        turn: 1,
+        expect: { mustMention: ['退款时效 3-5 个工作日', '订单号必须出现'] },
+      });
+    });
+  });
+
+  it('期望为空时提升按钮不可点，不发请求', () => {
+    render(<AiAnnotationsPage />);
+
+    fireEvent.click(screen.getByText('case-1#1'));
+
+    const button = screen.getByText('提升为校准样本') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(mockPromote).not.toHaveBeenCalled();
+  });
+
+  it('已提升的行显示样本版本徽标，不再显示未提升', () => {
+    const promoted = {
+      ...row,
+      sample: {
+        caseId: 'cal-case-1',
+        externalKey: 'conv:conv-1:turn:1',
+        isDeleted: false,
+        version: 2,
+      },
+    };
+    wireQueue({ rows: [promoted], total: 1, done: 0 });
+    render(<AiAnnotationsPage />);
+
+    expect(screen.getByTestId('sample-badge')).toHaveTextContent(
+      '已提升 v2',
+    );
+    fireEvent.click(screen.getByText('case-1#1'));
+    expect(screen.queryByText('未提升')).toBeNull();
+    expect(screen.getAllByText(/已提升 v2/).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('不同期望提升返回 409 时提示未覆盖原样本', async () => {
+    mockPromote.mockRejectedValue({ response: { status: 409 } });
+    render(<AiAnnotationsPage />);
+
+    fireEvent.click(screen.getByText('case-1#1'));
+    fireEvent.change(screen.getByTestId('expect-input'), {
+      target: { value: '必须退款' },
+    });
+    fireEvent.click(screen.getByText('提升为校准样本'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('该轮次已提升为校准样本且期望不同，未覆盖原样本。'),
+      ).toBeTruthy();
+    });
   });
 
   it('带 runId 打开时只请求该运行并显示运行/用例徽标', async () => {

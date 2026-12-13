@@ -32,6 +32,7 @@ const mockGetRun = vi.hoisted(() => vi.fn());
 const mockGetRunDiff = vi.hoisted(() => vi.fn());
 const mockGetCaseHistory = vi.hoisted(() => vi.fn());
 const mockGetRunCalibration = vi.hoisted(() => vi.fn());
+const mockGetSampleCalibration = vi.hoisted(() => vi.fn());
 const mockStartRun = vi.hoisted(() => vi.fn());
 const mockCancelRun = vi.hoisted(() => vi.fn());
 const mockRagSearch = vi.hoisted(() => vi.fn());
@@ -55,6 +56,7 @@ vi.mock('ahooks', () => ({
 vi.mock('@/api', () => ({
   aiOpsApi: {
     getFeatures: mockGetFeatures,
+    getSampleCalibration: mockGetSampleCalibration,
     getTraces: (...args: unknown[]) => mockGetTraces(...args),
     getTrace: (...args: unknown[]) => mockGetTrace(...args),
   },
@@ -417,6 +419,7 @@ function wireEvalTab(
     evalEnabled: true,
   },
   kbTriggerData: unknown = kbTriggerIdle,
+  sampleCalibrationData: unknown = null,
 ) {
   let index = 0;
   let inEval = false;
@@ -429,8 +432,16 @@ function wireEvalTab(
         refreshAsync: mockKbTriggerRefresh,
       };
     if (typeof service === 'function') void (service as () => unknown)();
-    // 评测页的开关 hook 按所属页面识别：它先于六个数据 hook 注册，但不占数据槽位。
-    if (inEval && service === mockGetFeatures) return makeUseRequest(features);
+    // 评测页的开关 hook 按所属页面识别：它先于数据 hook 注册，每次渲染都从它重新计数，
+    // 这样样本校准/样本运行等附加 hook 不会把数据集与运行槽位带偏。
+    if (inEval && service === mockGetFeatures) {
+      index = 0;
+      return makeUseRequest(features);
+    }
+    // 样本校准是独立 hook，按服务身份路由，不占数据集/运行槽位。
+    if (inEval && service === mockGetSampleCalibration) {
+      return makeUseRequest(sampleCalibrationData);
+    }
     if (!inEval) {
       const slot = index % 4;
       index += 1;
@@ -448,14 +459,16 @@ function wireEvalTab(
         };
       return { ...makeUseRequest(datasets), refreshAsync: vi.fn() };
     }
-    const slot = index % 6;
+    // 0–5 是数据集/详情/运行/证据/差异/运行校准；第 7 个 hook 是样本运行状态。
+    const slot = index;
     index += 1;
     if (slot === 0) return makeUseRequest(datasetsData);
     if (slot === 1) return makeUseRequest(detail);
     if (slot === 2) return makeUseRequest(runData);
     if (slot === 3) return makeUseRequest(null);
     if (slot === 4) return makeUseRequest(diffData);
-    return makeUseRequest(calibrationData);
+    if (slot === 5) return makeUseRequest(calibrationData);
+    return makeUseRequest(null);
   });
   return () => {
     inEval = true;
@@ -485,8 +498,12 @@ function wireEvalTransitions(
         refreshAsync: mockKbTriggerRefresh,
       };
     if (typeof service === 'function') void (service as () => unknown)();
-    if (inEval && service === mockGetFeatures)
+    if (inEval && service === mockGetFeatures) {
+      index = 0;
       return makeUseRequest({ feedbackUiEnabled: true, evalEnabled: true });
+    }
+    if (inEval && service === mockGetSampleCalibration)
+      return makeUseRequest(null);
     if (!inEval) {
       const slot = index % 4;
       index += 1;
@@ -496,7 +513,7 @@ function wireEvalTransitions(
       if (slot === 2) return makeUseRequest({ list: [feedback], total: 1 });
       return makeUseRequest(datasets);
     }
-    const slot = index % 6;
+    const slot = index;
     index += 1;
     if (slot === 0)
       return { ...makeUseRequest(datasets), refresh: refreshDatasets };
@@ -561,6 +578,7 @@ describe('AiQualityPage', () => {
     mockListDatasets.mockResolvedValue(datasets);
     mockAddCases.mockResolvedValue({ id: 'ds-1', cases: [] });
     mockStartRun.mockResolvedValue({ id: 'run-new', status: 'RUNNING' });
+    mockGetSampleCalibration.mockResolvedValue(null);
     mockCancelRun.mockResolvedValue({ id: 'run-1', status: 'CANCELLED' });
     mockRagSearch.mockResolvedValue({ results: [], debug: {} });
     mockQualityStats.mockResolvedValue(stats);
@@ -3905,7 +3923,269 @@ describe('AiQualityPage', () => {
     });
   });
 
+  describe('样本校准卡', () => {
+    const sampleBase = {
+      scope: 'sample' as const,
+      threshold: 20,
+      datasetId: 'ds-cal',
+      runId: 'run-sample-1234abcd',
+      datasetVersionId: 'dsv-1',
+      judgeSpecVersion: 'judge-v3',
+      judgePromptHash: 'hash-1',
+      judgeModel: 'deepseek-chat',
+      metricFamily: 'verdict3',
+      n: 22,
+      excluded: 0,
+      unavailable: 1,
+      unlinked: 3,
+      unmatched: 2,
+      humanPassRate: 77.3,
+      judgePassRate: 90.9,
+      disagreements: [],
+      note: '一致率只用于评估判官口径，不进入任何指标或发布证据。',
+    };
+
+    function openWithSampleCalibration(sampleCalibration: unknown) {
+      // 样本校准是独立 hook，按服务身份路由，不占数据集/运行槽位。
+      const enterEval = wireEvalTab(
+        null,
+        null,
+        datasets,
+        kbRegressionStatus,
+        null,
+        null,
+        undefined,
+        kbTriggerIdle,
+        sampleCalibration,
+      );
+      render(<AiQualityPage />);
+      enterEval();
+      openTab('回归测试');
+    }
+
+    it('样本充足时显示一致率、两侧通过率与未纳入明细', async () => {
+      openWithSampleCalibration({
+        ...sampleBase,
+        status: 'ok',
+        agreements: 17,
+        agreementRate: 77.3,
+        disagreements: [
+          {
+            caseId: 'case-9',
+            conversationId: 'conv-9',
+            question: '退货怎么退',
+            judgeVerdict: 'solved',
+            humanCorrectness: 'unsolved',
+            judgeReason: '答非所问',
+            humanComment: '没解决',
+            labelerId: 'admin-1',
+          },
+        ],
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      expect(within(card).getByText('可校准')).toBeTruthy();
+      expect(within(card).getByText(/可比对样本 22 条/)).toBeTruthy();
+      expect(within(card).getByText(/一致 17 条/)).toBeTruthy();
+      expect(within(card).getByText(/一致率 77.3%/)).toBeTruthy();
+      expect(within(card).getByText(/人工通过率 77.3%/)).toBeTruthy();
+      expect(within(card).getByText(/判官通过率 90.9%/)).toBeTruthy();
+      // 运行只展示可辨识前缀，判官与指标族必须同屏可追溯。
+      expect(within(card).getByText('run-samp')).toBeTruthy();
+      expect(within(card).getByText(/判官 judge-v3/)).toBeTruthy();
+      expect(within(card).getByText(/内部解决度/)).toBeTruthy();
+      // 未提升 / 本次无结果 / 判官未判定必须显式列出，不能静默丢弃。
+      expect(within(card).getByText('未提升 3 条')).toBeTruthy();
+      expect(within(card).getByText('本次运行无结果 2 条')).toBeTruthy();
+      expect(within(card).getByText('判官未判定 1 条')).toBeTruthy();
+      expect(
+        within(card).getByText(/判官 solved \/ 人工 unsolved/),
+      ).toBeTruthy();
+    });
+
+    it('分类一致时渲染 3×3 矩阵、κ、加权 F1 与排除计数', async () => {
+      openWithSampleCalibration({
+        ...sampleBase,
+        status: 'ok',
+        agreements: 17,
+        agreementRate: 77.3,
+        categoryAgreement: {
+          status: 'ok',
+          labels: ['solved', 'partial', 'unsolved'],
+          n: 22,
+          agreements: 17,
+          agreementRate: 77.3,
+          cohenKappa: 0,
+          weightedF1: 0.674,
+          matrix: [
+            { judge: 'solved', human: 'solved', count: 17 },
+            { judge: 'solved', human: 'partial', count: 0 },
+            { judge: 'solved', human: 'unsolved', count: 5 },
+            { judge: 'partial', human: 'solved', count: 0 },
+            { judge: 'partial', human: 'partial', count: 0 },
+            { judge: 'partial', human: 'unsolved', count: 0 },
+            { judge: 'unsolved', human: 'solved', count: 0 },
+            { judge: 'unsolved', human: 'partial', count: 0 },
+            { judge: 'unsolved', human: 'unsolved', count: 0 },
+          ],
+          excludedLabels: { unsafe: 0, abstain: 1 },
+          note: '分类一致率、κ 与加权 F1 只用于评估判官口径，不进入指标或发布证据。',
+        },
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      const category = await within(card).findByTestId('category-agreement');
+      expect(within(category).getByText(/分类样本 22 条/)).toBeTruthy();
+      expect(within(category).getByText(/对角一致 17 条/)).toBeTruthy();
+      expect(within(category).getByText('分类一致率 77.3%')).toBeTruthy();
+      expect(within(category).getByText("Cohen's κ 0.000")).toBeTruthy();
+      expect(within(category).getByText('加权 F1 0.674')).toBeTruthy();
+      // 矩阵表头：行 = 判官，列 = 人工，三类都出现。
+      expect(within(category).getAllByText('解决').length).toBeGreaterThan(0);
+      expect(within(category).getAllByText('部分').length).toBeGreaterThan(0);
+      expect(within(category).getAllByText('未解决').length).toBeGreaterThan(0);
+      // 对角 17 与判官 solved / 人工 unsolved 的 5 都应出现在矩阵里。
+      expect(within(category).getAllByText('17').length).toBeGreaterThan(0);
+      expect(within(category).getAllByText('5').length).toBeGreaterThan(0);
+      expect(
+        within(category).getByText(/unsafe 0 条 · abstain 1 条/),
+      ).toBeTruthy();
+    });
+
+    it('二元可校准但分类样本不足时，分类部分只显示门槛', async () => {
+      openWithSampleCalibration({
+        ...sampleBase,
+        status: 'ok',
+        agreements: 17,
+        agreementRate: 77.3,
+        categoryAgreement: {
+          status: 'insufficientSample',
+          n: 17,
+          excludedLabels: { unsafe: 3, abstain: 0 },
+          note: '分类样本不足（17/20）：不下分类结论。',
+        },
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      const category = await within(card).findByTestId('category-agreement');
+      expect(
+        within(category).getByText(/分类样本不足（17\/20）/),
+      ).toBeTruthy();
+      expect(within(category).getByText(/unsafe 3 条/)).toBeTruthy();
+      expect(within(category).queryByText(/分类一致率/)).toBeNull();
+      expect(within(category).queryByText(/Cohen's κ/)).toBeNull();
+    });
+
+    it('外部指标族只显示分类一致性不适用', async () => {
+      openWithSampleCalibration({
+        ...sampleBase,
+        metricFamily: 'answer_accuracy-v3',
+        categoryAgreement: {
+          status: 'notApplicable',
+          note: '外部指标族按 answer_accuracy 二元配对，不适用三分类一致性。',
+        },
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      const category = await within(card).findByTestId('category-agreement');
+      expect(
+        within(category).getByText(/分类一致性不适用：外部指标族/),
+      ).toBeTruthy();
+      expect(within(category).queryByText(/分类一致率/)).toBeNull();
+    });
+
+    it('样本不足时只显示门槛进度，不渲染任何百分比', async () => {
+      openWithSampleCalibration({
+        ...sampleBase,
+        status: 'insufficientSample',
+        n: 10,
+        unavailable: 0,
+        unlinked: 0,
+        unmatched: 0,
+        humanPassRate: null,
+        judgePassRate: null,
+        note: '样本不足（10/20）：不下结论，仅列出分歧明细供人工判断。',
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      expect(within(card).getByText('样本不足')).toBeTruthy();
+      // 门槛进度在徽标与备注里都会出现，但必须明确写出 n/threshold。
+      expect(
+        within(card).getAllByText(/样本不足（10\/20）/).length,
+      ).toBeGreaterThan(0);
+      expect(within(card).getAllByText(/不下结论/).length).toBeGreaterThan(0);
+      expect(within(card).queryByText(/%/)).toBeNull();
+    });
+
+    it('没有校准数据集时说明原因并禁用判分按钮', async () => {
+      openWithSampleCalibration({
+        ...sampleBase,
+        status: 'noDataset',
+        datasetId: null,
+        runId: null,
+        datasetVersionId: null,
+        judgeSpecVersion: null,
+        judgePromptHash: null,
+        judgeModel: null,
+        metricFamily: null,
+        n: 0,
+        unavailable: 0,
+        unlinked: 0,
+        unmatched: 0,
+        humanPassRate: null,
+        judgePassRate: null,
+        note: '尚未创建校准数据集：先在标注页提升至少一条样本。',
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      expect(within(card).getByText('尚无校准样本')).toBeTruthy();
+      expect(
+        within(card).getAllByText(/先在标注页提升至少一条样本/).length,
+      ).toBeGreaterThan(0);
+      expect(
+        (within(card).getByText('运行校准判分') as HTMLButtonElement).disabled,
+      ).toBe(true);
+    });
+
+    it('显式触发校准判分时以 STORED 模式启动运行', async () => {
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      openWithSampleCalibration({
+        ...sampleBase,
+        status: 'noRun',
+        runId: null,
+        datasetVersionId: null,
+        judgeSpecVersion: null,
+        judgePromptHash: null,
+        judgeModel: null,
+        metricFamily: null,
+        n: 0,
+        unavailable: 0,
+        unlinked: 0,
+        unmatched: 0,
+        humanPassRate: null,
+        judgePassRate: null,
+        note: '校准数据集还没有完成的判分运行，点「运行校准判分」开始。',
+      });
+
+      const card = await screen.findByTestId('sample-calibration');
+      expect(within(card).getByText('尚未判分')).toBeTruthy();
+      const startButton = within(card).getByText(
+        '运行校准判分',
+      ) as HTMLButtonElement;
+      expect(startButton.disabled).toBe(false);
+      fireEvent.click(startButton);
+
+      await waitFor(() =>
+        expect(mockStartRun).toHaveBeenCalledWith('ds-cal', {
+          mode: 'STORED',
+        }),
+      );
+      expect(confirmSpy).toHaveBeenCalled();
+    });
+  });
+
   describe('幽灵值与量纲', () => {
+
     const baseRun = {
       id: 'base-run-1',
       datasetId: 'ds-1',

@@ -3513,6 +3513,16 @@ export interface AiAnnotationRow {
   runId?: string | null;
   /** 运行作用域下该会话对应的用例；生产窗口样本为 null。 */
   evalCaseId?: string | null;
+  /**
+   * 该轮次在校准数据集中的样本锚点；null 表示尚未提升为校准样本。
+   * 提升后才能补期望并参与样本级校准。
+   */
+  sample?: {
+    caseId: string;
+    externalKey: string;
+    isDeleted: boolean;
+    version: number;
+  } | null;
   source?: string;
   language?: string;
   intent?: string;
@@ -3533,3 +3543,87 @@ export interface AiAnnotationRow {
   } | null;
   updatedAt: string | null;
 }
+
+/** 会话轮次提升为校准样本的结果；重复提升同期望返回 created=false。 */
+export interface CalibrationSamplePromotion {
+  created: boolean;
+  datasetId: string;
+  caseId: string;
+  externalKey: string;
+  sourceConversationId: string;
+  sourceTurn: number;
+  expect: Record<string, unknown>;
+  version: number;
+}
+
+export type CategoryLabel = 'solved' | 'partial' | 'unsolved';
+
+/**
+ * 样本级三分类一致性。只有内部 verdict3 才有矩阵；外部指标族返回
+ * notApplicable，分类样本不足时不得渲染任何百分比。
+ */
+export type CategoryAgreement =
+  | {
+      status: 'ok';
+      labels: CategoryLabel[];
+      /** 分类样本量，可能小于二元 n（unsafe / abstain 被排除）。 */
+      n: number;
+      agreements: number;
+      agreementRate: number;
+      /** pe=1 时无定义，后端返回 null。 */
+      cohenKappa: number | null;
+      weightedF1: number;
+      /** 行 = 判官，列 = 人工；固定 9 项。 */
+      matrix: Array<{
+        judge: CategoryLabel;
+        human: CategoryLabel;
+        count: number;
+      }>;
+      excludedLabels: { unsafe: number; abstain: number };
+      note: string;
+    }
+  | {
+      status: 'insufficientSample';
+      n: number;
+      excludedLabels: { unsafe: number; abstain: number };
+      note: string;
+    }
+  | { status: 'notApplicable'; note: string };
+
+/**
+ * 样本级校准结果。n<20 时后端结构上不给 agreements / agreementRate，
+ * 页面只能显示「样本不足」，不得渲染成 0%。
+ */
+type SampleCalibrationBase = {
+  scope: 'sample';
+  threshold: number;
+  datasetId: string | null;
+  runId: string | null;
+  datasetVersionId: string | null;
+  judgeSpecVersion: string | null;
+  judgePromptHash: string | null;
+  judgeModel: string | null;
+  metricFamily: string | null;
+  categoryAgreement?: CategoryAgreement;
+  n: number;
+  excluded: number;
+  unavailable: number;
+  /** 有会话标注但未提升为校准样本的条数。 */
+  unlinked: number;
+  /** 已提升但本次运行没有判分结果的条数。 */
+  unmatched: number;
+  humanPassRate: number | null;
+  judgePassRate: number | null;
+  disagreements: RunCalibrationDisagreement[];
+  note: string;
+};
+
+export type SampleCalibration = SampleCalibrationBase &
+  (
+    | {
+        status: 'ok';
+        agreements: number;
+        agreementRate: number;
+      }
+    | { status: 'noDataset' | 'noRun' | 'insufficientSample' }
+  );

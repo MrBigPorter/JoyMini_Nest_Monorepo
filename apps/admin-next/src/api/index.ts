@@ -1752,6 +1752,16 @@ export const aiOpsApi = {
       `/v1/admin/ai-eval/annotations/${encodeURIComponent(caseId)}/${turn}`,
       labels,
     ),
+  /** POST /v1/admin/ai-eval/annotations/promote — 会话轮次提升为校准样本 */
+  promoteAnnotation: (data: {
+    conversationId: string;
+    turn: number;
+    expect: string | Record<string, unknown>;
+  }) =>
+    http.post<import('@/type/types').CalibrationSamplePromotion>(
+      '/v1/admin/ai-eval/annotations/promote',
+      data,
+    ),
   /** GET /v1/admin/ai-eval/annotations/export — 导出 JSONL（兼容离线脚本） */
   exportAnnotations: () =>
     http.get<{ jsonl: string }>('/v1/admin/ai-eval/annotations/export'),
@@ -1759,6 +1769,12 @@ export const aiOpsApi = {
   getConversationCalibration: () =>
     http.get<import('@/type/types').ConversationCalibration>(
       '/v1/admin/ai-eval/annotations/calibration',
+    ),
+  /** GET /v1/admin/ai-eval/annotations/calibration/samples — 样本级判官校准 */
+  getSampleCalibration: (runId?: string) =>
+    http.get<import('@/type/types').SampleCalibration>(
+      '/v1/admin/ai-eval/annotations/calibration/samples',
+      runId ? { runId } : undefined,
     ),
   /** GET /v1/admin/ai-eval/reports — 定时评测报告 */
   getEvalReports: (limit = 20) =>

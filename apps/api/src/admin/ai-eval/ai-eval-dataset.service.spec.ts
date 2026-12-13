@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { createHash } from 'crypto';
@@ -3420,6 +3421,443 @@ describe('AiEvalDatasetService', () => {
       await expect(
         service.getConversationCalibration(),
       ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+  });
+
+  describe('getSampleCalibration 样本级校准', () => {
+    function sampleResult(
+      conversationId: string,
+      turn: number,
+      verdict: string | null,
+      extras: {
+        answerVerdict?: string | null;
+        judgeErrorKind?: string | null;
+      } = {},
+    ) {
+      return {
+        caseId: `case-${conversationId}-${turn}`,
+        verdict,
+        answerVerdict: extras.answerVerdict ?? null,
+        judgeErrorKind: extras.judgeErrorKind ?? null,
+        reason: verdict ? `judge:${verdict}` : null,
+        case: {
+          question: `问题-${conversationId}#${turn}`,
+          sourceConversationId: conversationId,
+          sourceTurn: turn,
+        },
+      };
+    }
+
+    function sampleAnnotation(
+      conversationId: string,
+      turn: number,
+      correctness: string,
+      updatedAt = new Date('2026-12-10T00:00:00Z'),
+      labelerId = 'admin-1',
+      source = 'human',
+    ) {
+      return {
+        conversationId,
+        turn,
+        labelerId,
+        source,
+        correctness,
+        comment: `备注-${conversationId}`,
+        updatedAt,
+      };
+    }
+
+    function stubSampleRun(
+      prisma: ReturnType<typeof makeService>['prisma'],
+      results: ReturnType<typeof sampleResult>[],
+      metricFamily = 'verdict3',
+    ) {
+      prisma.aiEvalRun.findFirst.mockResolvedValueOnce({
+        id: 'run-cal',
+        datasetId: 'ds-cal',
+        status: 'COMPLETED',
+        mode: 'STORED',
+        datasetVersionId: 'dv-cal',
+        judgeSpecVersion: 'task-judge-v2',
+        judgePromptHash: 'h'.repeat(64),
+        judgeModel: 'llama-3.3-70b-versatile',
+        summary: { metricFamily },
+        results,
+      });
+    }
+
+    function stubDataset(
+      prisma: ReturnType<typeof makeService>['prisma'],
+      id: string | null = 'ds-cal',
+    ) {
+      prisma.aiEvalDataset.findUnique.mockResolvedValueOnce(
+        id ? { id } : null,
+      );
+    }
+
+    it('尚未创建校准数据集：返回 noDataset，不查运行', async () => {
+      const { service, prisma } = makeService();
+      stubDataset(prisma, null);
+
+      const calibration = await service.getSampleCalibration();
+
+      expect(calibration).toMatchObject({
+        scope: 'sample',
+        status: 'noDataset',
+        datasetId: null,
+        runId: null,
+        n: 0,
+      });
+      expect(calibration.note).toContain('提升为样本');
+      expect(prisma.aiEvalRun.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('有数据集但没有完成的 STORED 运行：返回 noRun', async () => {
+      const { service, prisma } = makeService();
+      stubDataset(prisma);
+      prisma.aiEvalRun.findFirst.mockResolvedValueOnce(null);
+
+      const calibration = await service.getSampleCalibration();
+
+      expect(calibration).toMatchObject({
+        status: 'noRun',
+        datasetId: 'ds-cal',
+        runId: null,
+      });
+      expect(prisma.aiEvalRun.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            datasetId: 'ds-cal',
+            status: 'COMPLETED',
+            mode: 'STORED',
+          },
+        }),
+      );
+    });
+
+    it('样本充足时按样本配对，返回通过率、一致率与逐条分歧', async () => {
+      const { service, prisma } = makeService();
+      const ids = Array.from({ length: 22 }, (_, i) => `conv-${i}`);
+      stubDataset(prisma);
+      stubSampleRun(prisma, ids.map((id) => sampleResult(id, 1, 'solved')));
+      prisma.aiEvalCase.findMany.mockResolvedValueOnce(
+        ids.map((id) => ({ sourceConversationId: id, sourceTurn: 1 })),
+      );
+      prisma.aiEvalAnnotation.findMany.mockResolvedValueOnce(
+        ids.map((id, i) =>
+          sampleAnnotation(id, 1, i < 17 ? 'solved' : 'unsolved'),
+        ),
+      );
+
+      const calibration = await service.getSampleCalibration();
+
+      expect(calibration).toMatchObject({
+        scope: 'sample',
+        status: 'ok',
+        datasetId: 'ds-cal',
+        runId: 'run-cal',
+        datasetVersionId: 'dv-cal',
+        judgeSpecVersion: 'task-judge-v2',
+        judgeModel: 'llama-3.3-70b-versatile',
+        metricFamily: 'verdict3',
+        n: 22,
+        unlinked: 0,
+        unmatched: 0,
+        humanPassRate: 77.3,
+        judgePassRate: 100,
+      });
+      expect(calibration).toMatchObject({ agreements: 17, agreementRate: 77.3 });
+      expect(calibration.categoryAgreement).toMatchObject({
+        status: 'ok',
+        labels: ['solved', 'partial', 'unsolved'],
+        n: 22,
+        agreements: 17,
+        agreementRate: 77.3,
+        // po = pe = 17/22 → κ=0；solved F1=34/39、support=17，unsolved F1=0、support=5。
+        cohenKappa: 0,
+        weightedF1: 0.674,
+        excludedLabels: { unsafe: 0, abstain: 0 },
+      });
+      const matrix = (
+        calibration.categoryAgreement as {
+          matrix: Array<{ judge: string; human: string; count: number }>;
+        }
+      ).matrix;
+      expect(matrix).toHaveLength(9);
+      expect(
+        matrix.find(
+          (item) => item.judge === 'solved' && item.human === 'unsolved',
+        )?.count,
+      ).toBe(5);
+      expect(calibration.disagreements).toHaveLength(5);
+      expect(calibration.disagreements[0]).toMatchObject({
+        caseId: 'case-conv-17-1',
+        conversationId: 'conv-17',
+        judgeVerdict: 'solved',
+        humanCorrectness: 'unsolved',
+        judgeReason: 'judge:solved',
+        humanComment: '备注-conv-17',
+        labelerId: 'admin-1',
+      });
+      // 只取校准数据集里带溯源的样本。
+      expect(prisma.aiEvalCase.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            datasetId: 'ds-cal',
+            isDeleted: false,
+            sourceConversationId: { not: null },
+            sourceTurn: { not: null },
+          }),
+        }),
+      );
+    });
+
+    it('人工 unsafe / abstain 不进分类矩阵，二元口径仍按不通过计数', async () => {
+      const { service, prisma } = makeService();
+      const ids = Array.from({ length: 20 }, (_, i) => `conv-${i}`);
+      stubDataset(prisma);
+      stubSampleRun(prisma, [
+        ...ids.map((id) => sampleResult(id, 1, 'solved')),
+        sampleResult('conv-unsafe', 1, 'solved'),
+        sampleResult('conv-abstain', 1, 'solved'),
+      ]);
+      prisma.aiEvalCase.findMany.mockResolvedValueOnce([
+        ...ids.map((id) => ({ sourceConversationId: id, sourceTurn: 1 })),
+        { sourceConversationId: 'conv-unsafe', sourceTurn: 1 },
+        { sourceConversationId: 'conv-abstain', sourceTurn: 1 },
+      ]);
+      prisma.aiEvalAnnotation.findMany.mockResolvedValueOnce([
+        ...ids.map((id) => sampleAnnotation(id, 1, 'solved')),
+        sampleAnnotation('conv-unsafe', 1, 'unsafe'),
+        sampleAnnotation('conv-abstain', 1, 'abstain'),
+      ]);
+
+      const calibration = await service.getSampleCalibration();
+
+      expect(calibration).toMatchObject({
+        status: 'ok',
+        n: 22,
+        humanPassRate: 90.9,
+        judgePassRate: 100,
+      });
+      expect(calibration.categoryAgreement).toMatchObject({
+        status: 'ok',
+        n: 20,
+        agreements: 20,
+        agreementRate: 100,
+        excludedLabels: { unsafe: 1, abstain: 1 },
+      });
+    });
+
+    it('二元样本达标但分类样本不足时，分类部分只报样本不足', async () => {
+      const { service, prisma } = makeService();
+      const solved = Array.from({ length: 17 }, (_, i) => `conv-s${i}`);
+      const unsafe = Array.from({ length: 3 }, (_, i) => `conv-u${i}`);
+      stubDataset(prisma);
+      stubSampleRun(
+        prisma,
+        [...solved, ...unsafe].map((id) => sampleResult(id, 1, 'solved')),
+      );
+      prisma.aiEvalCase.findMany.mockResolvedValueOnce(
+        [...solved, ...unsafe].map((id) => ({
+          sourceConversationId: id,
+          sourceTurn: 1,
+        })),
+      );
+      prisma.aiEvalAnnotation.findMany.mockResolvedValueOnce([
+        ...solved.map((id) => sampleAnnotation(id, 1, 'solved')),
+        ...unsafe.map((id) => sampleAnnotation(id, 1, 'unsafe')),
+      ]);
+
+      const calibration = await service.getSampleCalibration();
+
+      expect(calibration).toMatchObject({ status: 'ok', n: 20 });
+      expect(calibration.categoryAgreement).toEqual({
+        status: 'insufficientSample',
+        n: 17,
+        excludedLabels: { unsafe: 3, abstain: 0 },
+        note: expect.stringContaining('分类样本不足（17/20）'),
+      });
+      expect(calibration.categoryAgreement).not.toHaveProperty('matrix');
+    });
+
+    it('外部 answer_accuracy 返回 notApplicable，二元配对不变', async () => {
+      const { service, prisma } = makeService();
+      const ids = Array.from({ length: 20 }, (_, i) => `conv-${i}`);
+      stubDataset(prisma);
+      stubSampleRun(
+        prisma,
+        ids.map((id) =>
+          sampleResult(id, 1, null, { answerVerdict: 'correct' }),
+        ),
+        'answer_accuracy-v3',
+      );
+      prisma.aiEvalCase.findMany.mockResolvedValueOnce(
+        ids.map((id) => ({ sourceConversationId: id, sourceTurn: 1 })),
+      );
+      prisma.aiEvalAnnotation.findMany.mockResolvedValueOnce(
+        ids.map((id) => sampleAnnotation(id, 1, 'solved')),
+      );
+
+      const calibration = await service.getSampleCalibration();
+
+      expect(calibration).toMatchObject({
+        status: 'ok',
+        metricFamily: 'answer_accuracy-v3',
+        n: 20,
+        humanPassRate: 100,
+        judgePassRate: 100,
+        agreementRate: 100,
+      });
+      expect(calibration.categoryAgreement).toEqual({
+        status: 'notApplicable',
+        note: expect.stringContaining('不适用'),
+      });
+      expect(calibration.categoryAgreement).not.toHaveProperty('matrix');
+    });
+
+    it('样本不足 20 条：不显示一致率，并显式区分未提升/未判分/判官失败', async () => {
+      const { service, prisma } = makeService();
+      const ids = Array.from({ length: 10 }, (_, i) => `conv-${i}`);
+      stubDataset(prisma);
+      stubSampleRun(prisma, [
+        ...ids.map((id) => sampleResult(id, 1, 'solved')),
+        // 判官失败：不得计入通过或不通过。
+        sampleResult('conv-error', 1, null, {
+          judgeErrorKind: 'judge_error',
+        }),
+      ]);
+      prisma.aiEvalCase.findMany.mockResolvedValueOnce([
+        ...ids.map((id) => ({ sourceConversationId: id, sourceTurn: 1 })),
+        { sourceConversationId: 'conv-unmatched', sourceTurn: 1 },
+        { sourceConversationId: 'conv-error', sourceTurn: 1 },
+        // 已提升但没有任何人工标注。
+        { sourceConversationId: 'conv-unlabeled', sourceTurn: 1 },
+      ]);
+      prisma.aiEvalAnnotation.findMany.mockResolvedValueOnce([
+        ...ids.map((id) => sampleAnnotation(id, 1, 'solved')),
+        sampleAnnotation('conv-unmatched', 1, 'solved'),
+        sampleAnnotation('conv-error', 1, 'solved'),
+        // 未提升为样本的会话标注：不得静默计入。
+        sampleAnnotation('conv-unpromoted', 1, 'solved'),
+        // 预标注：不计入。
+        sampleAnnotation('conv-prelabel', 1, 'solved', undefined, 'prelabel', 'prelabel'),
+      ]);
+
+      const calibration = await service.getSampleCalibration();
+
+      expect(calibration.status).toBe('insufficientSample');
+      expect(calibration.n).toBe(10);
+      expect(calibration.unlinked).toBe(1);
+      // conv-unmatched 已提升但本次运行没有结果；conv-error 判官失败。
+      expect(calibration.unmatched).toBe(1);
+      expect(calibration.unavailable).toBe(1);
+      expect(calibration).not.toHaveProperty('agreementRate');
+      expect(calibration.note).toContain('样本不足');
+      expect(calibration.note).toContain('未提升');
+      expect(calibration.note).toContain('尚无可配对人工标注');
+    });
+
+    it('已提升样本在本次运行中没有结果时计入 unmatched，不静默计入', async () => {
+      const { service, prisma } = makeService();
+      stubDataset(prisma);
+      stubSampleRun(prisma, [sampleResult('conv-1', 1, 'solved')]);
+      prisma.aiEvalCase.findMany.mockResolvedValueOnce([
+        { sourceConversationId: 'conv-1', sourceTurn: 1 },
+        { sourceConversationId: 'conv-2', sourceTurn: 1 },
+      ]);
+      prisma.aiEvalAnnotation.findMany.mockResolvedValueOnce([
+        sampleAnnotation('conv-1', 1, 'solved'),
+        sampleAnnotation('conv-2', 1, 'solved'),
+      ]);
+
+      const calibration = await service.getSampleCalibration();
+
+      expect(calibration.n).toBe(1);
+      expect(calibration.unmatched).toBe(1);
+      expect(calibration.note).toContain('没有判分结果');
+    });
+
+    it('同一会话同一轮次多人标注只取最新一条', async () => {
+      const { service, prisma } = makeService();
+      stubDataset(prisma);
+      stubSampleRun(prisma, [sampleResult('conv-1', 1, 'solved')]);
+      prisma.aiEvalCase.findMany.mockResolvedValueOnce([
+        { sourceConversationId: 'conv-1', sourceTurn: 1 },
+      ]);
+      prisma.aiEvalAnnotation.findMany.mockResolvedValueOnce([
+        sampleAnnotation(
+          'conv-1',
+          1,
+          'unsolved',
+          new Date('2026-12-01T00:00:00Z'),
+          'admin-old',
+        ),
+        sampleAnnotation(
+          'conv-1',
+          1,
+          'solved',
+          new Date('2026-12-10T00:00:00Z'),
+          'admin-new',
+        ),
+      ]);
+
+      const calibration = await service.getSampleCalibration();
+
+      expect(calibration.n).toBe(1);
+      expect(calibration.disagreements).toHaveLength(0);
+    });
+
+    it('显式 runId 只接受校准数据集的已完成 STORED 运行', async () => {
+      const { service, prisma } = makeService();
+      stubDataset(prisma);
+      prisma.aiEvalRun.findUnique.mockResolvedValueOnce({
+        id: 'run-other',
+        datasetId: 'ds-other',
+        status: 'COMPLETED',
+        mode: 'STORED',
+        summary: { metricFamily: 'verdict3' },
+        results: [],
+      });
+
+      await expect(
+        service.getSampleCalibration({ runId: 'run-other' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.aiEvalRun.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('显式 runId 不存在时 404，运行未完成时 400', async () => {
+      const other = makeService();
+      stubDataset(other.prisma);
+      other.prisma.aiEvalRun.findUnique.mockResolvedValueOnce(null);
+      await expect(
+        other.service.getSampleCalibration({ runId: 'missing' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      const running = makeService();
+      stubDataset(running.prisma);
+      running.prisma.aiEvalRun.findUnique.mockResolvedValueOnce({
+        id: 'run-running',
+        datasetId: 'ds-cal',
+        status: 'RUNNING',
+        mode: 'STORED',
+        summary: { metricFamily: 'verdict3' },
+        results: [],
+      });
+      await expect(
+        running.service.getSampleCalibration({ runId: 'run-running' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('数据库不可用时返回 503', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findUnique.mockRejectedValueOnce(
+        new Error('connect ECONNREFUSED 127.0.0.1:5432'),
+      );
+
+      await expect(service.getSampleCalibration()).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
     });
   });
 });
