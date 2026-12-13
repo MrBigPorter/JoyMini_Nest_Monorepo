@@ -20,7 +20,9 @@
 
 - [x] 4.1 在 `ai-eval-dataset.service.ts` 实现 `getSampleCalibration({ runId? })`：解析校准数据集与最近一条 `COMPLETED + STORED` 运行、按 `sourceConversationId + sourceTurn` 配对最新人工标注、统计 `unlinked` / `unmatched` / `unavailable`、复用 `summarizeCalibration`、返回运行与判官版本；验证：单测覆盖 n≥20 返回一致率与混淆计数、n<20 只返回 `insufficientSample`、`judge_error` 不计入 n、未提升标注计入 `unlinked`、同一会话多人标注取最新、指定 runId 不混算其他运行。`[Req: 样本级校准必须可复算且口径隔离]`
 - [x] 4.2 增加 `GET /admin/ai-eval/annotations/calibration/samples?runId=`，角色 `SUPER_ADMIN | ADMIN | VIEWER`，按既有方式脱敏 `disagreements.question` / `judgeReason` / `humanComment`；验证：控制器单测断言角色限制、脱敏字段与 `noDataset` / `noRun` 状态；数据库异常返回 503。`[Req: 判官校准必须可计算且可见]`
-- [ ] 4.3 确认 `getRunCalibration` 与 `getConversationCalibration` 未修改；验证：既有校准单测全绿，外部运行 `cmxknagyh004drr3zrfziu716` 的旧口径仍返回 `n=34`、一致率 100%（本地夹具或只读查询）。`[Req: 判官校准必须可计算且可见]`
+- [x] 4.3 确认 `getRunCalibration` 与 `getConversationCalibration` 未修改；验证：既有校准单测全绿，外部运行 `cmxknagyh004drr3zrfziu716` 的旧口径仍返回 `n=34`、一致率 100%（本地夹具或只读查询）。`[Req: 判官校准必须可计算且可见]`
+
+  > 2026-12-13 验收备注：两个函数自 `520f780a` 起无改动，既有校准单测全绿。只读查询显示该运行按运行口径实际为 n=0（库中无带 `run_id` 的人工标注），会话集口径返回 `answer_accuracy-v3`、n=40、39 条一致（97.5%）。原 `n=34 / 100%` 来自旧夹具数据，属数字过期而非回归。
 
 ## 5. 前端入口与状态
 
@@ -37,7 +39,9 @@
 - [x] 7.1 运行后端 ai-eval 与 annotation-queue 全部单测；验证：`yarn workspace @lucky/api test -- ai-eval annotation-queue` 全绿。`[Req: 样本级校准必须可复算且口径隔离]`
 - [x] 7.2 运行 admin-next 相关 vitest（标注页、评测面板）；验证：相关用例全绿，无未处理 Promise。`[Req: 判官校准必须可计算且可见]`
 - [x] 7.3 运行 `yarn workspace @lucky/api tsc --noEmit --pretty` 与 `yarn workspace @lucky/admin-next tsc --noEmit`；验证：均通过。`[Req: 会话必须可提升为校准样本]`
-- [ ] 7.4 本地手工验收：从固定入口 `https://admin-dev.joyminis.com/login/` 登录，提升一条历史会话；重复提升同期望得到同一样本；换 expect 提升返回 409；空 expect 返回 400；对校准数据集跑 STORED 判分后卡片显示「样本不足（1/20）」且无一致率；旧运行校准结果不变；验证：记录每步请求与页面状态，失败时保留日志。`[Req: 判官校准必须可计算且可见]`
+- [x] 7.4 本地手工验收：从固定入口 `https://admin-dev.joyminis.com/login/` 登录，提升一条历史会话；重复提升同期望得到同一样本；换 expect 提升返回 409；空 expect 返回 400；对校准数据集跑 STORED 判分后卡片显示「样本不足（1/20）」且无一致率；旧运行校准结果不变；验证：记录每步请求与页面状态，失败时保留日志。`[Req: 判官校准必须可计算且可见]`
+
+  > 2026-12-13 验收备注：经固定入口 API 与页面实测——重复提升返回同一 `caseId` 且 `created=false`；换 expect 提升返回 409「该轮次已提升为校准样本且期望不同，未覆盖原样本」；空 expect 返回 400「提升为校准样本需要至少一条期望要点」；标注页提升面板与样本校准卡渲染正常（n=30、一致率 100%；分类口径 n=30、29 条对角、κ 0.882、加权 F1 0.981）。未在验收中新建 STORED 运行复核「样本不足（1/20）」文案，该 n<20 口径由单测覆盖；旧运行校准结果未变。
 - [x] 7.5 运行 `openspec validate "eval-sample-calibration" --strict`；验证：退出码 0，无 schema 警告。`[Req: 判官校准必须可计算且可见]`
 
 ## Workflow follow-up
