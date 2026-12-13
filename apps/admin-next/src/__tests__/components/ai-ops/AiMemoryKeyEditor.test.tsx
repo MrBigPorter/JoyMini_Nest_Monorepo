@@ -155,7 +155,9 @@ describe('AiMemoryKeyEditor', () => {
     );
 
     const save = screen.getByRole('button', { name: /保存/ });
-    await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() =>
+      expect((save as HTMLButtonElement).disabled).toBe(false),
+    );
     fireEvent.click(save);
 
     await waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
@@ -194,11 +196,10 @@ describe('AiMemoryKeyEditor', () => {
   it('只读角色不能保存', () => {
     renderEditor({ canWrite: false });
 
-    expect(
-      screen.getByRole('button', { name: /保存/ }),
-    ).toHaveProperty('disabled', true);
-    expect(
-      screen.getByText('当前角色只能查看，不能修改该项。'),
-    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: /保存/ })).toHaveProperty(
+      'disabled',
+      true,
+    );
+    expect(screen.getByText('当前角色只能查看，不能修改该项。')).toBeTruthy();
   });
 });

@@ -342,9 +342,7 @@ export default function AiMemoryPage() {
   if (!allowed) {
     return (
       <div className="space-y-5 p-4">
-        <PageHeader
-          title="客户记忆"
-        />
+        <PageHeader title="客户记忆" />
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
           当前角色为 {role || 'viewer'}，无权查看客户记忆。请联系管理员开通
           Memory 读取权限。
@@ -355,9 +353,7 @@ export default function AiMemoryPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="客户记忆"
-      />
+      <PageHeader title="客户记忆" />
 
       {/* 近 7 天记忆质量：只读聚合，不包含任何记忆值；独立请求，不阻塞按用户查询。 */}
       <section className={cardClass}>
@@ -492,7 +488,6 @@ export default function AiMemoryPage() {
             </ul>
           )
         ) : null}
-
       </section>
 
       {!selectedUserId ? (
@@ -580,109 +575,120 @@ export default function AiMemoryPage() {
                             ? MEMORY_KEY_BADGES[badge]
                             : null;
                           return (
-                          <article
-                            key={memory.id}
-                            className="rounded-lg border p-3 dark:border-white/10"
-                          >
-                            <div className="flex flex-wrap items-start justify-between gap-3">
-                              <div className="min-w-0">
-                                <h4
-                                  className="text-sm font-medium"
-                                  title={`${label}（${memory.key}）`}
-                                >
-                                  {label}
-                                  <span className="ml-2 font-mono text-[11px] font-normal text-gray-400">
-                                    {memory.key}
+                            <article
+                              key={memory.id}
+                              className="rounded-lg border p-3 dark:border-white/10"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                  <h4
+                                    className="text-sm font-medium"
+                                    title={`${label}（${memory.key}）`}
+                                  >
+                                    {label}
+                                    <span className="ml-2 font-mono text-[11px] font-normal text-gray-400">
+                                      {memory.key}
+                                    </span>
+                                    {badgeMeta ? (
+                                      <span
+                                        className={`ml-2 ${badgeMeta.className}`}
+                                      >
+                                        {badgeMeta.label}
+                                      </span>
+                                    ) : null}
+                                  </h4>
+                                  <p className="mt-1 break-words text-sm">
+                                    {formatMemoryValue(
+                                      memory.key,
+                                      memory.value,
+                                    ) || '（空值）'}
+                                  </p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => setHistoryTarget(memory)}
+                                  >
+                                    变更历史
+                                  </Button>
+                                  {canDelete ? (
+                                    memory.status === 'DELETED' ? (
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() =>
+                                          void restoreOne(memory.id)
+                                        }
+                                      >
+                                        恢复
+                                      </Button>
+                                    ) : (
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() =>
+                                          void deleteOne(memory.id)
+                                        }
+                                      >
+                                        删除
+                                      </Button>
+                                    )
+                                  ) : null}
+                                </div>
+                              </div>
+
+                              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500">
+                                <span className={statusClass(memory.status)}>
+                                  状态 {statusLabel(memory.status)}
+                                </span>
+                                <span>
+                                  最近使用{' '}
+                                  {memory.lastUsedAt
+                                    ? formatDateTime(memory.lastUsedAt)
+                                    : '—'}
+                                </span>
+                                {memory.sourceConversationId ? (
+                                  <Link
+                                    className="text-blue-600 hover:underline dark:text-blue-400"
+                                    href={`/ai-ops/context?conversationId=${encodeURIComponent(
+                                      memory.sourceConversationId,
+                                    )}`}
+                                    title={memory.sourceConversationId}
+                                  >
+                                    查看来源会话
+                                  </Link>
+                                ) : null}
+                              </div>
+
+                              {/* 置信度/重要度/版本等内部字段收进折叠，默认不占视线。 */}
+                              <details className="mt-2 text-xs text-gray-500">
+                                <summary className="cursor-pointer select-none">
+                                  技术信息
+                                </summary>
+                                <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                                  <span>
+                                    置信度 {formatConfidence(memory.confidence)}
                                   </span>
-                                  {badgeMeta ? (
-                                    <span className={`ml-2 ${badgeMeta.className}`}>
-                                      {badgeMeta.label}
+                                  <span>
+                                    重要度 {formatImportance(memory.importance)}
+                                  </span>
+                                  <span>版本 v{memory.version}</span>
+                                  <span>
+                                    过期 {formatDateTime(memory.expiresAt)}
+                                  </span>
+                                  {memory.sourceMessageId ? (
+                                    <span
+                                      className="font-mono"
+                                      title={memory.sourceMessageId}
+                                    >
+                                      来源消息{' '}
+                                      {memory.sourceMessageId.slice(0, 8)}…
                                     </span>
                                   ) : null}
-                                </h4>
-                                <p className="mt-1 break-words text-sm">
-                                  {formatMemoryValue(memory.key, memory.value) ||
-                                    '（空值）'}
-                                </p>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => setHistoryTarget(memory)}
-                                >
-                                  变更历史
-                                </Button>
-                                {canDelete ? (
-                                  memory.status === 'DELETED' ? (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => void restoreOne(memory.id)}
-                                    >
-                                      恢复
-                                    </Button>
-                                  ) : (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => void deleteOne(memory.id)}
-                                    >
-                                      删除
-                                    </Button>
-                                  )
-                                ) : null}
-                              </div>
-                            </div>
-
-                            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500">
-                              <span className={statusClass(memory.status)}>
-                                状态 {statusLabel(memory.status)}
-                              </span>
-                              <span>
-                                最近使用{' '}
-                                {memory.lastUsedAt
-                                  ? formatDateTime(memory.lastUsedAt)
-                                  : '—'}
-                              </span>
-                              {memory.sourceConversationId ? (
-                                <Link
-                                  className="text-blue-600 hover:underline dark:text-blue-400"
-                                  href={`/ai-ops/context?conversationId=${encodeURIComponent(
-                                    memory.sourceConversationId,
-                                  )}`}
-                                  title={memory.sourceConversationId}
-                                >
-                                  查看来源会话
-                                </Link>
-                              ) : null}
-                            </div>
-
-                            {/* 置信度/重要度/版本等内部字段收进折叠，默认不占视线。 */}
-                            <details className="mt-2 text-xs text-gray-500">
-                              <summary className="cursor-pointer select-none">
-                                技术信息
-                              </summary>
-                              <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
-                                <span>
-                                  置信度 {formatConfidence(memory.confidence)}
-                                </span>
-                                <span>
-                                  重要度 {formatImportance(memory.importance)}
-                                </span>
-                                <span>版本 v{memory.version}</span>
-                                <span>过期 {formatDateTime(memory.expiresAt)}</span>
-                                {memory.sourceMessageId ? (
-                                  <span
-                                    className="font-mono"
-                                    title={memory.sourceMessageId}
-                                  >
-                                    来源消息 {memory.sourceMessageId.slice(0, 8)}…
-                                  </span>
-                                ) : null}
-                              </div>
-                            </details>
-                          </article>
+                                </div>
+                              </details>
+                            </article>
                           );
                         })}
                       </div>
@@ -734,8 +740,9 @@ export default function AiMemoryPage() {
                           <p className="mt-2 text-xs text-red-600 dark:text-red-400">
                             原因：
                             {summary.lastErrorCode
-                              ? (SUMMARY_FAILURE_LABELS[summary.lastErrorCode] ??
-                                summary.lastErrorCode)
+                              ? (SUMMARY_FAILURE_LABELS[
+                                  summary.lastErrorCode
+                                ] ?? summary.lastErrorCode)
                               : '未知错误'}
                             ；失败轮次已回退为结构化对话状态摘要，本轮回答不受影响。
                           </p>

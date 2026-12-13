@@ -683,7 +683,11 @@ export const adminOperationLogApi = {
       params,
     ),
   /** 按「模块 + 目标」查一条资源的完整变更历史（时间倒序） */
-  getTargetHistory: (params: { module: string; target: string; limit?: number }) =>
+  getTargetHistory: (params: {
+    module: string;
+    target: string;
+    limit?: number;
+  }) =>
     http.get<{
       list: import('@/type/types').AdminOperationLog[];
       total: number;
@@ -793,7 +797,10 @@ export const chatApi = {
     ),
 
   /** PATCH /v1/admin/chat/conversations/:id/reopen — 重开已关闭会话 */
-  reopenConversation: (conversationId: string, data: { reason?: string } = {}) =>
+  reopenConversation: (
+    conversationId: string,
+    data: { reason?: string } = {},
+  ) =>
     http.patch<{ success: boolean; conversationId: string; status: number }>(
       `/v1/admin/chat/conversations/${conversationId}/reopen`,
       data,
@@ -1394,7 +1401,9 @@ export const knowledgeApi = {
     params?: { cursor?: number; pageSize?: number },
   ) =>
     http.get<
-      import('@/type/types').VersionListResponse<import('@/type/types').KnowledgeDocumentVersionSummary>
+      import('@/type/types').VersionListResponse<
+        import('@/type/types').KnowledgeDocumentVersionSummary
+      >
     >(`/v1/admin/rag/documents/${documentId}/versions`, params),
 
   /** GET /documents/:id/versions/:version — 单版本（含正文） */
@@ -1681,7 +1690,9 @@ export const intentExamplesApi = {
     params?: { cursor?: number; pageSize?: number },
   ) =>
     http.get<
-      import('@/type/types').VersionListResponse<import('@/type/types').IntentExampleVersionSummary>
+      import('@/type/types').VersionListResponse<
+        import('@/type/types').IntentExampleVersionSummary
+      >
     >(`/v1/admin/intent-examples/${domain}/versions`, params),
 
   /** GET /:domain/versions/:version — 单版本（含 sentences JSON） */
@@ -2288,18 +2299,12 @@ export const aiQualityApi = {
       `/v1/admin/ai-eval/config/evaluators/${evaluatorId}/deactivate`,
       data ?? {},
     ),
-  deleteEvaluatorVersion: (
-    versionId: string,
-    params?: { reason?: string },
-  ) =>
+  deleteEvaluatorVersion: (versionId: string, params?: { reason?: string }) =>
     http.delete(
       `/v1/admin/ai-eval/config/versions/${versionId}`,
       params ? { params } : undefined,
     ),
-  restoreEvaluatorVersion: (
-    versionId: string,
-    params?: { reason?: string },
-  ) =>
+  restoreEvaluatorVersion: (versionId: string, params?: { reason?: string }) =>
     http.post(
       `/v1/admin/ai-eval/config/versions/${versionId}/restore`,
       {},

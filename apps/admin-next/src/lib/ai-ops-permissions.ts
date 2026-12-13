@@ -94,5 +94,7 @@ export function canWriteAiConfigKey(
   role: string,
   minRole: 'ADMIN' | 'SUPER_ADMIN',
 ): boolean {
-  return minRole === 'SUPER_ADMIN' ? role === 'SUPER_ADMIN' : canManageAiConfig(role);
+  return minRole === 'SUPER_ADMIN'
+    ? role === 'SUPER_ADMIN'
+    : canManageAiConfig(role);
 }

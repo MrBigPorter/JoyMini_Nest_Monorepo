@@ -23,7 +23,9 @@ export function formatMemoryValue(
   const normalized = String(value).trim();
   const labels = VALUE_LABELS[key];
   if (!labels) return String(value);
-  return labels[normalized] ?? labels[normalized.toLowerCase()] ?? String(value);
+  return (
+    labels[normalized] ?? labels[normalized.toLowerCase()] ?? String(value)
+  );
 }
 
 /**

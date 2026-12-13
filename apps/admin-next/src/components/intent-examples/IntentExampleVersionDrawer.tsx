@@ -209,7 +209,8 @@ export function IntentExampleVersionDrawer({
                     <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 dark:border-amber-900/40 dark:bg-amber-950/20">
                       <p className="text-xs text-amber-800 dark:text-amber-200">
                         将恢复 v{v.version} 的 {v.sentenceCount} 条例句为新版本
-                        v{currentVersion !== undefined ? currentVersion + 1 : ''}
+                        v
+                        {currentVersion !== undefined ? currentVersion + 1 : ''}
                         ，并重建向量。
                       </p>
                       <input

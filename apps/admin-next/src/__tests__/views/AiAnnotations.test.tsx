@@ -1,6 +1,12 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import {
   makeUseRequest,
   PageHeaderMock,
@@ -318,9 +324,7 @@ describe('AiAnnotationsPage', () => {
     wireQueue({ rows: [promoted], total: 1, done: 0 });
     render(<AiAnnotationsPage />);
 
-    expect(screen.getByTestId('sample-badge')).toHaveTextContent(
-      '已提升 v2',
-    );
+    expect(screen.getByTestId('sample-badge')).toHaveTextContent('已提升 v2');
     fireEvent.click(screen.getByText('case-1#1'));
     expect(screen.queryByText('未提升')).toBeNull();
     expect(screen.getAllByText(/已提升 v2/).length).toBeGreaterThanOrEqual(2);

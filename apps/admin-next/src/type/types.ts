@@ -2123,8 +2123,10 @@ export interface IntentExampleVersionSummary {
 }
 
 /** 意图例句域配置快照（单版本，sentences 为 JSON 字符串）。 */
-export interface IntentExampleVersion
-  extends Omit<IntentExampleVersionSummary, 'sentenceCount' | 'sectionCount'> {
+export interface IntentExampleVersion extends Omit<
+  IntentExampleVersionSummary,
+  'sentenceCount' | 'sectionCount'
+> {
   sentences: string;
 }
 

@@ -111,9 +111,7 @@ export default function AiSecurityPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="安全事件"
-      />
+      <PageHeader title="安全事件" />
 
       {summaryError ? (
         <AiErrorBanner

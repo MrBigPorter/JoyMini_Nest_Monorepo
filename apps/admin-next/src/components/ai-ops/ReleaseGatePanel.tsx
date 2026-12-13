@@ -63,10 +63,7 @@ export function ReleaseGatePanel() {
           </p>
         </div>
         <div className="text-right">
-          <div
-            className="text-sm font-medium"
-            title={data?.mode ?? undefined}
-          >
+          <div className="text-sm font-medium" title={data?.mode ?? undefined}>
             {loading ? '加载中…' : gateModeLabel(data?.mode)}
           </div>
           <div className="text-[11px] text-gray-400">

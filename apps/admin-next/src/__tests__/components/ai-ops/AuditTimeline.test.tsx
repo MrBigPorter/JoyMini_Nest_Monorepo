@@ -2,16 +2,18 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
-vi.mock('@repo/ui', () => ({
-  Button: React.forwardRef<
+vi.mock('@repo/ui', () => {
+  const MockButton = React.forwardRef<
     HTMLButtonElement,
     React.PropsWithChildren<{ onClick?: () => void }>
   >(({ children, onClick }, ref) => (
     <button ref={ref} onClick={onClick}>
       {children}
     </button>
-  )),
-}));
+  ));
+  MockButton.displayName = 'MockButton';
+  return { Button: MockButton };
+});
 
 import { AuditTimeline } from '@/components/ai-ops/AuditTimeline';
 import { AuditDetailDrawer } from '@/components/ai-ops/AuditDetailDrawer';
@@ -124,7 +126,13 @@ describe('AuditTimeline', () => {
     render(
       <AuditTimeline
         entries={[
-          { ...entry, id: 'log-obj', module: 'ai-config', from: obj, to: longText },
+          {
+            ...entry,
+            id: 'log-obj',
+            module: 'ai-config',
+            from: obj,
+            to: longText,
+          },
         ]}
         onSelect={() => {}}
       />,

@@ -136,9 +136,10 @@ describe('routes 配置', () => {
 
     entries.forEach((r) => {
       expect(r.description, `${r.path} 缺少 description`).toBeTruthy();
-      expect(r.description!.length, `${r.path} 说明超过 30 字`).toBeLessThanOrEqual(
-        30,
-      );
+      expect(
+        r.description!.length,
+        `${r.path} 说明超过 30 字`,
+      ).toBeLessThanOrEqual(30);
     });
     expect(new Set(descriptions).size).toBe(descriptions.length);
   });

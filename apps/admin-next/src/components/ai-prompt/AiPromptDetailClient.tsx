@@ -768,9 +768,7 @@ export function AiPromptDetailClient() {
                   doRollback();
                 }}
                 disabled={rollingBack || activating || !hasEarlierVersion}
-                title={
-                  !hasEarlierVersion ? '没有更早的版本可回滚' : undefined
-                }
+                title={!hasEarlierVersion ? '没有更早的版本可回滚' : undefined}
               >
                 <ArrowLeft size={14} />
                 回滚到上一版

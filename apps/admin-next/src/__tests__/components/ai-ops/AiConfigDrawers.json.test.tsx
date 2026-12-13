@@ -129,7 +129,9 @@ describe('AiConfigEditDrawer：json 兜底', () => {
     expect(
       screen.getByText(/该项是结构化配置（JSON），不支持在此直接编辑/),
     ).toBeTruthy();
-    const save = screen.getByRole('button', { name: /保存/ }) as HTMLButtonElement;
+    const save = screen.getByRole('button', {
+      name: /保存/,
+    }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
   });
 });

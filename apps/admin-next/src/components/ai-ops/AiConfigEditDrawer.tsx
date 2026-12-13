@@ -105,7 +105,9 @@ export function AiConfigEditDrawer({
     } catch (err: any) {
       const status = err?.response?.status ?? err?.status;
       if (status === 409) {
-        setError('配置已被他人修改（版本冲突），已刷新当前值，请重新确认后再提交。');
+        setError(
+          '配置已被他人修改（版本冲突），已刷新当前值，请重新确认后再提交。',
+        );
         await onSaved();
       } else if (status === 403) {
         setError('当前角色无权修改该项配置。');
@@ -171,7 +173,9 @@ export function AiConfigEditDrawer({
             <div className="flex justify-between gap-2">
               <span className="text-gray-500">生效时机</span>
               <span>
-                {item.appliesAt === 'restart' ? '需重启进程后生效' : '保存后热生效'}
+                {item.appliesAt === 'restart'
+                  ? '需重启进程后生效'
+                  : '保存后热生效'}
               </span>
             </div>
             {item.highRisk ? (

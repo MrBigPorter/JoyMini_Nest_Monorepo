@@ -32,7 +32,12 @@ describe('buildModuleOptions', () => {
   it('有计数、已选中或未知模块可见，其余收进折叠区', () => {
     const { visible, hidden } = buildModuleOptions(facets, ['ai-memory']);
     expect(visible.map((item) => item.value)).toEqual(
-      expect.arrayContaining(['ai-eval', 'ai-prompt', 'ai-unknown-x', 'ai-memory']),
+      expect.arrayContaining([
+        'ai-eval',
+        'ai-prompt',
+        'ai-unknown-x',
+        'ai-memory',
+      ]),
     );
     expect(visible.some((item) => item.value === 'knowledge-base')).toBe(false);
     expect(hidden.some((item) => item.value === 'knowledge-base')).toBe(true);

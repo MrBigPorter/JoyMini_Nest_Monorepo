@@ -39,7 +39,11 @@ vi.mock('@/components/scaffold/Pagination', () => ({
     current: number;
     pageSize: number;
     total: number;
-  }) => <div data-testid="pagination">第 {current} 页 · 共 {total} 条</div>,
+  }) => (
+    <div data-testid="pagination">
+      第 {current} 页 · 共 {total} 条
+    </div>
+  ),
 }));
 
 vi.mock('@repo/ui', () => repoUiMock);

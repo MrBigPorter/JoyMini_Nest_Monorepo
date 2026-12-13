@@ -797,9 +797,7 @@ function RuleCard({
       {selected ? (
         <div className="mt-3 space-y-3 border-t pt-3">
           {message ? (
-            <div role="status" className="text-sm text-amber-700">
-              {message}
-            </div>
+            <div className="text-sm text-amber-700">{message}</div>
           ) : null}
           <form
             className="flex flex-wrap items-end gap-2"
@@ -877,9 +875,12 @@ function RulesTab({
   canWrite: boolean;
   evaluators: EvalEvaluator[];
 }) {
-  const { data: rules, loading, error, refresh } = useRequest(
-    aiQualityApi.listRules,
-  );
+  const {
+    data: rules,
+    loading,
+    error,
+    refresh,
+  } = useRequest(aiQualityApi.listRules);
   const [selectedId, setSelectedId] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState('');
@@ -1008,7 +1009,9 @@ function RulesTab({
     return <AiErrorBanner message="规则列表加载失败" onRetry={refresh} />;
   }
   if (loading) {
-    return <div className="py-6 text-center text-sm text-gray-400">加载规则…</div>;
+    return (
+      <div className="py-6 text-center text-sm text-gray-400">加载规则…</div>
+    );
   }
 
   return (
@@ -1127,22 +1130,22 @@ function RulesTab({
         </div>
       ) : (
         current.map((rule) => (
-        <RuleCard
-          key={rule.id}
-          rule={rule}
-          canWrite={canWrite}
-          canManage={canWrite}
-          selected={selectedId === rule.id}
-          onSelect={() =>
-            setSelectedId(selectedId === rule.id ? '' : rule.id)
-          }
-          busy={busy}
-          message={message}
-          evaluatorOptions={evaluatorOptions}
-          onAppendVersion={appendVersion}
-          onAssign={assign}
-          onDisable={disable}
-        />
+          <RuleCard
+            key={rule.id}
+            rule={rule}
+            canWrite={canWrite}
+            canManage={canWrite}
+            selected={selectedId === rule.id}
+            onSelect={() =>
+              setSelectedId(selectedId === rule.id ? '' : rule.id)
+            }
+            busy={busy}
+            message={message}
+            evaluatorOptions={evaluatorOptions}
+            onAppendVersion={appendVersion}
+            onAssign={assign}
+            onDisable={disable}
+          />
         ))
       )}
       {history.length > 0 ? (

@@ -72,10 +72,22 @@ describe('compareInsightMetric', () => {
 
   it('差值 = 本期 − 对比期，方向按「下降为好」', () => {
     const current = overview({
-      transfers: { total: 10, byReason: [], rate: 0.1, numerator: 10, denominator: 100 },
+      transfers: {
+        total: 10,
+        byReason: [],
+        rate: 0.1,
+        numerator: 10,
+        denominator: 100,
+      },
     });
     const previous = overview({
-      transfers: { total: 20, byReason: [], rate: 0.2, numerator: 20, denominator: 100 },
+      transfers: {
+        total: 20,
+        byReason: [],
+        rate: 0.2,
+        numerator: 20,
+        denominator: 100,
+      },
     });
 
     const result = compareInsightMetric(transfers, current, previous);
@@ -86,7 +98,13 @@ describe('compareInsightMetric', () => {
 
   it('任一期分母小于 20 时判样本不足，不给差值', () => {
     const current = overview({
-      transfers: { total: 3, byReason: [], rate: 0.3, numerator: 3, denominator: 10 },
+      transfers: {
+        total: 3,
+        byReason: [],
+        rate: 0.3,
+        numerator: 3,
+        denominator: 10,
+      },
     });
     const previous = overview();
 
@@ -98,10 +116,22 @@ describe('compareInsightMetric', () => {
 
   it('分母正好 20 时允许下结论（边界包含 20）', () => {
     const current = overview({
-      transfers: { total: 4, byReason: [], rate: 0.2, numerator: 4, denominator: 20 },
+      transfers: {
+        total: 4,
+        byReason: [],
+        rate: 0.2,
+        numerator: 4,
+        denominator: 20,
+      },
     });
     const previous = overview({
-      transfers: { total: 2, byReason: [], rate: 0.1, numerator: 2, denominator: 20 },
+      transfers: {
+        total: 2,
+        byReason: [],
+        rate: 0.1,
+        numerator: 2,
+        denominator: 20,
+      },
     });
 
     const result = compareInsightMetric(transfers, current, previous);
@@ -134,9 +164,9 @@ describe('格式化', () => {
   });
 
   it('分母非 0 时显示一位小数的百分比', () => {
-    expect(formatInsightRate({ numerator: 1, denominator: 4, rate: 0.25 })).toBe(
-      '25.0%',
-    );
+    expect(
+      formatInsightRate({ numerator: 1, denominator: 4, rate: 0.25 }),
+    ).toBe('25.0%');
   });
 
   it('compareAllInsightMetrics 覆盖全部登记指标', () => {

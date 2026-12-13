@@ -1,6 +1,12 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { makeUseRequest, repoUiMock } from '../mocks/view-helpers';
 
 const mockUseRequest = vi.hoisted(() => vi.fn());
@@ -177,8 +183,10 @@ beforeEach(() => {
 
 describe('EvalConfigPanel · Evaluator', () => {
   it('复制为新版本预填激活版本，提交携带 expectedVersion', async () => {
-    setup();
-    fireEvent.click(await screen.findByRole('button', { name: '复制为新版本' }));
+    setup({ evaluators: [makeEvaluator({ source: 'CUSTOM' })] });
+    fireEvent.click(
+      await screen.findByRole('button', { name: '复制为新版本' }),
+    );
 
     const prompt = screen.getByLabelText('Prompt 模板') as HTMLTextAreaElement;
     expect(prompt.value).toBe('你是评测判官');
@@ -267,9 +275,11 @@ describe('EvalConfigPanel · Evaluator', () => {
     mockCreateEvaluatorVersion.mockRejectedValue({
       response: { data: { message: '无权限执行该操作' } },
     });
-    setup();
+    setup({ evaluators: [makeEvaluator({ source: 'CUSTOM' })] });
 
-    fireEvent.click(await screen.findByRole('button', { name: '复制为新版本' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: '复制为新版本' }),
+    );
     fireEvent.click(screen.getByRole('button', { name: '保存为新版本' }));
 
     expect(await screen.findByRole('status')).toHaveTextContent(

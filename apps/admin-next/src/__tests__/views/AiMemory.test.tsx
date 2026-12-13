@@ -309,9 +309,24 @@ describe('AiMemoryPage', () => {
     mockRequests(
       makeUseRequest(
         memoryPayload([
-          memory({ id: 'm1', kind: 'fact', key: 'kyc_verified', value: 'true' }),
-          memory({ id: 'm2', kind: 'fact', key: 'kyc_verified', value: 'false' }),
-          memory({ id: 'm3', kind: 'preference', key: 'language', value: 'en' }),
+          memory({
+            id: 'm1',
+            kind: 'fact',
+            key: 'kyc_verified',
+            value: 'true',
+          }),
+          memory({
+            id: 'm2',
+            kind: 'fact',
+            key: 'kyc_verified',
+            value: 'false',
+          }),
+          memory({
+            id: 'm3',
+            kind: 'preference',
+            key: 'language',
+            value: 'en',
+          }),
           memory({ id: 'm4', kind: 'fact', key: 'city', value: '宿务' }),
         ]),
       ),

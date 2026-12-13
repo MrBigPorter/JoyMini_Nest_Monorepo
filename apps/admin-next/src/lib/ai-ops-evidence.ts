@@ -84,9 +84,7 @@ const FAILURE_KIND_ATTRIBUTION: Record<string, string> = {
  * （如「服务故障（模型生成阶段）」），不再停在阶段名上；
  * 旧链路没有分类字段时保持原行为。
  */
-export function suggestAttribution(
-  failed: FailedSpanLike[],
-): string | null {
+export function suggestAttribution(failed: FailedSpanLike[]): string | null {
   const span = failed[0];
   const type = span?.type;
   if (!type) return null;

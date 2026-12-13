@@ -222,9 +222,7 @@ export default function AiAnalysisPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="问题分析"
-      />
+      <PageHeader title="问题分析" />
 
       <section className={`${card} flex flex-wrap items-end gap-3`}>
         <label className="flex flex-col gap-1 text-xs text-gray-500">

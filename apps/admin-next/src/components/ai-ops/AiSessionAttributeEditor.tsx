@@ -1,7 +1,15 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, Loader2, Save, Plus, Trash2, ArrowUp, ArrowDown } from 'lucide-react';
+import {
+  X,
+  Loader2,
+  Save,
+  Plus,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+} from 'lucide-react';
 import { Button } from '@repo/ui';
 import { aiConfigApi } from '@/api';
 import { useToastStore } from '@/store/useToastStore';
@@ -305,7 +313,9 @@ export function AiSessionAttributeEditor({
                     className={inputClass}
                     value={row.label}
                     maxLength={20}
-                    onChange={(e) => updateRow(index, { label: e.target.value })}
+                    onChange={(e) =>
+                      updateRow(index, { label: e.target.value })
+                    }
                     disabled={!canWrite || busy}
                   />
                 </label>

@@ -938,7 +938,9 @@ export function KbCandidatesClient() {
                         </p>
                         <input
                           value={undoReason}
-                          onChange={(event) => setUndoReason(event.target.value)}
+                          onChange={(event) =>
+                            setUndoReason(event.target.value)
+                          }
                           maxLength={200}
                           placeholder="撤销原因（可选，写入审计）"
                           className="mt-2 w-full rounded-lg border border-amber-200 bg-white px-2 py-1 text-xs outline-none dark:border-amber-900/40 dark:bg-gray-900"
@@ -969,10 +971,11 @@ export function KbCandidatesClient() {
                 selected.kind !== 'DOMAIN_DESCRIPTION' ? (
                   <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm dark:border-amber-500/30 dark:bg-amber-500/10">
                     <p className="flex items-center gap-1.5 text-xs text-amber-800 dark:text-amber-200">
-                      <AlertTriangle size={14} />
-                      于 {fmtTime(selected.appliedAt)} 生效。撤销会反向回滚副作用
-                      （示例删除 / 评测问句停用 / 关键词移除），并把候选放回待审；
-                      仅支持生效后 7 天内（关键词 30 天）。
+                      <AlertTriangle size={14} />于{' '}
+                      {fmtTime(selected.appliedAt)} 生效。撤销会反向回滚副作用
+                      （示例删除 / 评测问句停用 /
+                      关键词移除），并把候选放回待审； 仅支持生效后 7
+                      天内（关键词 30 天）。
                     </p>
                     <Button
                       size="sm"
@@ -992,7 +995,9 @@ export function KbCandidatesClient() {
                         </p>
                         <input
                           value={undoReason}
-                          onChange={(event) => setUndoReason(event.target.value)}
+                          onChange={(event) =>
+                            setUndoReason(event.target.value)
+                          }
                           maxLength={200}
                           placeholder="撤销原因（可选，写入审计）"
                           className="mt-2 w-full rounded-lg border border-amber-200 bg-white px-2 py-1 text-xs outline-none dark:border-amber-900/40 dark:bg-gray-900"

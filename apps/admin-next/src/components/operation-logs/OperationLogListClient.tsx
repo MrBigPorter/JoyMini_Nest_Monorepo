@@ -76,8 +76,7 @@ export const OperationLogList: React.FC<OperationLogListProps> = ({
         pageSize: String(params.pageSize ?? 10),
         adminId:
           typeof params.adminId === 'string' ? params.adminId : undefined,
-        module:
-          typeof params.module === 'string' ? params.module : undefined,
+        module: typeof params.module === 'string' ? params.module : undefined,
         action: typeof params.action === 'string' ? params.action : undefined,
         keyword:
           typeof params.keyword === 'string' ? params.keyword : undefined,
@@ -262,10 +261,7 @@ export const OperationLogList: React.FC<OperationLogListProps> = ({
         key: 'module',
         label: t('operationLogs.module'),
         defaultValue: 'ALL',
-        options: [
-          { label: '全部模块', value: 'ALL' },
-          ...AUDIT_MODULE_OPTIONS,
-        ],
+        options: [{ label: '全部模块', value: 'ALL' }, ...AUDIT_MODULE_OPTIONS],
       },
       {
         type: 'input',

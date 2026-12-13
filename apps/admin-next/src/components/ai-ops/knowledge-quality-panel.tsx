@@ -102,8 +102,7 @@ import type {
   ReviewStatus,
   Tab,
 } from './quality-shared';
-export 
-function ChunkVersionDiff({
+export function ChunkVersionDiff({
   documentId,
   title,
   onClose,
@@ -638,4 +637,3 @@ export function RagPanel() {
     </section>
   );
 }
-

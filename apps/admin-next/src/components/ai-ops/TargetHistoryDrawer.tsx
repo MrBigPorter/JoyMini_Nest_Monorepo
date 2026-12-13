@@ -5,10 +5,7 @@ import { useRequest } from 'ahooks';
 import { X, History } from 'lucide-react';
 import { adminOperationLogApi } from '@/api';
 import { AiErrorBanner } from './AiErrorBanner';
-import {
-  AuditTimeline,
-  type AuditTimelineEntry,
-} from './AuditTimeline';
+import { AuditTimeline, type AuditTimelineEntry } from './AuditTimeline';
 import { AuditDetailDrawer } from './AuditDetailDrawer';
 
 interface Props {
@@ -108,10 +105,7 @@ export function TargetHistoryDrawer({
           )}
         </div>
 
-        <AuditDetailDrawer
-          entry={selected}
-          onClose={() => setSelected(null)}
-        />
+        <AuditDetailDrawer entry={selected} onClose={() => setSelected(null)} />
       </aside>
     </div>
   );

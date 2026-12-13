@@ -223,7 +223,9 @@ describe('AI 配置页：json 类型路由', () => {
     fireEvent.click(screen.getByRole('button', { name: '修改' }));
 
     const save = screen.getByRole('button', { name: /保存/ });
-    await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() =>
+      expect((save as HTMLButtonElement).disabled).toBe(false),
+    );
     fireEvent.click(save);
 
     await waitFor(() => expect(h.update).toHaveBeenCalledTimes(1));

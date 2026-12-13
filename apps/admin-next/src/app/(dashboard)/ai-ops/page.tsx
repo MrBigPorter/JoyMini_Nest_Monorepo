@@ -361,9 +361,7 @@ export default function AiOpsOverviewPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="今日运营"
-      />
+      <PageHeader title="今日运营" />
 
       <div className="text-xs text-gray-500">
         数据截止：{new Date().toLocaleString()}（页面每 15–60 秒刷新）

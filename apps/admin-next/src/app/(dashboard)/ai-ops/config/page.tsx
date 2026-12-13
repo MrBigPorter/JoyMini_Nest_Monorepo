@@ -116,9 +116,7 @@ export default function AiConfigPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="配置中心"
-      />
+      <PageHeader title="配置中心" />
 
       {error ? (
         <AiErrorBanner

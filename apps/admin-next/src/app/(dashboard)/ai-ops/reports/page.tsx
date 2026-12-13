@@ -75,9 +75,7 @@ export default function AiOpsReportsPage() {
   if (!allowed) {
     return (
       <div className="space-y-5 p-4">
-        <PageHeader
-          title="评测报告"
-        />
+        <PageHeader title="评测报告" />
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
           当前角色为 {role || 'viewer'}
           ，无权查看评测报告。请联系管理员开通权限。
@@ -88,9 +86,7 @@ export default function AiOpsReportsPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="评测与运营"
-      />
+      <PageHeader title="评测与运营" />
       <FlowStepBar path="/ai-ops/reports" />
 
       <div

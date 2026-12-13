@@ -20,7 +20,8 @@ export default async function AiQualityPage({
   const tab = first(params.tab);
 
   if (tab === 'eval' || tab === 'knowledge' || tab === 'rag') {
-    const target = tab === 'eval' ? '/ai-ops/eval' : '/ai-ops/knowledge-quality';
+    const target =
+      tab === 'eval' ? '/ai-ops/eval' : '/ai-ops/knowledge-quality';
     const next = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
       if (key === 'tab' || value === undefined) continue;

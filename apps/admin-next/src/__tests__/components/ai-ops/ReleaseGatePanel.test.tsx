@@ -34,7 +34,10 @@ const gate = { mode: 'advisory', source: 'db', raw: 'advisory' };
 function wireRequests() {
   let index = 0;
   mockUseRequest.mockImplementation(
-    (service: unknown, requestOptions?: { manual?: boolean; ready?: boolean }) => {
+    (
+      service: unknown,
+      requestOptions?: { manual?: boolean; ready?: boolean },
+    ) => {
       const call = index;
       index += 1;
       if (call === 0) {
@@ -90,16 +93,18 @@ describe('ReleaseGatePanel', () => {
   });
 
   it('加载失败时展示可重试的错误横幅', () => {
-    mockUseRequest.mockImplementation((service: unknown, options?: { manual?: boolean }) => {
-      if (!options?.manual) {
-        return {
-          ...makeUseRequest(undefined),
-          error: new Error('boom'),
-          refresh: vi.fn(),
-        };
-      }
-      return { ...makeUseRequest(undefined), run: vi.fn() };
-    });
+    mockUseRequest.mockImplementation(
+      (service: unknown, options?: { manual?: boolean }) => {
+        if (!options?.manual) {
+          return {
+            ...makeUseRequest(undefined),
+            error: new Error('boom'),
+            refresh: vi.fn(),
+          };
+        }
+        return { ...makeUseRequest(undefined), run: vi.fn() };
+      },
+    );
     render(<ReleaseGatePanel />);
     expect(screen.getByText('发布开关加载失败，请重试')).toBeTruthy();
   });

@@ -111,8 +111,8 @@ function formatValueText(text: string, ctx: AuditFormatContext): string {
     }
   }
 
-  const module = ctx.module ?? '';
-  const isConversationStatus = CONVERSATION_STATUS_MODULES.has(module);
+  const moduleName = ctx.module ?? '';
+  const isConversationStatus = CONVERSATION_STATUS_MODULES.has(moduleName);
   const statusMatch = /^(?:status|state)=(.+)$/i.exec(normalized);
 
   if (statusMatch) {
@@ -129,7 +129,7 @@ function formatValueText(text: string, ctx: AuditFormatContext): string {
     return CONVERSATION_STATUS_LABELS[normalized];
   }
 
-  if (VERSION_MODULES.has(module) && /^\d+$/.test(normalized)) {
+  if (VERSION_MODULES.has(moduleName) && /^\d+$/.test(normalized)) {
     return `v${normalized}`;
   }
 
@@ -207,7 +207,9 @@ export function formatAuditChange(
 /** 原因里带 e2e/smoke/test/测试 的记录是自动化或联调产生的。 */
 export function isTestAuditReason(reason: string | null | undefined): boolean {
   if (!reason) return false;
-  return /(?:^|[^a-z])(?:e2e|smoke|test|testing)(?:[^a-z]|$)|测试/i.test(reason);
+  return /(?:^|[^a-z])(?:e2e|smoke|test|testing)(?:[^a-z]|$)|测试/i.test(
+    reason,
+  );
 }
 
 export function auditSourceLabel(source: string | null | undefined): string {
@@ -243,9 +245,10 @@ function dateLabel(date: Date, now: Date): string {
   );
   if (diffDays === 0) return '今天';
   if (diffDays === 1) return '昨天';
-  const prefix = target.getFullYear() === today.getFullYear()
-    ? ''
-    : `${target.getFullYear()}年`;
+  const prefix =
+    target.getFullYear() === today.getFullYear()
+      ? ''
+      : `${target.getFullYear()}年`;
   return `${prefix}${target.getMonth() + 1}月${target.getDate()}日`;
 }
 

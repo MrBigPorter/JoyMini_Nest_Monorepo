@@ -1904,7 +1904,10 @@ describe('AiQualityPage', () => {
           version: 2,
           expectedAnswer: '7 天内原路退回',
           tags: ['refund'],
-          expect: { mustMention: ['3 个工作日'], confirmAction: 'order.refund' },
+          expect: {
+            mustMention: ['3 个工作日'],
+            confirmAction: 'order.refund',
+          },
         },
       ],
     };
@@ -3053,9 +3056,7 @@ describe('AiQualityPage', () => {
     // 内部 run 读 passRate，EXTERNAL run 读 accuracy，同一 key 不跨族顶替。
     // 标签同时带时间/模式/用例数，运营不用认 runId 也能区分两次运行。
     expect(
-      options.some((text) =>
-        / · 实时跑 AI · 2 例 · 通过率 50\.0%$/.test(text),
-      ),
+      options.some((text) => / · 实时跑 AI · 2 例 · 通过率 50\.0%$/.test(text)),
     ).toBe(true);
     expect(
       options.some((text) =>
@@ -4068,9 +4069,7 @@ describe('AiQualityPage', () => {
 
       const card = await screen.findByTestId('sample-calibration');
       const category = await within(card).findByTestId('category-agreement');
-      expect(
-        within(category).getByText(/分类样本不足（17\/20）/),
-      ).toBeTruthy();
+      expect(within(category).getByText(/分类样本不足（17\/20）/)).toBeTruthy();
       expect(within(category).getByText(/unsafe 3 条/)).toBeTruthy();
       expect(within(category).queryByText(/分类一致率/)).toBeNull();
       expect(within(category).queryByText(/Cohen's κ/)).toBeNull();
@@ -4185,7 +4184,6 @@ describe('AiQualityPage', () => {
   });
 
   describe('幽灵值与量纲', () => {
-
     const baseRun = {
       id: 'base-run-1',
       datasetId: 'ds-1',
@@ -4444,9 +4442,7 @@ describe('AiQualityPage', () => {
       expect(screen.queryByRole('button', { name: '高级模式' })).toBeNull();
 
       // 知识库回归卡也不该保留「刷新/触发」这类必 403 的入口。
-      expect(
-        screen.getByText(/知识库回归状态与触发不可用/),
-      ).toBeTruthy();
+      expect(screen.getByText(/知识库回归状态与触发不可用/)).toBeTruthy();
       expect(screen.queryByRole('button', { name: '刷新状态' })).toBeNull();
       expect(screen.queryByRole('button', { name: '运行子集回归' })).toBeNull();
       expect(screen.queryByText(/当前语料指纹/)).toBeNull();

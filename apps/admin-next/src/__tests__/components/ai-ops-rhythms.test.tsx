@@ -76,14 +76,14 @@ describe('FlowStepBar', () => {
 
     expect(screen.getByText('第 2/4 步 · 测知识检索')).toBeTruthy();
     expect(
-      screen.getByRole('link', { name: '上一步：跑固定题集' }).getAttribute(
-        'href',
-      ),
+      screen
+        .getByRole('link', { name: '上一步：跑固定题集' })
+        .getAttribute('href'),
     ).toBe('/ai-ops/eval');
     expect(
-      screen.getByRole('link', { name: '下一步：人工标注校准' }).getAttribute(
-        'href',
-      ),
+      screen
+        .getByRole('link', { name: '下一步：人工标注校准' })
+        .getAttribute('href'),
     ).toBe('/ai-ops/annotations');
   });
 

@@ -678,13 +678,7 @@ const EVAL_REGRESSION_ACTIONS_URL =
   'https://github.com/MrBigPorter/JoyMini_Nest_Monorepo/actions/workflows/eval-regression.yml';
 
 // 供三个面板共享的符号（单一实现，避免复制）。
-export type {
-  Tab,
-  ReviewStatus,
-  FeedbackRow,
-  ReviewDecision,
-  EvidenceState,
-};
+export type { Tab, ReviewStatus, FeedbackRow, ReviewDecision, EvidenceState };
 export {
   SOURCE_LABELS,
   REVIEW_STATUS_LABELS,

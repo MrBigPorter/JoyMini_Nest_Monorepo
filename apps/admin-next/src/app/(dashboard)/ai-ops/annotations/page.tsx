@@ -126,11 +126,7 @@ function AiAnnotationsContent() {
     () =>
       aiOpsApi.getAnnotationQueue(
         filter,
-        runId
-          ? { runId }
-          : traffic
-            ? { traffic }
-            : undefined,
+        runId ? { runId } : traffic ? { traffic } : undefined,
       ),
     { ready: allowed, refreshDeps: [filter, traffic, runId, allowed] },
   );
@@ -219,16 +215,13 @@ function AiAnnotationsContent() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="人工标注"
-      />
+      <PageHeader title="人工标注" />
       <FlowStepBar path="/ai-ops/annotations" />
 
       {runId ? (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-800 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200">
           <span>
-            正在标注运行{' '}
-            <span className="font-mono text-xs">{runId}</span>
+            正在标注运行 <span className="font-mono text-xs">{runId}</span>
           </span>
           <a
             href="/ai-ops/annotations"
@@ -247,10 +240,7 @@ function AiAnnotationsContent() {
       ) : null}
 
       {calibration ? (
-        <section
-          data-testid="conversation-calibration"
-          className={cardClass}
-        >
+        <section data-testid="conversation-calibration" className={cardClass}>
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="font-semibold">判官校准（会话集）</span>
             {calibration.unlinked > 0 ? (
@@ -265,9 +255,7 @@ function AiAnnotationsContent() {
             ) : null}
           </div>
           {calibration.groups.length === 0 ? (
-            <div className="mt-1 text-xs text-gray-400">
-              {calibration.note}
-            </div>
+            <div className="mt-1 text-xs text-gray-400">{calibration.note}</div>
           ) : (
             <div className="mt-3 space-y-3">
               {calibration.groups.map((group) => (
@@ -326,9 +314,7 @@ function AiAnnotationsContent() {
                       ))}
                     </ul>
                   ) : null}
-                  <div className="mt-1 text-xs text-gray-400">
-                    {group.note}
-                  </div>
+                  <div className="mt-1 text-xs text-gray-400">{group.note}</div>
                 </div>
               ))}
               <div className="text-xs text-gray-400">{calibration.note}</div>
@@ -683,9 +669,7 @@ function AiAnnotationsContent() {
 export default function AiAnnotationsPage() {
   return (
     <Suspense
-      fallback={
-        <div className="p-4 text-sm text-gray-400">加载中…</div>
-      }
+      fallback={<div className="p-4 text-sm text-gray-400">加载中…</div>}
     >
       <AiAnnotationsContent />
     </Suspense>

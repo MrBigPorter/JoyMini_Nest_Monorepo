@@ -192,9 +192,7 @@ export default function AiTracesPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="链路追踪"
-      />
+      <PageHeader title="链路追踪" />
 
       <div className="flex flex-wrap items-end gap-3 text-sm">
         <label className="flex flex-col gap-1">

@@ -147,9 +147,7 @@ export default function AiSupportPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="转人工队列"
-      />
+      <PageHeader title="转人工队列" />
 
       {error ? (
         <AiErrorBanner

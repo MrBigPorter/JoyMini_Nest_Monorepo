@@ -42,9 +42,9 @@ function def(overrides: Partial<MemoryKeyDef> = {}): MemoryKeyDef {
 describe('memoryKeyLabel', () => {
   it('schema.label 优先于内置标签与原始 key', () => {
     expect(memoryKeyLabel('city', [def()], 'fact')).toBe('常驻地');
-    expect(memoryKeyLabel('hobby', [def({ key: 'hobby', label: '爱好' })])).toBe(
-      '爱好',
-    );
+    expect(
+      memoryKeyLabel('hobby', [def({ key: 'hobby', label: '爱好' })]),
+    ).toBe('爱好');
   });
 
   it('缺 schema 时回退内置标签，再回退原始 key', () => {
@@ -69,13 +69,15 @@ describe('memoryKeyStatus', () => {
   });
 
   it('schema 中不存在的键标为未登记', () => {
-    expect(memoryKeyStatus('hobby', 'preference', [def()])).toBe('unregistered');
+    expect(memoryKeyStatus('hobby', 'preference', [def()])).toBe(
+      'unregistered',
+    );
   });
 
   it('已登记但停用的键标为已停用，启用键无徽标', () => {
-    expect(
-      memoryKeyStatus('city', 'fact', [def({ enabled: false })]),
-    ).toBe('disabled');
+    expect(memoryKeyStatus('city', 'fact', [def({ enabled: false })])).toBe(
+      'disabled',
+    );
     expect(memoryKeyStatus('city', 'fact', [def()])).toBeNull();
   });
 });

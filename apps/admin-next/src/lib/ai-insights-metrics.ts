@@ -56,7 +56,8 @@ export const INSIGHT_METRICS: InsightMetricDef[] = [
     version: INSIGHT_METRIC_VERSION,
     numerator: '归因为 MODEL_ERROR 的反馈数',
     denominator: 'MODEL_ERROR + UNEXPECTED_TRANSFER 的反馈数',
-    exclusions: 'EXPECTED_TRANSFER、SERVICE_ERROR 不入分母；无失败归因的反馈不计入',
+    exclusions:
+      'EXPECTED_TRANSFER、SERVICE_ERROR 不入分母；无失败归因的反馈不计入',
     betterWhen: 'down',
     consumers: ['/ai-ops', '/ai-ops/insights'],
   },
@@ -77,8 +78,10 @@ export const INSIGHT_METRICS: InsightMetricDef[] = [
     family: INSIGHT_METRIC_FAMILY,
     version: INSIGHT_METRIC_VERSION,
     numerator: '人工确认的 UNEXPECTED_TRANSFER 反馈数',
-    denominator: 'EXPECTED_TRANSFER + UNEXPECTED_TRANSFER + SERVICE_ERROR 的反馈数',
-    exclusions: 'implicit transferred 只作信号展示，不入分子分母；未人工确认的疑似误转不计入',
+    denominator:
+      'EXPECTED_TRANSFER + UNEXPECTED_TRANSFER + SERVICE_ERROR 的反馈数',
+    exclusions:
+      'implicit transferred 只作信号展示，不入分子分母；未人工确认的疑似误转不计入',
     betterWhen: 'down',
     consumers: ['/ai-ops', '/ai-ops/insights'],
   },
@@ -103,7 +106,8 @@ export function rateOf(
   if (!overview) return undefined;
   if (key === 'transfers') {
     const numerator = overview.transfers.numerator ?? overview.transfers.total;
-    const denominator = overview.transfers.denominator ?? overview.conversations;
+    const denominator =
+      overview.transfers.denominator ?? overview.conversations;
     return {
       numerator,
       denominator,
@@ -121,7 +125,13 @@ export function compareInsightMetric(
   const currentRate = rateOf(current, def.key);
   const previousRate = rateOf(previous, def.key);
   if (!currentRate || !previousRate) {
-    return { def, current: currentRate, previous: previousRate, delta: null, direction: null };
+    return {
+      def,
+      current: currentRate,
+      previous: previousRate,
+      delta: null,
+      direction: null,
+    };
   }
   // 任一期分母不足 20：不下方向结论，避免把噪声当改善。
   if (
@@ -146,7 +156,13 @@ export function compareInsightMetric(
         ? 'better'
         : 'worse';
   }
-  return { def, current: currentRate, previous: previousRate, delta, direction };
+  return {
+    def,
+    current: currentRate,
+    previous: previousRate,
+    delta,
+    direction,
+  };
 }
 
 export function compareAllInsightMetrics(

@@ -110,8 +110,19 @@ function insightsOverview(
     range: { from: '', to: '', timezone: 'UTC' },
     conversations: 40,
     messages: { ai: 0, user: 0, human: 0 },
-    feedback: { repeatedQuestion: 0, abandoned: 0, transferred: 0, byReviewStatus: [] },
-    transfers: { total: 4, byReason: [], rate: 0.1, numerator: 4, denominator: 40 },
+    feedback: {
+      repeatedQuestion: 0,
+      abandoned: 0,
+      transferred: 0,
+      byReviewStatus: [],
+    },
+    transfers: {
+      total: 4,
+      byReason: [],
+      rate: 0.1,
+      numerator: 4,
+      denominator: 40,
+    },
     rates: {
       modelError: { numerator: 2, denominator: 30, rate: 0.0667 },
       serviceError: { numerator: 3, denominator: 30, rate: 0.1 },

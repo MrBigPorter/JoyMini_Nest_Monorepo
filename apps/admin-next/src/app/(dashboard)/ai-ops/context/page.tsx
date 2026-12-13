@@ -167,10 +167,7 @@ const SLOT_GROUP_LABELS: Record<SlotGroup, string> = {
   other: '其他',
 };
 
-function slotGroupOf(
-  key: string,
-  sources: JsonObject | null,
-): SlotGroup {
+function slotGroupOf(key: string, sources: JsonObject | null): SlotGroup {
   const value = sources?.[key];
   return value === 'user' || value === 'tool' ? value : 'other';
 }
@@ -338,9 +335,7 @@ export default function AiContextPage() {
   if (!allowed) {
     return (
       <div className="space-y-5 p-4">
-        <PageHeader
-          title="会话上下文"
-        />
+        <PageHeader title="会话上下文" />
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
           当前角色为 {role || 'viewer'}，无权查看会话上下文。请联系管理员开通
           Context 读取权限。
@@ -351,9 +346,7 @@ export default function AiContextPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="会话上下文"
-      />
+      <PageHeader title="会话上下文" />
 
       <div className="flex flex-wrap items-center gap-2">
         <input

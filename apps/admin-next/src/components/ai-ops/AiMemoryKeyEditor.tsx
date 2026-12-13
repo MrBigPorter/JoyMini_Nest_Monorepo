@@ -1,7 +1,15 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, Loader2, Save, Plus, Trash2, ArrowUp, ArrowDown } from 'lucide-react';
+import {
+  X,
+  Loader2,
+  Save,
+  Plus,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+} from 'lucide-react';
 import { Button } from '@repo/ui';
 import { aiConfigApi } from '@/api';
 import { useToastStore } from '@/store/useToastStore';
@@ -258,14 +266,16 @@ export function AiMemoryKeyEditor({
         </div>
 
         <p className="mt-3 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 text-xs text-gray-600 dark:border-white/10 dark:bg-white/5 dark:text-gray-400">
-          登记后抽取 prompt 注入字典，写入按字典门禁；停用的键不再抽取、不再注入，历史数据保留。
+          登记后抽取 prompt
+          注入字典，写入按字典门禁；停用的键不再抽取、不再注入，历史数据保留。
           与会话属性相反：<strong>空 = 自由抽取</strong>，不是停止抽取。
         </p>
 
         <div className="mt-4 space-y-3">
           {rows.length === 0 ? (
             <p className="py-6 text-center text-sm text-gray-400">
-              还没有登记记忆键。空 = 自由抽取：模型可生成任意合法 key，不做字典门禁。
+              还没有登记记忆键。空 = 自由抽取：模型可生成任意合法
+              key，不做字典门禁。
             </p>
           ) : null}
 
@@ -310,7 +320,9 @@ export function AiMemoryKeyEditor({
                     className={inputClass}
                     value={row.label}
                     maxLength={20}
-                    onChange={(e) => updateRow(index, { label: e.target.value })}
+                    onChange={(e) =>
+                      updateRow(index, { label: e.target.value })
+                    }
                     disabled={!canWrite || busy}
                   />
                 </label>
@@ -451,7 +463,8 @@ export function AiMemoryKeyEditor({
             <p className="mt-2 text-[11px] text-gray-400">预览加载失败。</p>
           ) : (
             <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-gray-50 p-3 text-[11px] leading-relaxed text-gray-600 dark:bg-white/5 dark:text-gray-300">
-              {preview?.prompt || (preview ? '（空 schema = 自由抽取，不注入字典）' : '加载中…')}
+              {preview?.prompt ||
+                (preview ? '（空 schema = 自由抽取，不注入字典）' : '加载中…')}
             </pre>
           )}
         </div>

@@ -126,8 +126,7 @@ const CATEGORY_LABEL_TEXT: Record<CategoryLabel, string> = {
   unsolved: '未解决',
 };
 
-export
-function kbTriggerErrorMessage(err: any): string {
+export function kbTriggerErrorMessage(err: any): string {
   // 后端全局异常过滤器只透传 message；409 的在途运行链接已内联在 message 里。
   const body = err?.response?.data ?? err?.data;
   const message = body?.message ?? body?.error ?? err?.message;
@@ -1277,7 +1276,10 @@ export function EvalPanel() {
               生成，只读。回归验证请在仓库根目录执行子集命令，或走 CI。
             </div>
           ) : (
-            <div id="eval-start-controls" className="mt-3 flex flex-wrap items-end gap-2">
+            <div
+              id="eval-start-controls"
+              className="mt-3 flex flex-wrap items-end gap-2"
+            >
               <label className="flex flex-col gap-1 text-xs text-gray-500">
                 评测模式
                 <select
@@ -1549,7 +1551,8 @@ export function EvalPanel() {
                         </div>
                       ))}
                     </div>
-                  ) : null}                  {caseVersionsLoading && !caseVersions ? (
+                  ) : null}{' '}
+                  {caseVersionsLoading && !caseVersions ? (
                     <div className="mt-1 text-gray-400">版本历史加载中…</div>
                   ) : null}
                   {caseVersionsError ? (
@@ -1676,7 +1679,8 @@ export function EvalPanel() {
           ) : sampleCalibrationCard.status === 'insufficientSample' ? (
             <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
               <span className="rounded border border-amber-300 px-2 py-0.5 text-xs text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
-                样本不足（{sampleCalibrationCard.n}/{sampleCalibrationCard.threshold}
+                样本不足（{sampleCalibrationCard.n}/
+                {sampleCalibrationCard.threshold}
                 ），不下结论
               </span>
             </div>
@@ -1695,8 +1699,8 @@ export function EvalPanel() {
                 <div className="flex flex-col gap-2">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
                     <span className="text-xs text-gray-500">
-                      分类样本 {categoryOk.n} 条 · 对角一致 {categoryOk.agreements}{' '}
-                      条
+                      分类样本 {categoryOk.n} 条 · 对角一致{' '}
+                      {categoryOk.agreements} 条
                     </span>
                     <span className="rounded border border-emerald-300 px-2 py-0.5 text-xs text-emerald-700 dark:border-emerald-500/30 dark:text-emerald-300">
                       分类一致率 {categoryOk.agreementRate}%
@@ -2377,7 +2381,9 @@ export function EvalPanel() {
                         </summary>
                         {!r.retrievalEvidence.attempted &&
                         r.retrievalEvidence.skipReason ? (
-                          <div>未检索原因：{r.retrievalEvidence.skipReason}</div>
+                          <div>
+                            未检索原因：{r.retrievalEvidence.skipReason}
+                          </div>
                         ) : null}
                         {r.retrievalEvidence.attempted &&
                         r.retrievalEvidence.hitCount === 0 ? (
@@ -2385,8 +2391,8 @@ export function EvalPanel() {
                         ) : null}
                         {r.retrievalEvidence.chunks.map((chunk) => (
                           <div key={chunk.chunkId} className="truncate">
-                            {chunk.title || chunk.documentId} ·{' '}
-                            {chunk.score} · {chunk.chunkId}
+                            {chunk.title || chunk.documentId} · {chunk.score} ·{' '}
+                            {chunk.chunkId}
                           </div>
                         ))}
                       </details>

@@ -29,9 +29,7 @@ test.describe('Sidebar — 侧边栏导航', () => {
       timeout: 15_000,
     });
     await expect(sidebar.getByText('Customer Service')).toBeVisible();
-    await expect(
-      sidebar.getByText('质量工作台 · 从这里开始'),
-    ).toBeVisible();
+    await expect(sidebar.getByText('质量工作台 · 从这里开始')).toBeVisible();
     await expect(sidebar.getByText('Analytics')).toBeVisible();
     await expect(sidebar.getByText('System')).toBeVisible();
   });

@@ -107,9 +107,9 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   claim_coupon: '领取优惠券',
   redeem_code: '兑换码兑换',
   draw: '抽奖',
-  'kb_regression_trigger': '触发知识库回归',
-  'kb_regression_trigger_failed': '知识库回归失败',
-  'kb_regression_trigger_finished': '知识库回归完成',
+  kb_regression_trigger: '触发知识库回归',
+  kb_regression_trigger_failed: '知识库回归失败',
+  kb_regression_trigger_finished: '知识库回归完成',
   // flow-binding 审计使用大写动作值。
   BIND: '绑定',
   SWITCH: '切换',
@@ -126,9 +126,9 @@ export const FLOW_ONLY_ACTION_VALUES = new Set([
 ]);
 
 /** 操作日志动作下拉的候选值。 */
-export const OPERATION_LOG_ACTION_VALUES = Object.keys(AUDIT_ACTION_LABELS).filter(
-  (value) => !FLOW_ONLY_ACTION_VALUES.has(value),
-);
+export const OPERATION_LOG_ACTION_VALUES = Object.keys(
+  AUDIT_ACTION_LABELS,
+).filter((value) => !FLOW_ONLY_ACTION_VALUES.has(value));
 
 /** 已登记 module 的下拉选项（含值即展示名）。 */
 export const AUDIT_MODULE_OPTIONS = Object.entries(AUDIT_MODULE_LABELS).map(

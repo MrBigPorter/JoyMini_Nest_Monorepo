@@ -72,7 +72,9 @@ export function FlowVersionDetailDrawer({
   const targetTools = asStringArray(payload.writeTools);
   const compareTools = asStringArray(comparePayload.writeTools);
   const addedTools = targetTools.filter((tool) => !compareTools.includes(tool));
-  const removedTools = compareTools.filter((tool) => !targetTools.includes(tool));
+  const removedTools = compareTools.filter(
+    (tool) => !targetTools.includes(tool),
+  );
 
   const scalarChanges: PayloadChange[] = compare
     ? [
@@ -134,7 +136,8 @@ export function FlowVersionDetailDrawer({
         <div className="mt-4">
           {error ? (
             <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300">
-              版本详情加载失败：{error instanceof Error ? error.message : String(error)}
+              版本详情加载失败：
+              {error instanceof Error ? error.message : String(error)}
             </div>
           ) : loading || !target ? (
             <p className="py-6 text-center text-sm text-gray-400">加载中…</p>
@@ -148,7 +151,8 @@ export function FlowVersionDetailDrawer({
                 </dd>
                 <dt className="text-gray-500">流程类型</dt>
                 <dd title={target.flowType}>
-                  {asString(payload.label) ?? target.flowType}（{target.flowType}）
+                  {asString(payload.label) ?? target.flowType}（
+                  {target.flowType}）
                 </dd>
                 <dt className="text-gray-500">任务类型</dt>
                 <dd>
@@ -225,19 +229,25 @@ export function FlowVersionDetailDrawer({
                     <div className="space-y-2 text-sm">
                       {addedTools.length > 0 ? (
                         <div>
-                          <span className="text-gray-500">目标新增写工具：</span>
+                          <span className="text-gray-500">
+                            目标新增写工具：
+                          </span>
                           {addedTools.join('、')}
                         </div>
                       ) : null}
                       {removedTools.length > 0 ? (
                         <div>
-                          <span className="text-gray-500">目标移除写工具：</span>
+                          <span className="text-gray-500">
+                            目标移除写工具：
+                          </span>
                           {removedTools.join('、')}
                         </div>
                       ) : null}
                       {scalarChanges.map((change) => (
                         <div key={change.label}>
-                          <span className="text-gray-500">{change.label}：</span>
+                          <span className="text-gray-500">
+                            {change.label}：
+                          </span>
                           {change.from} → {change.to}
                         </div>
                       ))}

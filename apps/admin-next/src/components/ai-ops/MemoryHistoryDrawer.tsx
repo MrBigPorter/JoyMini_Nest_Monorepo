@@ -96,7 +96,8 @@ export function MemoryHistoryDrawer({ memory, onClose }: Props) {
             <div className="rounded-lg border border-dashed px-4 py-8 text-center text-sm text-gray-400 dark:border-white/10">
               <div className="font-medium">暂无变更历史</div>
               <p className="mt-1 text-xs">
-                该记忆还没有 ADD / UPDATE / DELETE 记录（可能写入发生在历史功能上线之前）。
+                该记忆还没有 ADD / UPDATE / DELETE
+                记录（可能写入发生在历史功能上线之前）。
               </p>
             </div>
           ) : (
@@ -150,7 +151,9 @@ export function MemoryHistoryDrawer({ memory, onClose }: Props) {
                   event.sourceMessageId ? (
                     <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500">
                       {event.confidence != null ? (
-                        <span>置信度 {Math.round(event.confidence * 100)}%</span>
+                        <span>
+                          置信度 {Math.round(event.confidence * 100)}%
+                        </span>
                       ) : null}
                       {event.sourceConversationId ? (
                         <span className="font-mono">

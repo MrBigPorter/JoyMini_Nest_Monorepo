@@ -14,11 +14,7 @@ export interface InsightComparisonWindows {
 }
 
 function utcStartOfDay(now: Date): number {
-  return Date.UTC(
-    now.getUTCFullYear(),
-    now.getUTCMonth(),
-    now.getUTCDate(),
-  );
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
 }
 
 /**
@@ -49,7 +45,10 @@ export function insightComparisonWindows(
   const start = end - 7 * DAY_MS;
   return {
     mode,
-    current: { from: new Date(start).toISOString(), to: new Date(end).toISOString() },
+    current: {
+      from: new Date(start).toISOString(),
+      to: new Date(end).toISOString(),
+    },
     previous: {
       from: new Date(start - 7 * DAY_MS).toISOString(),
       to: new Date(start).toISOString(),

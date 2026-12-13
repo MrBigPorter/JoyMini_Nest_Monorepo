@@ -86,8 +86,7 @@ export default function AiInsightsPage() {
   // 进入页面时冻结 now：否则每次渲染都生成新窗口，轮询会一直抖动。
   const [now] = useState(() => new Date());
   const windows = useMemo(() => {
-    const kind: InsightComparisonMode =
-      mode === 'last7' ? 'last7' : 'today';
+    const kind: InsightComparisonMode = mode === 'last7' ? 'last7' : 'today';
     return insightComparisonWindows(kind, now);
   }, [mode, now]);
 
@@ -95,11 +94,11 @@ export default function AiInsightsPage() {
     (): Promise<InsightsPayload | null> => {
       if (invalidRange) return Promise.resolve(null);
       if (mode === 'custom') {
-        return aiQualityApi
-          .insightsOverview({ from, to })
-          .then((current): InsightsPayload => ({
+        return aiQualityApi.insightsOverview({ from, to }).then(
+          (current): InsightsPayload => ({
             current: current as AiInsightsOverview,
-          }));
+          }),
+        );
       }
       return Promise.all([
         aiQualityApi.insightsOverview(windows.current),
@@ -189,9 +188,7 @@ export default function AiInsightsPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="运营洞察"
-      />
+      <PageHeader title="运营洞察" />
 
       <div className="flex flex-wrap items-center gap-2 text-sm">
         {(

@@ -74,7 +74,11 @@ const entry: AiConfigEntry = {
   fetchedAt: 0,
 };
 
-function renderEditor(overrides: Partial<React.ComponentProps<typeof AiSessionAttributeEditor>> = {}) {
+function renderEditor(
+  overrides: Partial<
+    React.ComponentProps<typeof AiSessionAttributeEditor>
+  > = {},
+) {
   const props = {
     item: schemaItem,
     entry,
@@ -118,7 +122,9 @@ describe('AiSessionAttributeEditor', () => {
       screen.getByText(/key 需以字母开头，只含字母数字下划线/),
     ).toBeTruthy();
 
-    const save = screen.getByRole('button', { name: /保存/ }) as HTMLButtonElement;
+    const save = screen.getByRole('button', {
+      name: /保存/,
+    }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
   });
 
@@ -128,14 +134,15 @@ describe('AiSessionAttributeEditor', () => {
     fireEvent.change(screen.getByDisplayValue('800 左右'), {
       target: { value: '800 左右，1000' },
     });
-    fireEvent.change(
-      screen.getByPlaceholderText(/例如：新增售后原因属性/),
-      { target: { value: '调整预算属性' } },
-    );
+    fireEvent.change(screen.getByPlaceholderText(/例如：新增售后原因属性/), {
+      target: { value: '调整预算属性' },
+    });
 
     // 修改后短暂重新计算预检；等按钮可点击再提交
     const save = screen.getByRole('button', { name: /保存/ });
-    await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() =>
+      expect((save as HTMLButtonElement).disabled).toBe(false),
+    );
     fireEvent.click(save);
 
     await waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
@@ -174,10 +181,10 @@ describe('AiSessionAttributeEditor', () => {
   it('只读角色不能保存', () => {
     renderEditor({ canWrite: false });
 
-    const save = screen.getByRole('button', { name: /保存/ }) as HTMLButtonElement;
+    const save = screen.getByRole('button', {
+      name: /保存/,
+    }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
-    expect(
-      screen.getByText('当前角色只能查看，不能修改该项。'),
-    ).toBeTruthy();
+    expect(screen.getByText('当前角色只能查看，不能修改该项。')).toBeTruthy();
   });
 });

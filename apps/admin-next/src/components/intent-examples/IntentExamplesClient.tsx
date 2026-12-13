@@ -738,9 +738,7 @@ export function IntentExamplesClient() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader
-        title="意图例句"
-      />
+      <PageHeader title="意图例句" />
 
       {/* Test Panel */}
       <TestPanel />

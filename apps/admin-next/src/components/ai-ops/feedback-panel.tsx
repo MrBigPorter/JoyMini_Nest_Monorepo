@@ -714,8 +714,8 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
 
       {queueFilter === 'SIGNAL' ? (
         <div className="text-xs text-gray-500">
-          系统信号 = 隐式线索（转人工 / 重复追问 / 中途放弃）且尚未认领、未被排除的记录；
-          与「待分诊」队列不重叠。
+          系统信号 = 隐式线索（转人工 / 重复追问 /
+          中途放弃）且尚未认领、未被排除的记录； 与「待分诊」队列不重叠。
         </div>
       ) : null}
 
@@ -1399,4 +1399,3 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
     </section>
   );
 }
-

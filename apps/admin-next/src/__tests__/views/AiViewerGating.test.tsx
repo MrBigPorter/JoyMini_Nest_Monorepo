@@ -108,9 +108,7 @@ describe('VIEWER 写入口收敛', () => {
   it('意图例句：VIEWER 看不到新建入口，ADMIN 可见', () => {
     const results = [makeUseRequest([]), makeUseRequest(undefined)];
     let index = 0;
-    mockUseRequest.mockImplementation(
-      () => results[index++ % results.length],
-    );
+    mockUseRequest.mockImplementation(() => results[index++ % results.length]);
 
     const { unmount } = render(<IntentExamplesClient />);
     expect(screen.queryByText('新建意图域')).toBeNull();

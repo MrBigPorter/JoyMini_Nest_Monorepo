@@ -89,7 +89,10 @@ export function KnowledgeVersionDrawer({
       });
       useToastStore
         .getState()
-        .addToast('info', `已回滚：恢复为 v${version}，当前版本 v${updated.version}`);
+        .addToast(
+          'info',
+          `已回滚：恢复为 v${version}，当前版本 v${updated.version}`,
+        );
       setRollbackTarget(null);
       setReason('');
       await refresh();
@@ -127,7 +130,8 @@ export function KnowledgeVersionDrawer({
           <div>
             <h2 className="text-base font-semibold">正文版本历史</h2>
             <p className="mt-1 text-xs text-gray-500">
-              当前 v{currentVersion}；回滚会以旧正文创建一个新版本并重新切片、向量化。
+              当前 v{currentVersion}
+              ；回滚会以旧正文创建一个新版本并重新切片、向量化。
             </p>
           </div>
           <button

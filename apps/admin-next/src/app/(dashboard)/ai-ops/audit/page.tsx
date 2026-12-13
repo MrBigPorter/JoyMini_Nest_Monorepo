@@ -156,16 +156,7 @@ export default function AiGovernanceAuditPage() {
   // 切换来源、翻页或改筛选后，旧的详情抽屉不再对应当前列表。
   useEffect(() => {
     setSelectedEntry(null);
-  }, [
-    tab,
-    page,
-    selectedModules,
-    action,
-    from,
-    to,
-    conversationId,
-    flowType,
-  ]);
+  }, [tab, page, selectedModules, action, from, to, conversationId, flowType]);
 
   const logs = (logData?.list ?? []) as AdminOperationLog[];
   const total = logData?.total ?? 0;
@@ -216,9 +207,7 @@ export default function AiGovernanceAuditPage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="治理审计"
-      />
+      <PageHeader title="治理审计" />
 
       <div
         className="inline-flex rounded-xl border border-gray-100 bg-white p-1 dark:border-white/10 dark:bg-gray-900"
@@ -249,7 +238,9 @@ export default function AiGovernanceAuditPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs text-gray-500">
                 模块（可多选）
-                {facets?.days ? `；计数为近 ${facets.days} 天（缓存 60 秒）` : ''}
+                {facets?.days
+                  ? `；计数为近 ${facets.days} 天（缓存 60 秒）`
+                  : ''}
               </div>
               {hasFilters ? (
                 <Button size="sm" variant="outline" onClick={clearFilters}>
@@ -339,7 +330,11 @@ export default function AiGovernanceAuditPage() {
                   }}
                 />
               </label>
-              <Button size="sm" variant="outline" onClick={refreshLogsAndFacets}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={refreshLogsAndFacets}
+              >
                 刷新
               </Button>
             </div>

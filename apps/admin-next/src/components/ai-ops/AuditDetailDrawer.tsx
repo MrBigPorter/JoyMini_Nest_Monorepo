@@ -94,12 +94,7 @@ export function AuditDetailDrawer({ entry, onClose }: AuditDetailDrawerProps) {
               {auditActionLabel(entry.action)}
             </p>
           </div>
-          <Button
-            ref={closeRef}
-            size="sm"
-            variant="outline"
-            onClick={onClose}
-          >
+          <Button ref={closeRef} size="sm" variant="outline" onClick={onClose}>
             关闭
           </Button>
         </div>

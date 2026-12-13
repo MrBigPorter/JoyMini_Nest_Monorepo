@@ -46,10 +46,7 @@ export function EffectStrip() {
     { pollingInterval: 60_000 },
   );
 
-  const comparisons = compareAllInsightMetrics(
-    data?.current,
-    data?.previous,
-  );
+  const comparisons = compareAllInsightMetrics(data?.current, data?.previous);
 
   return (
     <section
@@ -99,7 +96,8 @@ export function EffectStrip() {
               </div>
               {current || previous ? (
                 <div className="mt-1 text-[10px] text-gray-400">
-                  分母 {current?.denominator ?? '—'} / {previous?.denominator ?? '—'}
+                  分母 {current?.denominator ?? '—'} /{' '}
+                  {previous?.denominator ?? '—'}
                 </div>
               ) : null}
             </div>

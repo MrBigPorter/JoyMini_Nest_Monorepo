@@ -44,9 +44,7 @@ export default function AiUsagePage() {
 
   return (
     <div className="space-y-5 p-4">
-      <PageHeader
-        title="用量与成本"
-      />
+      <PageHeader title="用量与成本" />
 
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <label className="text-gray-500">From</label>
