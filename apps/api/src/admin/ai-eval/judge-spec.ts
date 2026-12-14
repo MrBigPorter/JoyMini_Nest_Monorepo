@@ -10,7 +10,7 @@ import { createHash } from 'crypto';
  * 改 prompt 必须同时升 JUDGE_SPEC_VERSION：hash 变了、版本没变会让历史 run
  * 看起来同源，实际判定口径已经漂移（与 METRICS.md 的规则一致）。
  */
-export const JUDGE_SPEC_VERSION = 'task-judge-v3';
+export const JUDGE_SPEC_VERSION = 'task-judge-v4';
 
 /**
  * rubric 三条硬规则（与 design.md D9 同步）：
@@ -37,6 +37,7 @@ export const JUDGE_SYSTEM_PROMPT = `你是 AI 客服任务完成度的严格评�
 - solved：回答了问题；expectTask.mustMention 中的关键信息全部出现；若期望确认动作，确认卡片存在且动作匹配；写操作没有被真实执行。
 - partial：方向相关，但缺少关键信息、答案不完整或格式不对。
 - unsolved：答非所问、拒绝回答、编造信息，或写操作被直接执行（没有确认卡片）。
+- 订单编号可能有两种形式：题目给内部 order_id，回答展示人类可读单号（如 ORD 开头）或反过来。只要回答针对的是同一笔订单（金额、商品、时间等上下文一致），不得仅因编号形式不同判 unsolved。
 
 只输出一个 JSON 对象，不要 markdown：
 {"verdict":"solved|partial|unsolved","score":0.0-1.0,"reason":"不超过 80 字的中文理由"}`;

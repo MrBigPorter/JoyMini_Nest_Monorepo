@@ -18,7 +18,8 @@ import { isInformationalQuestion } from './knowledge-fallback';
  *   1. 开关开启且没有待确认动作（pendingConfirm）；
  *   2. 问句语言是 zh 或 en（mixed / unknown 不猜，直接回退）；
  *   3. 信息题或故障陈述（isInformationalQuestion / FAILURE_REPORT）；
- *   4. 意图或标签与问句主题词同时命中，且不是显式动作请求。
+ *   4. 意图或标签与问句主题词同时命中，且模板职责与问句相符
+ *      （排查类要失败语义、指南类排除失败语义），不是显式动作请求。
  */
 
 export interface SensitiveDomainReplyPlaceholders {
@@ -49,6 +50,16 @@ interface TopicRule {
   key: SensitiveDomainTemplateKey;
   intents: ReadonlySet<string>;
   pattern: RegExp;
+  /**
+   * true = 模板内容只回答「失败怎么排查」，问句必须带失败语义。
+   * 纯信息题（问材料、问流程）交回 agent 走知识库，而不是硬塞排查步骤（r50）。
+   */
+  requiresFailure?: boolean;
+  /**
+   * true = 模板内容只回答「怎么做」，失败问句交回 agent 查 troubleshooting
+   * 知识库，指南回答不了失败原因（r36/r74）。
+   */
+  excludesFailure?: boolean;
 }
 
 /**
@@ -65,11 +76,13 @@ const TOPIC_RULES: readonly TopicRule[] = [
     key: 'kyc_document_upload',
     intents: new Set(['kyc']),
     pattern: /(身份证|证件|护照|上传|\bid\s*card\b|\bdocument\b|\bupload\b)/i,
+    requiresFailure: true,
   },
   {
     key: 'withdrawal_guide',
     intents: new Set(['wallet']),
     pattern: /(提现|取款|到账渠道|\bwithdraw\b|\bpayout\b)/i,
+    excludesFailure: true,
   },
 ];
 
@@ -130,7 +143,8 @@ export function selectSensitiveDomainReply(
   const language = detectLanguage(userText);
   if (language !== 'zh' && language !== 'en') return null;
 
-  if (!isInformationalQuestion(userText) && !FAILURE_REPORT.test(userText)) {
+  const failureReport = FAILURE_REPORT.test(userText);
+  if (!isInformationalQuestion(userText) && !failureReport) {
     return null;
   }
   if (ACTION_REQUEST.test(userText)) return null;
@@ -141,11 +155,16 @@ export function selectSensitiveDomainReply(
     if (label?.label) intents.add(label.label);
   }
 
-  const rule = TOPIC_RULES.find(
-    (candidate) =>
-      candidate.pattern.test(userText) &&
-      [...candidate.intents].some((intent) => intents.has(intent)),
-  );
+  // 主题匹配之外再核对模板职责：排查类模板只接失败问句，操作指南只接非失败问句。
+  const rule = TOPIC_RULES.find((candidate) => {
+    if (!candidate.pattern.test(userText)) return false;
+    if (![...candidate.intents].some((intent) => intents.has(intent))) {
+      return false;
+    }
+    if (candidate.requiresFailure && !failureReport) return false;
+    if (candidate.excludesFailure && failureReport) return false;
+    return true;
+  });
   if (!rule) return null;
 
   const parsed = normalizeSensitiveDomainReplyConfig(input.config);

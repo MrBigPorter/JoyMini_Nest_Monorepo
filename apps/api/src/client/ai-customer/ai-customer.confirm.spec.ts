@@ -216,6 +216,44 @@ describe('AiCustomerService · routeConfirm lifecycle', () => {
     );
   });
 
+  it('修改地址卡：用当前地址补齐标签，params 里的新值优先', async () => {
+    const { service, address, gateway } = makeService();
+    address.detail.mockResolvedValueOnce({
+      addressId: 'addr-1',
+      contactName: 'Maria Santos',
+      phone: '09171234567',
+      province: 'Metro Manila',
+      city: 'Makati',
+      barangay: 'Bel-Air',
+      fullAddress: 'Ayala Avenue 6750, Bel-Air',
+      label: '马尼拉办公室',
+      isDefault: 1,
+    } as any);
+    const finalState = {
+      values: {
+        pendingConfirm: {
+          action: 'update_address',
+          params: { addressId: 'addr-1', city: '宿务' },
+          summary: {},
+        },
+      },
+    };
+
+    await (service as any).routeConfirm('u1', 'c1', finalState, 'm2');
+
+    expect(address.detail).toHaveBeenCalledWith('u1', 'addr-1');
+    const [, , card] = (gateway.dispatchToUser as jest.Mock).mock.calls[0];
+    const byLabel = Object.fromEntries(
+      (card.fields as Array<{ label: string; value: string }>).map((f) => [
+        f.label,
+        f.value,
+      ]),
+    );
+    // 模型只传了 addressId + 新城市：标签从当前地址补齐，卡片能确认改哪条。
+    expect(byLabel['标签']).toBe('马尼拉办公室');
+    expect(byLabel['市']).toBe('宿务');
+  });
+
   it('couponId 是列表序号时：不弹卡，提示重新选择', async () => {
     const { service, gateway, lifecycle } = makeService();
     const finalState = {
@@ -528,9 +566,13 @@ describe('cancelAction · 取消终态', () => {
   it('提现已确认、等验证码时取消：撤销待执行任务并置 CANCELLED', async () => {
     const { service, confirm, lifecycle } = makeService();
     confirm.consume.mockResolvedValue(null);
-    const pending = payload('withdraw', { amount: 100 }, {
-      requestId: 'act-2',
-    });
+    const pending = payload(
+      'withdraw',
+      { amount: 100 },
+      {
+        requestId: 'act-2',
+      },
+    );
     confirm.peekPendingExecution.mockResolvedValue(pending);
     confirm.popPendingExecution.mockResolvedValue(pending);
 
@@ -554,7 +596,6 @@ describe('cancelAction · 取消终态', () => {
     expect(lifecycle.markCancelled).not.toHaveBeenCalled();
   });
 });
-
 
 describe('resendWithdrawOtp · 重新发送验证码', () => {
   it('没有待执行任务：400，不发短信', async () => {
@@ -593,9 +634,9 @@ describe('resendWithdrawOtp · 重新发送验证码', () => {
       'u1',
       otpTtlSec + 30,
     );
-    expect(prisma.aiActionRequest.findFirst.mock.invocationCallOrder[0]).toBeLessThan(
-      otp.request.mock.invocationCallOrder[0],
-    );
+    expect(
+      prisma.aiActionRequest.findFirst.mock.invocationCallOrder[0],
+    ).toBeLessThan(otp.request.mock.invocationCallOrder[0]);
     expect(otp.request.mock.invocationCallOrder[0]).toBeLessThan(
       prisma.aiActionRequest.updateMany.mock.invocationCallOrder[0],
     );
@@ -787,11 +828,9 @@ describe('guardCompletionClaims · 发布事实闸门', () => {
     prisma.aiActionRequest.findMany.mockResolvedValue([]);
     const warn = jest.spyOn((service as any).logger, 'warn');
 
-    const out = await (service as any).guardCompletionClaims(
-      'c1',
-      Date.now(),
-      [{ type: 'ai', content: '提现申请已提交' }],
-    );
+    const out = await (service as any).guardCompletionClaims('c1', Date.now(), [
+      { type: 'ai', content: '提现申请已提交' },
+    ]);
 
     expect(out[0].content).toContain('没有实际执行完成');
     expect(out[0].content).not.toContain('确认卡片');
@@ -819,11 +858,9 @@ describe('guardCompletionClaims · 发布事实闸门', () => {
       { status: 'CONFIRM_CREATED', action: 'claim_coupon' },
     ]);
 
-    const out = await (service as any).guardCompletionClaims(
-      'c1',
-      Date.now(),
-      [{ type: 'ai', content: '优惠券已领取' }],
-    );
+    const out = await (service as any).guardCompletionClaims('c1', Date.now(), [
+      { type: 'ai', content: '优惠券已领取' },
+    ]);
 
     expect(out[0].content).toContain('确认卡片');
     expect(out[0].content).not.toContain('验证码');
@@ -837,11 +874,9 @@ describe('guardCompletionClaims · 发布事实闸门', () => {
     ]);
     const warn = jest.spyOn((service as any).logger, 'warn');
 
-    const out = await (service as any).guardCompletionClaims(
-      'c1',
-      Date.now(),
-      [{ type: 'ai', content: '提现申请已提交' }],
-    );
+    const out = await (service as any).guardCompletionClaims('c1', Date.now(), [
+      { type: 'ai', content: '提现申请已提交' },
+    ]);
 
     expect(out[0].content).toContain('确认卡片');
     expect(out[0].content).toContain('验证码');
@@ -859,11 +894,9 @@ describe('guardCompletionClaims · 发布事实闸门', () => {
       { status: 'EXECUTED', action: 'claim_coupon' },
     ]);
 
-    const out = await (service as any).guardCompletionClaims(
-      'c1',
-      Date.now(),
-      [{ type: 'ai', content: '优惠券已领取' }],
-    );
+    const out = await (service as any).guardCompletionClaims('c1', Date.now(), [
+      { type: 'ai', content: '优惠券已领取' },
+    ]);
 
     expect(out[0].content).toBe('优惠券已领取');
   });
@@ -871,11 +904,9 @@ describe('guardCompletionClaims · 发布事实闸门', () => {
   it('普通信息与确认提示不被改写', async () => {
     const { service } = makeService();
 
-    const out = await (service as any).guardCompletionClaims(
-      'c1',
-      Date.now(),
-      [{ type: 'ai', content: '提现需要 1-3 个工作日' }],
-    );
+    const out = await (service as any).guardCompletionClaims('c1', Date.now(), [
+      { type: 'ai', content: '提现需要 1-3 个工作日' },
+    ]);
 
     expect(out[0].content).toBe('提现需要 1-3 个工作日');
   });
@@ -884,11 +915,9 @@ describe('guardCompletionClaims · 发布事实闸门', () => {
     const { service, prisma } = makeService();
     prisma.aiActionRequest.findMany.mockRejectedValue(new Error('db down'));
 
-    const out = await (service as any).guardCompletionClaims(
-      'c1',
-      Date.now(),
-      [{ type: 'ai', content: '提现申请已提交' }],
-    );
+    const out = await (service as any).guardCompletionClaims('c1', Date.now(), [
+      { type: 'ai', content: '提现申请已提交' },
+    ]);
 
     expect(out[0].content).toBe('提现申请已提交');
   });
@@ -968,7 +997,11 @@ describe('confirmAction · DB 权威 CAS', () => {
   it('没有 requestId 的令牌 fail-closed', async () => {
     const { service, confirm } = makeService();
     confirm.consume.mockResolvedValue(
-      payload('claim_coupon', { couponId: 'coupon-1' }, { requestId: undefined }),
+      payload(
+        'claim_coupon',
+        { couponId: 'coupon-1' },
+        { requestId: undefined },
+      ),
     );
 
     await expect(service.confirmAction('tok', 'u1')).rejects.toThrow(
@@ -1248,7 +1281,15 @@ describe('routeTransfer · 撤销待确认动作', () => {
     const { service, lifecycle } = makeService();
 
     await (service as any)
-      .routeTransfer('u1', 'c1', 'explicit_request', { onTransfer: jest.fn() }, [], [], 'm1')
+      .routeTransfer(
+        'u1',
+        'c1',
+        'explicit_request',
+        { onTransfer: jest.fn() },
+        [],
+        [],
+        'm1',
+      )
       .catch(() => undefined);
 
     expect(lifecycle.markTransferred).toHaveBeenCalledWith('c1');
@@ -1258,7 +1299,15 @@ describe('routeTransfer · 撤销待确认动作', () => {
     const { service, confirm } = makeService();
 
     await (service as any)
-      .routeTransfer('u1', 'c1', 'explicit_request', { onTransfer: jest.fn() }, [], [], 'm1')
+      .routeTransfer(
+        'u1',
+        'c1',
+        'explicit_request',
+        { onTransfer: jest.fn() },
+        [],
+        [],
+        'm1',
+      )
       .catch(() => undefined);
 
     expect(confirm.clearPendingExecution).toHaveBeenCalledWith('u1');
@@ -1570,9 +1619,7 @@ describe('confirmAction · 领券错误中文化', () => {
       payload('claim_coupon', { couponId: 'coupon-1' }),
     );
     prisma.aiActionRequest.updateMany.mockResolvedValue({ count: 1 });
-    coupon.claimCoupon.mockRejectedValue(
-      new Error('This coupon has expired'),
-    );
+    coupon.claimCoupon.mockRejectedValue(new Error('This coupon has expired'));
 
     await expect(service.confirmAction('tok', 'u1')).rejects.toThrow(
       '这张券已过期',

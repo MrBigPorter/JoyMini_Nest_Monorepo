@@ -119,13 +119,56 @@ function stripProductCompounds(input: string): string {
   return text;
 }
 
+/**
+ * 话题式提法：问「怎么举报/识别/防骗」，或把「骗子」指向卖家。
+ *
+ * `scam` / `骗子` 既是情绪词也是话题词。裸关键词匹配会把
+ * 「paano i-report ang scam seller?」判成负面情绪直接转人工（rz31），
+ * 用户只是要举报流程。这里用「举报/识别 + 骗子」或「卖家 + 骗子」的
+ * 共现把话题词和情绪词分开；第一人称指责（你们这是骗子吧、I got scammed）
+ * 不带这些结构，仍然按情绪处理。
+ */
+const SCAM_TOPIC_QUERY: RegExp[] = [
+  /(卖家|商家|店铺)[^。！？]{0,10}(骗子|诈骗|欺诈)/i,
+  /(骗子|诈骗|欺诈)[^。！？]{0,10}(卖家|商家|店铺)/i,
+  /(举报|投诉|报案)[^。！？]{0,6}(骗子|诈骗|欺诈)/i,
+  /(识别|分辨|防范|预防)[^。！？]{0,8}(骗子|诈骗|欺诈)/i,
+  /\b(report|reporting|avoid|identify|spot|recognize)\b[^.!?]{0,30}\b(scam|scammer|fraud)\b/i,
+  /\b(scam|scammer|fraud)\s+(seller|listing|account)s?\b/i,
+];
+
+/** 话题式问句里按话题词剥掉，不再参与情绪判定。 */
+const SCAM_TOPIC_TERMS = [
+  '骗子',
+  '欺骗',
+  '诈骗',
+  '欺诈',
+  'scam',
+  'scammer',
+  'fraud',
+  '投诉',
+  'complain',
+  'complaint',
+];
+
+function stripScamTopicTerms(input: string): string {
+  if (!SCAM_TOPIC_QUERY.some((pattern) => pattern.test(input))) return input;
+  let text = input;
+  for (const term of SCAM_TOPIC_TERMS) {
+    text = text.split(term).join(' ');
+  }
+  return text;
+}
+
 export function detectTransferRequest(
   input: string,
   state: typeof AgentState.State,
 ): TransferDecision {
-  // Implementation goes here
-  // 先剥掉"垃圾袋/垃圾桶"这类商品复合词，避免把它们当成骂人（见上方注释）
-  const lowerInput = stripProductCompounds(input.toLowerCase());
+  // 先剥掉"垃圾袋/垃圾桶"这类商品复合词，避免把它们当成骂人（见上方注释）；
+  // 再剥掉话题式问句里的"骗子/scam"（举报流程 vs 指责平台，见 SCAM_TOPIC_QUERY）
+  const lowerInput = stripScamTopicTerms(
+    stripProductCompounds(input.toLowerCase()),
+  );
 
   // 负面情绪信号先算好：咨询式也要带走它，供检索未命中时兜底
   const strongNegativeHit = STRONG_NEGATIVE_KEYWORDS.some((keyword) =>

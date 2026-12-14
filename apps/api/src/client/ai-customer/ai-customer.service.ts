@@ -2235,6 +2235,40 @@ export class AiCustomerService implements OnModuleDestroy {
     // 展示参数只给人看；执行参数稍后由 buildParams 白名单生成。
     const displayArgs: Record<string, any> = { ...params };
 
+    // 修改地址卡补全：模型通常只传 addressId + 要改的字段，卡片上看不出
+    // 改的是哪条地址（AIQ-019：verify 要求展示标签）。用当前地址补齐
+    // 未提供的展示字段；params 里已给出的新值优先，不被旧值覆盖。
+    if (action === 'update_address' && typeof params.addressId === 'string') {
+      await this.addressService
+        .detail(userId, params.addressId)
+        .then((current: any) => {
+          const fill = (key: string, value: unknown) => {
+            if (
+              displayArgs[key] === undefined &&
+              value !== undefined &&
+              value !== null &&
+              value !== ''
+            ) {
+              displayArgs[key] = value;
+            }
+          };
+          fill('contactName', current.contactName);
+          fill('phone', current.phone);
+          fill('province', current.province);
+          fill('city', current.city);
+          fill('barangay', current.barangay);
+          fill('fullAddress', current.fullAddress);
+          fill('label', current.label);
+          fill('isDefault', current.isDefault);
+        })
+        .catch((err: any) => {
+          // 地址读不到不阻断建卡：归属校验会在执行时再跑一次。
+          this.logger.warn(
+            `[routeConfirm] update_address detail failed: ${err?.message ?? err}`,
+          );
+        });
+    }
+
     // 提现卡补全：手续费 + 到账金额（与 applyWithdraw 内算费公式一致：
     // fee = amount * feeRate + feeFixed, net = amount - fee）
     if (action === 'withdraw') {

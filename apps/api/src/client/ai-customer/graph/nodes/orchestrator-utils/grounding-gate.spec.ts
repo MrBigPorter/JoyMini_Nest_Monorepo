@@ -87,17 +87,24 @@ describe('isCannedReply · 兜底话术识别', () => {
     [QUOTA_EXCEEDED_REPLY],
     // enforce 降级后的转人工通知同样是兜底：它不是回答，trace 要记 fallback
     [NO_EVIDENCE_HANDOFF_REPLY],
-    [`前缀 ${AI_FAILURE_REPLY} 后缀`],
-  ])('命中静态话术：%s', (text) => {
+    // 只有话术与标点，没有实质内容
+    [`，${AI_FAILURE_REPLY}。`],
+  ])('纯静态话术算兜底：%s', (text) => {
     expect(isCannedReply(text)).toBe(true);
   });
 
-  it.each(['', '  ', null, undefined, '您的余额是 100 元。'])(
-    '正常回复/空值不算兜底：%s',
-    (text) => {
-      expect(isCannedReply(text as any)).toBe(false);
-    },
-  );
+  it.each([
+    '',
+    '  ',
+    null,
+    undefined,
+    '您的余额是 100 元。',
+    // 离线上班时间外：有知识库依据的答案会保留，只在末尾补一句留言提示
+    `退款会在 7 个工作日内原路退回。\n\n${OFFLINE_HANDOFF_REPLY}`,
+    `Your order has shipped.\n\n${AI_FAILURE_REPLY}`,
+  ])('正常回复/答案 + 通知/空值不算兜底：%s', (text) => {
+    expect(isCannedReply(text as any)).toBe(false);
+  });
 
   it.each(['ai_failure', 'offline_handoff', 'quota_exceeded', 'no_evidence'] as const)(
     '英文降级话术同样算兜底（%s），否则英文降级会被当成真实回答',

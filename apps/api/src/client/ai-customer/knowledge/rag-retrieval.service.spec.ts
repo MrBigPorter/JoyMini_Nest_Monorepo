@@ -316,6 +316,100 @@ describe('RagRetrievalService rerank 开关', () => {
     expect(results[0].score).toBe(0.99);
     expect(chunks).toHaveLength(2);
   });
+
+  it('有英文改写时按两种问法打分，同一 chunk 取最高分（rz06）', async () => {
+    const { service, aiService } = build();
+    aiService.rerank.mockImplementation(async (q: string) =>
+      q === 'wrong item received'
+        ? [
+            { index: 0, relevance_score: 0.3892 },
+            { index: 1, relevance_score: 0.05 },
+          ]
+        : [
+            { index: 0, relevance_score: 0.0371 },
+            { index: 1, relevance_score: 0.02 },
+          ],
+    );
+
+    const { results } = await service.retrieveDetailed(
+      'mali ang item na natanggap ko',
+      { topK: 2, queryVariants: ['wrong item received'] },
+    );
+
+    expect(aiService.rerank).toHaveBeenCalledTimes(2);
+    expect(results.map((r) => r.chunkId)).toEqual(['low', 'high']);
+    expect(results[0].score).toBeCloseTo(0.3892, 4);
+  });
+
+  it('原文分数低于可信线且改写打分超时时，仍用原文结果并标记 rerankTimedOut', async () => {
+    const { service, aiService, chunks } = build();
+    jest.spyOn(service as any, 'rerankTimeoutMs').mockReturnValue(10);
+    aiService.rerank.mockImplementation((q: string) =>
+      q === 'wrong item received'
+        ? new Promise(() => undefined)
+        : Promise.resolve([
+            { index: 1, relevance_score: 0.12 },
+            { index: 0, relevance_score: 0.01 },
+          ]),
+    );
+
+    const outcome = await (service as any).rerank(
+      'mali ang item na natanggap ko',
+      chunks,
+      ['wrong item received'],
+    );
+
+    expect(outcome.results.map((r: any) => r.chunkId)).toEqual(['high', 'low']);
+    expect(outcome.timedOut).toBe(true);
+    expect(outcome.used).toBe(true);
+    expect(aiService.rerank).toHaveBeenCalledTimes(2);
+  });
+
+  it('原文分数达到语义可信线时不调用变体，避免改写句高分抢占排序（r21）', async () => {
+    const { service, aiService } = build();
+    aiService.rerank.mockImplementation(async (q: string) =>
+      q === 'How long does shipping take?'
+        ? [
+            { index: 0, relevance_score: 0.995 },
+            { index: 1, relevance_score: 0.982 },
+          ]
+        : [
+            { index: 1, relevance_score: 0.324 },
+            { index: 0, relevance_score: -0.02 },
+          ],
+    );
+
+    const { results, debug } = await service.retrieveDetailed('一般多久发货？', {
+      topK: 2,
+      queryVariants: ['How long does shipping take?'],
+    });
+
+    expect(aiService.rerank).toHaveBeenCalledTimes(1);
+    expect(results.map((r) => r.chunkId)).toEqual(['high', 'low']);
+    expect(results[0].score).toBeCloseTo(0.324, 3);
+    expect(debug.rerankTimedOut).toBe(false);
+  });
+
+  it('原文打分失败时改用变体打分（rz06 降级路径）', async () => {
+    const { service, aiService } = build();
+    aiService.rerank.mockImplementation(async (q: string) => {
+      if (q === 'wrong item received') {
+        return [
+          { index: 0, relevance_score: 0.3892 },
+          { index: 1, relevance_score: 0.05 },
+        ];
+      }
+      throw new Error('original failed');
+    });
+
+    const { results } = await service.retrieveDetailed(
+      'mali ang item na natanggap ko',
+      { topK: 2, queryVariants: ['wrong item received'] },
+    );
+
+    expect(aiService.rerank).toHaveBeenCalledTimes(2);
+    expect(results.map((r) => r.chunkId)).toEqual(['low', 'high']);
+  });
 });
 
 describe('RagRetrievalService 全池重排', () => {
@@ -394,9 +488,11 @@ describe('RagRetrievalService 全池重排', () => {
 
   it('重排超时且最高分低于阈值 → 仍拒答', async () => {
     const service: any = build();
-    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
-      { ...chunk('noise', 0.01), content: 'unrelated content' },
-    ]);
+    jest
+      .spyOn(service, 'vectorSearch')
+      .mockResolvedValue([
+        { ...chunk('noise', 0.01), content: 'unrelated content' },
+      ]);
     jest.spyOn(service, 'rerankTimeoutMs').mockReturnValue(10);
     service.aiService.rerank.mockReturnValue(new Promise(() => undefined));
 
@@ -411,9 +507,9 @@ describe('RagRetrievalService 全池重排', () => {
 
   it('重排超时但最高分达到阈值且带词面锚点 → 正常回答', async () => {
     const service: any = build();
-    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
-      chunk('refund', 0.6),
-    ]);
+    jest
+      .spyOn(service, 'vectorSearch')
+      .mockResolvedValue([chunk('refund', 0.6)]);
     jest.spyOn(service, 'rerankTimeoutMs').mockReturnValue(10);
     service.aiService.rerank.mockReturnValue(new Promise(() => undefined));
 
@@ -581,6 +677,48 @@ describe('RagRetrievalService 文档归并', () => {
     expect(results[0].content).toBe(sectionContent);
     expect(results[0].score).toBe(0.9);
     expect(debug.groups).toBe(1);
+  });
+
+  it('同文档命中多个章节 → 记录全部命中 sectionId，供章节扩展跳过已命中节', async () => {
+    const service: any = build();
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue([
+      chunk({
+        id: 'c1',
+        documentId: 'doc-1',
+        content: 'A'.repeat(100),
+        score: 0.9,
+        sectionId: 'sec_1',
+        sectionIndex: 0,
+      }),
+      chunk({
+        id: 'c2',
+        documentId: 'doc-1',
+        content: 'B'.repeat(100),
+        score: 0.8,
+        sectionId: 'sec_2',
+        sectionIndex: 1,
+      }),
+      chunk({
+        id: 'c3',
+        documentId: 'doc-1',
+        content: 'C'.repeat(100),
+        score: 0.7,
+        sectionId: 'sec_2',
+        sectionIndex: 1,
+      }),
+    ]);
+    service.prisma.documentSection.findMany.mockResolvedValue([
+      { id: 'sec_1', content: 'A'.repeat(100) },
+      { id: 'sec_2', content: 'B'.repeat(100) },
+    ]);
+
+    const { results } = await service.retrieveDetailed('退款', { topK: 1 });
+
+    expect(results).toHaveLength(1);
+    expect([...(results[0].matchedSectionIds ?? [])].sort()).toEqual([
+      'sec_1',
+      'sec_2',
+    ]);
   });
 
   it('覆盖不足时按字符区间拼接并显式标缺口', async () => {
@@ -1196,7 +1334,9 @@ describe('RagRetrievalService 分层 debug', () => {
     jest
       .spyOn(service, 'keywordSearchChunks')
       .mockResolvedValue([chunk('k', 0.5)]);
-    jest.spyOn(service, 'keywordSearchDocs').mockResolvedValue([chunk('d', 0.3)]);
+    jest
+      .spyOn(service, 'keywordSearchDocs')
+      .mockResolvedValue([chunk('d', 0.3)]);
     service.meilisearchService.searchChunks.mockResolvedValue([
       chunk('m', 0.7),
     ]);
@@ -1630,7 +1770,10 @@ describe('RagRetrievalService 查询路由接入', () => {
     score: 0.9,
   });
 
-  const build = (routeResult?: { mode: 'specific' | 'broad'; reason: string }) => {
+  const build = (routeResult?: {
+    mode: 'specific' | 'broad';
+    reason: string;
+  }) => {
     const prisma = {
       $queryRawUnsafe: jest.fn().mockResolvedValue([]),
       knowledgeDocument: { findMany: jest.fn().mockResolvedValue([]) },
@@ -1662,9 +1805,14 @@ describe('RagRetrievalService 查询路由接入', () => {
   });
 
   it('开关默认开启时，泛问被路由为 broad 并写入 debug', async () => {
-    const { service, router } = build({ mode: 'broad', reason: 'title_anchor' });
+    const { service, router } = build({
+      mode: 'broad',
+      reason: 'title_anchor',
+    });
 
-    const { debug } = await service.retrieveDetailed('ano ang rules ng platform?');
+    const { debug } = await service.retrieveDetailed(
+      'ano ang rules ng platform?',
+    );
 
     expect(router?.route).toHaveBeenCalledWith(
       'ano ang rules ng platform?',
@@ -1680,9 +1828,14 @@ describe('RagRetrievalService 查询路由接入', () => {
           ? ({ value: false } as any)
           : undefined,
     });
-    const { service, router } = build({ mode: 'broad', reason: 'title_anchor' });
+    const { service, router } = build({
+      mode: 'broad',
+      reason: 'title_anchor',
+    });
 
-    const { debug } = await service.retrieveDetailed('ano ang rules ng platform?');
+    const { debug } = await service.retrieveDetailed(
+      'ano ang rules ng platform?',
+    );
 
     expect(router?.route).not.toHaveBeenCalled();
     expect(debug.mode).toBe('specific');
@@ -1730,24 +1883,26 @@ describe('RagRetrievalService broad 文档模式', () => {
     ...overrides,
   });
 
-  const build = (opts: {
-    hits?: any[];
-    vectorRows?: any[];
-    rows?: Record<string, any[]>;
-    titles?: Record<string, string>;
-    rerank?: jest.Mock;
-    config?: Record<string, unknown>;
-  } = {}) => {
+  const build = (
+    opts: {
+      hits?: any[];
+      vectorRows?: any[];
+      rows?: Record<string, any[]>;
+      titles?: Record<string, string>;
+      rerank?: jest.Mock;
+      config?: Record<string, unknown>;
+    } = {},
+  ) => {
     const prisma = {
-      $queryRawUnsafe: jest
-        .fn()
-        .mockResolvedValue(opts.vectorRows ?? []),
+      $queryRawUnsafe: jest.fn().mockResolvedValue(opts.vectorRows ?? []),
       knowledgeDocument: {
-        findMany: jest.fn().mockImplementation(({ where }: any) =>
-          Promise.resolve(
-            (where?.id?.in ?? []).map((id: string) => ({ id })),
+        findMany: jest
+          .fn()
+          .mockImplementation(({ where }: any) =>
+            Promise.resolve(
+              (where?.id?.in ?? []).map((id: string) => ({ id })),
+            ),
           ),
-        ),
         findUnique: jest.fn().mockImplementation(({ where }: any) =>
           Promise.resolve({
             title: opts.titles?.[where.id] ?? 'Platform Rules',
@@ -1755,25 +1910,25 @@ describe('RagRetrievalService broad 文档模式', () => {
         ),
       },
       documentSection: {
-        findMany: jest.fn().mockImplementation(({ where }: any) =>
-          Promise.resolve(opts.rows?.[where.documentId] ?? []),
-        ),
+        findMany: jest
+          .fn()
+          .mockImplementation(({ where }: any) =>
+            Promise.resolve(opts.rows?.[where.documentId] ?? []),
+          ),
       },
     };
     const aiService = {
       generateEmbedding: jest.fn().mockResolvedValue([0.1, 0.2]),
       rerank:
         opts.rerank ??
-        jest
-          .fn()
-          .mockImplementation((_q: string, documents: string[]) =>
-            Promise.resolve(
-              documents.map((_d, index) => ({
-                index,
-                relevance_score: 1 - index * 0.1,
-              })),
-            ),
+        jest.fn().mockImplementation((_q: string, documents: string[]) =>
+          Promise.resolve(
+            documents.map((_d, index) => ({
+              index,
+              relevance_score: 1 - index * 0.1,
+            })),
           ),
+        ),
     };
     const meilisearchService = {
       searchChunks: jest.fn().mockResolvedValue([]),
@@ -1912,23 +2067,21 @@ describe('RagRetrievalService broad 文档模式', () => {
   it('两层都无候选 → 降级 specific，记录降级原因而不是返回空', async () => {
     const { service, prisma } = build({ hits: [], vectorRows: [] });
     // specific 兜底路径给一条 chunk，证明降级后仍能回答。
-    jest
-      .spyOn(service as any, 'vectorSearch')
-      .mockResolvedValue([
-        {
-          chunkId: 'c1',
-          chunkIndex: 0,
-          content: '退款 5 个工作日到账',
-          documentId: 'd9',
-          title: '退款政策',
-          domain: 'wallet',
-          docId: 'refund',
-          keywords: [],
-          priority: 'P0',
-          contentType: 'policy',
-          score: 0.9,
-        },
-      ]);
+    jest.spyOn(service as any, 'vectorSearch').mockResolvedValue([
+      {
+        chunkId: 'c1',
+        chunkIndex: 0,
+        content: '退款 5 个工作日到账',
+        documentId: 'd9',
+        title: '退款政策',
+        domain: 'wallet',
+        docId: 'refund',
+        keywords: [],
+        priority: 'P0',
+        contentType: 'policy',
+        score: 0.9,
+      },
+    ]);
 
     const { results, debug } = await service.retrieveDetailed(
       'ano ang rules ng platform?',
@@ -1947,23 +2100,21 @@ describe('RagRetrievalService broad 文档模式', () => {
     meilisearchService.searchSections.mockRejectedValue(
       new Error('section index down'),
     );
-    jest
-      .spyOn(service as any, 'vectorSearch')
-      .mockResolvedValue([
-        {
-          chunkId: 'c1',
-          chunkIndex: 0,
-          content: '退款 5 个工作日到账',
-          documentId: 'd9',
-          title: '退款政策',
-          domain: 'wallet',
-          docId: 'refund',
-          keywords: [],
-          priority: 'P0',
-          contentType: 'policy',
-          score: 0.9,
-        },
-      ]);
+    jest.spyOn(service as any, 'vectorSearch').mockResolvedValue([
+      {
+        chunkId: 'c1',
+        chunkIndex: 0,
+        content: '退款 5 个工作日到账',
+        documentId: 'd9',
+        title: '退款政策',
+        domain: 'wallet',
+        docId: 'refund',
+        keywords: [],
+        priority: 'P0',
+        contentType: 'policy',
+        score: 0.9,
+      },
+    ]);
 
     const { results, debug } = await service.retrieveDetailed(
       'ano ang rules ng platform?',
@@ -2156,15 +2307,227 @@ describe('RagRetrievalService broad 文档模式', () => {
     );
 
     expect(results).toHaveLength(1);
-    expect(debug.broad?.includedSections).toEqual([
-      'Platform Rules > First',
-    ]);
-    expect(debug.broad?.omittedSections).toEqual([
-      'Platform Rules > Second',
-    ]);
+    expect(debug.broad?.includedSections).toEqual(['Platform Rules > First']);
+    expect(debug.broad?.omittedSections).toEqual(['Platform Rules > Second']);
     expect(results[0].content).toContain('A'.repeat(200));
     // 被省略的章节正文一个字都不能出现。
     expect(results[0].content).not.toContain('REASON TABLE CONTENT');
     expect(results[0].content).toContain('[omitted: Platform Rules > Second]');
+  });
+});
+
+describe('RagRetrievalService 长文档章节扩展', () => {
+  const chunk = (
+    id: string,
+    score: number,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    chunkId: `c-${id}`,
+    chunkIndex: 0,
+    content: `content-${id}`,
+    documentId: 'doc-a',
+    title: '订单问题',
+    domain: 'order',
+    docId: 'doc-a',
+    keywords: [],
+    priority: 'P0',
+    contentType: 'policy',
+    score,
+    ...extra,
+  });
+
+  const section = (
+    id: string,
+    index: number,
+    title: string,
+    content: string,
+    summary: string | null = null,
+  ) => ({
+    id,
+    documentId: 'doc-a',
+    documentVersion: 1,
+    sectionIndex: index,
+    headingPath: `订单 > ${title}`,
+    title,
+    summary,
+    content,
+  });
+
+  const build = (opts?: {
+    chunks?: any[];
+    sections?: any[];
+    sectionRows?: (() => Promise<any[]>) | any[];
+    config?: Record<string, unknown>;
+  }) => {
+    const sections = opts?.sections ?? [];
+    const prisma = {
+      $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+      knowledgeDocument: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([{ id: 'doc-a', activeVersion: 1 }]),
+      },
+      documentSection: {
+        findMany: jest.fn().mockImplementation(async (args: any) => {
+          const where = args?.where ?? {};
+          if (where.id?.in) {
+            const ids = where.id.in as string[];
+            return sections
+              .filter((row) => ids.includes(row.id))
+              .map((row) => ({ id: row.id, content: row.content }));
+          }
+          if (typeof opts?.sectionRows === 'function') {
+            return opts.sectionRows();
+          }
+          if (Array.isArray(opts?.sectionRows)) return opts.sectionRows;
+          return sections;
+        }),
+      },
+    };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1]),
+      rerank: jest.fn().mockResolvedValue([]),
+    };
+    const meilisearchService = {
+      searchChunks: jest.fn().mockResolvedValue([]),
+      isAvailable: true,
+    };
+    const config = opts?.config ?? {};
+    setAiConfigRuntime({
+      getEntrySync: (key: string) =>
+        key in config ? ({ value: config[key] } as any) : undefined,
+    });
+    const service = new RagRetrievalService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+      { get: jest.fn().mockReturnValue(undefined) } as any,
+    );
+    jest.spyOn(service as any, 'vectorSearch').mockResolvedValue(
+      opts?.chunks ?? [
+        chunk('c1', 0.9, {
+          sectionId: 's1',
+          sectionIndex: 0,
+          headingPath: '订单 > 收到错误商品',
+        }),
+      ],
+    );
+    return { service, prisma, aiService };
+  };
+
+  afterEach(() => {
+    setAiConfigRuntime(null);
+  });
+
+  it('配置默认：扩展开启，单文档预算 800 token', () => {
+    const { service } = build();
+    expect((service as any).sectionExpansionEnabled()).toBe(true);
+    expect((service as any).sectionExpansionMaxTokens()).toBe(800);
+  });
+
+  it('长文档命中 1 节 → 补充相关未命中节，命中节不重复', async () => {
+    const { service } = build({
+      sections: [
+        section('s1', 0, '收到错误商品', '错货处理流程'),
+        section('s2', 1, '退款时效', '退货审核 24 小时内完成'),
+        section('s3', 2, '配送说明', '配送范围仅限本地'),
+      ],
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results).toHaveLength(1);
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].content).toContain('退货审核 24 小时内完成');
+    // 命中节已在归并内容里，不能以扩展形式重复出现。
+    expect(results[0].content).not.toContain('### 收到错误商品');
+    expect(debug.sectionExpansion).toEqual([
+      {
+        docId: 'doc-a',
+        included: ['订单 > 退款时效'],
+        omitted: [],
+      },
+    ]);
+  });
+
+  it('补充超出单文档预算 → 整节省略并记录', async () => {
+    const { service } = build({
+      sections: [
+        section('s1', 0, '收到错误商品', '错货处理流程'),
+        section('s2', 1, '退款时效', '退款审核'),
+        section('s3', 2, '退款到账', '退款'.repeat(100)),
+      ],
+      config: { 'retrieval.sectionExpansion.maxTokens': 30 },
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款', {
+      topK: 2,
+    });
+
+    expect(results[0].content).toContain('退款审核');
+    expect(results[0].content).not.toContain('退款'.repeat(100));
+    expect(debug.sectionExpansion?.[0].omitted).toContain('订单 > 退款到账');
+  });
+
+  it('全部章节已命中 → 不增加内容', async () => {
+    const { service } = build({
+      sections: [section('s1', 0, '退款时效', '退款审核 24 小时内完成')],
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].content).not.toContain('###');
+    expect(debug.sectionExpansion).toEqual([]);
+  });
+
+  it('章节读取失败 → 退回仅命中章节，不报错', async () => {
+    const { service } = build({
+      sections: [section('s1', 0, '收到错误商品', '错货处理流程')],
+      sectionRows: () => Promise.reject(new Error('db down')),
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].content).toBe('错货处理流程');
+    expect(debug.sectionExpansion).toEqual([]);
+  });
+
+  it('章节 delegate 缺失 → 退回仅命中章节', async () => {
+    const { service, prisma } = build({
+      sections: [section('s1', 0, '收到错误商品', '错货处理流程')],
+    });
+    delete (prisma as any).documentSection;
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    // delegate 缺失时，归并层的章节还原也一并退化为 chunk 原样拼接；
+    // 扩展层不得在这种退化结果上再补任何内容。
+    expect(results[0].content).toBe('content-c1');
+    expect(debug.sectionExpansion).toEqual([]);
+  });
+
+  it('关闭开关 → 扩展完全 no-op', async () => {
+    const { service } = build({
+      sections: [
+        section('s1', 0, '收到错误商品', '错货处理流程'),
+        section('s2', 1, '退款时效', '退货审核 24 小时内完成'),
+      ],
+      config: { 'retrieval.sectionExpansion.enabled': false },
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].content).not.toContain('### 退款时效');
+    expect(debug.sectionExpansion).toEqual([]);
   });
 });

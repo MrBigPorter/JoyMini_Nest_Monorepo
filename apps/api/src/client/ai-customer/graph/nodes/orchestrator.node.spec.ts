@@ -396,11 +396,13 @@ describe('orchestrator · 转人工前的知识作答（Cycle 2）', () => {
     expect(String(last.content)).toContain('Report Seller');
   });
 
-  it('情绪词命中的信息题：知识库没命中仍按原逻辑转人工', async () => {
+  it('真实情绪问句：知识库没命中仍按原逻辑转人工', async () => {
+    // 举报/识别骗子卖家属于话题词（AIQ-008），不再判负面情绪；
+    // 这里用第一人称指责表达真实不满，验证「KB 未命中 → 转人工」未受影响。
     handleRagQuery.mockResolvedValue({ messages: [], ragSources: [] });
 
     const result = await node(
-      makeState('遇到骗子卖家怎么投诉', [{ label: 'rag', score: 0.95 }], {
+      makeState('你们平台就是骗子，我要投诉', [{ label: 'rag', score: 0.95 }], {
         intent: 'rag',
       }),
     );
@@ -1449,6 +1451,19 @@ describe('orchestrator · 敏感业务域确定性模板', () => {
       agent: 'kyc_face_verification',
     });
     expect(runStandardAgent).not.toHaveBeenCalled();
+  });
+
+  it('模板短路：retrievalMeta 标记 sensitive_template，不写成 not_informational', async () => {
+    const result = await node(
+      makeState('人脸识别不通过怎么办', [{ label: 'kyc', score: 0.92 }], {
+        intent: 'kyc',
+      }),
+    );
+
+    expect(result.retrievalMeta).toEqual({
+      attempted: false,
+      skipReason: 'sensitive_template',
+    });
   });
 
   it('证件上传失败：意图分数偏低也能命中（早于分数过滤）', async () => {

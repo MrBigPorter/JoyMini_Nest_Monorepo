@@ -1,8 +1,5 @@
 import { ServiceUnavailableException } from '@nestjs/common';
-import {
-  AiEvalJudgeService,
-  JudgeFailureError,
-} from './ai-eval-judge.service';
+import { AiEvalJudgeService, JudgeFailureError } from './ai-eval-judge.service';
 import { JUDGE_SPEC_VERSION } from './judge-spec';
 
 /**
@@ -39,33 +36,35 @@ jest.mock('@api/client/ai-customer/graph/llm-factory', () => {
         if (mockLlmState.error) throw mockLlmState.error;
         return mockLlmState.raw;
       });
-      const structured = RunnableLambda.from(async (_input: any, config?: any) => {
-        if (mockLlmState.structuredError) throw mockLlmState.structuredError;
-        // 结构化链路与文本链路共用「调用失败」开关：失败分类用例两者都失败。
-        if (mockLlmState.error) throw mockLlmState.error;
-        if (mockLlmState.structuredUsage) {
-          // 真实 RunnableSequence 会把 callbacks 数组换成 CallbackManager，
-          // 两种形状都接受，避免测试依赖 LangChain 内部结构的具体版本。
-          const callbacks = config?.callbacks;
-          const collector =
-            callbacks?.handlers?.[0] ?? callbacks?.[0] ?? callbacks;
-          collector?.handleLLMEnd?.({
-            generations: [
-              [
-                {
-                  message: {
-                    usage_metadata: mockLlmState.structuredUsage,
+      const structured = RunnableLambda.from(
+        async (_input: any, config?: any) => {
+          if (mockLlmState.structuredError) throw mockLlmState.structuredError;
+          // 结构化链路与文本链路共用「调用失败」开关：失败分类用例两者都失败。
+          if (mockLlmState.error) throw mockLlmState.error;
+          if (mockLlmState.structuredUsage) {
+            // 真实 RunnableSequence 会把 callbacks 数组换成 CallbackManager，
+            // 两种形状都接受，避免测试依赖 LangChain 内部结构的具体版本。
+            const callbacks = config?.callbacks;
+            const collector =
+              callbacks?.handlers?.[0] ?? callbacks?.[0] ?? callbacks;
+            collector?.handleLLMEnd?.({
+              generations: [
+                [
+                  {
+                    message: {
+                      usage_metadata: mockLlmState.structuredUsage,
+                    },
                   },
-                },
+                ],
               ],
-            ],
-          });
-        }
-        return {
-          raw: { content: mockLlmState.structuredRaw ?? mockLlmState.raw },
-          parsed: mockLlmState.structuredParsed,
-        };
-      });
+            });
+          }
+          return {
+            raw: { content: mockLlmState.structuredRaw ?? mockLlmState.raw },
+            parsed: mockLlmState.structuredParsed,
+          };
+        },
+      );
       return Object.assign(text, {
         withStructuredOutput: () => structured,
       });
@@ -211,8 +210,8 @@ describe('AiEvalJudgeService 结构化输出', () => {
     expect(mockLlmState.textCalls).toBe(0);
   });
 
-  it('判官规格版本随解码约束上调', () => {
-    expect(JUDGE_SPEC_VERSION).toBe('task-judge-v3');
+  it('判官规格版本随提示词/解码约束上调', () => {
+    expect(JUDGE_SPEC_VERSION).toBe('task-judge-v4');
   });
 
   it('结构化成功：直接用 parsed，不再走文本链', async () => {
@@ -263,10 +262,9 @@ describe('AiEvalJudgeService 结构化输出', () => {
   });
 
   it('结构化与文本都失败：记输出格式且不换密钥', async () => {
-    mockLlmState.structuredError = Object.assign(
-      new Error('400 bad request'),
-      { status: 400 },
-    );
+    mockLlmState.structuredError = Object.assign(new Error('400 bad request'), {
+      status: 400,
+    });
     mockLlmState.raw = 'not json';
     const service = new AiEvalJudgeService(
       makeConfigService({ GROQ_API_KEY: 'k1,k2' }),

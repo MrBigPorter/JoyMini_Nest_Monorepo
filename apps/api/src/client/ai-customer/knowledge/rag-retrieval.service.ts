@@ -112,6 +112,11 @@ export interface RetrievedChunk {
   includedSections?: string[];
   /** broad 模式因预算放不下而整节省略的 headingPath */
   omittedSections?: string[];
+  /**
+   * 组内全部命中分块所属的章节 id（归并时内部记录，供章节扩展判重；
+   * 不进入 prompt 文本）。
+   */
+  matchedSectionIds?: string[];
 }
 
 /**
@@ -141,6 +146,13 @@ interface BroadDocumentGroup {
   documentId: string;
   score: number;
   sections: SectionCandidate[];
+}
+
+/** 单篇文档的章节扩展结果（调试用，不含正文） */
+export interface SectionExpansionDebug {
+  docId: string;
+  included: string[];
+  omitted: string[];
 }
 
 /** 分层召回明细：每层按返回顺序去重后的 docId，以及该层原始命中数 */
@@ -204,6 +216,11 @@ export interface RetrievalDebug {
     omittedSections: string[];
     degradedReason?: string;
   };
+  /**
+   * 章节扩展结果。未执行时（空问句 / 无候选早退）为 null；
+   * 执行但没有补充时为空数组。
+   */
+  sectionExpansion: SectionExpansionDebug[] | null;
 }
 
 export interface RetrievalOptions {
@@ -214,8 +231,9 @@ export interface RetrievalOptions {
   useRerank?: boolean;
   /**
    * 同一问题的其他问法（典型：中文问句的英文改写）。
-   * 各召回层对每个变体分别检索，层内按 chunkId 去重保留高分，
-   * 再进入同一次 RRF + rerank —— 排序口径不变，只是候选更全。
+   * 各召回层对每个变体分别检索，层内按 chunkId 去重保留高分；
+   * rerank 也对每个变体打分、按 chunk 取最高分（跨语种原文打分偏低），
+   * 再进入同一次 RRF + 相关性门卫。
    */
   queryVariants?: string[];
 }
@@ -573,7 +591,7 @@ export class RagRetrievalService {
 
     const rerankInput = merged.length;
     const rerankOutcome = useRerank
-      ? await this.rerank(query, merged)
+      ? await this.rerank(query, merged, queryVariants)
       : {
           results: this.fallbackSort(merged, topK),
           used: false,
@@ -604,8 +622,19 @@ export class RagRetrievalService {
     );
     // 按组最高分截断到 topK 个文档，同一文档不占多个结果位。
     merged = gate.results.slice(0, topK);
+    // 章节扩展放在门卫与 topK 之后，避免未命中章节的词影响词面锚点判定。
+    const expansion = await this.expandSelectedDocuments(query, merged);
+    merged = expansion.results;
     const gateThreshold = gate.lexicalMinScore;
     const groups = grouped.length;
+    const expandedIncluded = expansion.debug.reduce(
+      (sum, entry) => sum + entry.included.length,
+      0,
+    );
+    const expandedOmitted = expansion.debug.reduce(
+      (sum, entry) => sum + entry.omitted.length,
+      0,
+    );
 
     emitStage('retrieval', {
       mode,
@@ -620,6 +649,15 @@ export class RagRetrievalService {
       topVectorScore: Number(topVectorScore.toFixed(4)),
       topScoreAfterRerank: Number((merged[0]?.score ?? 0).toFixed(4)),
       rerank: useRerank,
+      ...(expansion.debug.length > 0
+        ? {
+            sectionExpansion: {
+              documents: expansion.debug.length,
+              includedSections: expandedIncluded,
+              omittedSections: expandedOmitted,
+            },
+          }
+        : {}),
       relevanceGate: {
         applied: gate.applied,
         threshold: gateThreshold,
@@ -645,6 +683,7 @@ export class RagRetrievalService {
         groups,
         topScoreBeforeRerank: topScore,
         rerank: useRerank,
+        sectionExpansion: expansion.debug,
         relevanceGate: {
           applied: gate.applied,
           threshold: gateThreshold,
@@ -673,6 +712,7 @@ export class RagRetrievalService {
     rerank: boolean;
     relevanceGate?: RetrievalDebug['relevanceGate'];
     broad?: RetrievalDebug['broad'];
+    sectionExpansion?: SectionExpansionDebug[] | null;
   }): RetrievalDebug {
     const {
       mode,
@@ -689,6 +729,7 @@ export class RagRetrievalService {
       rerank,
       relevanceGate = null,
       broad,
+      sectionExpansion = null,
     } = input;
     const layer = (chunks: RetrievedChunk[]) => ({
       count: chunks.length,
@@ -721,6 +762,7 @@ export class RagRetrievalService {
       ),
       rerank,
       relevanceGate,
+      sectionExpansion,
       ...(broad ? { broad } : {}),
     };
   }
@@ -800,10 +842,14 @@ export class RagRetrievalService {
         (best, chunk) => (chunk.score > best.score ? chunk : best),
         ordered[0],
       );
+      const matchedSectionIds = [
+        ...new Set(ordered.map((chunk) => chunk.sectionId).filter(Boolean)),
+      ] as string[];
       grouped.push({
         ...top,
         content: this.assembleGroupContent(ordered, sections),
         score: top.score,
+        matchedSectionIds,
       });
     }
 
@@ -846,7 +892,185 @@ export class RagRetrievalService {
   }
 
   /**
-   * 组内按**命中分数**降序拼装，命中节永远排在最前。
+   * 对门卫与 topK 之后最终入选的文档补充同文档中未命中的相关章节。
+   *
+   * 为什么放在门卫之后：门卫的词面锚点读的是归并后的 content，先扩展会把
+   * 未命中章节里的词带进来，让本该拒掉的文档混过锚点；同时只需处理
+   * ≤topK 篇文档。读取失败或开关关闭时返回原文档，行为与「只还原命中章节」
+   * 一致，不报错也不丢文档。
+   */
+  private async expandSelectedDocuments(
+    query: string,
+    documents: RetrievedChunk[],
+  ): Promise<{ results: RetrievedChunk[]; debug: SectionExpansionDebug[] }> {
+    if (!this.sectionExpansionEnabled()) {
+      return { results: documents, debug: [] };
+    }
+
+    const targets = documents.filter(
+      (doc) => doc.resultKind !== 'document' && !!doc.documentId,
+    );
+    if (targets.length === 0) return { results: documents, debug: [] };
+
+    const sectionDelegate = (this.prisma as any).documentSection;
+    const documentDelegate = (this.prisma as any).knowledgeDocument;
+    if (
+      !sectionDelegate ||
+      typeof sectionDelegate.findMany !== 'function' ||
+      !documentDelegate ||
+      typeof documentDelegate.findMany !== 'function'
+    ) {
+      return { results: documents, debug: [] };
+    }
+
+    const documentIds = [...new Set(targets.map((doc) => doc.documentId))];
+    const tokens = this.tokenize(query);
+    const budgetTokens = this.sectionExpansionMaxTokens();
+
+    try {
+      // 章节必须取「正在对外」的版本：保留的旧版本章节不能混进来。
+      const versions: Array<{ id: string; activeVersion: number }> =
+        await documentDelegate.findMany({
+          where: { id: { in: documentIds } },
+          select: { id: true, activeVersion: true },
+        });
+      const versionById = new Map(
+        versions.map((row) => [row.id, row.activeVersion]),
+      );
+
+      const rows: Array<{
+        id: string;
+        documentId: string;
+        documentVersion: number;
+        sectionIndex: number;
+        headingPath: string;
+        title: string;
+        summary: string | null;
+        content: string;
+      }> = await sectionDelegate.findMany({
+        where: { documentId: { in: documentIds } },
+        select: {
+          id: true,
+          documentId: true,
+          documentVersion: true,
+          sectionIndex: true,
+          headingPath: true,
+          title: true,
+          summary: true,
+          content: true,
+        },
+        orderBy: { sectionIndex: 'asc' },
+      });
+
+      const sectionsByDocument = new Map<string, typeof rows>();
+      for (const row of rows) {
+        if (row.documentVersion !== versionById.get(row.documentId)) continue;
+        const list = sectionsByDocument.get(row.documentId) ?? [];
+        list.push(row);
+        sectionsByDocument.set(row.documentId, list);
+      }
+
+      const patched = new Map<
+        string,
+        { content: string; entry: SectionExpansionDebug }
+      >();
+      for (const doc of targets) {
+        if (budgetTokens <= 0) break;
+        const sections = sectionsByDocument.get(doc.documentId) ?? [];
+        if (sections.length === 0) continue;
+        const matched = new Set(doc.matchedSectionIds ?? []);
+        if (sections.every((section) => matched.has(section.id))) continue;
+
+        const ranked = sections
+          .filter((section) => !matched.has(section.id))
+          .map((section) => ({
+            section,
+            score: this.sectionRelevance(tokens, section),
+          }))
+          .filter((item) => item.score > 0)
+          .sort(
+            (a, b) =>
+              b.score - a.score ||
+              a.section.sectionIndex - b.section.sectionIndex,
+          );
+        if (ranked.length === 0) continue;
+
+        // 单文档补充预算：按相关度降序整节追加，放不下整节省略。
+        let remaining = budgetTokens;
+        const included: string[] = [];
+        const omitted: string[] = [];
+        const parts: string[] = [];
+        for (const { section } of ranked) {
+          const heading = section.headingPath || section.title;
+          const sectionTokens =
+            safeEstimateText(section.content || heading).tokens + 4;
+          if (sectionTokens > remaining) {
+            omitted.push(heading);
+            continue;
+          }
+          remaining -= sectionTokens;
+          included.push(heading);
+          parts.push(
+            `### ${heading.replace(/^(.+?)\s*>\s*/, '')}\n${section.content}`,
+          );
+        }
+        if (included.length === 0) continue;
+
+        patched.set(doc.documentId, {
+          content: [doc.content, parts.join('\n\n…\n\n')].join('\n\n…\n\n'),
+          entry: { docId: doc.documentId, included, omitted },
+        });
+      }
+
+      if (patched.size === 0) return { results: documents, debug: [] };
+
+      const debug = targets
+        .map((doc) => patched.get(doc.documentId)?.entry)
+        .filter((entry): entry is SectionExpansionDebug => !!entry);
+      this.logger.log(
+        `[section-expansion] expanded ${debug.length} document(s): ` +
+          debug.map((d) => `${d.docId}(+${d.included.length})`).join(', '),
+      );
+      return {
+        results: documents.map((doc) => {
+          const hit = patched.get(doc.documentId);
+          return hit ? { ...doc, content: hit.content } : doc;
+        }),
+        debug,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(
+        `[section-expansion] skipped, falling back to matched sections only: ${message}`,
+      );
+      return { results: documents, debug: [] };
+    }
+  }
+
+  /**
+   * 章节相关度：查询词项在标题 / 标题路径 / 摘要中的命中数。
+   * 只做词面匹配，不调用 embedding；摘要缺失时只看标题字段。
+   */
+  private sectionRelevance(
+    tokens: string[],
+    section: { title: string; headingPath: string; summary: string | null },
+  ): number {
+    if (tokens.length === 0) return 0;
+    const haystack = `${section.title} ${section.headingPath} ${
+      section.summary ?? ''
+    }`.toLowerCase();
+    let score = 0;
+    for (const token of tokens) {
+      if (!/^[a-z0-9]+$/.test(token)) {
+        if (haystack.includes(token)) score += 1;
+        continue;
+      }
+      if (new RegExp(`\\b${token}\\b`).test(haystack)) score += 1;
+    }
+    return score;
+  }
+
+  /** 组内按**命中分数**降序拼装，命中节永远排在最前。
    *
    * 下游 `buildRagDocuments` 按每文档预算从头部截断：如果这里按文档顺序拼，
    * 低分的前文先把预算吃掉，真正命中的后段小节会被切掉（退货损坏、退券、
@@ -1564,9 +1788,23 @@ export class RagRetrievalService {
     });
   }
 
+  /**
+   * 用「原问句 + 同义问法（典型：英文改写）」打分。
+   *
+   * 跨语种问句用原文打分整体偏低（他加禄原文对正确文档只有 0.037，英文改写
+   * 是 0.389），而相关性门卫看的正是这个分数——只拿原文打分会让正确文档
+   * 在门卫处被整批拒掉（rz06）。
+   *
+   * 变体只作为原文不可信时的降级：原问句 top 分达到语义可信线
+   * （lexicalAnchorMinScore）时完全采用原文分数与排序，不再调用变体——
+   * 否则改写句的高分会把无关文档（r21 return-shipping-faq 0.995）抬到
+   * 正确文档之前，并打乱同文档章节顺序。只有原文 top 低于可信线（或原文
+   * 失败/超时）才用变体，并按 chunk 取最高分。无变体时行为与旧实现一致。
+   */
   private async rerank(
     query: string,
     chunks: RetrievedChunk[],
+    variants: string[] = [],
   ): Promise<{ results: RetrievedChunk[]; used: boolean; timedOut: boolean }> {
     if (chunks.length === 0) {
       return { results: chunks, used: false, timedOut: false };
@@ -1579,77 +1817,139 @@ export class RagRetrievalService {
     );
 
     const timeoutMs = this.rerankTimeoutMs();
-    let timedOut = false;
-    let timer: NodeJS.Timeout | undefined;
-    let results: Awaited<ReturnType<AiService['rerank']>> | null = null;
+    const queries = buildQueryList(query, variants);
 
-    try {
-      results = await Promise.race([
-        this.aiService.rerank(query, documents),
-        new Promise<null>((resolve) => {
-          timer = setTimeout(() => {
-            timedOut = true;
-            resolve(null);
-          }, timeoutMs);
-        }),
-      ]);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
+    const rerankOne = async (
+      candidate: string,
+    ): Promise<{
+      status: 'ok' | 'timeout' | 'error';
+      results: Awaited<ReturnType<AiService['rerank']>> | null;
+      error?: string;
+    }> => {
+      let timedOut = false;
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const results = await Promise.race([
+          this.aiService.rerank(candidate, documents),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              resolve(null);
+            }, timeoutMs);
+          }),
+        ]);
+        if (timedOut) return { status: 'timeout', results: null };
+        return { status: 'ok', results };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unknown error';
+        return { status: 'error', results: null, error: message };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    const originalOutcome = await rerankOne(queries[0]);
+    const originalResults = originalOutcome.results ?? [];
+    const originalSucceeded =
+      originalOutcome.status === 'ok' && originalResults.length > 0;
+    const originalTop = originalSucceeded
+      ? originalResults.reduce(
+          (max, item) => Math.max(max, item.relevance_score ?? 0),
+          -Infinity,
+        )
+      : -Infinity;
+    // 原文已达语义可信线：变体高分不能改写排序（r21 回归）。
+    const originalTrusted =
+      originalSucceeded && originalTop >= this.lexicalAnchorMinScore();
+
+    let outcomes = [originalOutcome];
+    let selection: 'original_trusted' | 'variant_boost' | 'single_query' =
+      queries.length === 1 ? 'single_query' : 'original_trusted';
+    if (!originalTrusted && queries.length > 1) {
+      const variantOutcomes = await Promise.all(
+        queries.slice(1).map((candidate) => rerankOne(candidate)),
+      );
+      outcomes = [originalOutcome, ...variantOutcomes];
+      selection = 'variant_boost';
+    }
+
+    const anyTimeout = outcomes.some((o) => o.status === 'timeout');
+    const succeeded = outcomes.filter(
+      (o) => o.status === 'ok' && (o.results?.length ?? 0) > 0,
+    );
+
+    if (succeeded.length === 0) {
+      if (anyTimeout) {
+        this.logger.warn(
+          `[rerank] timed out after ${timeoutMs}ms with ${chunks.length} candidates, falling back to RRF order`,
+        );
+        return {
+          results: this.fallbackSort(chunks),
+          used: true,
+          timedOut: true,
+        };
+      }
+      const failed = outcomes.find((o) => o.error);
       this.logger.warn(
-        `[rerank] reranker failed, falling back to RRF order: ${message}`,
+        `[rerank] reranker failed, falling back to RRF order: ${
+          failed?.error ?? 'empty response'
+        }`,
       );
       return {
         results: this.fallbackSort(chunks),
         used: false,
         timedOut: false,
       };
-    } finally {
-      if (timer) clearTimeout(timer);
     }
 
-    if (timedOut) {
-      this.logger.warn(
-        `[rerank] timed out after ${timeoutMs}ms with ${chunks.length} candidates, falling back to RRF order`,
-      );
-      return {
-        results: this.fallbackSort(chunks),
-        used: true,
-        timedOut: true,
-      };
+    // 每个问法都返回 { index, relevance_score }，index 指向同一份 documents：
+    // 同一 chunk 取任一问法下的最高分，再统一排序。
+    const scoreByIndex = new Map<number, number>();
+    for (const outcome of succeeded) {
+      for (const item of outcome.results ?? []) {
+        if (item.index < 0 || item.index >= chunks.length) continue;
+        const previous = scoreByIndex.get(item.index);
+        if (previous === undefined || item.relevance_score > previous) {
+          scoreByIndex.set(item.index, item.relevance_score);
+        }
+      }
     }
 
-    if (!results || results.length === 0) {
-      this.logger.warn(
-        '[rerank] AiService.rerank returned empty/null, falling back to unranked results',
-      );
-      return {
-        results: this.fallbackSort(chunks),
-        used: false,
-        timedOut: false,
-      };
-    }
-
-    // 全池排序，不在这里按 topK 切片：后面按文档归并后再截断。
-    const reranked = results
-      .filter((r) => r.index >= 0 && r.index < chunks.length)
-      .sort((a, b) => b.relevance_score - a.relevance_score)
-      .map((r) => ({
-        ...chunks[r.index],
-        score: r.relevance_score, // 用 reranker 分数覆盖原始分数
+    const reranked = Array.from(scoreByIndex.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([index, score]) => ({
+        ...chunks[index],
+        score, // 用 reranker 分数覆盖原始分数
       }));
 
     this.logger.log(
       `[rerank] Reranker re-ranked ${chunks.length} chunks → ${reranked.length} candidates ` +
-        `(top score: ${reranked[0]?.score.toFixed(4) ?? 'N/A'})`,
+        `(top score: ${reranked[0]?.score.toFixed(4) ?? 'N/A'}` +
+        `, selection: ${selection}` +
+        `${queries.length > 1 ? `, queries: ${outcomes.length}` : ''})`,
     );
 
-    return { results: reranked, used: true, timedOut: false };
+    return { results: reranked, used: true, timedOut: anyTimeout };
   }
 
   /** 重排超时：默认 1800ms，超时回退 RRF 顺序。 */
   private rerankTimeoutMs(): number {
     const configured = getAiConfig('retrieval.rerankTimeoutMs');
     return typeof configured === 'number' ? configured : 1800;
+  }
+
+  /** 章节扩展开关：默认开启；异常时置 false 回到「只还命中章节」。 */
+  private sectionExpansionEnabled(): boolean {
+    return getAiConfig('retrieval.sectionExpansion.enabled') !== false;
+  }
+
+  /** 单文档章节扩展预算：默认 800 token。 */
+  private sectionExpansionMaxTokens(): number {
+    const configured = getAiConfig('retrieval.sectionExpansion.maxTokens');
+    if (typeof configured === 'number' && Number.isFinite(configured)) {
+      return Math.max(0, Math.floor(configured));
+    }
+    return 800;
   }
 
   /**
@@ -1834,6 +2134,8 @@ export class RagRetrievalService {
         topVectorScore: Number(topVectorScore.toFixed(4)),
         rerank: useRerank,
         relevanceGate: null,
+        // broad 模式已按整篇章节装配，不再做 specific 的章节扩展。
+        sectionExpansion: null,
         broad: {
           documents: results.length,
           includedSections,

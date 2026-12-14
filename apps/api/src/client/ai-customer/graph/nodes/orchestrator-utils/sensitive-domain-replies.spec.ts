@@ -41,6 +41,15 @@ describe('sensitive-domain-replies · 命中', () => {
     expect(result?.text).toContain('证件原件');
   });
 
+  it('英文上传失败仍命中排查模板', () => {
+    const result = select({
+      intent: 'kyc',
+      userText: 'My ID upload keeps failing, what can I do?',
+    });
+    expect(result?.templateKey).toBe('kyc_document_upload');
+    expect(result?.language).toBe('en');
+  });
+
   it('提现引导：返回站内路径，不索要银行卡号', () => {
     const result = select({
       intent: 'wallet',
@@ -50,6 +59,44 @@ describe('sensitive-domain-replies · 命中', () => {
     expect(result?.templateKey).toBe('withdrawal_guide');
     expect(result?.text).toContain('钱包');
     expect(isSensitiveRequest(result!.text)).toBe(false);
+  });
+
+  it('问上传材料不是故障：不套排查模板，交给知识库（r50）', () => {
+    expect(
+      select({
+        intent: 'kyc',
+        labels: [{ label: 'kyc' }],
+        userText: '实名认证要上传哪些材料',
+      }),
+    ).toBeNull();
+  });
+
+  it('英文材料问句同样不套排查模板', () => {
+    expect(
+      select({
+        intent: 'kyc',
+        userText: 'Which documents do I need to upload for KYC?',
+      }),
+    ).toBeNull();
+  });
+
+  it('提现失败不是指南能答的：不套提现指南模板（r36/r74）', () => {
+    expect(
+      select({
+        intent: 'wallet',
+        labels: [{ label: 'wallet' }],
+        userText: '提现失败了怎么办',
+      }),
+    ).toBeNull();
+  });
+
+  it('英文提现失败同样不套指南模板', () => {
+    expect(
+      select({
+        intent: 'wallet',
+        userText: 'My withdrawal failed, what should I do?',
+      }),
+    ).toBeNull();
   });
 
   it('英文问句返回英文模板', () => {

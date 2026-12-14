@@ -117,6 +117,34 @@ describe('detectTransferRequest', () => {
     });
   });
 
+  describe('举报骗子是话题，不是情绪（rz31）', () => {
+    it.each([
+      'paano i-report ang scam seller?',
+      '怎么举报骗子卖家',
+      '我要投诉一个骗子卖家',
+      '这个卖家是骗子，我要举报',
+      'how do I avoid scam sellers?',
+      'I want to report a scammer',
+    ])('%s → 不转人工，交给举报流程', (text) => {
+      const decision = detectTransferRequest(text, makeState(text));
+      expect(decision.shouldTransfer).toBe(false);
+      expect(decision.reason).toBe('none');
+    });
+
+    it.each([
+      // 第一人称指责/受骗：没有举报、识别、卖家语境，仍按情绪转
+      '你们这是骗子吧',
+      '你们平台就是骗子，我要投诉',
+      '这个卖家就是骗子，气死我了',
+      'I got scammed, refund my money',
+      'scam! I want my money back',
+    ])('%s → 仍转人工', (text) => {
+      const decision = detectTransferRequest(text, makeState(text));
+      expect(decision.shouldTransfer).toBe(true);
+      expect(decision.reason).toBe('negative_sentiment');
+    });
+  });
+
   describe('单个弱情绪词 → 先交给 AI 安抚，不直接转', () => {
     it.each(['太慢了', '好烦', '这个券没有用'])('%s', (text) => {
       const decision = detectTransferRequest(text, makeState(text));

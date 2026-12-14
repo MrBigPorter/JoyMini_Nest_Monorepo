@@ -609,6 +609,11 @@ export const createOrchestratorNode =
         logger.log(
           `[orchestrator] sensitive domain template hit: ${templateReply.templateKey} (${templateReply.language})`,
         );
+        // 模板短路不是「问句不适合检索」，把原因写准，排障时不用再反推。
+        retrievalMeta = {
+          attempted: false,
+          skipReason: 'sensitive_template',
+        };
         return {
           messages: [...state.messages, new AIMessage(templateReply.text)],
           transferToHuman: false,

@@ -547,6 +547,35 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     highRisk: false,
     appliesAt: 'runtime',
   }),
+  define({
+    key: 'retrieval.sectionExpansion.enabled',
+    group: 'retrieval',
+    label: '长文档章节扩展',
+    description:
+      '命中长文档时补充同文档中未被召回的相关章节，避免关键事实整段缺席；关闭后回到只还原命中章节，用于一键回退。',
+    type: 'boolean',
+    defaultValue: true,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: true,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'retrieval.sectionExpansion.maxTokens',
+    group: 'retrieval',
+    label: '章节扩展预算',
+    description:
+      '单篇文档最多补充多少 token 的未命中章节；放不下的章节整体省略并记录。',
+    type: 'number',
+    defaultValue: 800,
+    min: 0,
+    max: 2000,
+    unit: 'tokens',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
 
   // ── 知识入库 ──────────────────────────────────────────────
   define({

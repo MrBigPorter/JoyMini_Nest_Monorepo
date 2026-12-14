@@ -110,11 +110,28 @@ export { NO_EVIDENCE_HANDOFF_REPLY } from '@api/client/ai-customer/ai-failure-ha
  */
 export const CANNED_REPLIES: readonly string[] = [...HANDOFF_REPLY_TEXTS];
 
-/** 与 `judge.mjs` 的 `cannedReplyCheck` 同义：包含即命中（话术可能被拼接）。 */
+/**
+ * 与 `judge.mjs` 的 `cannedReplyCheck` 同义：剥掉话术后没有实质内容才算兜底。
+ *
+ * 不能「包含即命中」：离线转人工时，有知识库依据的回答会保留，只在末尾
+ * 追加一句留言提示（`routeOfflineTransfer`）。按子串命中会把这种回答标成
+ * `fallback`，既误伤依据分型，也把它排除出准确率分母。
+ */
 export function isCannedReply(content: string | null | undefined): boolean {
   const text = String(content ?? '').trim();
   if (!text) return false;
-  return CANNED_REPLIES.some((reply) => text.includes(reply));
+
+  let remaining = text;
+  let hit = false;
+  for (const reply of CANNED_REPLIES) {
+    if (!remaining.includes(reply)) continue;
+    hit = true;
+    remaining = remaining.split(reply).join(' ');
+  }
+  if (!hit) return false;
+
+  // 去掉空白、标点与符号后还有字符 → 有实质内容，不是兜底。
+  return remaining.replace(/[\s\p{P}\p{S}]/gu, '').length === 0;
 }
 
 export interface GroundingInputs {
