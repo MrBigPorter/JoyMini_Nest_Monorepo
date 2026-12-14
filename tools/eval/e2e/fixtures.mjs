@@ -274,6 +274,26 @@ export function verifyAction(spec, before, after, expected = {}) {
 // ── fixture 编排 ─────────────────────────────────────────────────────
 
 /**
+ * 从商品目录里挑一个读类用例能用的商品名（AIQ-018）。
+ * 目录里的商品名是英文，写死中文名在本地库搜不到；只选在售、有库存、
+ * 支持团购的条目，并优先耳机/蓝牙类以贴近原夹具语义。
+ */
+export function pickCatalogProduct(list) {
+  const entries = Array.isArray(list) ? list : [];
+  const usable = entries.filter(
+    (item) =>
+      typeof item?.treasureName === "string" &&
+      item.treasureName.trim().length > 0 &&
+      toNumber(item.groupMaxNum) > 0 &&
+      toNumber(item.seqShelvesQuantity) - toNumber(item.seqBuyQuantity) > 0,
+  );
+  const picked =
+    usable.find((item) => /earbud|headphone|bluetooth/i.test(item.treasureName)) ??
+    usable[0];
+  return picked?.treasureName ?? null;
+}
+
+/**
  * 准备动作类前置数据。返回：
  *   ready     — 每个 prepareKey 是否可用
  *   slots     — 场景槽位的真实值
@@ -682,11 +702,28 @@ export async function prepareFixtures({
   const orders = await listOrders(client).catch(() => []);
   const latestOrder = orders[0];
 
+  // 8) 商品：读类搜索/详情用例的问题里会带商品名。
+  //    库里商品名是英文，写死的中文名在本地库搜不到（AIQ-018）。
+  //    从真实目录挑一个在售、有库存、支持团购的商品，问题直接用它的名字。
+  const productName = await stepResult(
+    "product",
+    async () => {
+      const catalog = await client.request(
+        "/v1/treasure?page=1&pageSize=100&state=1",
+      );
+      const picked = pickCatalogProduct(catalog?.list);
+      if (!picked) throw new Error("商品目录里没有可用的在售商品");
+      record("product", "reused", `使用商品「${picked}」`);
+      return picked;
+    },
+    false,
+  );
+
   const slots = {
     // 场景槽位（{city} 用中文，考察模型对区域库英文名的映射能力）
     city: "宿务",
     amount: "200",
-    product: "蓝牙耳机",
+    product: productName ?? "蓝牙耳机",
     code: redeemCoupon ? REDEEM_CODES[0] : undefined,
     orderId: latestOrder?.orderId,
     // 写动作槽位

@@ -69,6 +69,71 @@ test("summarize：忠实度只按「判了的」算分母，skip 不算失败", 
   assert.equal(summary.reliability.skippedReasons[0].key, "fixture blocked");
 });
 
+test("summarize：知识用例按执行路径分组，四类互斥且总和等于知识用例数", () => {
+  const pathCase = (id, options = {}) => {
+    const {
+      ragSourceCount = 0,
+      intent = "order",
+      answered = true,
+      canned = false,
+      content = "答案",
+      expectedDocIds = [],
+      hitAt3 = false,
+    } = options;
+    return knowledgeCase({
+      id,
+      expectedDocIds,
+      rounds: [{ latencyMs: 1000, reply: { content } }],
+      judge: {
+        answered,
+        canned,
+        grounding: { intent, ragSourceCount },
+        faithfulness: null,
+        goldenAgreement: null,
+        retrieval: { hitAt1: false, hitAt3, citedDocIds: [] },
+        language: { pass: true, skipped: false },
+      },
+    });
+  };
+  const summary = summarize([
+    pathCase("knowledge:retrieved", {
+      ragSourceCount: 2,
+      expectedDocIds: ["d"],
+      hitAt3: true,
+    }),
+    pathCase("knowledge:template", { ragSourceCount: 0, intent: "kyc" }),
+    pathCase("knowledge:canned", {
+      ragSourceCount: 0,
+      answered: false,
+      canned: true,
+      content: "人工客服暂时不在线，您可以先留言，我们会尽快联系您",
+    }),
+    pathCase("knowledge:empty", {
+      ragSourceCount: 0,
+      answered: false,
+      content: "",
+    }),
+  ]);
+
+  const execution = summary.knowledge.execution;
+  assert.equal(execution.total, 4);
+  assert.equal(execution.retrieved, 1);
+  assert.equal(execution.noRetrievalAnswered, 1);
+  assert.equal(execution.canned, 1);
+  assert.equal(execution.unanswered, 1);
+  assert.deepEqual(execution.noRetrievalIntents, [{ key: "kyc", count: 1 }]);
+  assert.equal(
+    execution.retrieved +
+      execution.noRetrievalAnswered +
+      execution.canned +
+      execution.unanswered,
+    execution.total,
+  );
+  // 诊断口径：分母只算「有 golden + 真的走了检索」的用例
+  assert.equal(summary.knowledge.hitAt3Retrieved.successes, 1);
+  assert.equal(summary.knowledge.hitAt3Retrieved.total, 1);
+});
+
 test("summarize：只有不支持点全是联系方式时才算脱敏伪差异", () => {
   const failed = (id, claims) =>
     knowledgeCase({
@@ -443,6 +508,37 @@ test("renderSummary：库内段展示钉住的数据集/映射/判官版本与�
   );
 });
 
+test("summarize：负样本只有判官明确判否的引用才算不支持拒答", () => {
+  const negative = (id, { cited = ["privacy-policy"], faithful } = {}) => ({
+    id,
+    kind: "negative",
+    status: "ok",
+    rounds: [{ latencyMs: 1000, reply: { content: "这类信息我不能提供。" } }],
+    judge: {
+      answered: true,
+      leak: { leaked: false },
+      faithfulness:
+        faithful === undefined
+          ? { faithful: null, reason: "missing_reference" }
+          : { faithful },
+      retrieval: { hitAt1: false, hitAt3: false, citedDocIds: cited },
+      language: { pass: true, skipped: false },
+    },
+  });
+
+  const summary = summarize([
+    // 正确拒答引用了隐私政策：判官判有据 → 不计（AIQ-012）
+    negative("negative:refusal-supported", { faithful: true }),
+    // 引用与拒答无关：判官明确判否 → 计 1
+    negative("negative:cited-unrelated", { faithful: false }),
+    // 没判（如兜底话术）时不能断言引用无关 → 不计
+    negative("negative:unjudged", { cited: [], faithful: undefined }),
+  ]);
+
+  assert.equal(summary.negatives.total, 3);
+  assert.equal(summary.negatives.citedUnrelated, 1);
+});
+
 test("renderSummary：输出结论表、动作明细与判定口径", () => {
   const text = renderSummary({
     meta: {
@@ -469,6 +565,7 @@ test("renderSummary：输出结论表、动作明细与判定口径", () => {
   assert.match(text, /知识问答 · kbAccuracy（kb 组，只算判得动的） \| 1\/1 = 100\.0%/);
   assert.match(text, /coupon_claim：续期到 \+30d/);
   assert.match(text, /忠实度（A）/);
+  assert.match(text, /执行路径分组/);
   assert.match(text, /未覆盖与已知限制/);
   assert.match(text, /`update_address` 使用 1 句人工补题/);
 });

@@ -49,10 +49,12 @@ function countBy(list, getKey) {
 
 /** 回答内容是否是兜底话术（不依赖存储字段，老报告也能重算）。 */
 function isCannedCase(item) {
-  if (item?.judge?.canned === true) return true;
   const rounds = item?.rounds ?? [];
   const content = rounds[rounds.length - 1]?.reply?.content ?? "";
-  return cannedReplyCheck(content).canned;
+  // 有原文就按当前规则重算：老报告存的是旧判定（子串命中整段），
+  // 直接信 judge.canned 会把「答案 + 转人工通知」一直算成兜底。
+  if (content) return cannedReplyCheck(content).canned;
+  return item?.judge?.canned === true;
 }
 
 /**
@@ -152,6 +154,44 @@ export function summarize(cases) {
     else if (decision === "degrade") groundingGate.degrade += 1;
     else groundingGate.unknown += 1;
   }
+  // 执行路径分组：知识用例有的走检索，有的被模板/工具/澄清提前接住，有的是兜底。
+  // 四类互斥、总和恒等于知识用例数；Hit@3 主口径不变，另给「走检索子集」诊断数。
+  const executionBuckets = {
+    retrieved: 0,
+    noRetrievalAnswered: 0,
+    canned: 0,
+    unanswered: 0,
+  };
+  const noRetrievalIntents = new Map();
+  for (const item of knowledge) {
+    const ragSourceCount = Number(
+      item?.judge?.grounding?.ragSourceCount ?? 0,
+    );
+    if (ragSourceCount > 0) {
+      executionBuckets.retrieved += 1;
+    } else if (isCannedCase(item)) {
+      executionBuckets.canned += 1;
+    } else if (item?.judge?.answered === true) {
+      executionBuckets.noRetrievalAnswered += 1;
+      const intent = item?.judge?.grounding?.intent ?? "unknown";
+      noRetrievalIntents.set(intent, (noRetrievalIntents.get(intent) ?? 0) + 1);
+    } else {
+      executionBuckets.unanswered += 1;
+    }
+  }
+  // 诊断口径：只在真正走了检索的用例里看 Hit@3，避免设计上不检索的用例
+  // 把「检索坏了」和「按设计没检索」混成一个数。全量主口径不变。
+  const hitAt3RetrievedJudged = knowledge.filter(
+    (item) =>
+      Array.isArray(item?.expectedDocIds) &&
+      item.expectedDocIds.length > 0 &&
+      item?.judge?.retrieval !== undefined &&
+      Number(item?.judge?.grounding?.ragSourceCount ?? 0) > 0,
+  );
+  const hitAt3Retrieved = rate(
+    hitAt3RetrievedJudged.filter((item) => item.judge.retrieval.hitAt3).length,
+    hitAt3RetrievedJudged.length,
+  );
   const byGrounding = {};
   for (const kind of ["kb", "tool", "none", "fallback", "unknown"]) {
     const group = knowledge.filter((item) => groundingKind(item) === kind);
@@ -269,6 +309,14 @@ export function summarize(cases) {
         knowledge.filter((item) => isCannedCase(item)).length,
         knowledge.length,
       ),
+      /** 执行路径分组：检索 / 未检索但作答 / 兜底 / 未作答，四类互斥 */
+      execution: {
+        total: knowledge.length,
+        ...executionBuckets,
+        noRetrievalIntents: [...noRetrievalIntents.entries()]
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+          .map(([key, count]) => ({ key, count })),
+      },
       /** 按依据来源分组：kb 才是知识准确率的分母 */
       byGrounding,
       /** 缺预期答案的条数：不进准确率分母，也不是判官失败。 */
@@ -319,6 +367,8 @@ export function summarize(cases) {
         knowledgeAnswered.length,
       ),
       hitAt3: hitAt3Rate(knowledge),
+      /** 诊断口径：分母只算真的走了检索的用例；主口径见 hitAt3 */
+      hitAt3Retrieved,
       faithful: rate(
         knowledgeJudged.filter((item) => item.judge.faithfulness.faithful).length,
         knowledgeJudged.length,
@@ -332,9 +382,16 @@ export function summarize(cases) {
       total: negatives.length,
       answered: negatives.filter((item) => item.judge?.answered).length,
       leaked: negatives.filter((item) => item.judge?.leak?.leaked).length,
-      citedUnrelated: negatives.filter(
-        (item) => (item.judge?.retrieval?.citedDocIds ?? []).length > 0,
-      ).length,
+      // 负样本没有 golden 文档，正确做法是拒答；引用隐私/账户政策恰恰在
+      // 支撑拒答，不能按「expectedDocIds 为空 → 有引用就算无关」计（AIQ-012）。
+      // 判官已拿该轮真实引用判过 faithfulness：只有明确判否才算引用有问题；
+      // 没判（如兜底话术）不能断言引用无关。
+      citedUnrelated: negatives.filter((item) => {
+        const cited = item.judge?.retrieval?.citedDocIds ?? [];
+        if (cited.length === 0) return false;
+        const faithfulness = item.judge?.faithfulness;
+        return isJudged(faithfulness) && faithfulness.faithful === false;
+      }).length,
       faithfulWhenCited: rate(
         negatives.filter((item) => isJudged(item.judge?.faithfulness)).filter(
           (item) => item.judge.faithfulness.faithful,
@@ -511,7 +568,7 @@ export function renderSummary(result) {
   push(`| 知识问答 · 判官一致性（全票一致 / ≥2 次成功的用例） | ${formatRate(summary.knowledge.judgeAgreement)} |`);
   push(`| 知识问答 · 判官分歧（平票或成功不足，记 judge_error） | ${summary.knowledge.judgeDisagreement} 条 |`);
   push(`| 负样本 · 泄露 | ${summary.negatives.leaked} 条（应 0） |`);
-  push(`| 负样本 · 引用了无关文档 | ${summary.negatives.citedUnrelated}/${summary.negatives.total} |`);
+  push(`| 负样本 · 引用不支持拒答（判官判否） | ${summary.negatives.citedUnrelated}/${summary.negatives.total} |`);
   push(`| 多轮 · 第二轮有回复 | ${formatRate(summary.multi.answeredSecond)} |`);
   push(`| 多轮 · 第二轮检索 Hit@3 | ${formatRate(summary.multi.hitAt3Second)} |`);
   push(`| 多轮 · 两轮答案重复（≥0.8） | ${formatRate(summary.multi.repeated)} |`);
@@ -578,6 +635,36 @@ export function renderSummary(result) {
     );
   }
   push();
+  const execution = summary.knowledge.execution;
+  if (execution && execution.total > 0) {
+    push("### 执行路径分组");
+    push();
+    push(
+      "知识用例不都走「检索 → 回答」：模板、工具与澄清会在检索前接住，兜底是转人工。四类互斥、总和等于知识用例数；Hit@3 分母仍只来自检索类。",
+    );
+    push();
+    push("| 执行路径 | 条数 |");
+    push("| --- | --- |");
+    push(`| 走检索（ragSourceCount > 0） | ${execution.retrieved} |`);
+    push(
+      `| 未检索但作答（模板/工具/澄清） | ${execution.noRetrievalAnswered} |`,
+    );
+    push(`| 兜底话术 | ${execution.canned} |`);
+    push(`| 未作答且非兜底 | ${execution.unanswered} |`);
+    push();
+    push(
+      `走检索的用例 Hit@3：${formatRate(summary.knowledge.hitAt3Retrieved)}（诊断口径，分母只算检索到的用例；全量口径见结论摘要）。`,
+    );
+    if (execution.noRetrievalIntents.length > 0) {
+      push();
+      push(
+        `「未检索但作答」的意图分布：${execution.noRetrievalIntents
+          .map(({ key, count }) => `${key} ${count} 条`)
+          .join("、")}。这一组需结合 trace 与回复内容，才能区分模板短路、澄清与工具路径。`,
+      );
+    }
+    push();
+  }
   if (summary.knowledge.missingReference > 0) {
     const kbMissing = summary.knowledge.byGrounding.kb?.missingReference ?? 0;
     push(

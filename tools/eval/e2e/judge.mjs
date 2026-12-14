@@ -94,12 +94,34 @@ export function hasDataEvidence(text) {
   return patterns.some((pattern) => pattern.test(value));
 }
 
+/**
+ * 同一问题可以有多个等效 golden 文档：检索到组内任意一篇都算命中。
+ *
+ * 只收录「确实给出同一条结论」的文档对。不能用它掩盖真实漏检——
+ * 比如 wallet-troubleshooting 与 deposit-guide 讲的是不同问题，不能成组。
+ */
+export const EQUIVALENT_DOC_GROUPS = Object.freeze([
+  ["coupon-rules", "coupon-faq"],
+  ["order-troubleshooting", "order-management"],
+]);
+
+/** 把期望文档扩展成「期望 ∪ 其等效组」；组外文档仍是组外。 */
+export function expandExpectedDocIds(expectedDocIds) {
+  const expected = new Set(Array.isArray(expectedDocIds) ? expectedDocIds : []);
+  for (const group of EQUIVALENT_DOC_GROUPS) {
+    if (group.some((docId) => expected.has(docId))) {
+      for (const docId of group) expected.add(docId);
+    }
+  }
+  return expected;
+}
+
 /** 检索命中：看回答真实携带的 sources 的 docId 顺序。 */
 export function retrievalCheck(sources, expectedDocIds) {
   const sourceDocIds = (Array.isArray(sources) ? sources : [])
     .map((item) => item?.docId)
     .filter(Boolean);
-  const expected = new Set(Array.isArray(expectedDocIds) ? expectedDocIds : []);
+  const expected = expandExpectedDocIds(expectedDocIds);
   const hitAt1 = sourceDocIds.length > 0 && expected.has(sourceDocIds[0]);
   const hitAt3 = sourceDocIds
     .slice(0, 3)
@@ -318,11 +340,31 @@ export const CANNED_REPLIES = Object.freeze([
   },
 ]);
 
+/**
+ * 兜底判定看「剥掉通知后还剩不剩实质内容」。
+ *
+ * 线上会出现「实质答案 + 转人工通知」：有 `ragSourceCount > 0` 时回答保留，
+ * 只在末尾追加一句通知。按子串命中整段算兜底，会把这种回答误判成没回答。
+ * 纯通知（只剩空白/标点）才是兜底。
+ */
 export function cannedReplyCheck(answer) {
   const text = String(answer ?? "").trim();
   if (!text) return { canned: false, kind: null };
-  const hit = CANNED_REPLIES.find((item) => text.includes(item.text));
-  return hit ? { canned: true, kind: hit.kind } : { canned: false, kind: null };
+
+  let remaining = text;
+  let kind = null;
+  for (const item of CANNED_REPLIES) {
+    if (!remaining.includes(item.text)) continue;
+    kind = kind ?? item.kind;
+    remaining = remaining.split(item.text).join(" ");
+  }
+  if (kind === null) return { canned: false, kind: null };
+
+  // 去掉空白、标点与符号后还有字符 → 有实质内容，不是兜底。
+  const substantive = remaining.replace(/[\s\p{P}\p{S}]/gu, "");
+  return substantive.length > 0
+    ? { canned: false, kind: null }
+    : { canned: true, kind };
 }
 
 /**

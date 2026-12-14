@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { verifyAction } from "./fixtures.mjs";
+import { pickCatalogProduct, verifyAction } from "./fixtures.mjs";
 
 const address = (overrides) => ({
   addressId: overrides.addressId ?? "a1",
@@ -184,4 +184,23 @@ test("未知 verify.kind 显式失败而不是静默通过", () => {
   const result = verifyAction({ kind: "nope" }, emptyState(), emptyState());
   assert.equal(result.pass, false);
   assert.match(result.detail[0], /未知/);
+});
+
+test("pickCatalogProduct：只选在售、有库存、支持团购且有名字的商品", () => {
+  const list = [
+    { treasureName: "Sold Out Item", groupMaxNum: 2, seqShelvesQuantity: "10", seqBuyQuantity: "10" },
+    { treasureName: "No Group Item", groupMaxNum: 0, seqShelvesQuantity: "10", seqBuyQuantity: "1" },
+    { treasureName: "  ", groupMaxNum: 2, seqShelvesQuantity: "10", seqBuyQuantity: "1" },
+    { treasureName: "Bluetooth Earbuds Pro", groupMaxNum: 2, seqShelvesQuantity: "10", seqBuyQuantity: "1" },
+  ];
+  assert.equal(pickCatalogProduct(list), "Bluetooth Earbuds Pro");
+});
+
+test("pickCatalogProduct：没有耳机类时取第一个可用商品，空目录返回 null", () => {
+  const list = [
+    { treasureName: "Fitness Tracker", groupMaxNum: 3, seqShelvesQuantity: "5", seqBuyQuantity: "0" },
+  ];
+  assert.equal(pickCatalogProduct(list), "Fitness Tracker");
+  assert.equal(pickCatalogProduct([]), null);
+  assert.equal(pickCatalogProduct(undefined), null);
 });

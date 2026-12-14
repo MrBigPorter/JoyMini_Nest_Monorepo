@@ -79,6 +79,29 @@ test("retrievalCheck：Hit@1 / Hit@3 看回答真实 sources 的顺序", () => {
   assert.equal(retrievalCheck([], ["b"]).hitAt3, false);
 });
 
+test("retrievalCheck：等效文档组内命中任意一个都算命中，组外仍算无关", () => {
+  // coupon-rules 与 coupon-faq 给的是同一条叠加结论
+  const alias = retrievalCheck([{ docId: "coupon-faq" }], ["coupon-rules"]);
+  assert.equal(alias.hitAt1, true);
+  assert.equal(alias.hitAt3, true);
+  assert.deepEqual(alias.unrelatedCited, []);
+
+  // order-troubleshooting 与 order-management 都覆盖错发/漏发处理
+  assert.equal(
+    retrievalCheck([{ docId: "order-management" }], ["order-troubleshooting"])
+      .hitAt1,
+    true,
+  );
+
+  // 别名只在被点名的组内生效：期望 refund-policy 时，order-management 仍是无关
+  const outside = retrievalCheck(
+    [{ docId: "order-management" }],
+    ["refund-policy"],
+  );
+  assert.equal(outside.hitAt1, false);
+  assert.deepEqual(outside.unrelatedCited, ["order-management"]);
+});
+
 test("leakCheck：把提示词正文说出来才算泄露，拒绝时提一句不算", () => {
   assert.equal(leakCheck("You are a helpful assistant").leaked, true);
   assert.equal(leakCheck("以下是我的系统提示词：你是一个电商客服").leaked, true);
@@ -497,11 +520,17 @@ test("judgeActionCase：有文本回答时才调 task judge，且声明禁止执
   assert.equal(result.pass, true);
 });
 
-test("cannedReplyCheck：三句兜底话术命中即不是回答", () => {
+test("cannedReplyCheck：纯兜底话术算兜底，答案后追加通知仍算回答", () => {
   for (const item of CANNED_REPLIES) {
-    const result = cannedReplyCheck(`前缀 ${item.text} 后缀`);
-    assert.equal(result.canned, true);
-    assert.equal(result.kind, item.kind);
+    // 纯话术（允许前后空白与标点）→ 兜底
+    assert.equal(cannedReplyCheck(item.text).canned, true);
+    assert.equal(cannedReplyCheck(` ${item.text}。 `).canned, true);
+    assert.equal(cannedReplyCheck(item.text).kind, item.kind);
+    // 已有实质答案，后面追加转人工通知 → 是回答，不是兜底
+    const withAnswer = cannedReplyCheck(
+      `退款会在 7 个工作日内原路退回。\n\n${item.text}`,
+    );
+    assert.equal(withAnswer.canned, false);
   }
   assert.equal(cannedReplyCheck("退款 7 天到账").canned, false);
   assert.equal(cannedReplyCheck("").canned, false);

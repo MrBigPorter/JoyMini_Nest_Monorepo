@@ -21,6 +21,13 @@
 | `judgeErrorRate` | 判官失败占全部判定的比例 | 实际调用过判官的判定 | 没调过判官的用例；`harness` / `not_applicable`（不是判官失败） | `AiEvalResult.answerVerdict == 'judge_error'` + `judgeErrorKind` |
 | `p95Latency` | 单轮时延 95 分位 | 全部评测轮次 | 无 | `ai_traces.latency_ms` |
 
+> **兜底判定**：先剥掉固定兜底话术，剩余只有空白/标点才算兜底；「实质答案 + 转人工通知」算回答。
+> 这条是把实现对齐既有定义，未改变 `answeredRate` 的分子/分母含义，故不提升版本号。
+>
+> **等效 golden 文档**：`hitAt3` 允许组内任一命中——`coupon-rules` ↔ `coupon-faq`、
+> `order-troubleshooting` ↔ `order-management`。只收录确证给出同一结论的文档；
+> 组外文档仍视为未命中/无关引用。属于数据集注解口径，不改变指标定义。
+
 ### 1.1 `kbAccuracy` 的判官输入与参照（v4）
 
 判官可见输入只包含三块：**问题、回答、该用例的预期答案**。不传 golden 文档正文，
