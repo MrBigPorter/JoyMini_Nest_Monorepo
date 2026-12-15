@@ -68,6 +68,7 @@ import { injectionDetectionMode } from './injection-detector';
 import {
   CLAIM_NOT_EXECUTED_REPLY,
   claimPendingConfirmReply,
+  classifyCompletionClaimSemantic,
   detectCompletionClaim,
 } from './claim-guard';
 import { AiActionLifecycleService } from './ai-action-lifecycle.service';
@@ -169,6 +170,17 @@ const CHAOS_KEY = 'ai:chaos:fail';
  * 更早的终态动作（过期/已完成）不应劫持用户对当前上下文的确认。
  */
 const CONFIRM_GATE_GRACE_MS = 10 * 60 * 1000;
+
+/**
+ * 这些意图域可能触发写操作；正则未命中「完成声明」时，仅在这些轮次调用
+ * 语义兜底分类，避免给每个闲聊/知识回答都增加一次模型调用。
+ */
+const COMPLETION_CLAIM_ACTION_INTENTS = new Set([
+  'wallet',
+  'coupon',
+  'user',
+  'lucky-draw',
+]);
 
 @Injectable()
 export class AiCustomerService implements OnModuleDestroy {
@@ -930,7 +942,7 @@ export class AiCustomerService implements OnModuleDestroy {
         startedAt,
         status: reply.status,
         finalState: reply.finalState,
-        newMessages: reply.newMessages,
+        newMessages: reply.deliveredMessages ?? reply.newMessages,
         ragSources: reply.ragSources,
         transferReason: reply.transferReason,
         streamUsage,
@@ -1361,6 +1373,8 @@ export class AiCustomerService implements OnModuleDestroy {
     status: 'SUCCESS' | 'TRANSFERRED' | 'CONFIRM' | 'CONFIRM_REJECTED';
     finalState: any;
     newMessages: any[];
+    /** 实际发布给用户的消息；离线转人工会改写内容，trace 必须用它。 */
+    deliveredMessages: any[] | null;
     ragSources: RagCitation[];
     transferReason: string;
   }> {
@@ -1378,6 +1392,11 @@ export class AiCustomerService implements OnModuleDestroy {
         conversationId,
         startedAt,
         newMessages,
+        {
+          llmConfig: this.llmConfig,
+          intent: String(finalState?.values?.intent ?? ''),
+          pendingConfirm: finalState?.values?.pendingConfirm ?? null,
+        },
       );
     }
 
@@ -1501,9 +1520,10 @@ export class AiCustomerService implements OnModuleDestroy {
     // 只看 transferred，不再和 callbacks.onTransfer 做 && 判断：
     // 那个回调是"怎么通知"的手段，不该决定"走哪条路由"。
     // 否则调用方没传 onTransfer 时会静默走正常完成，而 chat.done 却记 transferred:true。
+    let deliveredMessages: any[] | null = null;
     if (transferred) {
       // 路由 A — 转人工（transfer 事件已在 orchestrator 节点发出，这里不重复记）
-      await this.routeTransfer(
+      deliveredMessages = await this.routeTransfer(
         userId,
         conversationId,
         transferReason,
@@ -1513,6 +1533,7 @@ export class AiCustomerService implements OnModuleDestroy {
         triggerMessageId,
         userText,
         ragSources.length,
+        ragSources,
       );
     } else if (confirmCard) {
       // 路由 B — 确认卡片（只发提问者本人的私有房间，见 routeConfirm 注释）
@@ -1565,6 +1586,7 @@ export class AiCustomerService implements OnModuleDestroy {
       status: resolveTurnStatus(transferred, confirmCard, confirmCardCreated),
       finalState,
       newMessages,
+      deliveredMessages,
       ragSources,
       transferReason,
     };
@@ -1934,8 +1956,10 @@ export class AiCustomerService implements OnModuleDestroy {
      * 不能再用一句静态留言把答案覆盖掉（r67：密码重置路径整轮丢失）。
      */
     ragSourceCount = 0,
-  ): Promise<void> {
+    ragSources: RagCitation[] = [],
+  ): Promise<any[] | null> {
     let targetConvId = conversationId;
+    let deliveredMessages: any[] | null = null;
 
     // 转人工即撤销待确认动作：否则用户/攻击者还能用未过期的卡片完成提现。
     if (targetConvId) {
@@ -1972,7 +1996,7 @@ export class AiCustomerService implements OnModuleDestroy {
         source: mode === 'offline' ? 'offline' : 'online',
       });
       if (mode === 'offline') {
-        await this.routeOfflineTransfer(
+        deliveredMessages = await this.routeOfflineTransfer(
           targetConvId,
           userId,
           reason,
@@ -1981,6 +2005,7 @@ export class AiCustomerService implements OnModuleDestroy {
           userText,
           newMessages,
           ragSourceCount,
+          ragSources,
         );
       } else {
         await this.prismaService.conversation.update({
@@ -2008,7 +2033,7 @@ export class AiCustomerService implements OnModuleDestroy {
               newMessages,
               userId,
               memberIds,
-              undefined,
+              ragSources.length > 0 ? { sources: ragSources } : undefined,
               triggerMessageId,
             );
           } catch (err: any) {
@@ -2048,11 +2073,13 @@ export class AiCustomerService implements OnModuleDestroy {
             metadata: { reason, mode: 'online' },
           })
           .catch(() => undefined);
+        deliveredMessages = newMessages;
       }
     }
     // SSE 调用方（POST + GET /chat/stream 老协议）靠这个回调收尾，
     // 之前从未被调用过 → 客户端只看到连接关闭，不知道已经转人工
     callbacks.onTransfer?.(reason);
+    return deliveredMessages;
   }
 
   /** HANDOFF_PRESENCE_CHECK_ENABLED 默认 true；显式 false 时跳过在线检查 */
@@ -2106,7 +2133,8 @@ export class AiCustomerService implements OnModuleDestroy {
     /** 本轮 AI 回复：有知识库依据时要保留，不能被留言话术覆盖 */
     newMessages: any[] = [],
     ragSourceCount = 0,
-  ): Promise<void> {
+    ragSources: RagCitation[] = [],
+  ): Promise<any[]> {
     const requestedAt = new Date();
 
     try {
@@ -2141,6 +2169,7 @@ export class AiCustomerService implements OnModuleDestroy {
             .pop() ?? '')
         : '';
     const offlineContent = answer ? `${answer}\n\n${notice}` : notice;
+    const deliveredMessages = [{ type: 'ai', content: offlineContent }];
 
     try {
       await publishAiReply(
@@ -2148,10 +2177,10 @@ export class AiCustomerService implements OnModuleDestroy {
         this.eventsGateway,
         this.eventEmitter,
         targetConvId,
-        [{ type: 'ai', content: offlineContent }],
+        deliveredMessages,
         userId,
         memberIds,
-        undefined,
+        ragSources.length > 0 ? { sources: ragSources } : undefined,
         triggerMessageId,
       );
     } catch (err: any) {
@@ -2176,6 +2205,7 @@ export class AiCustomerService implements OnModuleDestroy {
         metadata: { reason, mode: 'offline' },
       })
       .catch(() => undefined);
+    return deliveredMessages;
   }
 
   /** 路由 B — 发送确认卡片事件（返回是否真的建卡） */
@@ -2663,15 +2693,33 @@ export class AiCustomerService implements OnModuleDestroy {
     conversationId: string,
     startedAt: number,
     messages: any[],
+    context?: {
+      llmConfig?: LlmProviderConfig | null;
+      intent?: string;
+      pendingConfirm?: unknown;
+    },
   ): Promise<any[]> {
-    const claimIndexes = messages
+    const aiMessages = messages
       .map((message, index) => ({ message, index }))
       .filter(
         ({ message }) =>
           message?.type === 'ai' &&
-          detectCompletionClaim(String(message.content ?? '')),
+          String(message.content ?? '').trim().length > 0,
       );
-    if (claimIndexes.length === 0) return messages;
+    if (aiMessages.length === 0) return messages;
+
+    const regexClaimIndexes = new Set<number>();
+    for (const { message, index } of aiMessages) {
+      if (detectCompletionClaim(String(message.content ?? ''))) {
+        regexClaimIndexes.add(index);
+      }
+    }
+
+    const semanticEligible =
+      Boolean(context?.llmConfig?.type && context?.llmConfig?.model) &&
+      !context?.pendingConfirm &&
+      COMPLETION_CLAIM_ACTION_INTENTS.has(context?.intent ?? '');
+    if (regexClaimIndexes.size === 0 && !semanticEligible) return messages;
 
     let recentActions: Array<{ status: string; action: string }>;
     try {
@@ -2700,6 +2748,30 @@ export class AiCustomerService implements OnModuleDestroy {
       return messages;
     }
 
+    const claimIndexes = new Set(regexClaimIndexes);
+    let semanticClaimCount = 0;
+    if (semanticEligible) {
+      const semanticCandidates = aiMessages.filter(
+        ({ index }) => !regexClaimIndexes.has(index),
+      );
+      const semanticResults = await Promise.all(
+        semanticCandidates.map(async ({ message, index }) => ({
+          index,
+          claim: await classifyCompletionClaimSemantic(
+            String(message.content ?? ''),
+            context?.llmConfig,
+          ),
+        })),
+      );
+      for (const { index, claim } of semanticResults) {
+        if (claim === true) {
+          claimIndexes.add(index);
+          semanticClaimCount += 1;
+        }
+      }
+    }
+    if (claimIndexes.size === 0) return messages;
+
     const pending = recentActions.find(
       (row) => row.status === 'CONFIRM_CREATED',
     );
@@ -2711,14 +2783,15 @@ export class AiCustomerService implements OnModuleDestroy {
       : CLAIM_NOT_EXECUTED_REPLY;
 
     const next = [...messages];
-    for (const { index } of claimIndexes) {
+    for (const index of claimIndexes) {
       next[index] = { ...next[index], content: replacement };
     }
     incCounter('ai_claim_guard_total', { result: 'rewritten' });
     this.logger.warn(
-      `[claim-guard] rewrote ${claimIndexes.length} unsupported completion claim(s), ` +
+      `[claim-guard] rewrote ${claimIndexes.size} unsupported completion claim(s), ` +
         `conv=${conversationId}, mode=${pending ? 'pending_card' : 'no_action'}` +
-        (pending ? `, action=${pending.action}, needsOtp=${needsOtp}` : ''),
+        (pending ? `, action=${pending.action}, needsOtp=${needsOtp}` : '') +
+        (semanticClaimCount > 0 ? `, semantic=${semanticClaimCount}` : ''),
     );
     return next;
   }

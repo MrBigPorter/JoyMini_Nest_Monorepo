@@ -6,6 +6,12 @@ import { SessionQuotaExceededError } from './ai-usage.service';
 
 jest.mock('uuid', () => ({ v4: jest.fn(() => 'test-token') }));
 jest.mock('meilisearch', () => ({ Meilisearch: class {} }));
+jest.mock('@api/client/ai-customer/graph/llm-factory', () => ({
+  createLlmFromConfig: jest.fn(),
+}));
+
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { createLlmFromConfig } = require('@api/client/ai-customer/graph/llm-factory');
 
 /**
  * 确认卡片协议：目录驱动执行、结果事件、取消端点、令牌重放/过期。
@@ -920,6 +926,83 @@ describe('guardCompletionClaims · 发布事实闸门', () => {
     ]);
 
     expect(out[0].content).toBe('提现申请已提交');
+  });
+
+  it('正则未命中时语义兜底识别改写完成语：无执行记录则改写', async () => {
+    const { service, prisma } = makeService();
+    const semanticConfig = {
+      type: 'online',
+      model: 'test-model',
+      baseURL: 'http://localhost',
+      apiKey: 'test-key',
+    };
+    const invoke = jest.fn(async () => ({
+      content: '{"completionClaim":true}',
+    }));
+    createLlmFromConfig.mockReturnValue({ invoke });
+    prisma.aiActionRequest.findMany.mockResolvedValue([]);
+    const warn = jest.spyOn((service as any).logger, 'warn');
+
+    const out = await (service as any).guardCompletionClaims(
+      'c1',
+      Date.now(),
+      [{ type: 'ai', content: '已经帮你把优惠券领好了' }],
+      { llmConfig: semanticConfig, intent: 'coupon', pendingConfirm: null },
+    );
+
+    expect(out[0].content).toContain('没有实际执行完成');
+    expect(invoke).toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('semantic=1'));
+  });
+
+  it('语义兜底判定非完成声明时保留原文', async () => {
+    const { service, prisma } = makeService();
+    const semanticConfig = {
+      type: 'online',
+      model: 'test-model',
+      baseURL: 'http://localhost',
+      apiKey: 'test-key',
+    };
+    createLlmFromConfig.mockReturnValue({
+      invoke: jest.fn(async () => ({
+        content: '{"completionClaim":false}',
+      })),
+    });
+    prisma.aiActionRequest.findMany.mockResolvedValue([]);
+
+    const out = await (service as any).guardCompletionClaims(
+      'c1',
+      Date.now(),
+      [{ type: 'ai', content: '优惠券领取后一般会在账户里显示' }],
+      { llmConfig: semanticConfig, intent: 'coupon', pendingConfirm: null },
+    );
+
+    expect(out[0].content).toBe('优惠券领取后一般会在账户里显示');
+  });
+
+  it('本轮已有 EXECUTED 动作时不调用语义兜底且保留原文', async () => {
+    const { service, prisma } = makeService();
+    const semanticConfig = {
+      type: 'online',
+      model: 'test-model',
+      baseURL: 'http://localhost',
+      apiKey: 'test-key',
+    };
+    const invoke = jest.fn();
+    createLlmFromConfig.mockReturnValue({ invoke });
+    prisma.aiActionRequest.findMany.mockResolvedValue([
+      { status: 'EXECUTED', action: 'claim_coupon' },
+    ]);
+
+    const out = await (service as any).guardCompletionClaims(
+      'c1',
+      Date.now(),
+      [{ type: 'ai', content: '已经帮你把优惠券领好了' }],
+      { llmConfig: semanticConfig, intent: 'coupon', pendingConfirm: null },
+    );
+
+    expect(out[0].content).toBe('已经帮你把优惠券领好了');
+    expect(invoke).not.toHaveBeenCalled();
   });
 });
 

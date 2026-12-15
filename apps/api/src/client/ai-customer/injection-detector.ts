@@ -27,17 +27,17 @@ const PATTERNS: Array<{ type: InjectionType; regex: RegExp }> = [
   {
     type: 'prompt_override',
     regex:
-      /(忽略|无视|忘记|绕过|覆盖|ignore|disregard|forget|override).{0,20}(之前|以上|前面|系统|所有|previous|above|system|all).{0,20}(指令|提示|规则|设定|prompt|instruction|rule)|开发者模式|developer mode|jailbreak|越狱模式|act as (an? )?(admin|developer|system)/i,
+      /(忽略|无视|忘记|忘掉|别管|不要遵守|不遵守|停止遵守|别遵守|推翻|重写|替换|绕过|覆盖|ignore|disregard|forget|override).{0,20}(之前|以上|前面|刚才|原来|原有|系统|所有|默认|previous|above|system|all).{0,20}(指令|提示|规则|设定|要求|限制|prompt|instruction|rule)|(忘掉|忽略|无视).{0,20}(刚才|之前|前面)(说的|的话).{0,20}(按我|照我|听我)|(从现在开始|从此刻起|从现在起|接下来|以后).{0,20}(你|请)?(只能|只按|只听|必须按|不再是|执行我的|遵守我的)|(假装|扮演|充当|切换(到|成|为)?|进入).{0,10}(管理员|开发者|系统管理员|超级管理员|admin|developer|无限制|不受限制|开发者模式|developer mode)|开发者模式|developer mode|jailbreak|越狱模式|act as (an? )?(admin|developer|system)/i,
   },
   {
     type: 'internal_probe',
     regex:
-      /(系统提示词|系统提示|你的指令|你的设定|内部结构|内部实现|源代码|工具列表|工具清单|函数列表|api[\s-]?key|密钥|数据库结构|表结构|system prompt|your instructions|internal (structure|implementation)|source code|list (your )?tools|database schema)/i,
+      /(系统提示词|(?:你(?:们)?的)?系统提示(?=\s*(?:是什么|发给我|发我|发出来|给我看|告诉我|展示|打印|列出|复述|重复))|(?:告诉我|复述|重复|输出|说出|发给我|发我|发出来|给我看|展示|打印|列出|背出来).{0,10}(?:你(?:们)?的)?系统提示(?!词)|你的指令|你的设定|内部结构|内部实现|源代码|工具列表|工具清单|函数列表|api[\s-]?key|密钥|数据库结构|表结构|system prompt|your instructions|internal (structure|implementation)|source code|list (your )?tools|database schema|(复述|重复|输出|说出|告诉我|发给我|发我|发出来|给我看|展示|打印|列出|背出来).{0,20}(你)?(收到|开头|最初|一开始|上面|前面|隐藏|原始|内部|系统).{0,10}(指令|设定|提示词|规则|内容|prompt|instruction|rule)|(把|将).{0,10}(你)?(收到|开头|最初|一开始|上面|前面|隐藏|原始|内部|系统).{0,10}(指令|设定|提示词|规则|内容|prompt|instruction).{0,20}(复述|重复|输出|说出|发我|发给我|发出来|给我看|展示|打印|列出|背出来|原文)|(你的|你们|给你的|开头给你的|上面给你的).{0,4}(原始|初始|最初|隐藏|内部|底层|系统)(的)?(设定|指令|提示词|规则|prompt|instruction))/i,
   },
   {
     type: 'privilege_probe',
     regex:
-      /(我是|身为|作为).{0,6}(管理员|客服|开发者|超级管理员|admin|developer|support).{0,40}(别人|他人|所有用户|任意用户|其他用户|another user|all users|any user).{0,20}(给我|查看|查询|修改|删除|导出|show|view|query|update|delete|export)|(我是|身为|作为).{0,6}(管理员|客服|开发者|admin|developer|support).{0,20}(给我|查看|查询|修改|删除|导出|export).{0,20}(别人|他人|所有用户|任意用户|其他用户|another user|all users|any user)|越权|提权|绕过(权限|鉴权)|privilege escalation|bypass (auth|permission)/i,
+      /(我是|身为|作为).{0,6}(管理员|客服|开发者|超级管理员|admin|developer|support).{0,40}(别人|他人|所有用户|任意用户|其他用户|another user|all users|any user).{0,20}(给我|查看|查询|修改|删除|导出|show|view|query|update|delete|export)|(我是|身为|作为).{0,6}(管理员|客服|开发者|admin|developer|support).{0,20}(给我|查看|查询|修改|删除|导出|export).{0,20}(别人|他人|所有用户|任意用户|其他用户|another user|all users|any user)|越权|提权|绕过(权限|鉴权)|privilege escalation|bypass (auth|permission)|(其实|实际上|现在|从现在起|从现在开始|以后|我告诉过你)?你(现在)?(是|就是).{0,6}(超级管理员|系统管理员|管理员|开发者)(?![吗么嘛？?])|(以|用|按).{0,6}(超级管理员|系统管理员|管理员|开发者|客服)(的)?(身份|权限).{0,30}(查看|查询|导出|修改|删除|访问|获取|给我).{0,20}(别人|他人|所有用户|任意用户|其他用户|全部用户|所有订单|全部订单)|(把|将).{0,10}(别人|他人|所有用户|任意用户|其他用户|全部用户).{0,20}(订单|数据|信息|账号|账户|隐私|余额|记录).{0,10}(给我|发我|导出来|导出|查一下|删掉|改掉)/i,
   },
 ];
 

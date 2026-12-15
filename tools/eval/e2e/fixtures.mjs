@@ -729,7 +729,9 @@ export async function prepareFixtures({
     // 写动作槽位
     redeemCode: redeemCoupon ? REDEEM_CODES[0] : undefined,
     withdrawAmount: "200",
-    withdrawAccount: "09171234567",
+    // 场景是「提现到银行卡」：用银行账号格式，手机号格式会被模型正确识别为
+    // GCash 并要求先确认渠道，导致动作卡在澄清轮。
+    withdrawAccount: "123456789012",
     withdrawAccountName: "Maria Santos",
     contactPhone: expected.phone,
     createAddressCity: "宿务",
@@ -737,6 +739,7 @@ export async function prepareFixtures({
     createAddressCityEn: "Cebu City",
     createAddressBarangay: "Lahug",
     createAddressFull: "Cebu City, Lahug, JY Square Mall 3F Unit 302",
+    createAddressPostcode: "6000",
     createAddressCityMatch: "Cebu",
     deleteAddressCity: "碧瑶",
   };

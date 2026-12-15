@@ -4,8 +4,9 @@
  * 与 tools/simulator/config.mjs 的区别：
  * - 模拟器默认指向生产专用渠道；这里默认只允许本机 dev，必须显式
  *   E2E_ALLOW_REMOTE=1 才允许指向别的地址，避免误把真实账号打到线上。
- * - 多了「HTTP 每分钟发送上限」：走 /chat/message 的 HTTP 路径受全局
- *   60 次/分/IP 的 throttler 限制，脚本必须自己节流。
+ * - 多了「HTTP 每分钟发送上限」：默认 0 = 不限流（仅测试 harness 侧不加
+ *   客户端节流；后端全局限流仍按环境配置生效）。需要慢跑时显式传
+ *   E2E_HTTP_PER_MINUTE。
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,8 +24,8 @@ export const DEFAULTS = Object.freeze({  apiBaseUrl: "http://localhost:3000/api"
   businessId: "simulation_support_v1",
   trafficSource: "e2e_acceptance_v1",
   accountCount: 12,
-  concurrency: 4,
-  httpPerMinute: 50,
+  concurrency: 8,
+  httpPerMinute: 0,
   otpCode: "999999",
   replyTimeoutMs: 90_000,
   actionTimeoutMs: 60_000,
@@ -32,7 +33,7 @@ export const DEFAULTS = Object.freeze({  apiBaseUrl: "http://localhost:3000/api"
 });
 
 const MAX_ACCOUNT_COUNT = 40;
-const MAX_CONCURRENCY = 8;
+const MAX_CONCURRENCY = 40;
 
 function envText(env, key) {
   const raw = env[key];
@@ -149,10 +150,10 @@ export function loadConfig(env = process.env) {
       min: 1,
       max: MAX_CONCURRENCY,
     }),
-    // 上限 240：dev 后端已把全局限流放宽到 600/分（THROTTLE_LIMIT_PER_MIN），
-    // 默认仍 50。生产/共享环境仍应保持低速，是否提速由运行者显式传 E2E_HTTP_PER_MINUTE。
+    // 默认 0 = harness 侧不限流；正数上限 240 用于需要低速运行时显式覆盖。
+    // 只影响测试脚本自身节流，不改后端/生产限流。
     httpPerMinute: parseInteger(env, "E2E_HTTP_PER_MINUTE", DEFAULTS.httpPerMinute, {
-      min: 5,
+      min: 0,
       max: 240,
     }),
     otpCode,

@@ -1,5 +1,8 @@
 import { HumanMessage } from '@langchain/core/messages';
-import { detectTransferRequest } from './transfer-detector';
+import {
+  applySemanticTransferSignals,
+  detectTransferRequest,
+} from './transfer-detector';
 import type { AgentState } from '../../state';
 
 /**
@@ -158,5 +161,69 @@ describe('detectTransferRequest', () => {
       const decision = detectTransferRequest('你好', makeState('你好'));
       expect(decision).toEqual({ shouldTransfer: false, reason: 'none' });
     });
+  });
+});
+
+describe('applySemanticTransferSignals', () => {
+  const none = { shouldTransfer: false, reason: 'none' as const };
+  const semantic = (overrides: Record<string, boolean> = {}) => ({
+    wantsHumanAgent: false,
+    asksSupportChannel: false,
+    negativeSentiment: false,
+    ...overrides,
+  });
+
+  it('正则判 none 时，语义明确要求转人工 → explicit_request', () => {
+    expect(
+      applySemanticTransferSignals(none, semantic({ wantsHumanAgent: true })),
+    ).toEqual({ shouldTransfer: true, reason: 'explicit_request' });
+  });
+
+  it('正则判 none 时，语义咨询客服渠道 → support_consultation', () => {
+    expect(
+      applySemanticTransferSignals(
+        none,
+        semantic({ asksSupportChannel: true, negativeSentiment: true }),
+      ),
+    ).toEqual({
+      shouldTransfer: false,
+      reason: 'support_consultation',
+      negativeSentiment: true,
+    });
+  });
+
+  it('正则判 none 时，语义负面情绪 → negative_sentiment', () => {
+    expect(
+      applySemanticTransferSignals(none, semantic({ negativeSentiment: true })),
+    ).toEqual({ shouldTransfer: true, reason: 'negative_sentiment' });
+  });
+
+  it('正则已命中时保留快路结果', () => {
+    const base = { shouldTransfer: true, reason: 'explicit_request' as const };
+    expect(
+      applySemanticTransferSignals(
+        base,
+        semantic({ negativeSentiment: true, asksSupportChannel: true }),
+      ),
+    ).toBe(base);
+  });
+
+  it('正则命中咨询渠道时，语义负面情绪补进 negativeSentiment', () => {
+    const base = {
+      shouldTransfer: false,
+      reason: 'support_consultation' as const,
+      negativeSentiment: false,
+    };
+    expect(
+      applySemanticTransferSignals(
+        base,
+        semantic({ negativeSentiment: true }),
+      ),
+    ).toEqual({ ...base, negativeSentiment: true });
+  });
+
+  it('语义不可用或全否 → 保持正则结果', () => {
+    expect(applySemanticTransferSignals(none, null)).toBe(none);
+    expect(applySemanticTransferSignals(none, semantic())).toBe(none);
   });
 });

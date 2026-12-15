@@ -390,6 +390,31 @@ describe('RagRetrievalService rerank 开关', () => {
     expect(debug.rerankTimedOut).toBe(false);
   });
 
+  it('Tagalog 原文过可信线仍使用变体加分（rz51）', async () => {
+    const { service, aiService } = build();
+    aiService.rerank.mockImplementation(async (q: string) =>
+      q === 'deposit not credited'
+        ? [
+            { index: 1, relevance_score: 0.488 },
+            { index: 0, relevance_score: 0.305 },
+          ]
+        : [
+            { index: 1, relevance_score: 0.1626 },
+            { index: 0, relevance_score: -0.063 },
+          ],
+    );
+
+    const { results } = await service.retrieveDetailed(
+      'hindi pumasok ang deposit ko',
+      { topK: 2, queryVariants: ['deposit not credited'] },
+    );
+
+    expect(aiService.rerank).toHaveBeenCalledTimes(2);
+    expect(results.map((r) => r.chunkId)).toEqual(['high', 'low']);
+    expect(results[0].score).toBeCloseTo(0.488, 3);
+    expect(results[1].score).toBeCloseTo(0.305, 3);
+  });
+
   it('原文打分失败时改用变体打分（rz06 降级路径）', async () => {
     const { service, aiService } = build();
     aiService.rerank.mockImplementation(async (q: string) => {

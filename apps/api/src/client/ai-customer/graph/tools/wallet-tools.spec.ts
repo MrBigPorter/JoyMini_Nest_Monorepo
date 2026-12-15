@@ -248,17 +248,16 @@ describe('wallet-tools 身份边界', () => {
     expect(clientWalletService.applyWithdraw).not.toHaveBeenCalled();
   });
 
-  it('工具指令不再要求先做文字确认', () => {
+  it('工具描述只保留业务语义，不再写确认流程（运行时统一注入）', () => {
     const tool = getTool('applyWithdraw');
 
-    expect(tool.description).toContain('confirmation card');
-    expect(tool.description).not.toMatch(/explicit confirmation/i);
+    expect(tool.description).not.toMatch(/confirmation card|textual confirmation|explicit confirmation/i);
   });
 
-  it('钱包 prompt 不再要求先文字确认再调工具', () => {
+  it('钱包 prompt 不再重复确认流程口径，保留提现业务规则', () => {
     const prompt = JSON.stringify(walletPromptConfig);
 
-    expect(prompt).toContain('confirmation card');
+    expect(prompt).not.toContain('confirmation card');
     expect(prompt).toContain('channelId MUST');
     expect(prompt).not.toContain('confirm amount/channel/account with the user');
   });

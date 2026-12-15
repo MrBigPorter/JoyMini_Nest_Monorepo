@@ -51,7 +51,7 @@ JoyMini runs several types of promotions throughout the year:
 | Scenario | Can Stack? |
 |:---------|:----------:|
 | Coupon + Promotional price | ❌ Usually not |
-| Multiple coupons | ❌ Never |
+| Multiple coupons | ❌ Usually not — most coupons cannot be combined with other promos; see [Coupon Rules](../coupon/coupon-rules.en.md) |
 | Flash Sale + Coupon | ❌ Never |
 | Free Shipping + Other discount | ✅ Yes |
 | Cashback + Promotional price | ✅ Yes |

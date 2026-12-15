@@ -38,8 +38,14 @@ export const INFORMATIONAL = new RegExp(
 );
 
 /** 用户这句话是不是在问「流程/规则/政策/材料」这类信息题。 */
-export function isInformationalQuestion(userInput: string): boolean {
-  return INFORMATIONAL.test(userInput);
+export function isInformationalQuestion(
+  userInput: string,
+  semanticSignals?: { informational?: boolean } | null,
+): boolean {
+  return (
+    INFORMATIONAL.test(userInput) ||
+    semanticSignals?.informational === true
+  );
 }
 
 /**

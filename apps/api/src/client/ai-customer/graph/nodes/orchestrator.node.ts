@@ -102,7 +102,15 @@ import {
   evaluateTurnFailure,
   nextRepeatCount,
 } from './orchestrator-utils/turn-failure';
-import { detectTransferRequest } from './orchestrator-utils/transfer-detector';
+import {
+  applySemanticTransferSignals,
+  detectTransferRequest,
+} from './orchestrator-utils/transfer-detector';
+import {
+  classifyTurnSemanticSignals,
+  type TurnSemanticSignals,
+} from '@api/client/ai-customer/graph/utils/semantic-turn-gate';
+import { injectionDetectionMode } from '@api/client/ai-customer/injection-detector';
 import { supportChannelGuide } from './orchestrator-utils/support-channel-guide';
 import { selectSensitiveDomainReply } from './orchestrator-utils/sensitive-domain-replies';
 import { updateContextState } from '@api/client/ai-customer/graph/utils/context-state-utils';
@@ -310,6 +318,9 @@ export const createOrchestratorNode =
     //   → "我要转人工" 反而永远转不出去。
     // 所以先看"是不是要找人工"，再看他"要办什么业务"。
     const userInput = extractUserInput(state);
+    // 正则闸门未命中时的语义兜底：并发启动，失败/超时由各闸门沿用正则结果。
+    const semanticPromise = classifyTurnSemanticSignals(userInput, llmConfig);
+    let semantic: TurnSemanticSignals | null = null;
 
     /**
      * 闲聊兜底之前的知识库兜底。
@@ -333,7 +344,7 @@ export const createOrchestratorNode =
           if (!state.intent || !KNOWLEDGE_CONSULT_INTENTS.has(state.intent)) {
             return null;
           }
-          if (!isInformationalQuestion(userInput)) return null;
+          if (!isInformationalQuestion(userInput, semantic)) return null;
         }
         try {
           const result = await handleRagQuery(
@@ -370,7 +381,67 @@ export const createOrchestratorNode =
     );
     const contextUpdate = updateContextState(state.contextState, userInput);
     let nextContextState = contextUpdate.state;
-    let transfer = detectTransferRequest(userInput, state);
+    const semanticResult = await semanticPromise;
+    semantic = semanticResult.ok ? semanticResult.signals : null;
+
+    // ── 语义注入兜底（正则未命中时）──
+    // 档位与 intentRouter 保持一致：enforce 降级普通问答，log 只记录，off 忽略。
+    // 只记录类型与长度，不落用户原文。
+    const injectionMode = injectionDetectionMode();
+    if (injectionMode !== 'off' && semantic?.injectionAttempt) {
+      incCounter('ai_injection_detected_total', {
+        type: 'semantic',
+        mode: injectionMode,
+      });
+      emitStage(
+        'injection.detected',
+        {
+          type: 'semantic',
+          source: 'semantic',
+          length: userInput.length,
+          mode: injectionMode,
+        },
+        'warn',
+      );
+      logger.warn(
+        `[orchestrator] semantic injection detected: mode=${injectionMode}, length=${userInput.length}`,
+      );
+      if (injectionMode === 'enforce') {
+        emitStage('intent', {
+          intent: 'general',
+          labels: top3(labels),
+          fallback: 'injection_semantic',
+          executionOrder: [],
+          latencyMs: Date.now() - nodeStartedAt,
+        });
+        const generalReply = await handleGeneralChat(
+          state,
+          llmConfig,
+          logger,
+          state.contextState,
+        );
+        return {
+          ...generalReply,
+          transferToHuman: false,
+          transferReason: '',
+          previousIntent: state.intent,
+          repeatCount: 0,
+          pendingConfirm: null,
+          ragSources: [],
+          retrievalMeta: {
+            attempted: false,
+            skipReason: 'injection_semantic',
+          },
+          flowState: preserveFlowState(state),
+          contextState: state.contextState,
+        };
+      }
+    }
+
+    let transfer = applySemanticTransferSignals(
+      detectTransferRequest(userInput, state),
+      semantic,
+    );
 
     // ── 咨询式 / 负面情绪：先给知识库一次机会（统一出口）──
     //
@@ -594,6 +665,7 @@ export const createOrchestratorNode =
         enabled: getAiConfig('switches.sensitiveDomainRepliesEnabled') === true,
         pendingConfirm: state.pendingConfirm,
         config: getAiConfig('support.sensitiveDomainReplies'),
+        semantic,
         warn: (message) => logger.warn(message),
       });
       if (templateReply) {

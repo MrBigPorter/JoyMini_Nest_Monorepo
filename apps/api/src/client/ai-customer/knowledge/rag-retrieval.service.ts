@@ -11,7 +11,11 @@ import {
   RouteResult,
   type QueryMode,
 } from './rag-query-router.service';
-import { isNonEnglishQuery, normalizeNonEnglishQuery } from './query-language';
+import {
+  HAS_CJK_RE,
+  isNonEnglishQuery,
+  normalizeNonEnglishQuery,
+} from './query-language';
 import { safeEstimateText } from '@api/client/ai-customer/graph/utils/context-manager';
 
 // 检索测试与调用方一直从这里取归一化工具；实现已移到 query-language.ts。
@@ -1859,8 +1863,15 @@ export class RagRetrievalService {
         )
       : -Infinity;
     // 原文已达语义可信线：变体高分不能改写排序（r21 回归）。
+    // 但该可信线只适用于 CJK/英文校准过的原文分：Tagalog/Taglish 等
+    // 拉丁字母非英文问句的 reranker 原文分不可靠（rz51 原文 0.1626 过线，
+    // 却把正确答案压到第 5），这类问句有变体时始终走变体加分。
+    const latinNonEnglish =
+      !HAS_CJK_RE.test(query) && isNonEnglishQuery(query);
     const originalTrusted =
-      originalSucceeded && originalTop >= this.lexicalAnchorMinScore();
+      originalSucceeded &&
+      originalTop >= this.lexicalAnchorMinScore() &&
+      !latinNonEnglish;
 
     let outcomes = [originalOutcome];
     let selection: 'original_trusted' | 'variant_boost' | 'single_query' =

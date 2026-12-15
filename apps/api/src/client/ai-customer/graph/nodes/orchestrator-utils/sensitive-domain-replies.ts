@@ -7,6 +7,7 @@ import {
 import { detectLanguage } from '@api/common/utils/language';
 import { isSensitiveRequest } from '@api/common/utils/sensitive-content';
 import { isInformationalQuestion } from './knowledge-fallback';
+import type { TurnSemanticSignals } from '../../utils/semantic-turn-gate';
 
 /**
  * 敏感业务域（KYC / 人脸识别 / 证件上传 / 提现）确定性回复选择。
@@ -36,6 +37,11 @@ export interface SensitiveDomainReplyInput {
   /** 配置中心值；缺失或校验失败都视为不可用。 */
   config: unknown;
   placeholders?: SensitiveDomainReplyPlaceholders;
+  /** 正则未命中时的语义兜底信号；缺省/失败时保持原正则判定。 */
+  semantic?: Pick<
+    TurnSemanticSignals,
+    'informational' | 'failureReport' | 'actionRequest' | 'sensitiveTopic'
+  > | null;
   /** 配置校验失败时的告警出口；编排层传 logger.warn，函数本身不依赖日志实现。 */
   warn?: (message: string) => void;
 }
@@ -143,11 +149,17 @@ export function selectSensitiveDomainReply(
   const language = detectLanguage(userText);
   if (language !== 'zh' && language !== 'en') return null;
 
-  const failureReport = FAILURE_REPORT.test(userText);
-  if (!isInformationalQuestion(userText) && !failureReport) {
+  const failureReport =
+    FAILURE_REPORT.test(userText) || input.semantic?.failureReport === true;
+  if (
+    !isInformationalQuestion(userText, input.semantic) &&
+    !failureReport
+  ) {
     return null;
   }
-  if (ACTION_REQUEST.test(userText)) return null;
+  if (ACTION_REQUEST.test(userText) || input.semantic?.actionRequest === true) {
+    return null;
+  }
 
   const intents = new Set<string>();
   if (input.intent) intents.add(input.intent);
@@ -157,7 +169,10 @@ export function selectSensitiveDomainReply(
 
   // 主题匹配之外再核对模板职责：排查类模板只接失败问句，操作指南只接非失败问句。
   const rule = TOPIC_RULES.find((candidate) => {
-    if (!candidate.pattern.test(userText)) return false;
+    const topicMatched =
+      candidate.pattern.test(userText) ||
+      input.semantic?.sensitiveTopic === candidate.key;
+    if (!topicMatched) return false;
     if (![...candidate.intents].some((intent) => intents.has(intent))) {
       return false;
     }

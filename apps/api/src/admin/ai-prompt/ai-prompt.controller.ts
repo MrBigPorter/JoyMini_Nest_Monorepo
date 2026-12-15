@@ -65,6 +65,18 @@ export class AiPromptController {
     return this.service.syncFromCode();
   }
 
+  @Post('preview')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.EDITOR, Role.VIEWER)
+  @ApiOperation({
+    summary:
+      'Validate a prompt config and preview the assembled system prompt using live tools',
+  })
+  async previewConfig(
+    @Body() body: { config: Record<string, unknown>; domain?: string },
+  ) {
+    return this.service.previewConfig(body?.config ?? {}, body?.domain);
+  }
+
   @Post()
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.EDITOR)
   @Audit({
@@ -82,6 +94,21 @@ export class AiPromptController {
   @ApiOperation({ summary: 'List prompts' })
   async list(@Query() query: QueryPromptDto) {
     return this.service.list(query);
+  }
+
+  @Get(':id/preview')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.EDITOR, Role.VIEWER)
+  @ApiOperation({
+    summary: 'Preview the assembled system prompt for an active or specified version',
+  })
+  async previewVersion(
+    @Param('id') id: string,
+    @Query('version') version?: string,
+  ) {
+    return this.service.previewVersion(
+      id,
+      version !== undefined ? parseInt(version, 10) : undefined,
+    );
   }
 
   @Get(':id')

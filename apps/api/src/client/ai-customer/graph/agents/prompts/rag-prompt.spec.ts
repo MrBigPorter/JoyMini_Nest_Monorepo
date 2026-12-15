@@ -41,3 +41,22 @@ describe('RAG_PROMPT · 关键事实覆盖约束', () => {
     expect(system).toMatch(/Do NOT dump unrelated sections/i);
   });
 });
+
+describe('RAG_PROMPT · 文档内兜底指引约束', () => {
+  it('禁止在文档含相关兜底/升级指引时误报找不到', async () => {
+    const messages = await RAG_PROMPT.formatMessages({
+      memory: '',
+      documents:
+        '## Product FAQ\n\nIf your question is not answered here, contact support with:\n1. The product name or link.\n2. Your specific question.',
+      input: 'paano magtanong sa seller?',
+    });
+
+    const system = String(messages[0]?.content ?? '');
+    expect(system).toMatch(/Do NOT say "I'm sorry, I couldn't find specific information" when the user asks how to ask, contact, report, or submit something/i);
+    expect(system).toMatch(/support-contact fallback instruction/i);
+    expect(system).toMatch(/If your question isn't answered here, please contact support with/i);
+    expect(system).toMatch(/list every required item from the document/i);
+    expect(system).toMatch(/fallback or escalation instruction/i);
+    expect(system).toMatch(/Do NOT say you couldn't find information/i);
+  });
+});

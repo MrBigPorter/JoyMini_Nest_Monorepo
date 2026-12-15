@@ -104,7 +104,7 @@ describe('routeTransfer · 在线检查与离线留言（Task 3）', () => {
       aiMetadata: { trafficSource: 'simulation_support_v1' },
     });
 
-    await (service as any).routeTransfer(
+    const delivered = await (service as any).routeTransfer(
       'user-1',
       'conv-1',
       'explicit_request',
@@ -129,6 +129,11 @@ describe('routeTransfer · 在线检查与离线留言（Task 3）', () => {
     ]);
     expect(publishArgs[5]).toBe('user-1');
     expect(publishArgs[6]).toEqual(['user-1']);
+    expect(publishArgs[7]).toBeUndefined();
+    // 返回实际投递内容，供 trace 记录而不是记 LLM 原文
+    expect(delivered).toEqual([
+      { type: 'ai', content: OFFLINE_HANDOFF_REPLY },
+    ]);
 
     // ④ 通知端上走离线分支
     expect(gateway.dispatchToConversation).toHaveBeenCalledWith(
@@ -165,7 +170,15 @@ describe('routeTransfer · 在线检查与离线留言（Task 3）', () => {
     });
     prisma.conversation.findUnique.mockResolvedValue({ aiMetadata: {} });
 
-    await (service as any).routeTransfer(
+    const sources = [
+      {
+        docId: 'contact-support',
+        documentId: 'doc-1',
+        title: 'Contact Support',
+        content: 'live chat 24/7',
+      },
+    ];
+    const delivered = await (service as any).routeTransfer(
       'user-1',
       'conv-1',
       'agent_request',
@@ -175,6 +188,7 @@ describe('routeTransfer · 在线检查与离线留言（Task 3）', () => {
       'msg-1',
       '密码忘了怎么改',
       3,
+      sources,
     );
 
     expect(publishAiReply).toHaveBeenCalledTimes(1);
@@ -182,6 +196,9 @@ describe('routeTransfer · 在线检查与离线留言（Task 3）', () => {
     const content = publishArgs[4][0].content as string;
     expect(content).toContain('Forgot Password');
     expect(content).toContain(OFFLINE_HANDOFF_REPLY);
+    // 离线转人工也要把知识来源元数据透传给客户端（rz24）
+    expect(publishArgs[7]).toEqual({ sources });
+    expect(delivered).toEqual([{ type: 'ai', content }]);
   });
 
   it('有客服在线：保持现有 awaiting_human 与 SUPPORT_QUEUE_CHANGED', async () => {
@@ -194,7 +211,15 @@ describe('routeTransfer · 在线检查与离线留言（Task 3）', () => {
     });
 
     const farewell = [{ type: 'ai', content: '正在为您转接人工客服' }];
-    await (service as any).routeTransfer(
+    const sources = [
+      {
+        docId: 'contact-support',
+        documentId: 'doc-1',
+        title: 'Contact Support',
+        content: 'live chat 24/7',
+      },
+    ];
+    const delivered = await (service as any).routeTransfer(
       'user-1',
       'conv-1',
       'explicit_request',
@@ -202,6 +227,9 @@ describe('routeTransfer · 在线检查与离线留言（Task 3）', () => {
       ['user-1'],
       farewell,
       'msg-1',
+      '怎么联系人工客服',
+      1,
+      sources,
     );
 
     const updateArg = prisma.conversation.update.mock.calls[0]![0] as any;
@@ -214,6 +242,8 @@ describe('routeTransfer · 在线检查与离线留言（Task 3）', () => {
 
     expect(publishAiReply).toHaveBeenCalledTimes(1);
     expect((publishAiReply as jest.Mock).mock.calls[0][4]).toEqual(farewell);
+    expect((publishAiReply as jest.Mock).mock.calls[0][7]).toEqual({ sources });
+    expect(delivered).toEqual(farewell);
 
     expect(gateway.dispatchToConversation).toHaveBeenCalledWith(
       'conv-1',

@@ -139,6 +139,39 @@ describe('sensitive-domain-replies · 命中', () => {
     expect(result?.text).not.toMatch(/\{/);
   });
 
+  it('正则未命中的换问法由语义主题 + 故障信号兜底命中', () => {
+    const userText = '对着镜头总提示不过，换了好几个地方试了';
+    // 正则既没命中主题词（人脸/刷脸/面部），也没命中故障词
+    expect(select({ intent: 'kyc', userText })).toBeNull();
+    const result = select({
+      intent: 'kyc',
+      userText,
+      semantic: {
+        informational: false,
+        failureReport: true,
+        actionRequest: false,
+        sensitiveTopic: 'kyc_face_verification',
+      },
+    });
+    expect(result?.templateKey).toBe('kyc_face_verification');
+  });
+
+  it('语义判定为动作请求时，不套模板（交给 agent 走确认卡）', () => {
+    const userText = '替我操作把钱弄出来';
+    expect(
+      select({
+        intent: 'wallet',
+        userText,
+        semantic: {
+          informational: true,
+          failureReport: false,
+          actionRequest: true,
+          sensitiveTopic: 'withdrawal_guide',
+        },
+      }),
+    ).toBeNull();
+  });
+
   it('只有标签、意图为空也能命中', () => {
     const result = select({
       intent: '',

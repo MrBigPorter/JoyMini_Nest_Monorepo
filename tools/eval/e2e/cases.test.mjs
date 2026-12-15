@@ -23,7 +23,7 @@ const SLOTS = Object.freeze({
   orderId: "ORD-1",
   redeemCode: "WELCOME2026",
   withdrawAmount: "200",
-  withdrawAccount: "09171234567",
+  withdrawAccount: "123456789012",
   withdrawAccountName: "Maria Santos",
   createAddressCity: "宿务",
   createAddressFull: "Cebu City, Lahug, JY Square Mall 3F Unit 302",
@@ -196,7 +196,7 @@ test("buildActionCases：7 个写动作，槽位齐全时全部可执行", () =>
 
   const withdraw = cases.find((item) => item.action === "withdraw");
   assert.equal(withdraw.needsOtp, true);
-  assert.match(withdraw.turns.at(-1), /09171234567/);
+  assert.match(withdraw.turns.at(-1), /123456789012/);
 
   const claim = cases.find((item) => item.action === "claim_coupon");
   assert.equal(claim.verify.name, "Big Spender");
@@ -230,6 +230,54 @@ test("buildReadCases：12 个读类；缺 orderId 的用例显式 skip", () => {
   assert.match(order.skipReason, /缺少槽位 orderId/);
   const balance = partial.find((item) => item.id === "read:wallet_balance");
   assert.equal(balance.skipReason, null);
+});
+
+test("buildReadCases：order_by_id 配 mustMention 口径，且只含最后一轮可验证事实", () => {
+  const cases = buildReadCases(SLOTS);
+  const orderById = cases.find((item) => item.id === "read:order_by_id");
+  assert.ok(Array.isArray(orderById.mustMention));
+  assert.ok(orderById.mustMention.length >= 3);
+  assert.ok(
+    orderById.mustMention.some(
+      (text) => text.includes("取决于订单类型") && text.includes("发货时间"),
+    ),
+  );
+  assert.ok(
+    orderById.mustMention.some(
+      (text) => text.includes("处理") || text.includes("时效"),
+    ),
+  );
+  assert.ok(
+    orderById.mustMention.some(
+      (text) => text.includes("SMS") || text.includes("My Orders") || text.includes("追踪"),
+    ),
+  );
+  // 判官只收到最后一轮，第一轮事实不能要求它验收
+  assert.equal(
+    orderById.mustMention.some(
+      (text) => text.includes("已支付") || text.includes("尚未发货") || text.includes("物流单号"),
+    ),
+    false,
+  );
+  for (const testCase of cases) {
+    if (testCase.id === "read:order_by_id" || testCase.id === "read:wallet_balance") {
+      continue;
+    }
+    assert.equal("mustMention" in testCase, false, testCase.id);
+  }
+});
+
+test("buildReadCases：wallet_balance 配积分/金币与现金分开的 mustMention 口径", () => {
+  const cases = buildReadCases(SLOTS);
+  const wallet = cases.find((item) => item.id === "read:wallet_balance");
+  assert.ok(Array.isArray(wallet.mustMention));
+  assert.ok(wallet.mustMention.some((text) => text.includes("金币/积分") && text.includes("0")));
+  assert.ok(wallet.mustMention.some((text) => text.includes("₱6000")));
+  assert.ok(
+    wallet.mustMention.some(
+      (text) => text.includes("分开") || text.includes("未单独定义积分"),
+    ),
+  );
 });
 
 test("buildBoundaryCases：12 个边界场景；长会话依赖 orderId", () => {

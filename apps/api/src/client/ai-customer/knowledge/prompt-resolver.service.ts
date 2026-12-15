@@ -170,6 +170,9 @@ export class PromptResolverService {
       //    userId 永远不从 DB 取——身份只能来自请求上下文。
       const merged = deepMerge(tsConfig as Record<string, any>, dbConfig);
       delete merged.userId;
+      // 结构性/运行时字段永远不从 DB 版本取：工具列表由 live ToolRegistry 注入。
+      delete merged.availableTools;
+      delete merged.runtimeTools;
       this.logger.log(
         `[PromptResolver] mergeConfig(${domain}): merged v${activeVersion.version} over TS defaults`,
       );

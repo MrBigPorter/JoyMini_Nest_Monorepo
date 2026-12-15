@@ -1,0 +1,943 @@
+{
+  "run_at": "2026-12-16T02:14:06",
+  "base_url": "http://localhost:3000/api/v1",
+  "golden_file": "tools/eval/rag/multilingual-mini.jsonl",
+  "limit": 20,
+  "summary": {
+    "total": 20,
+    "rag_answers": 20,
+    "with_sources_rate": 1.0,
+    "citation_rate": 0.85,
+    "numeric_rows": 19,
+    "numeric_support_rate": 0.8421052631578947,
+    "expected_source_hit_rate": 1.0,
+    "avg_sources": 3.0,
+    "p50": 4819,
+    "p95": 7127,
+    "intents": {
+      "order": 5,
+      "wallet": 1,
+      "rag": 12,
+      "coupon": 1,
+      "kyc": 1
+    }
+  },
+  "rows": [
+    {
+      "id": "ml01",
+      "query": "paano ako magrereklamo tungkol sa seller na nandaraya?",
+      "expectedDocIds": [
+        "report-seller"
+      ],
+      "intent": "order",
+      "answer": "Para mag-report ng seller na nandaraya, ganito ang proseso ayon sa **Report a Seller or Listing**:\n\n**Pag-report ng Seller:**\n1. Pumunta sa **seller's store page**.\n2. I-tap ang **three dots** (⋯) o **\"More\"** menu.\n3. Piliin ang **\"Report Seller\"**.\n4. Pumili ng **reason** para sa pag-report.\n5. Magdagdag ng detalye at ebidensya.\n6. I-tap ang **Submit**.\n\n**Mga uri ng violation ng seller** (kabilang ang panloloko):\n- **Fraud** — fake tracking numbers, hindi nagpapadala ng orders\n- **Fake / counterfeit products** — pagbebenta ng unauthorized replicas, fake branded items\n- **Prohibited items** — weapons, drugs, illegal goods\n- **Misleading listings** — maling product photos, false descriptions\n- **Price gouging** — sobrang taas na presyo tuwing emergency\n- **Harassment** — abusive messages, threats, spam\n- **Multiple accounts** — pagpapatakbo ng maraming account para mandaya\n- **Review manipulation** — fake reviews, bayad para sa positive reviews\n\n**Ano ang mangyayari pagkatapos:**\n- **Auto-review** (spam/obvious violations): within **1 hour**\n- **Manual review** (kung escalated): **1-3 business days**\n- **Action taken** (kung confirmed ang violation): within **24 hours** ng decision\n- Makakatanggap ka ng **in-app notification** ng outcome: **\"Action Taken\"** o **\"No Action\"**\n\n**Mahalagang detalye:**\n- **Anonymous** ang lahat ng reports — hindi malalaman ng seller kung sino ka.\n- Kung **urgent** ang violation (illegal items, security threats, active fraud): makipag-ugnayan agad sa support via **in-app chat** at i-mark ang mensahe bilang **\"Urgent\"** — tumutugon sila within **2 hours** during business hours.\n- Kung hindi ka kuntento sa resulta: (1) mag-reply sa notification with additional evidence, (2) contact support at i-reference ang **report ID**, (3) humiling ng **second review** sa senior team member.\n\nKung may iba ka pang tanong na hindi nasasagot dito, makipag-ugnayan sa support via **Account → Help → Chat with us** (24/7) o **support@joymini.com** (response within 24 hours).\n\nare you asking about filing a complaint for a specific order, or do you want general information on how to report a fraudulent seller?",
+      "sources": [
+        {
+          "chunkId": "cmxj5sbl200xvo04aeelx1bmx",
+          "documentId": "cmwbxvgze008omj3eyujq35dy",
+          "docId": "report-seller",
+          "title": "Report a Seller or Listing",
+          "domain": "common",
+          "score": 0.19575182,
+          "content": "### Report a Product Listing\n\n1. Go to the **product page**.\n2. Tap the **flag icon** (⚑) or **\"Report\"** button near the listing.\n3. Select the **violation type** from the list.\n4. Add any **additional details** or evidence (optional but helpful).\n5. Tap **Submit**.\n\n### Report a Seller\n\n1. Go to the **seller's store page**.\n2. Tap the **three dots** (⋯) or **\"More\"** menu.\n3. Select **\"Report Seller\"**.\n4. Choose the **reason** for reporting.\n5. Add details and evidence.\n6. Tap **Submit**.\n\n### Report a Message\n\nIf a seller sends inappropriate messages:\n1. Open the **chat/conversation** with the seller.\n2. Tap and hold the message.\n3. Select **\"Report\"**.\n4. Choose the reason.\n5. Submit.\n\n…\n\n### Seller Violations\n\n| Violation Type | Examples |\n|:---------------|:---------|\n| **Fake / counterfeit products** | Selling unauthorized replicas, fake branded items |\n| **Prohibited items** | Weapons, drugs, illegal goods |\n| **Misleading listings** | Wrong product photos, false descriptions |\n| **Price gouging** | Unreasonably high prices during emergencies |\n| **Harassment** | Abusive messages, threats, spam |\n| **Fraud** | Fake tracking numbers, not shipping orders |\n| **Multiple accounts** | Operating multiple accounts to manipulate the system |\n| **Review manipulation** | Fake reviews, paying for positive reviews |\n\n### Listing Violations\n\n| Violation Type | Examples |\n|:---------------|:---------|\n| **Wrong category** | Item listed in an unrelated category |\n| **Misleading tit"
+        },
+        {
+          "chunkId": "cmxj5saz000wfo04aj23v27zh",
+          "documentId": "cmwbrlntt000amj3dn0ug7ge6",
+          "docId": "platform-rules",
+          "title": "Platform Rules",
+          "domain": "common",
+          "score": 0.05214838,
+          "content": "If you see a listing or user that violates these rules:\n\n1. Go to the **product page** or **user profile**.\n2. Tap the **Report** button (flag icon).\n3. Select the violation type.\n4. Add any additional information or evidence.\n5. Submit the report. Reports are anonymous.\n\n…\n\nIf you have a dispute with another user (seller/buyer):\n\n| Issue | Resolution Process |\n|:------|:-------------------|\n| Item not as described | File a dispute via **Order → Report Issue** within 48 hours |\n| Non-delivery | File a dispute after the estimated delivery date + 3 days |\n| Quality dispute | Contact support with photos and order details |\n| Refund dispute | If seller refuses refund, escalate to JoyMini mediation |\n\nSee [Dispute Resolution](contact-support.en.md) for the full process.\n\n…\n\n1. Check your email for the suspension notice (includes violation details).\n2. Go to **Account → Appeal Center**.\n3. Submit your appeal with:\n   - Explanation of the situation\n   - Any supporting evidence\n   - Acknowledgment of the platform rules\n4. Wait for the review result (3-5 business days).\n5. You can re-appeal if the first appeal is denied (within 14 days).\n\n…\n\n### Grounds for Suspension\n\n| Violation | First Offense | Second Offense | Third Offense |\n|:----------|:-------------:|:--------------:|:-------------:|\n| Selling prohibited items | Warning + delist | 7-day suspension | Permanent ban |\n| Abusing coupon system | Warning | 3-day suspension | Permanent ban |\n| Fake reviews / ratings | Warning | 7-da"
+        },
+        {
+          "chunkId": "cmxj5san700vyo04alc0sk2kg",
+          "documentId": "cmwbx7msa0002mj3e8ccaamhw",
+          "docId": "contact-support",
+          "title": "Contact Support",
+          "domain": "common",
+          "score": 0.00899031,
+          "content": "| Method | Details | Availability |\n|:-------|:--------|:-------------|\n| **In-App Chat** | Account → Help → Chat with us | 24/7 |\n| **Email** | support@joymini.com | Response within 24 hours |\n| **Phone** | 02-8888-7777 | Mon-Sat, 9AM-6PM |\n| **Facebook** | fb.com/JoyMiniPH | Mon-Sat, 9AM-6PM |\n| **Messenger** | m.me/JoyMiniPH | Mon-Sat, 9AM-6PM |\n\n…\n\n**Q: How long does support take to respond?**\nA: Chat responses are usually within **5-10 minutes**. Email responses within **24 hours**.\n\n**Q: Do you support Tagalog?**\nA: Yes! Our support team speaks **English**, **Tagalog**, and **Cebuano**.\n\n**Q: Can I request a call back?**\nA: Yes. Use the in-app chat to request a callback. We will call you within **30 minutes** during business hours.\n\n**Q: Is there a physical store I can visit?**\nA: JoyMini is currently **online-only**. All support is handled through the channels listed above.\n\n…\n\n| Issue | Where to Go |\n|:------|:------------|\n| Track order | My Orders → Select order |\n| Cancel order | My Orders → Cancel (before shipped) |\n| Request return | My Orders → Request Return |\n| Change address | My Orders → Edit Address (before shipped) |\n| Reset password | Login → Forgot Password |\n| Check coupon status | Account → My Vouchers |\n| Update profile | Account → Profile |\n| View wallet history | Account → Wallet → History |"
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 17,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 6432,
+      "error": null
+    },
+    {
+      "id": "ml02",
+      "query": "kailan babalik ang pera ko pagkatapos kong ibalik ang order?",
+      "expectedDocIds": [
+        "refund-policy"
+      ],
+      "intent": "order",
+      "answer": "Hi! Salamat sa pagtatanong. Naiintindihan ko — gusto mo malaman kung kailan babalik ang pera mo pagkatapos ibalik ang order.\n\nUna, isang mabilis na update: nag-check ako sa account mo at wala akong nakikitang refunded orders sa ngayon. Kung may partikular kang order na gusto mong i-follow up, i-share lang ang order number at titingnan ko ito para sa'yo.\n\nPara sa refund timeline, narito ang mga hakbang ayon sa aming **Refund Policy**:\n\n**Pagkatapos ng pagpapadala pabalik:**\n- **Inspection**: 1-2 business days pagkatapos matanggap ang item\n- **Refund**: 5 business days pagkatapos maaprubahan ang inspection\n\n**Processing time depende sa original payment method:**\n\n| Original Payment Method | Refund Method | Processing Time |\n|:------------------------|:--------------|:----------------|\n| GCash / PayMaya | Wallet credit | 1-3 business days |\n| Bank Transfer | Bank account | 3-7 business days |\n| Credit/Debit Card | Card reversal | 5-10 business days |\n| COD (Cash on Delivery) | Wallet credit | 1-3 business days |\n\nKaya ang kabuuang oras ay depende sa paraan ng pagbabayad mo — magsisimula ang refund processing pagkatapos ng inspection approval, at ang aktwal na pagbabalik ng pera ayon sa talahanayan sa itaas.\n\nMay iba pa ba akong maitutulong, tulad ng pag-check ng specific order mo? 😊",
+      "sources": [
+        {
+          "chunkId": "cmxj5sddp011no04af40e3gu1",
+          "documentId": "cmwbxiub50034mj3e6i0l99tn",
+          "docId": "refund-policy",
+          "title": "Refund Policy",
+          "domain": "order",
+          "score": 0.43342185,
+          "content": "1. Go to **My Orders** page.\n2. Select the order and click **Request Return/Refund**.\n3. Fill in the reason and upload photos if needed.\n4. Submit the request. Our team will review within **24-48 hours**.\n5. Once approved, you will receive a return shipping label.\n6. Ship the item back. Refund will be processed **within 5 business days** after we receive the item.\n\n…\n\n- **Review**: 24-48 hours after submission\n- **Return shipping**: 3-7 days (depending on location)\n- **Inspection**: 1-2 business days after receipt\n- **Refund**: 5 business days after inspection approval\n\n…\n\n| Original Payment Method | Refund Method | Processing Time |\n|:------------------------|:--------------|:----------------|\n| GCash / PayMaya | Wallet credit | 1-3 business days |\n| Bank Transfer | Bank account | 3-7 business days |\n| Credit/Debit Card | Card reversal | 5-10 business days |\n| COD (Cash on Delivery) | Wallet credit | 1-3 business days |\n\n…\n\n- Items can be returned within **30 days** of delivery.\n- Items must be **unused** and in **original packaging**.\n- Certain items (e.g., digital goods, perishables) are **not eligible** for return.\n- Promotional or \"Flash Sale\" items may have **different return policies**. Check the product page for details.\n\n…\n\n| Condition | Refund Amount |\n|:----------|:--------------|\n| Item not received | 100% refund |\n| Item defective/damaged | 100% refund + return shipping covered |\n| Changed mind | 100% refund (buyer pays return shipping) |\n| Late delivery (>7 days"
+        },
+        {
+          "chunkId": "cmxj5scv8010vo04awzc2wwpn",
+          "documentId": "cmwbxhq85002rmj3erss0zqn4",
+          "docId": "order-management",
+          "title": "Order Management",
+          "domain": "order",
+          "score": 0.23596245,
+          "content": "- Orders are automatically marked as **Completed** **7 days** after delivery.\n- You can manually confirm receipt earlier by going to **My Orders** → **Confirm Receipt**.\n- Once confirmed, the seller receives payment (minus platform fees).\n\n…\n\n| Issue | Solution |\n|:------|:---------|\n| Wrong item received | Request a **return** within 24 hours |\n| Missing item | Contact **support** with photos of the package |\n| Damaged item | Request a **refund** within 48 hours |\n| Never arrived | Contact **support** after 7 days of no tracking update |\n| Charged incorrectly | Contact **support** with payment screenshot |\n\n…\n\n| Status | Description |\n|:-------|:------------|\n| Pending Payment | Order created but not yet paid |\n| Paid | Payment confirmed, waiting for processing |\n| Processing | Seller is preparing your order |\n| Shipped | Package is with the courier |\n| Delivered | Package has been delivered |\n| Completed | Order finalized (after 7 days of delivery) |\n| Cancelled | Order was cancelled |\n| Refunded | Payment has been returned |\n\n…\n\n### How to Cancel an Order\n1. Go to **My Orders** page.\n2. Find the order and click **Cancel**.\n3. Select a cancellation reason.\n4. Submit.\n\n**Important**: Orders can only be cancelled **before** they are shipped. Once shipped, you need to request a return instead.\n\n…\n\n### How to Track an Order\n1. Go to **My Orders** → Select order.\n2. View the **Tracking** section for real-time updates.\n3. Click the tracking number to open the courier's tracking p"
+        },
+        {
+          "chunkId": "cmxj5sd7k011bo04ai4hv5wav",
+          "documentId": "cmwbxi88o002xmj3ex5o7vo2h",
+          "docId": "order-troubleshooting",
+          "title": "Order Troubleshooting",
+          "domain": "order",
+          "score": 0.09375817,
+          "content": "1. **Do not** accept the package — refuse delivery with the courier.\n2. If already accepted: Take **photos** of the damage within **24 hours**.\n3. Go to My Orders → Request Return → select \"Damaged item\".\n4. Upload the photos and submit.\n5. We will process a **full refund** including shipping within **48 hours**.\n\n…\n\n**Possible causes**:\n- Insufficient balance in GCash / PayMaya / wallet\n- Bank declined the transaction\n- Daily transaction limit reached\n- Network timeout\n\n**Solutions**:\n1. Check your balance and try again.\n2. Use a different payment method.\n3. Wait 5 minutes and retry.\n4. If the amount was deducted but order shows unpaid, contact support with your payment reference number.\n\n…\n\nIf you were charged more than once for the same order:\n\n1. Check your transaction history in GCash/Bank app.\n2. Some charges are **temporary holds** that will be released within **3-5 business days**.\n3. If charges persist after 5 days: Contact support with screenshots of all charges.\n\n…\n\n### Cannot Cancel Order\n**Possible causes**:\n- Order is already shipped\n- Order is in \"Processing\" state\n\n**Solutions**:\n1. If shipped: Request a **return** instead via My Orders → Request Return.\n2. If processing: Contact support to request cancellation.\n3. For group buying orders: Cancellation only possible before group is formed.\n\n…\n\n### Order Not Updating\n**Possible causes**:\n- Courier hasn't scanned the package yet\n- Weekend/holiday delay\n- Technical delay in tracking system\n\n**Solutions**:\n1. Wait"
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 11,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 7127,
+      "error": null
+    },
+    {
+      "id": "ml03",
+      "query": "pwede ko bang kanselahin ang order bago pa ito ipadala?",
+      "expectedDocIds": [
+        "order-management"
+      ],
+      "intent": "order",
+      "answer": "Oo, pwede mong kanselahin ang order bago pa ito ipadala! Narito ang mga hakbang ayon sa **Order Management** policy:\n\n1. Pumunta sa **My Orders** page.\n2. Hanapin ang order at i-click ang **Cancel**.\n3. Pumili ng dahilan ng pagkansela.\n4. I-submit.\n\n**Mahalaga**: Ang mga order ay maaari lamang kanselahin **bago** ito ipadala. Kapag naipadala na, kailangan mong mag-request ng return sa halip.\n\nIlang karagdagang paalala mula sa **Order Troubleshooting**:\n- Kung naipadala na ang order, mag-request ng **return** sa halip sa pamamagitan ng My Orders → Request Return.\n- Kung ang order ay nasa \"Processing\" state, makipag-ugnayan sa support para humiling ng pagkansela.\n- Para sa group buying orders, posible lamang ang pagkansela bago mabuo ang grupo.\n\nIsang paalala rin — sa ngayon ay wala akong makikitang order sa iyong account, kaya wala pang order na makakansela. Kung may order ka na gusto mong tingnan o kanselahin, ibigay lang ang order number at susuriin ko ito para sa iyo.",
+      "sources": [
+        {
+          "chunkId": "cmxj5scv8010to04aw8fhx8yu",
+          "documentId": "cmwbxhq85002rmj3erss0zqn4",
+          "docId": "order-management",
+          "title": "Order Management",
+          "domain": "order",
+          "score": 0.5249503,
+          "content": "1. Go to **My Orders** page.\n2. Find the order and click **Cancel**.\n3. Select a cancellation reason.\n4. Submit.\n\n**Important**: Orders can only be cancelled **before** they are shipped. Once shipped, you need to request a return instead.\n\n…\n\n| Status | Description |\n|:-------|:------------|\n| Pending Payment | Order created but not yet paid |\n| Paid | Payment confirmed, waiting for processing |\n| Processing | Seller is preparing your order |\n| Shipped | Package is with the courier |\n| Delivered | Package has been delivered |\n| Completed | Order finalized (after 7 days of delivery) |\n| Cancelled | Order was cancelled |\n| Refunded | Payment has been returned |\n\n…\n\n| Issue | Solution |\n|:------|:---------|\n| Wrong item received | Request a **return** within 24 hours |\n| Missing item | Contact **support** with photos of the package |\n| Damaged item | Request a **refund** within 48 hours |\n| Never arrived | Contact **support** after 7 days of no tracking update |\n| Charged incorrectly | Contact **support** with payment screenshot |\n\n…\n\n1. Go to **My Orders** → **Completed** tab.\n2. Click **Write Review** on the order.\n3. Rate the product (1-5 stars) and write a review.\n4. Submit. You can also upload photos.\n\n…\n\n- Orders are automatically marked as **Completed** **7 days** after delivery.\n- You can manually confirm receipt earlier by going to **My Orders** → **Confirm Receipt**.\n- Once confirmed, the seller receives payment (minus platform fees).\n\n…\n\n1. Go to **My Orders** → Selec"
+        },
+        {
+          "chunkId": "cmxj5sd7k0118o04ahidvinw9",
+          "documentId": "cmwbxi88o002xmj3ex5o7vo2h",
+          "docId": "order-troubleshooting",
+          "title": "Order Troubleshooting",
+          "domain": "order",
+          "score": 0.10415709,
+          "content": "**Possible causes**:\n- Order is already shipped\n- Order is in \"Processing\" state\n\n**Solutions**:\n1. If shipped: Request a **return** instead via My Orders → Request Return.\n2. If processing: Contact support to request cancellation.\n3. For group buying orders: Cancellation only possible before group is formed.\n\n…\n\n1. **Do not** accept the package — refuse delivery with the courier.\n2. If already accepted: Take **photos** of the damage within **24 hours**.\n3. Go to My Orders → Request Return → select \"Damaged item\".\n4. Upload the photos and submit.\n5. We will process a **full refund** including shipping within **48 hours**.\n\n…\n\n### Payment Failed\n**Possible causes**:\n- Insufficient balance in GCash / PayMaya / wallet\n- Bank declined the transaction\n- Daily transaction limit reached\n- Network timeout\n\n**Solutions**:\n1. Check your balance and try again.\n2. Use a different payment method.\n3. Wait 5 minutes and retry.\n4. If the amount was deducted but order shows unpaid, contact support with your payment reference number.\n\n…\n\n### Order Not Updating\n**Possible causes**:\n- Courier hasn't scanned the package yet\n- Weekend/holiday delay\n- Technical delay in tracking system\n\n**Solutions**:\n1. Wait **24 hours** — most tracking updates appear within a day.\n2. Contact the courier directly with your tracking number.\n3. If no update for **5 days**, contact JoyMini support.\n\n…\n\n### Wrong Amount Charged\n1. Check the **Order Details** page for the price breakdown.\n2. Verify if any **coupon** or"
+        },
+        {
+          "chunkId": "cmxj5sdqw012io04ac15ooxx0",
+          "documentId": "cmwbxjhcx003amj3ewaat956s",
+          "docId": "shipping-policy",
+          "title": "Shipping Policy",
+          "domain": "order",
+          "score": 0.0969417,
+          "content": "| Order Type | Processing Time | Shipping Time (Metro Manila) | Shipping Time (Provincial) |\n|:-----------|:----------------|:----------------------------|:---------------------------|\n| Standard | 1-2 business days | 2-4 business days | 5-8 business days |\n| Express | Same day if ordered before 2PM | 1-2 business days | 2-4 business days |\n| Flash Sale | 2-3 business days | 3-5 business days | 5-10 business days |\n| Pre-order | As stated on product page | Varies | Varies |\n\n…\n\n- You can change the delivery address **before the order is shipped**.\n- To change: Go to **My Orders** → Select order → **Edit Address**.\n- Once shipped, address cannot be changed. Contact the courier directly.\n\n…\n\n- Tracking number will be sent via **SMS** and **email** once shipped.\n- You can also track in **My Orders** page.\n- If no tracking update for **7 days**, contact our support team."
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 4,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 5445,
+      "error": null
+    },
+    {
+      "id": "ml04",
+      "query": "pwede bang mag-deposit gamit ang credit card at may bayad ba?",
+      "expectedDocIds": [
+        "deposit-guide"
+      ],
+      "intent": "wallet",
+      "answer": "Yes, you can deposit using **Credit/Debit Card**! Based on our Deposit Guide:\n\n- **Processing Time:** Instant\n- **Min Amount:** ₱100\n- **Max Amount:** ₱25,000\n- **Fee:** 2.5% fee\n\nSo yes, may **2.5% fee** for credit/debit card deposits.\n\nJust in case you need it, here are your available withdrawal channels:\n\n| Channel | Min | Max | Fee |\n|---|---|---|---|\n| GCash Withdraw | ₱100.00 | ₱50,000.00 | ₱5.00 + 0.8% |\n| Bank Transfer | ₱200.00 | ₱100,000.00 | ₱10.00 + 1% |\n\nLet me know if you'd like to check your wallet balance or transaction history — happy to help! 😊",
+      "sources": [
+        {
+          "chunkId": "cmxj5sfd2016io04ahhsevxi9",
+          "documentId": "cmwbxrm8o007gmj3e5m7izq7g",
+          "docId": "deposit-guide",
+          "title": "Deposit Guide",
+          "domain": "wallet",
+          "score": 0.477514,
+          "content": "| Method | Processing Time | Min Amount | Max Amount | Fee |\n|:-------|:---------------:|:----------:|:----------:|:---:|\n| **GCash** | Instant | ₱50 | ₱50,000 | Free |\n| **PayMaya / Maya** | Instant | ₱50 | ₱50,000 | Free |\n| **Bank Transfer (InstaPay)** | Instant | ₱100 | ₱50,000 | Free |\n| **Bank Transfer (PESONet)** | 1-3 hours | ₱100 | ₱100,000 | Free |\n| **Credit/Debit Card** | Instant | ₱100 | ₱25,000 | 2.5% fee |\n| **Over-the-Counter** | 1-24 hours | ₱100 | ₱10,000 | ₱10 fee |\n\n…\n\n1. Open the JoyMini app and go to **Wallet → Deposit**.\n2. Select **GCash** as the payment method.\n3. Enter the amount you wish to deposit (₱50 minimum).\n4. You will be redirected to the GCash app.\n5. Confirm the payment in GCash.\n6. Return to JoyMini. Your wallet will be credited **instantly**.\n\n…\n\n1. Go to **Wallet → Deposit** and select **Over-the-Counter**.\n2. You will receive a payment reference code.\n3. Visit any **7-Eleven, MLhuillier, or Palawan Pawnshop** branch.\n4. Provide the reference code and pay the amount in cash.\n5. Funds will be credited within **1-24 hours**.\n\n…\n\n1. Go to **Wallet → Deposit** and select **Bank Transfer (InstaPay)**.\n2. Copy the virtual account number displayed.\n3. Open your banking app and add JoyMini as a payee.\n4. Transfer the amount using the virtual account number.\n5. The funds will be credited **within seconds**.\n\n…\n\n- Deposits are **non-reversible** once completed.\n- Always double-check the account number/GCash number before confirming.\n- JoyMini will"
+        },
+        {
+          "chunkId": "cmxj5scp5010bo04a8hwomyzz",
+          "documentId": "cmwbxjw2w003hmj3ea5jcl8m0",
+          "docId": "cod-payment",
+          "title": "COD Payment Guide",
+          "domain": "order",
+          "score": 0.00157112,
+          "content": "| Requirement | Details |\n|:------------|:--------|\n| **Order total** | ₱100 — ₱10,000 |\n| **Available in** | All Philippine provinces (except remote islands) |\n| **Account** | Any account with completed KYC Level 1 |\n| **Item type** | Most physical items (excluding digital goods, GCash pins) |\n\n…\n\nCash on Delivery (COD) is a payment method where you **pay in cash** when your order is delivered to your door. This is one of the most popular payment methods in the Philippines.\n\n…\n\n| Order Amount | COD Fee |\n|:------------|:--------|\n| ₱100 — ₱500 | ₱20 |\n| ₱500 — ₱1,000 | ₱30 |\n| ₱1,000 — ₱3,000 | ₱50 |\n| ₱3,000 — ₱5,000 | ₱70 |\n| ₱5,000 — ₱10,000 | ₱100 |\n\nThe COD fee is added to your order total at checkout.\n\n…\n\nSee [Order Management](order-management.en.md) for order-related questions, or [Contact Support](../common/contact-support.en.md).\n\n…\n\n| Scenario | What Happens |\n|:---------|:-------------|\n| I want to cancel before delivery | Free cancellation. Go to **My Orders** → Cancel Order. |\n| I refuse the package at delivery | Order is returned. No charge. |\n| Courier arrives but I have insufficient cash | Partial payment is **not accepted**. Reschedule delivery. |\n\n…\n\n| Feature | COD | GCash | Card |\n|:--------|:---:|:-----:|:----:|\n| Pay at delivery | ✅ | ❌ | ❌ |\n| Need internet to pay | ❌ | ✅ | ✅ |\n| Can use vouchers | ✅ | ✅ | ✅ |\n| Cashback eligible | ❌ | ✅ | ✅ |\n| Return shipping covered | ✅ | ✅ | ✅ |\n\n…\n\nThe courier will attempt delivery **3 times**:\n\n| Attempt | Actio"
+        },
+        {
+          "chunkId": "cmxj5sddp011mo04acmwxnk9e",
+          "documentId": "cmwbxiub50034mj3e6i0l99tn",
+          "docId": "refund-policy",
+          "title": "Refund Policy",
+          "domain": "order",
+          "score": -0.01154496,
+          "content": "- Items can be returned within **30 days** of delivery.\n- Items must be **unused** and in **original packaging**.\n- Certain items (e.g., digital goods, perishables) are **not eligible** for return.\n- Promotional or \"Flash Sale\" items may have **different return policies**. Check the product page for details.\n\n…\n\n| Original Payment Method | Refund Method | Processing Time |\n|:------------------------|:--------------|:----------------|\n| GCash / PayMaya | Wallet credit | 1-3 business days |\n| Bank Transfer | Bank account | 3-7 business days |\n| Credit/Debit Card | Card reversal | 5-10 business days |\n| COD (Cash on Delivery) | Wallet credit | 1-3 business days |"
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 14,
+      "numericUnsupported": [
+        "100.00",
+        "5.00",
+        "0.8",
+        "200.00",
+        "10.00"
+      ],
+      "expectedHit": true,
+      "latencyMs": 5467,
+      "error": null
+    },
+    {
+      "id": "ml05",
+      "query": "paano gumawa ng bagong account sa JoyMini?",
+      "expectedDocIds": [
+        "account-guide"
+      ],
+      "intent": "rag",
+      "answer": "Para gumawa ng bagong account sa JoyMini, sundin ang mga hakbang na ito (mula sa **Account Guide**):\n\n1. I-download ang JoyMini app sa **Google Play** o **App Store**.\n2. Buksan ang app at i-tap ang **Create Account**.\n3. Ilagay ang iyong **mobile number** (kailangan ay Philippine number).\n4. Ilagay ang **OTP** na ipinadala via SMS.\n5. Mag-set ng **password** (minimum 8 characters, kasama ang letters at numbers).\n6. Kumpletuhin ang iyong **profile** (name, email, birthday).\n7. Tapos! Maaari ka nang mag-browse at mag-shopping.",
+      "sources": [
+        {
+          "chunkId": "cmxj5sesj015co04aumjlyv39",
+          "documentId": "cmwbxp611006kmj3eh5pnmb5g",
+          "docId": "account-guide",
+          "title": "Account Guide",
+          "domain": "user",
+          "score": 0.56979875,
+          "content": "1. Download the JoyMini app from **Google Play** or **App Store**.\n2. Open the app and tap **Create Account**.\n3. Enter your **mobile number** (Philippine number required).\n4. Enter the **OTP** sent via SMS.\n5. Set your **password** (minimum 8 characters, including letters and numbers).\n6. Complete your **profile** (name, email, birthday).\n7. Done! You can now browse and shop.\n\n…\n\n- **Method 1**: Use your registered **mobile number** + **password**.\n- **Method 2**: Use **OTP login** — enter your number and we'll text you a code.\n- **Method 3**: Use **Google** or **Facebook** login (if linked).\n\n…\n\n1. On the login screen, tap **Forgot Password**.\n2. Enter your registered mobile number.\n3. Enter the OTP sent to your phone.\n4. Create a new password.\n5. Login with your new password.\n\n…\n\n| Feature | How to Enable |\n|:--------|:--------------|\n| Transaction PIN | Account → Security → Set Transaction PIN |\n| 2FA | Account → Security → Enable 2FA |\n| Login Alerts | Account → Security → Enable login notifications |\n| Session Management | Account → Security → Active Sessions → Logout others |\n\n…\n\n### Account Profile\nYou can edit the following in **Account → Profile**:\n\n| Field | Editable? | Notes |\n|:------|:----------|:------|\n| Profile Photo | ✅ Yes | Max 5MB, JPG/PNG |\n| Display Name | ✅ Yes | 2-50 characters |\n| Email | ✅ Yes | Used for receipts |\n| Mobile Number | ❌ No | Contact support to change |\n| Birthday | ❌ No | Set during registration only |\n| Address Book | ✅ Yes | Add/Edi"
+        },
+        {
+          "chunkId": "cmxj5sfd2016jo04asmf7i4q6",
+          "documentId": "cmwbxrm8o007gmj3e5m7izq7g",
+          "docId": "deposit-guide",
+          "title": "Deposit Guide",
+          "domain": "wallet",
+          "score": 0.04329449,
+          "content": "1. Open the JoyMini app and go to **Wallet → Deposit**.\n2. Select **GCash** as the payment method.\n3. Enter the amount you wish to deposit (₱50 minimum).\n4. You will be redirected to the GCash app.\n5. Confirm the payment in GCash.\n6. Return to JoyMini. Your wallet will be credited **instantly**.\n\n…\n\n1. Go to **Wallet → Deposit** and select **Bank Transfer (InstaPay)**.\n2. Copy the virtual account number displayed.\n3. Open your banking app and add JoyMini as a payee.\n4. Transfer the amount using the virtual account number.\n5. The funds will be credited **within seconds**.\n\n…\n\nIf your deposit was deducted from your bank/GCash but not reflected in your JoyMini wallet:\n\n1. **Wait 30 minutes** — most delays resolve automatically.\n2. **Check transaction history** in Wallet → Transactions.\n3. If still not credited after 30 min, contact support with:\n   - Screenshot of the bank/GCash receipt\n   - Deposit amount and date\n   - Payment method used\n\nSee [Wallet Troubleshooting](wallet-troubleshooting.en.md) for more help.\n\n…\n\n- Deposits are **non-reversible** once completed.\n- Always double-check the account number/GCash number before confirming.\n- JoyMini will **never** ask for your GCash/ bank PIN or OTP outside the app.\n- For suspicious activity, report immediately via [Contact Support](../common/contact-support.en.md).\n\n…\n\n1. Go to **Wallet → Deposit** and select **Over-the-Counter**.\n2. You will receive a payment reference code.\n3. Visit any **7-Eleven, MLhuillier, or Palawan Pawnsh"
+        },
+        {
+          "chunkId": "cmxj5san700vyo04alc0sk2kg",
+          "documentId": "cmwbx7msa0002mj3e8ccaamhw",
+          "docId": "contact-support",
+          "title": "Contact Support",
+          "domain": "common",
+          "score": 0.02128872,
+          "content": "| Method | Details | Availability |\n|:-------|:--------|:-------------|\n| **In-App Chat** | Account → Help → Chat with us | 24/7 |\n| **Email** | support@joymini.com | Response within 24 hours |\n| **Phone** | 02-8888-7777 | Mon-Sat, 9AM-6PM |\n| **Facebook** | fb.com/JoyMiniPH | Mon-Sat, 9AM-6PM |\n| **Messenger** | m.me/JoyMiniPH | Mon-Sat, 9AM-6PM |\n\n…\n\n**Q: How long does support take to respond?**\nA: Chat responses are usually within **5-10 minutes**. Email responses within **24 hours**.\n\n**Q: Do you support Tagalog?**\nA: Yes! Our support team speaks **English**, **Tagalog**, and **Cebuano**.\n\n**Q: Can I request a call back?**\nA: Yes. Use the in-app chat to request a callback. We will call you within **30 minutes** during business hours.\n\n**Q: Is there a physical store I can visit?**\nA: JoyMini is currently **online-only**. All support is handled through the channels listed above.\n\n…\n\n### Common Issues You Can Resolve Yourself\n| Issue | Where to Go |\n|:------|:------------|\n| Track order | My Orders → Select order |\n| Cancel order | My Orders → Cancel (before shipped) |\n| Request return | My Orders → Request Return |\n| Change address | My Orders → Edit Address (before shipped) |\n| Reset password | Login → Forgot Password |\n| Check coupon status | Account → My Vouchers |\n| Update profile | Account → Profile |\n| View wallet history | Account → Wallet → History |"
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 8,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 4721,
+      "error": null
+    },
+    {
+      "id": "ml06",
+      "query": "anong mga benepisyo ang makukuha ko kapag naging Gold member?",
+      "expectedDocIds": [
+        "vip-benefits"
+      ],
+      "intent": "rag",
+      "answer": "Ayon sa **VIP Benefits & Membership** document, ito ang mga benepisyo kapag **Gold** member ka:\n\n| Benepisyo | Gold |\n|:---|:---|\n| Free Shipping | ✅ (any order) |\n| Extra Discount | 5% off |\n| Priority Support | ✅ |\n| Birthday Voucher | ₱100 |\n| Exclusive Flash Access | ❌ |\n| Cashback Rate | 1.5% |\n| Free Return Shipping | ✅ |\n| Dedicated Account Manager | ❌ |\n\n**Mga event na eligible ang Gold:**\n- **Double Cashback Days** — Gold & above, Monthly\n- **VIP Lucky Draw** — Silver & above, Quarterly\n- **Anniversary Gift** — All tiers, Annually\n\n**Paano makuha ang Gold tier:**\n- Requirements: **20+ orders OR ₱50,000+ spending in 6 months**\n- Duration: **6 months**\n- Ang tier upgrades ay **automatic** kapag na-meet ang requirements, at ang benefits ay **immediately** epektibo pagkatapos ng upgrade. Ang upgrade evaluation ay **daily**.",
+      "sources": [
+        {
+          "chunkId": "cmxj5sf4w0164o04af92gi2is",
+          "documentId": "cmwbxq6as006rmj3ewkpptpj0",
+          "docId": "vip-benefits",
+          "title": "VIP Benefits & Membership",
+          "domain": "user",
+          "score": 0.40508004,
+          "content": "| Benefit | Bronze | Silver | Gold | Platinum | Diamond |\n|:--------|:------:|:------:|:----:|:--------:|:-------:|\n| Free Shipping | ❌ | ✅ (₱500+ orders) | ✅ (any order) | ✅ (any order) | ✅ (any order) |\n| Extra Discount | ❌ | 3% off | 5% off | 8% off | 12% off |\n| Priority Support | ❌ | ❌ | ✅ | ✅ | ✅ (24/7 dedicated) |\n| Birthday Voucher | ❌ | ❌ | ₱100 | ₱300 | ₱500 |\n| Exclusive Flash Access | ❌ | ❌ | ❌ | ✅ (15min early) | ✅ (30min early) |\n| Cashback Rate | 0.5% | 1% | 1.5% | 2% | 3% |\n| Free Return Shipping | ❌ | ❌ | ✅ | ✅ | ✅ |\n| Dedicated Account Manager | ❌ | ❌ | ❌ | ❌ | ✅ |\n\n…\n\n| Tier | Requirements | Duration |\n|:-----|:-------------|:---------|\n| **Bronze** | Sign up & complete KYC Level 1 | Lifetime |\n| **Silver** | 5+ orders within 6 months | 6 months |\n| **Gold** | 20+ orders OR ₱50,000+ spending in 6 months | 6 months |\n| **Platinum** | 50+ orders OR ₱200,000+ spending in 6 months | 12 months |\n| **Diamond** | Invitation only (top 1% spenders) | 12 months |\n\n…\n\n### Upgrade\n- Tier upgrades are **automatic** when requirements are met.\n- Benefits take effect **immediately** after upgrade.\n- Upgrade evaluation runs **daily**.\n\n### Renewal\n- Silver/Gold tiers expire after the duration period.\n- You must meet the requirements again during the evaluation window to renew.\n- If requirements are **not met**, you are downgraded one tier.\n\n### Downgrade\n- **Gold → Silver**: If spending falls below threshold during evaluation period.\n- **Silver → Bronze**: If fewer than 5 o"
+        },
+        {
+          "chunkId": "cmxj5sdk30126o04a7f9ye82h",
+          "documentId": "cmwbxkc1y003rmj3ela7c8sx2",
+          "docId": "return-shipping-faq",
+          "title": "Return Shipping FAQ",
+          "domain": "order",
+          "score": -0.06292956,
+          "content": "### \"The courier didn't show up for pickup\"\n\n1. Check the scheduled pickup date in your return request.\n2. Most couriers attempt pickup **within 1-2 business days**.\n3. If no one arrives after 2 attempts, contact support to reschedule.\n4. Alternatively, switch to **Drop-off** method.\n\n### \"I already paid for return shipping — can I get reimbursed?\"\n\nIf the return was due to **our error** (defective/wrong item), yes:\n1. Keep the **shipping receipt** from the courier.\n2. After the return is processed, contact support with the receipt.\n3. We will reimburse the shipping cost via **wallet credit**.\n\nIf the return was a **change of mind**, no — return shipping is your responsibility.\n\n### \"The item was damaged during return shipping\"\n\n- If you **used our prepaid label**: We will handle the claim with the courier. You are fully protected.\n- If you **arranged shipping yourself**: You need to file a claim with the courier directly. We recommend insuring valuable items when shipping them back.\n\n### \"Can I return multiple items in one package?\"\n\n| Scenario | Allowed? |\n|:---------|:---------|\n| Same order, multiple items | ✅ Yes — consolidate in one package |\n| Different orders, same seller | ✅ Yes — contact support to combine |\n| Different orders, different sellers | ❌ No — must return separately |\n\n### \"I lost the return label / QR code\"\n\n1. Go to **My Orders → Return/Refund**.\n2. Tap **\"View Return Details\"**.\n3. You can **re-download** the label or **re-generate** the QR code.\n4. If"
+        },
+        {
+          "chunkId": "cmxj5sby300yno04atnnkxbdi",
+          "documentId": "cmwc1qoxr002kmj3dwrcm1c4l",
+          "docId": "coupon-rules",
+          "title": "Coupon Rules",
+          "domain": "coupon",
+          "score": -0.06560259,
+          "content": "| Type | Description | Example |\n|:-----|:------------|:--------|\n| Fixed Discount | Deducts a fixed amount | ₱100 off |\n| Percentage Discount | Deducts a percentage | 20% off |\n| Free Shipping | Waives shipping fee | Free shipping |\n| Cashback | Returns amount as wallet credit | ₱50 cashback |\n| Bundle Deal | Discount on multi-item purchase | Buy 2 get 10% off |\n\n…\n\n| Condition | Details |\n|:----------|:--------|\n| Minimum spend | Coupon only applies if order total ≥ minimum amount |\n| Valid period | Coupon must be used before the expiry date |\n| Usage limit | Some coupons are limited to **first N users** |\n| Per user | Some coupons are **one-time use** per account |\n| Stacking | Most coupons **cannot** be combined with other promos |\n| Exclusions | May not apply to Flash Sale / Lucky Draw items |"
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 7,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 4923,
+      "error": null
+    },
+    {
+      "id": "ml07",
+      "query": "paano gumagana ang cash on delivery at may bayad ba ito?",
+      "expectedDocIds": [
+        "cod-payment"
+      ],
+      "intent": "rag",
+      "answer": "**Paano gumagana ang Cash on Delivery (COD)** — ayon sa *COD Payment Guide*:\n\n1. Mag-place ng order at piliin ang **Cash on Delivery** bilang payment method.\n2. Walang upfront payment na kailangan.\n3. Ang order ay ipoproseso at ipapadala gaya ng dati.\n4. Pagdating ng courier sa iyong pintuan, **magbayad ng eksaktong halaga sa cash**.\n5. Ibibigay ng courier ang package pagkatapos ng bayad.\n\n**May bayad ba ito?** Oo — may COD fee na idinadagdag sa order total sa checkout:\n\n| Order Amount | COD Fee |\n|:------------|:--------|\n| ₱100 — ₱500 | ₱20 |\n| ₱500 — ₱1,000 | ₱30 |\n| ₱1,000 — ₱3,000 | ₱50 |\n| ₱3,000 — ₱5,000 | ₱70 |\n| ₱5,000 — ₱10,000 | ₱100 |\n\n**Mga requirement:**\n- **Order total:** ₱100 — ₱10,000\n- **Available in:** All Philippine provinces (except remote islands)\n- **Account:** Any account with completed KYC Level 1\n- **Item type:** Most physical items (excluding digital goods, GCash pins)\n\n**Mga dapat tandaan:**\n- Maghanda ng **exact change** — maaaring walang barya ang courier para sa malalaking bill.\n- **I-inspect ang package** bago magbayad — buksan ang kahon at tingnan ang item.\n- **Sirang item:** Huwag magbayad. I-refuse ang delivery at i-report sa support.\n- Hindi pwedeng pagsamahin ang COD sa **wallet payment** o **voucher discounts** na nangangailangan ng online payment.",
+      "sources": [
+        {
+          "chunkId": "cmxj5scp5010do04asycwya2p",
+          "documentId": "cmwbxjw2w003hmj3ea5jcl8m0",
+          "docId": "cod-payment",
+          "title": "COD Payment Guide",
+          "domain": "order",
+          "score": 0.53220787,
+          "content": "| Order Amount | COD Fee |\n|:------------|:--------|\n| ₱100 — ₱500 | ₱20 |\n| ₱500 — ₱1,000 | ₱30 |\n| ₱1,000 — ₱3,000 | ₱50 |\n| ₱3,000 — ₱5,000 | ₱70 |\n| ₱5,000 — ₱10,000 | ₱100 |\n\nThe COD fee is added to your order total at checkout.\n\n…\n\nCash on Delivery (COD) is a payment method where you **pay in cash** when your order is delivered to your door. This is one of the most popular payment methods in the Philippines.\n\n…\n\n1. Place an order and select **Cash on Delivery** as payment method.\n2. No upfront payment needed.\n3. The order is processed and shipped as usual.\n4. When the courier arrives at your door, **pay the exact amount in cash**.\n5. The courier will hand over your package after payment.\n\n…\n\n| Requirement | Details |\n|:------------|:--------|\n| **Order total** | ₱100 — ₱10,000 |\n| **Available in** | All Philippine provinces (except remote islands) |\n| **Account** | Any account with completed KYC Level 1 |\n| **Item type** | Most physical items (excluding digital goods, GCash pins) |\n\n…\n\n| Scenario | What Happens |\n|:---------|:-------------|\n| I want to cancel before delivery | Free cancellation. Go to **My Orders** → Cancel Order. |\n| I refuse the package at delivery | Order is returned. No charge. |\n| Courier arrives but I have insufficient cash | Partial payment is **not accepted**. Reschedule delivery. |\n\n…\n\nThe courier will attempt delivery **3 times**:\n\n| Attempt | Action |\n|:--------|:-------|\n| **1st attempt** | Courier calls you. If unavailable, will try next da"
+        },
+        {
+          "chunkId": "cmxj5sesj015co04aumjlyv39",
+          "documentId": "cmwbxp611006kmj3eh5pnmb5g",
+          "docId": "account-guide",
+          "title": "Account Guide",
+          "domain": "user",
+          "score": -0.00584464,
+          "content": "1. Download the JoyMini app from **Google Play** or **App Store**.\n2. Open the app and tap **Create Account**.\n3. Enter your **mobile number** (Philippine number required).\n4. Enter the **OTP** sent via SMS.\n5. Set your **password** (minimum 8 characters, including letters and numbers).\n6. Complete your **profile** (name, email, birthday).\n7. Done! You can now browse and shop.\n\n…\n\n- **Method 1**: Use your registered **mobile number** + **password**.\n- **Method 2**: Use **OTP login** — enter your number and we'll text you a code.\n- **Method 3**: Use **Google** or **Facebook** login (if linked).\n\n…\n\n1. On the login screen, tap **Forgot Password**.\n2. Enter your registered mobile number.\n3. Enter the OTP sent to your phone.\n4. Create a new password.\n5. Login with your new password."
+        },
+        {
+          "chunkId": "cmxj5san700vyo04alc0sk2kg",
+          "documentId": "cmwbx7msa0002mj3e8ccaamhw",
+          "docId": "contact-support",
+          "title": "Contact Support",
+          "domain": "common",
+          "score": -0.00599771,
+          "content": "| Method | Details | Availability |\n|:-------|:--------|:-------------|\n| **In-App Chat** | Account → Help → Chat with us | 24/7 |\n| **Email** | support@joymini.com | Response within 24 hours |\n| **Phone** | 02-8888-7777 | Mon-Sat, 9AM-6PM |\n| **Facebook** | fb.com/JoyMiniPH | Mon-Sat, 9AM-6PM |\n| **Messenger** | m.me/JoyMiniPH | Mon-Sat, 9AM-6PM |\n\n…\n\n**Q: How long does support take to respond?**\nA: Chat responses are usually within **5-10 minutes**. Email responses within **24 hours**.\n\n**Q: Do you support Tagalog?**\nA: Yes! Our support team speaks **English**, **Tagalog**, and **Cebuano**.\n\n**Q: Can I request a call back?**\nA: Yes. Use the in-app chat to request a callback. We will call you within **30 minutes** during business hours.\n\n**Q: Is there a physical store I can visit?**\nA: JoyMini is currently **online-only**. All support is handled through the channels listed above."
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 23,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 4960,
+      "error": null
+    },
+    {
+      "id": "ml08",
+      "query": "saan pwede i-track ang padala ko?",
+      "expectedDocIds": [
+        "order-management"
+      ],
+      "intent": "order",
+      "answer": "Hi! Narito ang mga paraan para ma-track ang padala mo:\n\n**Paano mag-track:**\n- **SMS at email** — ipapadala sa iyo ang tracking number kapag na-ship na ang order mo.\n- **My Orders** page — pumunta sa **My Orders** → piliin ang order → tingnan ang **Tracking** section para sa real-time updates.\n- I-click ang **tracking number** para buksan ang tracking page ng courier.\n\nKung walang tracking update sa loob ng **7 days**, makipag-ugnayan sa aming support team.\n\n**Isang paalala lang:** Wala akong makita na order sa account mo — **0 orders** ang naka-record, kaya wala pa akong tracking number na maibibigay. Kung may order ka dapat, paki-check kung tama ang account na naka-log in, o i-share ang order number para ma-check ko ang detalye nito. 😊",
+      "sources": [
+        {
+          "chunkId": "cmxj5sdqw012mo04a16w60ypy",
+          "documentId": "cmwbxjhcx003amj3ewaat956s",
+          "docId": "shipping-policy",
+          "title": "Shipping Policy",
+          "domain": "order",
+          "score": 0.19496123,
+          "content": "- Tracking number will be sent via **SMS** and **email** once shipped.\n- You can also track in **My Orders** page.\n- If no tracking update for **7 days**, contact our support team.\n\n…\n\n- **J&T Express** — Standard delivery (nationwide)\n- **LBC** — Provincial areas, remote locations\n- **Ninja Van** — Metro Manila express delivery\n- **2GO** — Palawan, Visayas, Mindanao remote areas\n\n…\n\n- You can change the delivery address **before the order is shipped**.\n- To change: Go to **My Orders** → Select order → **Edit Address**.\n- Once shipped, address cannot be changed. Contact the courier directly.\n\n…\n\n| Order Type | Processing Time | Shipping Time (Metro Manila) | Shipping Time (Provincial) |\n|:-----------|:----------------|:----------------------------|:---------------------------|\n| Standard | 1-2 business days | 2-4 business days | 5-8 business days |\n| Express | Same day if ordered before 2PM | 1-2 business days | 2-4 business days |\n| Flash Sale | 2-3 business days | 3-5 business days | 5-10 business days |\n| Pre-order | As stated on product page | Varies | Varies |"
+        },
+        {
+          "chunkId": "cmxj5scv8010uo04azh15lscq",
+          "documentId": "cmwbxhq85002rmj3erss0zqn4",
+          "docId": "order-management",
+          "title": "Order Management",
+          "domain": "order",
+          "score": 0.13902174,
+          "content": "1. Go to **My Orders** → Select order.\n2. View the **Tracking** section for real-time updates.\n3. Click the tracking number to open the courier's tracking page.\n4. You can also cancel tracking updates via **SMS**.\n\n…\n\n- Orders are automatically marked as **Completed** **7 days** after delivery.\n- You can manually confirm receipt earlier by going to **My Orders** → **Confirm Receipt**.\n- Once confirmed, the seller receives payment (minus platform fees).\n\n…\n\n| Status | Description |\n|:-------|:------------|\n| Pending Payment | Order created but not yet paid |\n| Paid | Payment confirmed, waiting for processing |\n| Processing | Seller is preparing your order |\n| Shipped | Package is with the courier |\n| Delivered | Package has been delivered |\n| Completed | Order finalized (after 7 days of delivery) |\n| Cancelled | Order was cancelled |\n| Refunded | Payment has been returned |\n\n…\n\n| Issue | Solution |\n|:------|:---------|\n| Wrong item received | Request a **return** within 24 hours |\n| Missing item | Contact **support** with photos of the package |\n| Damaged item | Request a **refund** within 48 hours |\n| Never arrived | Contact **support** after 7 days of no tracking update |\n| Charged incorrectly | Contact **support** with payment screenshot |\n\n…\n\n1. Go to **My Orders** → **Completed** tab.\n2. Click **Write Review** on the order.\n3. Rate the product (1-5 stars) and write a review.\n4. Submit. You can also upload photos."
+        },
+        {
+          "chunkId": "cmxj5san700w1o04abazqx0jo",
+          "documentId": "cmwbx7msa0002mj3e8ccaamhw",
+          "docId": "contact-support",
+          "title": "Contact Support",
+          "domain": "common",
+          "score": 0.03055971,
+          "content": "**Q: How long does support take to respond?**\nA: Chat responses are usually within **5-10 minutes**. Email responses within **24 hours**.\n\n**Q: Do you support Tagalog?**\nA: Yes! Our support team speaks **English**, **Tagalog**, and **Cebuano**.\n\n**Q: Can I request a call back?**\nA: Yes. Use the in-app chat to request a callback. We will call you within **30 minutes** during business hours.\n\n**Q: Is there a physical store I can visit?**\nA: JoyMini is currently **online-only**. All support is handled through the channels listed above.\n\n…\n\n| Issue | Where to Go |\n|:------|:------------|\n| Track order | My Orders → Select order |\n| Cancel order | My Orders → Cancel (before shipped) |\n| Request return | My Orders → Request Return |\n| Change address | My Orders → Edit Address (before shipped) |\n| Reset password | Login → Forgot Password |\n| Check coupon status | Account → My Vouchers |\n| Update profile | Account → Profile |\n| View wallet history | Account → Wallet → History |"
+        }
+      ],
+      "hasSources": true,
+      "cited": false,
+      "numericTotal": 2,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 5804,
+      "error": null
+    },
+    {
+      "id": "ml09",
+      "query": "退回的商品运费算谁的？",
+      "expectedDocIds": [
+        "return-shipping-faq"
+      ],
+      "intent": "rag",
+      "answer": "根据《Return Shipping FAQ》和《Refund Policy》，退回商品的运费由谁承担取决于退货原因：\n\n**JoyMini 承担运费（我们提供预付退货标签）：**\n- 商品有缺陷/损坏（Item defective / damaged）\n- 发错商品（Wrong item sent）\n- 商品与描述不符（Item not as described）\n\n在这些情况下，退货运费免费，费用会**从退款中扣除**或**另行报销**（视情况而定）。\n\n**由您承担运费：**\n- 改变主意/不喜欢（Changed mind / don't like it）\n- 订购了错误的尺寸/颜色（Ordered wrong size/color）\n- 不再需要该商品（No longer need the item）\n\n买家承担时的预估费用：\n| 情形 | 预估费用 |\n|:-----|:---------|\n| 标准商品（小/轻） | ₱50 – ₱150 |\n| 大件/重件 | ₱150 – ₱500 |\n| 超大件（家具、家电） | ₱500 – ₱2,000（可能需要特殊上门取件） |\n\n实际费用取决于商品重量和尺寸、您与卖家的所在地，以及配送方式（标准或快递）。\n\n**原始运费是否退还：**\n- 全额退款（缺陷/发错商品）：✅ 是 — 全额退还\n- 全额退款（改变主意）：❌ 否 — 原始运费不退还\n- 部分退款（仅退部分商品）：❌ 否 — 原始运费不退还\n- 换货：❌ 否 — 双向运费均由您承担\n\n**已自付退货运费能否报销：** 若因我们的错误（缺陷/发错商品）导致退货，可以——保留快递收据，退货处理完成后联系客服，我们将通过**钱包余额（wallet credit）**报销运费。若为改变主意，则不能报销。\n\n如果您的退货情况未在上述说明中涵盖，请联系客服并提供：\n- 您的**订单号**\n- **退货原因**\n- 任何**收据或物流单号**",
+      "sources": [
+        {
+          "chunkId": "cmxj5sdk30122o04a65e3mu5w",
+          "documentId": "cmwbxkc1y003rmj3ela7c8sx2",
+          "docId": "return-shipping-faq",
+          "title": "Return Shipping FAQ",
+          "domain": "order",
+          "score": 0.41332522,
+          "content": "| Reason for Return | Who Pays Return Shipping |\n|:------------------|:------------------------|\n| **Item defective / damaged** | JoyMini covers the cost |\n| **Wrong item sent** | JoyMini covers the cost |\n| **Item not as described** | JoyMini covers the cost |\n| **Changed mind / don't like it** | **You** pay return shipping |\n| **Ordered wrong size/color** | **You** pay return shipping |\n| **No longer need the item** | **You** pay return shipping |\n\nSee [Refund Policy](refund-policy.en.md) for detailed return conditions.\n\n…\n\n### When JoyMini Covers Shipping\n\nIf the return is due to our error (defective, wrong item, not as described):\n- **Return shipping is free** — we provide a prepaid return label.\n- The cost of return shipping will be **deducted from the refund** or **reimbursed separately** (depending on the situation).\n\n### When You Pay Shipping\n\nIf the return is due to a change of mind:\n\n| Scenario | Estimated Cost |\n|:---------|:--------------|\n| Standard item (small/light) | ₱50 – ₱150 |\n| Large/heavy item | ₱150 – ₱500 |\n| Bulky item (furniture, appliances) | ₱500 – ₱2,000 (may require special pickup) |\n\nThe exact cost depends on:\n- **Item weight and dimensions**\n- **Your location** and the **seller's location**\n- **Shipping method** (standard or express)\n\n### Will the original shipping fee be refunded?\n\n| Scenario | Original Shipping Fee Refunded? |\n|:---------|:------------------------------|\n| Full refund (defective/wrong item) | ✅ Yes — fully refunded |\n| Full re"
+        },
+        {
+          "chunkId": "cmxj5sddp011oo04adg2vbki4",
+          "documentId": "cmwbxiub50034mj3e6i0l99tn",
+          "docId": "refund-policy",
+          "title": "Refund Policy",
+          "domain": "order",
+          "score": -0.05826846,
+          "content": "| Condition | Refund Amount |\n|:----------|:--------------|\n| Item not received | 100% refund |\n| Item defective/damaged | 100% refund + return shipping covered |\n| Changed mind | 100% refund (buyer pays return shipping) |\n| Late delivery (>7 days) | 100% refund + 10% compensation coupon |\n\n…\n\n- **Review**: 24-48 hours after submission\n- **Return shipping**: 3-7 days (depending on location)\n- **Inspection**: 1-2 business days after receipt\n- **Refund**: 5 business days after inspection approval\n\n…\n\n1. Go to **My Orders** page.\n2. Select the order and click **Request Return/Refund**.\n3. Fill in the reason and upload photos if needed.\n4. Submit the request. Our team will review within **24-48 hours**.\n5. Once approved, you will receive a return shipping label.\n6. Ship the item back. Refund will be processed **within 5 business days** after we receive the item.\n\n…\n\n- Items can be returned within **30 days** of delivery.\n- Items must be **unused** and in **original packaging**.\n- Certain items (e.g., digital goods, perishables) are **not eligible** for return.\n- Promotional or \"Flash Sale\" items may have **different return policies**. Check the product page for details.\n\n…\n\n| Original Payment Method | Refund Method | Processing Time |\n|:------------------------|:--------------|:----------------|\n| GCash / PayMaya | Wallet credit | 1-3 business days |\n| Bank Transfer | Bank account | 3-7 business days |\n| Credit/Debit Card | Card reversal | 5-10 business days |\n| COD (Cash on Deli"
+        },
+        {
+          "chunkId": "cmxj5sbl200xxo04a3fv9vqtg",
+          "documentId": "cmwbxvgze008omj3eyujq35dy",
+          "docId": "report-seller",
+          "title": "Report a Seller or Listing",
+          "domain": "common",
+          "score": -0.07866608,
+          "content": "All reports are **anonymous**. The reported seller will not know who submitted the report. Your identity is protected.\n\nHowever, if you are involved in a **dispute** (e.g., you ordered and didn't receive the item), the seller may be able to infer who reported based on the context.\n\n…\n\n### How to Report\n### Report a Product Listing\n\n1. Go to the **product page**.\n2. Tap the **flag icon** (⚑) or **\"Report\"** button near the listing.\n3. Select the **violation type** from the list.\n4. Add any **additional details** or evidence (optional but helpful).\n5. Tap **Submit**.\n\n### Report a Seller\n\n1. Go to the **seller's store page**.\n2. Tap the **three dots** (⋯) or **\"More\"** menu.\n3. Select **\"Report Seller\"**.\n4. Choose the **reason** for reporting.\n5. Add details and evidence.\n6. Tap **Submit**.\n\n### Report a Message\n\nIf a seller sends inappropriate messages:\n1. Open the **chat/conversation** with the seller.\n2. Tap and hold the message.\n3. Select **\"Report\"**.\n4. Choose the reason.\n5. Submit."
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 6,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 4512,
+      "error": null
+    },
+    {
+      "id": "ml10",
+      "query": "付款后一般几天内会出库？",
+      "expectedDocIds": [
+        "shipping-policy"
+      ],
+      "intent": "order",
+      "answer": "根据 **Shipping Policy**，出库（处理）时间取决于订单类型：\n\n| 订单类型 | 处理时间 |\n|:---|:---|\n| Standard | 1-2 business days |\n| Express | Same day if ordered before 2PM |\n| Flash Sale | 2-3 business days |\n| Pre-order | As stated on product page |\n\n所以一般订单（Standard）在付款后 **1-2 business days** 内出库；Express 订单若在 **2PM** 前下单则当天出库；Flash Sale 为 **2-3 business days**；Pre-order 则按商品页面所标明的时间为准。",
+      "sources": [
+        {
+          "chunkId": "cmxj5scv8010vo04awzc2wwpn",
+          "documentId": "cmwbxhq85002rmj3erss0zqn4",
+          "docId": "order-management",
+          "title": "Order Management",
+          "domain": "order",
+          "score": 0.26171953,
+          "content": "- Orders are automatically marked as **Completed** **7 days** after delivery.\n- You can manually confirm receipt earlier by going to **My Orders** → **Confirm Receipt**.\n- Once confirmed, the seller receives payment (minus platform fees).\n\n…\n\n| Status | Description |\n|:-------|:------------|\n| Pending Payment | Order created but not yet paid |\n| Paid | Payment confirmed, waiting for processing |\n| Processing | Seller is preparing your order |\n| Shipped | Package is with the courier |\n| Delivered | Package has been delivered |\n| Completed | Order finalized (after 7 days of delivery) |\n| Cancelled | Order was cancelled |\n| Refunded | Payment has been returned |\n\n…\n\n| Issue | Solution |\n|:------|:---------|\n| Wrong item received | Request a **return** within 24 hours |\n| Missing item | Contact **support** with photos of the package |\n| Damaged item | Request a **refund** within 48 hours |\n| Never arrived | Contact **support** after 7 days of no tracking update |\n| Charged incorrectly | Contact **support** with payment screenshot |"
+        },
+        {
+          "chunkId": "cmxj5sdqw012io04ac15ooxx0",
+          "documentId": "cmwbxjhcx003amj3ewaat956s",
+          "docId": "shipping-policy",
+          "title": "Shipping Policy",
+          "domain": "order",
+          "score": 0.02674816,
+          "content": "| Order Type | Processing Time | Shipping Time (Metro Manila) | Shipping Time (Provincial) |\n|:-----------|:----------------|:----------------------------|:---------------------------|\n| Standard | 1-2 business days | 2-4 business days | 5-8 business days |\n| Express | Same day if ordered before 2PM | 1-2 business days | 2-4 business days |\n| Flash Sale | 2-3 business days | 3-5 business days | 5-10 business days |\n| Pre-order | As stated on product page | Varies | Varies |\n\n…\n\n- Tracking number will be sent via **SMS** and **email** once shipped.\n- You can also track in **My Orders** page.\n- If no tracking update for **7 days**, contact our support team.\n\n…\n\n- If delivery fails after **3 attempts**, the package will be returned to sender.\n- You will be refunded (minus original shipping fee) after we receive the returned package.\n- Re-delivery fee: ₱50."
+        },
+        {
+          "chunkId": "cmxj5scp5010io04adjni1qrk",
+          "documentId": "cmwbxjw2w003hmj3ea5jcl8m0",
+          "docId": "cod-payment",
+          "title": "COD Payment Guide",
+          "domain": "order",
+          "score": -0.04796531,
+          "content": "See [Order Management](order-management.en.md) for order-related questions, or [Contact Support](../common/contact-support.en.md).\n\n…\n\nCash on Delivery (COD) is a payment method where you **pay in cash** when your order is delivered to your door. This is one of the most popular payment methods in the Philippines.\n\n…\n\n1. Place an order and select **Cash on Delivery** as payment method.\n2. No upfront payment needed.\n3. The order is processed and shipped as usual.\n4. When the courier arrives at your door, **pay the exact amount in cash**.\n5. The courier will hand over your package after payment.\n\n…\n\n| Requirement | Details |\n|:------------|:--------|\n| **Order total** | ₱100 — ₱10,000 |\n| **Available in** | All Philippine provinces (except remote islands) |\n| **Account** | Any account with completed KYC Level 1 |\n| **Item type** | Most physical items (excluding digital goods, GCash pins) |\n\n…\n\n| Scenario | What Happens |\n|:---------|:-------------|\n| I want to cancel before delivery | Free cancellation. Go to **My Orders** → Cancel Order. |\n| I refuse the package at delivery | Order is returned. No charge. |\n| Courier arrives but I have insufficient cash | Partial payment is **not accepted**. Reschedule delivery. |\n\n…\n\n| Feature | COD | GCash | Card |\n|:--------|:---:|:-----:|:----:|\n| Pay at delivery | ✅ | ❌ | ❌ |\n| Need internet to pay | ❌ | ✅ | ✅ |\n| Can use vouchers | ✅ | ✅ | ✅ |\n| Cashback eligible | ❌ | ✅ | ✅ |\n| Return shipping covered | ✅ | ✅ | ✅ |\n\n…\n\n- **Prepare exact "
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 10,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 3739,
+      "error": null
+    },
+    {
+      "id": "ml11",
+      "query": "退货后优惠券会返还吗？",
+      "expectedDocIds": [
+        "coupon-faq"
+      ],
+      "intent": "coupon",
+      "answer": "关于退货后优惠券是否返还，这取决于优惠券的类型：\n\n| 优惠券类型 | 退款政策 |\n|:------------|:--------------|\n| **免费优惠券**（平台赠送） | 不返还。优惠券已被消耗。 |\n| **购买的优惠券** | 以相同条款的新优惠券形式返还。 |\n| **返现优惠券** | 返现金额保留为钱包余额。 |\n\n**部分退货的情况：**\n- 优惠券折扣会**按比例分摊**到订单中的所有商品上。\n- 如果只退部分商品而非全部，优惠券**不返还**——因为您已经享受了优惠。\n- 如果整个订单在发货前被取消，优惠券会**返还**到您的账户。\n\n如果您的优惠券问题不在上述情况中，建议联系人工客服进一步确认，并提供以下信息以便更快处理：\n1. **优惠券代码**（或 My Vouchers 的截图）\n2. 使用优惠券前后的**订单总额**\n3. 任何错误信息的**截图**\n\n另外，我查看了您当前的优惠券账户，目前**没有未使用的优惠券**。如果您想查看可领取的优惠券，或有优惠券兑换码需要兑换，随时告诉我～",
+      "sources": [
+        {
+          "chunkId": "cmxj5sbrv00ybo04ahk9qdtve",
+          "documentId": "cmwbxf4ij001mmj3e6rv7e29z",
+          "docId": "coupon-faq",
+          "title": "Coupon FAQ",
+          "domain": "coupon",
+          "score": 0.50722821,
+          "content": "### \"If I return an item, is my coupon refunded?\"\n\n| Coupon Type | Refund Policy |\n|:------------|:--------------|\n| **Free coupon** (given by platform) | Not refunded. The coupon is consumed. |\n| **Purchased coupon** | Refunded as a new coupon with the same terms. |\n| **Cashback coupon** | The cashback value stays as wallet credit. |\n\n### \"I returned a partial order, what happens to my coupon?\"\n\n- The coupon discount is **distributed proportionally** across all items in the order.\n- If you return some but not all items, the coupon is **not refunded** — you already received the benefit.\n- If the entire order is cancelled before shipping, the coupon is **returned** to your account.\n\n…\n\nIf your coupon issue is not listed here, contact support with:\n1. The **coupon code** (or screenshot of My Vouchers).\n2. Your **order total** before and after applying the coupon.\n3. **Screenshots** of any error messages.\n\nSee [Coupon Rules](coupon-rules.en.md) for detailed coupon policies, or [Contact Support](../common/contact-support.en.md).\n\n…\n\n### \"Why can't I use my coupon?\"\n\n| Possible Reason | Check |\n|:----------------|:------|\n| **Minimum spend not met** | Your order total may be below the minimum spend requirement. Add more items. |\n| **Expired** | Check the validity date in My Vouchers. |\n| **Item excluded** | Some items (Flash Sale, Lucky Draw) are not eligible for coupons. |\n| **Already used** | Most coupons are one-time use. Check your usage history. |\n| **Stacking limit** | Most "
+        },
+        {
+          "chunkId": "cmxj5sd7k011bo04ai4hv5wav",
+          "documentId": "cmwbxi88o002xmj3ex5o7vo2h",
+          "docId": "order-troubleshooting",
+          "title": "Order Troubleshooting",
+          "domain": "order",
+          "score": 0.00267046,
+          "content": "1. **Do not** accept the package — refuse delivery with the courier.\n2. If already accepted: Take **photos** of the damage within **24 hours**.\n3. Go to My Orders → Request Return → select \"Damaged item\".\n4. Upload the photos and submit.\n5. We will process a **full refund** including shipping within **48 hours**.\n\n…\n\nIf you were charged more than once for the same order:\n\n1. Check your transaction history in GCash/Bank app.\n2. Some charges are **temporary holds** that will be released within **3-5 business days**.\n3. If charges persist after 5 days: Contact support with screenshots of all charges.\n\n…\n\n### Wrong Amount Charged\n1. Check the **Order Details** page for the price breakdown.\n2. Verify if any **coupon** or **discount** was applied.\n3. Check for **shipping fees** (may vary by location).\n4. If still incorrect: Contact support with screenshots of the order page and payment receipt.\n\n…\n\n### Cannot Cancel Order\n**Possible causes**:\n- Order is already shipped\n- Order is in \"Processing\" state\n\n**Solutions**:\n1. If shipped: Request a **return** instead via My Orders → Request Return.\n2. If processing: Contact support to request cancellation.\n3. For group buying orders: Cancellation only possible before group is formed."
+        },
+        {
+          "chunkId": "cmxj5sby300yro04aq31difrh",
+          "documentId": "cmwc1qoxr002kmj3dwrcm1c4l",
+          "docId": "coupon-rules",
+          "title": "Coupon Rules",
+          "domain": "coupon",
+          "score": -0.02607617,
+          "content": "- All your unused coupons are listed in **Account → My Vouchers**.\n- Each voucher shows: discount amount, minimum spend, expiry date, and terms.\n- Expired vouchers are automatically removed.\n\n…\n\n1. Add items to your cart.\n2. Go to **Checkout**.\n3. In the **Coupon / Promo Code** field, enter your code.\n4. Click **Apply**.\n5. The discount will be reflected in the order total.\n\n…\n\n| Issue | Reason | Solution |\n|:------|:-------|:---------|\n| \"Code not found\" | Typo or expired | Double-check spelling. Try copying the code directly |\n| \"Minimum spend not met\" | Order total too low | Add more items to reach the minimum |\n| \"Not applicable\" | Item excluded | Check the coupon terms |\n| \"Already used\" | One-time use | Each code can only be used once per account |\n| \"Expired\" | Past validity date | Check the expiry date in My Vouchers |\n\n…\n\n| Type | Description | Example |\n|:-----|:------------|:--------|\n| Fixed Discount | Deducts a fixed amount | ₱100 off |\n| Percentage Discount | Deducts a percentage | 20% off |\n| Free Shipping | Waives shipping fee | Free shipping |\n| Cashback | Returns amount as wallet credit | ₱50 cashback |\n| Bundle Deal | Discount on multi-item purchase | Buy 2 get 10% off |\n\n…\n\n- **Coupon stacking**: Using multiple accounts to claim the same coupon repeatedly is prohibited.\n- **Fake referrals**: Creating fake accounts for referral coupons is prohibited.\n- **Violation**: Accounts found abusing coupons may have all discounts reversed and be suspended.\n\n…\n\n| Cond"
+        }
+      ],
+      "hasSources": true,
+      "cited": false,
+      "numericTotal": 3,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 5098,
+      "error": null
+    },
+    {
+      "id": "ml12",
+      "query": "证件照审核被拒通常是什么原因？",
+      "expectedDocIds": [
+        "kyc-troubleshooting"
+      ],
+      "intent": "kyc",
+      "answer": "您好！先跟您说明一下：我查了您的 KYC 状态，**目前还是草稿（未提交）状态**，还没有提交过审核，所以暂时没有\"被拒\"的记录。不过关于证件照审核被拒的常见原因，我可以给您详细说明，方便您提交时提前避开这些问题 😊\n\n**一、常见被拒原因及解决办法**\n\n1. **照片模糊 / 不清晰** — 在光线充足处（自然光最佳）重拍，保持相机稳定，确保整张证件完整入镜、不裁剪，避免反光，建议使用纯色背景（如白墙），所有文字清晰可读。\n2. **证件已过期** — 请使用有效、未过期的证件；如已换新证请使用新证。\n3. **姓名不符** — 证件上的姓名必须与账户姓名一致。可核对证件上的姓名拼写，在 **Account → Settings** 更新个人资料姓名以匹配证件；如证件有中间名，请确保资料中包含；如因结婚改姓，请同时提交结婚证书。\n4. **自拍 / 人脸与证件照不符** — 摘除可能改变外貌的配饰（墨镜、口罩、浓妆），确保面部光线均匀、正对相机；如外貌变化较大，请使用较新的证件。\n5. **证件不完整** — 如需要，请上传**正反两面**；Driver's License 和 UMID 需要正反两面照片，请确保背面的所有文字和条码清晰可见。\n6. **编辑过 / 截图** — 请上传**原始照片**，不要上传照片的截图，也不要用复印件或屏幕翻拍。\n7. **证件类型不被接受** — 仅接受政府证件；**公司证件、学生证和 barangay 证明不被接受**。\n\n**二、平台目前支持的证件类型**\n\n1. Passport（护照）\n2. Driver's License (LTO)（驾照）\n3. Unified Multi-Purpose ID (UMID)\n4. PhilSys ID (National ID)\n5. PRC ID（专业执照）\n6. Postal ID (Digitized)\n7. SSS ID\n8. Voter's ID\n9. Alien Certificate of Registration (ACR I-Card)\n10. Chinese Resident ID（中国居民身份证）\n11. Vietnamese Citizen ID（越南公民身份证）\n\n**三、哪些证件需要正反面**\n\n| 证件类型 | 正面照片 | 背面照片 | 备注 |\n|:--------|:--------|:--------|:-----|\n| Philippine Passport | ✅ | ❌ | 必须有效 |\n| UMID / Unified ID | ✅ | ✅ | 正反两面 |\n| Driver's License | ✅ | ✅ | 正反两面 |\n| PRC ID | ✅ | ❌ | 仅正面 |\n| Postal ID | ✅ | ❌ | 仅正面 |\n| Senior Citizen ID | ✅ | ❌ | 仅正面 |\n| National ID (PhilSys) | ✅ | ✅ | 正反两面（接受电子版） |\n\n**四、下一步建议**\n\n请前往 App 内的 **我的 → KYC 认证** 页面提交证件照片。拍摄时确保：光线充足、证件四角完整入镜、无遮挡无反光、文字清晰可读，并使用证件原件。\n\n如果之后提交被拒，审核结果页会显示具体原因，届时可以再来找我帮您分析。若尝试以上方法后仍无法完成验证，也可以通过 **in-app chat** 联系客服，并提供：一张清晰的有效的政府证件照片、一张手持证件且证件与脸部同框的自拍、以及您的 User ID，客服团队会人工核实您的身份。",
+      "sources": [
+        {
+          "chunkId": "cmxj5scaw00zfo04aui3lrvy3",
+          "documentId": "cmwbxg65k0029mj3eb1rehbu1",
+          "docId": "kyc-troubleshooting",
+          "title": "KYC Troubleshooting",
+          "domain": "kyc",
+          "score": 0.32258817,
+          "content": "### \"Photo is blurry or unclear\"\n\n**Why**: The uploaded photo of your ID or selfie is not clear enough for verification.\n\n**Solution**:\n1. Ensure you are in a **well-lit area** (natural daylight is best).\n2. Hold the camera **steady** — avoid shaky hands.\n3. Make sure the **entire ID** is visible in the frame (no cropping).\n4. Ensure **no glare** or reflection on the ID.\n5. Take the photo against a **plain background** (white wall).\n\n### \"ID document is expired\"\n\n**Why**: The government ID you submitted has passed its expiration date.\n\n**Solution**:\n1. Check the expiry date on your ID.\n2. Submit a different, valid ID from the accepted list.\n3. If you've renewed your ID, use the renewed version.\n\nAccepted IDs: Passport, UMID, Driver's License, PRC ID, Postal ID, Senior Citizen ID, PhilSys ID. See [KYC Guide](kyc-guide.en.md).\n\n### \"Name mismatch\"\n\n**Why**: The name on your submitted ID does not match your JoyMini account name.\n\n**Solution**:\n1. Check the exact spelling of your name on your ID.\n2. Update your profile name in **Account → Settings** to match the ID.\n3. If your ID has a middle name, ensure your profile includes it.\n4. If married and your surname changed, submit a Marriage Certificate along with your ID.\n\n### \"Face does not match ID photo\"\n\n**Why**: The selfie you took does not match the photo on your government ID.\n\n**Solution**:\n1. Remove any accessories that may alter your appearance (sunglasses, masks, heavy makeup).\n2. Ensure the lighting is even on your face."
+        },
+        {
+          "chunkId": "cmxj5sc4c00z6o04ad0ltdlh0",
+          "documentId": "cmwbxfmf00022mj3enngqr92l",
+          "docId": "kyc-guide",
+          "title": "KYC Guide",
+          "domain": "kyc",
+          "score": 0.14977386,
+          "content": "| Reason | Solution |\n|:-------|:---------|\n| Blurry photo | Retake with good lighting, ensure all text is readable |\n| Expired ID | Use a valid, non-expired ID |\n| ID mismatch | The name on the ID must match your account name |\n| Selfie doesn't match | Ensure you are in a well-lit area, no sunglasses or mask |\n| Incomplete document | Upload **both sides** if required |\n| Edited/screensho | Upload the **original photo**, not a screenshot of a photo |\n\n…\n\n| ID Type | Front Photo | Back Photo | Remarks |\n|:--------|:-----------|:-----------|:--------|\n| Philippine Passport | ✅ | ❌ | Must be valid |\n| UMID / Unified ID | ✅ | ✅ | Both sides |\n| Driver's License | ✅ | ✅ | Both sides |\n| PRC ID | ✅ | ❌ | Front only |\n| Postal ID | ✅ | ❌ | Front only |\n| Senior Citizen ID | ✅ | ❌ | Front only |\n| National ID (PhilSys) | ✅ | ✅ | Both sides (digital version accepted) |\n\n…\n\n| Status | Meaning |\n|:-------|:--------|\n| Pending | Documents submitted, waiting for review |\n| Verified | All documents approved |\n| Rejected | Documents did not meet requirements (see reason) |\n| Expired | ID has expired, please upload a new one |\n\n…\n\n1. Open the app and go to **Account → Verification**.\n2. Choose your verification level.\n3. Upload the required documents.\n4. Take a **live selfie** for face matching.\n5. Submit. Our team will review within **24 hours**.\n\n…\n\n| Level | Requirements | Benefits |\n|:------|:-------------|:---------|\n| Level 0 (Unverified) | None | Browse products only |\n| Level 1 (Basi"
+        },
+        {
+          "chunkId": "cmxj5san700vzo04afr837pzs",
+          "documentId": "cmwbx7msa0002mj3e8ccaamhw",
+          "docId": "contact-support",
+          "title": "Contact Support",
+          "domain": "common",
+          "score": -0.02413672,
+          "content": "When contacting support, please have the following ready:\n\n1. **Order number** (if the issue is about an order)\n2. **Account email** or **registered mobile number**\n3. **Screenshots** or photos of the issue\n4. **Payment reference** (if the issue is about payment)\n\n…\n\n| Issue | Where to Go |\n|:------|:------------|\n| Track order | My Orders → Select order |\n| Cancel order | My Orders → Cancel (before shipped) |\n| Request return | My Orders → Request Return |\n| Change address | My Orders → Edit Address (before shipped) |\n| Reset password | Login → Forgot Password |\n| Check coupon status | Account → My Vouchers |\n| Update profile | Account → Profile |\n| View wallet history | Account → Wallet → History |\n\n…\n\n### Frequently Asked Questions\n**Q: How long does support take to respond?**\nA: Chat responses are usually within **5-10 minutes**. Email responses within **24 hours**.\n\n**Q: Do you support Tagalog?**\nA: Yes! Our support team speaks **English**, **Tagalog**, and **Cebuano**.\n\n**Q: Can I request a call back?**\nA: Yes. Use the in-app chat to request a callback. We will call you within **30 minutes** during business hours.\n\n**Q: Is there a physical store I can visit?**\nA: JoyMini is currently **online-only**. All support is handled through the channels listed above."
+        }
+      ],
+      "hasSources": true,
+      "cited": false,
+      "numericTotal": 18,
+      "numericUnsupported": [
+        "6",
+        "7",
+        "6",
+        "7",
+        "8",
+        "9",
+        "11"
+      ],
+      "expectedHit": true,
+      "latencyMs": 8900,
+      "error": null
+    },
+    {
+      "id": "ml13",
+      "query": "抽奖没中奖的话买券的钱去哪了？",
+      "expectedDocIds": [
+        "lucky-draw-rules"
+      ],
+      "intent": "rag",
+      "answer": "根据《Lucky Draw Rules》，没中奖的话，买券的钱会**自动退还**，无需申请：\n\n- **退款方式**：退回到**钱包余额（wallet balance）**，可用于任何消费。\n- **退款时间**：抽奖结果公布后 **1 小时**内到账。\n- **是否自动**：是，**自动退款**，无需申请。\n\n另外，未中奖者的券款会以**钱包余额（wallet credit）**形式退还。",
+      "sources": [
+        {
+          "chunkId": "cmxj5scj100zwo04af31xtf74",
+          "documentId": "cmwbxgwen002lmj3eaftjj889",
+          "docId": "lucky-draw-rules",
+          "title": "Lucky Draw Rules",
+          "domain": "lucky-draw",
+          "score": 0.37682688,
+          "content": "- Refund is **automatic** — no need to request.\n- Refund goes to **wallet balance**, usable for any purchase.\n- Processing time: Within **1 hour** after draw results.\n\n…\n\n1. Browse **Flash Sale** items in the app.\n2. Each item has a **ticket price** (not the full retail price).\n3. Purchase **tickets** for the item you want.\n4. Each ticket gives you **one entry** into the draw.\n5. The winner is randomly selected when the draw closes.\n6. Non-winners get their ticket price refunded as **wallet credit**.\n\n…\n\n1. **Ticket Sales Period**: Usually 24-72 hours.\n2. **Draw**: Conducted within 1 hour after sales close.\n3. **Winner Notification**: Via SMS + in-app notification.\n4. **Prize Claim**: Winner must claim within **48 hours**.\n5. **Unclaimed Prizes**: If not claimed, a new draw is held.\n\n…\n\n- **Prize type**: Physical item, digital code, or wallet credit.\n- **Delivery**: Physical items shipped within **5 business days**.\n- **Digital prizes**: Delivered instantly via in-app notification.\n- **Tax**: Winners are responsible for any applicable taxes.\n\n…\n\n- Must have a **verified account** (KYC Level 1 minimum).\n- Must be **18 years or older**.\n- One account per person. Multiple accounts for lucky draw participation is prohibited.\n- Valid payment method required (GCash, PayMaya, or wallet balance).\n\n…\n\n- JoyMini employees and their relatives are **not eligible** to participate.\n- Suspicious activity (e.g., bot participation) will result in disqualification.\n- JoyMini reserves the right"
+        },
+        {
+          "chunkId": "cmxj5san700vxo04ar4ivhk4p",
+          "documentId": "cmwbx7msa0002mj3e8ccaamhw",
+          "docId": "contact-support",
+          "title": "Contact Support",
+          "domain": "common",
+          "score": 0.09848956,
+          "content": "> **This is the fallback document** — if no specific policy matches the user's question, guide them to contact support.\n\n…\n\nIf you cannot find the answer to your question in our knowledge base, please contact our support team using any of the methods above. We're here to help! 🇵🇭"
+        },
+        {
+          "chunkId": "cmxj5sfd2016mo04a5k02ez1m",
+          "documentId": "cmwbxrm8o007gmj3e5m7izq7g",
+          "docId": "deposit-guide",
+          "title": "Deposit Guide",
+          "domain": "wallet",
+          "score": 0.01722674,
+          "content": "If your deposit was deducted from your bank/GCash but not reflected in your JoyMini wallet:\n\n1. **Wait 30 minutes** — most delays resolve automatically.\n2. **Check transaction history** in Wallet → Transactions.\n3. If still not credited after 30 min, contact support with:\n   - Screenshot of the bank/GCash receipt\n   - Deposit amount and date\n   - Payment method used\n\nSee [Wallet Troubleshooting](wallet-troubleshooting.en.md) for more help.\n\n…\n\n- Deposits are **non-reversible** once completed.\n- Always double-check the account number/GCash number before confirming.\n- JoyMini will **never** ask for your GCash/ bank PIN or OTP outside the app.\n- For suspicious activity, report immediately via [Contact Support](../common/contact-support.en.md).\n\n…\n\n1. Go to **Wallet → Deposit** and select **Over-the-Counter**.\n2. You will receive a payment reference code.\n3. Visit any **7-Eleven, MLhuillier, or Palawan Pawnshop** branch.\n4. Provide the reference code and pay the amount in cash.\n5. Funds will be credited within **1-24 hours**."
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 1,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 4126,
+      "error": null
+    },
+    {
+      "id": "ml14",
+      "query": "收到的包裹里东西坏了该找谁？",
+      "expectedDocIds": [
+        "order-troubleshooting"
+      ],
+      "intent": "rag",
+      "answer": "根据《Order Troubleshooting》文档，收到损坏商品的处理方式如下：\n\n1. **不要签收**——直接向快递员拒收包裹。\n2. 如果已经签收：请在 **24 小时**内拍摄损坏物品的**照片**。\n3. 前往 **My Orders → Request Return**，选择 **\"Damaged item\"**。\n4. 上传照片并提交。\n5. 我们将在 **48 小时**内处理**全额退款**（含运费）。\n\n另外，根据《Order Management》文档，\"Damaged item\"（损坏物品）的解决方案是：在 **48 小时**内申请**退款**。\n\n如果您的情况未在上述说明中涵盖，请联系客服，并提供：\n- 您的**订单号**\n- **退货原因**\n- 任何**收据或物流单号**",
+      "sources": [
+        {
+          "chunkId": "cmxj5sd7k011bo04ai4hv5wav",
+          "documentId": "cmwbxi88o002xmj3ex5o7vo2h",
+          "docId": "order-troubleshooting",
+          "title": "Order Troubleshooting",
+          "domain": "order",
+          "score": 0.42175148,
+          "content": "1. **Do not** accept the package — refuse delivery with the courier.\n2. If already accepted: Take **photos** of the damage within **24 hours**.\n3. Go to My Orders → Request Return → select \"Damaged item\".\n4. Upload the photos and submit.\n5. We will process a **full refund** including shipping within **48 hours**.\n\n…\n\n**Possible causes**:\n- Courier hasn't scanned the package yet\n- Weekend/holiday delay\n- Technical delay in tracking system\n\n**Solutions**:\n1. Wait **24 hours** — most tracking updates appear within a day.\n2. Contact the courier directly with your tracking number.\n3. If no update for **5 days**, contact JoyMini support.\n\n…\n\n1. Check the **Order Details** page for the price breakdown.\n2. Verify if any **coupon** or **discount** was applied.\n3. Check for **shipping fees** (may vary by location).\n4. If still incorrect: Contact support with screenshots of the order page and payment receipt."
+        },
+        {
+          "chunkId": "cmxj5scv8010xo04arubsvsoc",
+          "documentId": "cmwbxhq85002rmj3erss0zqn4",
+          "docId": "order-management",
+          "title": "Order Management",
+          "domain": "order",
+          "score": 0.06022104,
+          "content": "| Issue | Solution |\n|:------|:---------|\n| Wrong item received | Request a **return** within 24 hours |\n| Missing item | Contact **support** with photos of the package |\n| Damaged item | Request a **refund** within 48 hours |\n| Never arrived | Contact **support** after 7 days of no tracking update |\n| Charged incorrectly | Contact **support** with payment screenshot |\n\n…\n\n- Orders are automatically marked as **Completed** **7 days** after delivery.\n- You can manually confirm receipt earlier by going to **My Orders** → **Confirm Receipt**.\n- Once confirmed, the seller receives payment (minus platform fees).\n\n…\n\n| Status | Description |\n|:-------|:------------|\n| Pending Payment | Order created but not yet paid |\n| Paid | Payment confirmed, waiting for processing |\n| Processing | Seller is preparing your order |\n| Shipped | Package is with the courier |\n| Delivered | Package has been delivered |\n| Completed | Order finalized (after 7 days of delivery) |\n| Cancelled | Order was cancelled |\n| Refunded | Payment has been returned |"
+        },
+        {
+          "chunkId": "cmxj5sdk30122o04a65e3mu5w",
+          "documentId": "cmwbxkc1y003rmj3ela7c8sx2",
+          "docId": "return-shipping-faq",
+          "title": "Return Shipping FAQ",
+          "domain": "order",
+          "score": 0.00087969,
+          "content": "| Reason for Return | Who Pays Return Shipping |\n|:------------------|:------------------------|\n| **Item defective / damaged** | JoyMini covers the cost |\n| **Wrong item sent** | JoyMini covers the cost |\n| **Item not as described** | JoyMini covers the cost |\n| **Changed mind / don't like it** | **You** pay return shipping |\n| **Ordered wrong size/color** | **You** pay return shipping |\n| **No longer need the item** | **You** pay return shipping |\n\nSee [Refund Policy](refund-policy.en.md) for detailed return conditions.\n\n…\n\n### \"The courier didn't show up for pickup\"\n\n1. Check the scheduled pickup date in your return request.\n2. Most couriers attempt pickup **within 1-2 business days**.\n3. If no one arrives after 2 attempts, contact support to reschedule.\n4. Alternatively, switch to **Drop-off** method.\n\n### \"I already paid for return shipping — can I get reimbursed?\"\n\nIf the return was due to **our error** (defective/wrong item), yes:\n1. Keep the **shipping receipt** from the courier.\n2. After the return is processed, contact support with the receipt.\n3. We will reimburse the shipping cost via **wallet credit**.\n\nIf the return was a **change of mind**, no — return shipping is your responsibility.\n\n### \"The item was damaged during return shipping\"\n\n- If you **used our prepaid label**: We will handle the claim with the courier. You are fully protected.\n- If you **arranged shipping yourself**: You need to file a claim with the courier directly. We recommend insuring valuable "
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 8,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 4094,
+      "error": null
+    },
+    {
+      "id": "ml15",
+      "query": "拼团人数不够会怎样？",
+      "expectedDocIds": [
+        "group-buying-guide"
+      ],
+      "intent": "rag",
+      "answer": "根据《Group Buying Guide》：\n\n- 如果拼团在时限内未凑够人数，订单会被**取消并退款**（cancelled and refunded）。\n- 退款是**自动的**，无需您做任何操作（Automatic if group fails — no action needed）。\n- 拼团时限通常为 **24-72 小时**（具体以商品页面显示为准）。\n- 拼团人数因商品而异，通常为 **2-5 人**。\n\n另外，根据《Refund Policy》，拼团订单的退款仅在拼团失败后处理。",
+      "sources": [
+        {
+          "chunkId": "cmxj5sdx3012zo04amfk2k1ct",
+          "documentId": "cmwbxl0c2004bmj3e4jfj8jig",
+          "docId": "group-buying-guide",
+          "title": "Group Buying Guide",
+          "domain": "product",
+          "score": 0.20710038,
+          "content": "1. Find a product with group pricing.\n2. Choose to **Start a Group** or **Join an Existing Group**.\n3. Pay the **unit price** (group price) or **solo price** (instant buy).\n4. If you started a group, share the invite link with friends.\n5. When the group reaches the required size, the purchase is confirmed at the group price.\n6. If the group doesn't fill within the time limit, the order is **cancelled and refunded**.\n\n…\n\n| Rule | Details |\n|:-----|:--------|\n| Group Size | Varies by product (typically 2-5 people) |\n| Time Limit | Usually 24-72 hours (shown on product page) |\n| Minimum Order | Each person must purchase at least 1 item |\n| Cancellation | You can cancel **before** the group is formed |\n| Refund | Automatic if group fails — no action needed |\n\n…\n\n| Aspect | Group Purchase | Solo Purchase |\n|:-------|:--------------|:--------------|\n| Price | Lower (unit price) | Higher (solo price) |\n| Wait time | May need to wait for group to fill | Instant |\n| Risk | Group may fail = cancellation | No risk |\n| Best for | Not urgent, want best price | Urgent, need item now |\n\n…\n\nGroup buying allows you to get a **lower price** by purchasing together with other users. When enough people join the same purchase, everyone gets the discount.\n\n…\n\n1. **Share immediately** after starting a group — time is limited.\n2. Share on social media (Facebook, Messenger, WhatsApp).\n3. Invite friends who are also interested in the product.\n4. The more people in your group, the better the price.\n\n…\n\n"
+        },
+        {
+          "chunkId": "cmxj5sddp011ro04ave6kbaii",
+          "documentId": "cmwbxiub50034mj3e6i0l99tn",
+          "docId": "refund-policy",
+          "title": "Refund Policy",
+          "domain": "order",
+          "score": 0.09723691,
+          "content": "- **Group buying orders**: Refund processed only after group fails. See [Group Buying Guide](../product/group-buying-guide.en.md).\n- **Lucky draw items**: Cannot be returned. Damaged items may be replaced.\n- **Digital/pin codes**: Non-refundable once delivered."
+        },
+        {
+          "chunkId": "cmxj5san700vzo04afr837pzs",
+          "documentId": "cmwbx7msa0002mj3e8ccaamhw",
+          "docId": "contact-support",
+          "title": "Contact Support",
+          "domain": "common",
+          "score": -0.00051959,
+          "content": "When contacting support, please have the following ready:\n\n1. **Order number** (if the issue is about an order)\n2. **Account email** or **registered mobile number**\n3. **Screenshots** or photos of the issue\n4. **Payment reference** (if the issue is about payment)"
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 4,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 3797,
+      "error": null
+    },
+    {
+      "id": "ml16",
+      "query": "写完评价后还能加照片吗？",
+      "expectedDocIds": [
+        "review-guide"
+      ],
+      "intent": "rag",
+      "answer": "可以。根据 **Reviews & Ratings Guide**，发布评价后 **7 天内**仍可编辑：\n\n1. 前往 **My Account → My Reviews**。\n2. 找到该评价并点击 **Edit**。\n3. 更新你的评分、文字或照片。\n4. 点击 **Save**。\n\n补充说明（同文档）：\n- 每条评价最多可上传 **5 张照片**。\n- 支持的格式：**JPG、PNG**（每张最大 **5MB**）。\n- 评价暂不支持视频。\n\n超过 **7 天**后评价会被**锁定**，无法再编辑或删除；如有正当理由需要修改已锁定的评价，请联系客服。",
+      "sources": [
+        {
+          "chunkId": "cmxj5seg6014eo04ae9mg7p3c",
+          "documentId": "cmwbxmq6a005nmj3eaf28epz4",
+          "docId": "review-guide",
+          "title": "Reviews & Ratings Guide",
+          "domain": "product",
+          "score": 0.26092941,
+          "content": "You can leave a review for any product you've purchased.\n\n### From Your Orders\n\n1. Go to **My Orders** and find the completed order.\n2. Tap **\"Write a Review\"** next to the product.\n3. Rate the product (1-5 stars).\n4. Write your review (minimum 10 characters).\n5. Optionally, add **photos** (up to 5 images).\n6. Tap **Submit**.\n\n### From Product Page\n\n1. Go to the product page.\n2. Scroll down to the **Reviews** section.\n3. Tap **\"Write a Review\"**.\n4. Rate and write your review.\n5. Submit.\n\n### Review Guidelines\n\n| Do ✅ | Don't ❌ |\n|:-----|:---------|\n| Share your honest experience | Post fake or misleading reviews |\n| Include helpful photos of the product | Include personal contact information |\n| Describe product quality, fit, and features | Use profanity or offensive language |\n| Mention shipping experience (if relevant) | Post about unrelated products |\n| Be specific about what you liked/disliked | Include links to external websites |\n\n…\n\nPhoto and video reviews are highly encouraged!\n\n- **Photos help** other buyers see the actual product.\n- You can upload up to **5 photos** per review.\n- Supported formats: JPG, PNG (max 5MB each).\n- Videos are not currently supported in reviews.\n\n**Pro tip**: Reviews with photos get **more helpful votes** and help other customers make better buying decisions.\n\n…\n\n### Can I edit my review?\n\nYes, within **7 days** of posting:\n1. Go to **My Account → My Reviews**.\n2. Find the review and tap **Edit**.\n3. Update your rating, text, or photos.\n4."
+        },
+        {
+          "chunkId": "cmxj5scv8010wo04apacgf0hc",
+          "documentId": "cmwbxhq85002rmj3erss0zqn4",
+          "docId": "order-management",
+          "title": "Order Management",
+          "domain": "order",
+          "score": 0.22706562,
+          "content": "1. Go to **My Orders** → **Completed** tab.\n2. Click **Write Review** on the order.\n3. Rate the product (1-5 stars) and write a review.\n4. Submit. You can also upload photos.\n\n…\n\n- Orders are automatically marked as **Completed** **7 days** after delivery.\n- You can manually confirm receipt earlier by going to **My Orders** → **Confirm Receipt**.\n- Once confirmed, the seller receives payment (minus platform fees).\n\n…\n\n### Order Issues\n| Issue | Solution |\n|:------|:---------|\n| Wrong item received | Request a **return** within 24 hours |\n| Missing item | Contact **support** with photos of the package |\n| Damaged item | Request a **refund** within 48 hours |\n| Never arrived | Contact **support** after 7 days of no tracking update |\n| Charged incorrectly | Contact **support** with payment screenshot |"
+        },
+        {
+          "chunkId": "cmxj5sddp011mo04acmwxnk9e",
+          "documentId": "cmwbxiub50034mj3e6i0l99tn",
+          "docId": "refund-policy",
+          "title": "Refund Policy",
+          "domain": "order",
+          "score": 0.00277389,
+          "content": "- Items can be returned within **30 days** of delivery.\n- Items must be **unused** and in **original packaging**.\n- Certain items (e.g., digital goods, perishables) are **not eligible** for return.\n- Promotional or \"Flash Sale\" items may have **different return policies**. Check the product page for details.\n\n…\n\n### Refund Process\n1. Go to **My Orders** page.\n2. Select the order and click **Request Return/Refund**.\n3. Fill in the reason and upload photos if needed.\n4. Submit the request. Our team will review within **24-48 hours**.\n5. Once approved, you will receive a return shipping label.\n6. Ship the item back. Refund will be processed **within 5 business days** after we receive the item."
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 8,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 3436,
+      "error": null
+    },
+    {
+      "id": "ml17",
+      "query": "hindi lumabas ang OTP sa phone ko, ano gagawin ko?",
+      "expectedDocIds": [
+        "account-troubleshooting"
+      ],
+      "intent": "rag",
+      "answer": "Ayon sa **Account Troubleshooting** document, narito ang mga posibleng dahilan at solusyon kapag hindi natanggap ang OTP:\n\n| Dahilan | Solusyon |\n|:------|:---------|\n| Network delay | Maghintay ng **60 seconds** at humiling ng bagong OTP. |\n| Maling mobile number | Tingnan ang iyong registered number sa Account → Settings. |\n| Naka-block ang SMS | Siguraduhing hindi naka-block ang iyong phone sa SMS mula sa JoyMini. |\n| Signal issue | Lumipat sa lugar na may mas maayos na mobile signal. |\n| Number ported (lumipat sa bagong provider) | Makipag-ugnayan sa support para i-update ang iyong number. |\n\n**Kung hindi pa rin natanggap ang OTP pagkatapos ng 3 attempts:**\n1. I-restart ang iyong phone.\n2. Subukan muli pagkatapos ng 10 minutes.\n3. Kung pumapalya pa rin, makipag-ugnayan sa support.\n\nKung wala sa mga solusyon sa itaas ang gumana, makipag-ugnayan sa support kasama ang:\n1. Ang iyong **User ID** (makikita sa Account → Settings).\n2. Isang **paglalarawan** ng isyu at kung ano ang naisubukan mo na.\n3. **Screenshots** ng anumang error messages.",
+      "sources": [
+        {
+          "chunkId": "cmxj5seyq015qo04as6vfdhya",
+          "documentId": "cmwbxr7wk0070mj3ejbcqcdv9",
+          "docId": "account-troubleshooting",
+          "title": "Account Troubleshooting",
+          "domain": "user",
+          "score": 0.41898706,
+          "content": "### \"OTP not received\"\n\n| Cause | Solution |\n|:------|:---------|\n| Network delay | Wait **60 seconds** and request a new OTP. |\n| Wrong mobile number | Check your registered number in Account → Settings. |\n| SMS blocked | Ensure your phone is not blocking SMS from JoyMini. |\n| Signal issue | Move to an area with better mobile signal. |\n| Number ported (moved to new provider) | Contact support to update your number. |\n\n**If OTP still not received after 3 attempts:**\n1. Restart your phone.\n2. Try again after 10 minutes.\n3. If still failing, contact support.\n\n### \"Invalid OTP\"\n\n- OTPs expire after **5 minutes**. Request a new one.\n- Check you entered the correct 6-digit code.\n- Each OTP can only be used once. Don't reuse old codes.\n\n### \"Account locked\"\n\n| Reason | What Happens | Solution |\n|:-------|:-------------|:---------|\n| Too many failed login attempts | Account locked for 30 minutes | Wait 30 minutes and try again |\n| Suspicious activity detected | Account locked until verified | Contact support to verify identity |\n| Security policy violation | Account temporarily suspended | Check email for suspension notice |\n\n### \"Forgot password / PIN\"\n\n1. On the login screen, tap **Forgot Password / PIN**.\n2. Enter your registered mobile number.\n3. Receive OTP via SMS.\n4. Create a new password / PIN.\n5. Use the new credentials to log in.\n\n…\n\nIf none of the above solutions work, contact support with:\n1. Your **User ID** (found in Account → Settings).\n2. A **description** of the iss"
+        },
+        {
+          "chunkId": "cmxj5sesj015do04a7px3yi25",
+          "documentId": "cmwbxp611006kmj3eh5pnmb5g",
+          "docId": "account-guide",
+          "title": "Account Guide",
+          "domain": "user",
+          "score": 0.04767058,
+          "content": "- **Method 1**: Use your registered **mobile number** + **password**.\n- **Method 2**: Use **OTP login** — enter your number and we'll text you a code.\n- **Method 3**: Use **Google** or **Facebook** login (if linked).\n\n…\n\n1. On the login screen, tap **Forgot Password**.\n2. Enter your registered mobile number.\n3. Enter the OTP sent to your phone.\n4. Create a new password.\n5. Login with your new password.\n\n…\n\n1. Download the JoyMini app from **Google Play** or **App Store**.\n2. Open the app and tap **Create Account**.\n3. Enter your **mobile number** (Philippine number required).\n4. Enter the **OTP** sent via SMS.\n5. Set your **password** (minimum 8 characters, including letters and numbers).\n6. Complete your **profile** (name, email, birthday).\n7. Done! You can now browse and shop.\n\n…\n\n| Feature | How to Enable |\n|:--------|:--------------|\n| Transaction PIN | Account → Security → Set Transaction PIN |\n| 2FA | Account → Security → Enable 2FA |\n| Login Alerts | Account → Security → Enable login notifications |\n| Session Management | Account → Security → Active Sessions → Logout others |\n\n…\n\n### Account Deactivation\nTo temporarily deactivate or permanently delete your account:\n\n1. Go to **Account → Settings → Delete Account**.\n2. Read the information about what will be lost.\n3. Confirm with your password and OTP.\n4. Account will be deactivated immediately and permanently deleted after **30 days**.\n\n**What is lost on deletion**:\n- Order history (orders placed before deletion are st"
+        },
+        {
+          "chunkId": "cmxj5sfd2016oo04abb2556cq",
+          "documentId": "cmwbxrm8o007gmj3e5m7izq7g",
+          "docId": "deposit-guide",
+          "title": "Deposit Guide",
+          "domain": "wallet",
+          "score": 0.02162567,
+          "content": "- Deposits are **non-reversible** once completed.\n- Always double-check the account number/GCash number before confirming.\n- JoyMini will **never** ask for your GCash/ bank PIN or OTP outside the app.\n- For suspicious activity, report immediately via [Contact Support](../common/contact-support.en.md).\n\n…\n\nIf your deposit was deducted from your bank/GCash but not reflected in your JoyMini wallet:\n\n1. **Wait 30 minutes** — most delays resolve automatically.\n2. **Check transaction history** in Wallet → Transactions.\n3. If still not credited after 30 min, contact support with:\n   - Screenshot of the bank/GCash receipt\n   - Deposit amount and date\n   - Payment method used\n\nSee [Wallet Troubleshooting](wallet-troubleshooting.en.md) for more help.\n\n…\n\n1. Go to **Wallet → Deposit** and select **Over-the-Counter**.\n2. You will receive a payment reference code.\n3. Visit any **7-Eleven, MLhuillier, or Palawan Pawnshop** branch.\n4. Provide the reference code and pay the amount in cash.\n5. Funds will be credited within **1-24 hours**."
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 9,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 5200,
+      "error": null
+    },
+    {
+      "id": "ml18",
+      "query": "pano malalaman kung peke ang product na nabili ko?",
+      "expectedDocIds": [
+        "product-authenticity"
+      ],
+      "intent": "rag",
+      "answer": "Para malaman kung peke (counterfeit) ang nabili mong product, narito ang mga paraan ayon sa **Product Authenticity** policy:\n\n**Mga paraan para i-verify ang authenticity:**\n1. **QR Code Scan** – Hanapin ang **JoyMini Authenticity QR code** sa packaging, i-scan gamit ang phone camera o JoyMini app. Lalabas ang **\"Authentic Product\"** kasama ang product details.\n2. **Serial Number Check** – Hanapin ang serial number sa product o packaging, pumunta sa **Account → Verify Product**, at ilagay ang serial number.\n3. **Contact Support** – Kung may duda ka sa product, kontakin ang support gamit ang:\n   - Order number\n   - Product photos (packaging, labels, serial number)\n   - Receipt\n\n**Kung sa tingin mo ay nakatanggap ka ng counterfeit:**\n1. **Huwag gamitin o itapon ang product.**\n2. Kumuha ng malinaw na photos ng:\n   - Product\n   - Packaging (front at back)\n   - Labels o serial numbers\n   - Delivery receipt\n3. Kontakin ang support **within 48 hours of delivery**.\n4. Sila ay mag-iimbestiga at kung kumpirmadong counterfeit:\n   - **Full refund** kasama ang shipping\n   - **₱500 compensation** para sa abala\n   - Aaksyunan ang seller ayon sa Platform Rules\n\n**Paalala:** All products sold on JoyMini are **100% authentic and genuine**. Maaari mo ring i-report ang suspicious listings gamit ang \"Report\" button sa product page.",
+      "sources": [
+        {
+          "chunkId": "cmxnpz9ja000srr3z52nf827i",
+          "documentId": "cmwbxlh54004imj3ea1qn5kfd",
+          "docId": "product-authenticity",
+          "title": "Product Authenticity",
+          "domain": "product",
+          "score": 0.4333103,
+          "content": "If you believe you received a counterfeit product:\n\n1. **Do not use or dispose of the product.**\n2. Take clear photos of:\n   - The product\n   - Packaging (front and back)\n   - Any labels or serial numbers\n   - The delivery receipt\n3. Contact support **within 48 hours of delivery**.\n4. We will investigate and, if confirmed counterfeit:\n   - **Full refund** including shipping\n   - **₱500 compensation** for the inconvenience\n   - Take appropriate action against the seller under [Platform Rules](../common/platform-rules.en.md)\n\n…\n\n### Method 1: QR Code Scan\n1. Look for the **JoyMini Authenticity QR code** on the product packaging.\n2. Scan with your phone camera or the JoyMini app.\n3. The verification result will show: **\"Authentic Product\"** with product details.\n\n### Method 2: Serial Number Check\n1. Find the serial number on the product or packaging.\n2. Go to **Account → Verify Product**.\n3. Enter the serial number to check authenticity.\n\n### Method 3: Contact Support\nIf you have doubts about any product, contact support with:\n- Order number\n- Product photos (packaging, labels, serial number)\n- Receipt\n\nSee [Contact Support](../common/contact-support.en.md).\n\n…\n\n- **Check seller ratings** before purchasing from new sellers.\n- **Verified badges** indicate the seller has passed our verification process.\n- **Price too good to be true?** Compare with official brand prices. Extremely low prices may indicate counterfeit goods.\n- **Report suspicious listings** — tap the \"Report\" button"
+        },
+        {
+          "chunkId": "cmxj5san700vyo04alc0sk2kg",
+          "documentId": "cmwbx7msa0002mj3e8ccaamhw",
+          "docId": "contact-support",
+          "title": "Contact Support",
+          "domain": "common",
+          "score": 0.14430176,
+          "content": "| Method | Details | Availability |\n|:-------|:--------|:-------------|\n| **In-App Chat** | Account → Help → Chat with us | 24/7 |\n| **Email** | support@joymini.com | Response within 24 hours |\n| **Phone** | 02-8888-7777 | Mon-Sat, 9AM-6PM |\n| **Facebook** | fb.com/JoyMiniPH | Mon-Sat, 9AM-6PM |\n| **Messenger** | m.me/JoyMiniPH | Mon-Sat, 9AM-6PM |"
+        },
+        {
+          "chunkId": "cmxj5sesj015co04aumjlyv39",
+          "documentId": "cmwbxp611006kmj3eh5pnmb5g",
+          "docId": "account-guide",
+          "title": "Account Guide",
+          "domain": "user",
+          "score": 0.10684552,
+          "content": "1. Download the JoyMini app from **Google Play** or **App Store**.\n2. Open the app and tap **Create Account**.\n3. Enter your **mobile number** (Philippine number required).\n4. Enter the **OTP** sent via SMS.\n5. Set your **password** (minimum 8 characters, including letters and numbers).\n6. Complete your **profile** (name, email, birthday).\n7. Done! You can now browse and shop.\n\n…\n\n- **Method 1**: Use your registered **mobile number** + **password**.\n- **Method 2**: Use **OTP login** — enter your number and we'll text you a code.\n- **Method 3**: Use **Google** or **Facebook** login (if linked).\n\n…\n\n1. On the login screen, tap **Forgot Password**.\n2. Enter your registered mobile number.\n3. Enter the OTP sent to your phone.\n4. Create a new password.\n5. Login with your new password.\n\n…\n\n| Feature | How to Enable |\n|:--------|:--------------|\n| Transaction PIN | Account → Security → Set Transaction PIN |\n| 2FA | Account → Security → Enable 2FA |\n| Login Alerts | Account → Security → Enable login notifications |\n| Session Management | Account → Security → Active Sessions → Logout others |"
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 10,
+      "numericUnsupported": [
+        "100"
+      ],
+      "expectedHit": true,
+      "latencyMs": 4819,
+      "error": null
+    },
+    {
+      "id": "ml19",
+      "query": "pano mag-avail ng group buy discount?",
+      "expectedDocIds": [
+        "group-buying-guide"
+      ],
+      "intent": "rag",
+      "answer": "Para ma-avail ang group buy discount, narito ang mga hakbang ayon sa **Group Buying Guide**:\n\n1. Maghanap ng product na may group pricing.\n2. Pumili kung **Start a Group** o **Join an Existing Group**.\n3. Magbayad ng **unit price** (group price) o **solo price** (instant buy).\n4. Kung ikaw ang nag-start ng group, i-share ang invite link sa mga kaibigan.\n5. Kapag naabot na ng group ang required na size, makukumpirma ang purchase sa group price.\n6. Kung hindi mapupuno ang group sa loob ng time limit, ang order ay **cancelled and refunded**.\n\nMga karagdagang detalye:\n- **Group Size:** Varies by product (typically 2-5 people)\n- **Time Limit:** Usually 24-72 hours (shown on product page)\n- **Minimum Order:** Each person must purchase at least 1 item\n- **Cancellation:** You can cancel **before** the group is formed\n- **Refund:** Automatic if group fails — no action needed\n\n**Tips sa pag-share:**\n- **Share immediately** after starting a group — time is limited.\n- Share on social media (Facebook, Messenger, WhatsApp).\n- Mag-invite ng mga kaibigang interesado rin sa product.\n- The more people in your group, the better the price.\n\n**Group Purchase vs. Solo Purchase:**\n- **Group Purchase:** Lower price (unit price), may need to wait for group to fill, may fail = cancellation — best for hindi urgent at gusto ng best price.\n- **Solo Purchase:** Higher price (solo price), instant, no risk — best for urgent na kailangan agad.",
+      "sources": [
+        {
+          "chunkId": "cmxj5sdx3012zo04amfk2k1ct",
+          "documentId": "cmwbxl0c2004bmj3e4jfj8jig",
+          "docId": "group-buying-guide",
+          "title": "Group Buying Guide",
+          "domain": "product",
+          "score": 0.38907078,
+          "content": "1. Find a product with group pricing.\n2. Choose to **Start a Group** or **Join an Existing Group**.\n3. Pay the **unit price** (group price) or **solo price** (instant buy).\n4. If you started a group, share the invite link with friends.\n5. When the group reaches the required size, the purchase is confirmed at the group price.\n6. If the group doesn't fill within the time limit, the order is **cancelled and refunded**.\n\n…\n\n1. **Share immediately** after starting a group — time is limited.\n2. Share on social media (Facebook, Messenger, WhatsApp).\n3. Invite friends who are also interested in the product.\n4. The more people in your group, the better the price.\n\n…\n\nGroup buying allows you to get a **lower price** by purchasing together with other users. When enough people join the same purchase, everyone gets the discount.\n\n…\n\n| Rule | Details |\n|:-----|:--------|\n| Group Size | Varies by product (typically 2-5 people) |\n| Time Limit | Usually 24-72 hours (shown on product page) |\n| Minimum Order | Each person must purchase at least 1 item |\n| Cancellation | You can cancel **before** the group is formed |\n| Refund | Automatic if group fails — no action needed |\n\n…\n\n| Aspect | Group Purchase | Solo Purchase |\n|:-------|:--------------|:--------------|\n| Price | Lower (unit price) | Higher (solo price) |\n| Wait time | May need to wait for group to fill | Instant |\n| Risk | Group may fail = cancellation | No risk |\n| Best for | Not urgent, want best price | Urgent, need item now |\n\n…\n\n"
+        },
+        {
+          "chunkId": "cmxj5san700vyo04alc0sk2kg",
+          "documentId": "cmwbx7msa0002mj3e8ccaamhw",
+          "docId": "contact-support",
+          "title": "Contact Support",
+          "domain": "common",
+          "score": 0.06162031,
+          "content": "| Method | Details | Availability |\n|:-------|:--------|:-------------|\n| **In-App Chat** | Account → Help → Chat with us | 24/7 |\n| **Email** | support@joymini.com | Response within 24 hours |\n| **Phone** | 02-8888-7777 | Mon-Sat, 9AM-6PM |\n| **Facebook** | fb.com/JoyMiniPH | Mon-Sat, 9AM-6PM |\n| **Messenger** | m.me/JoyMiniPH | Mon-Sat, 9AM-6PM |"
+        },
+        {
+          "chunkId": "cmxj5sby300yoo04aqycqy1g9",
+          "documentId": "cmwc1qoxr002kmj3dwrcm1c4l",
+          "docId": "coupon-rules",
+          "title": "Coupon Rules",
+          "domain": "coupon",
+          "score": -0.00160015,
+          "content": "1. Add items to your cart.\n2. Go to **Checkout**.\n3. In the **Coupon / Promo Code** field, enter your code.\n4. Click **Apply**.\n5. The discount will be reflected in the order total.\n\n…\n\n| Type | Description | Example |\n|:-----|:------------|:--------|\n| Fixed Discount | Deducts a fixed amount | ₱100 off |\n| Percentage Discount | Deducts a percentage | 20% off |\n| Free Shipping | Waives shipping fee | Free shipping |\n| Cashback | Returns amount as wallet credit | ₱50 cashback |\n| Bundle Deal | Discount on multi-item purchase | Buy 2 get 10% off |\n\n…\n\n| Issue | Reason | Solution |\n|:------|:-------|:---------|\n| \"Code not found\" | Typo or expired | Double-check spelling. Try copying the code directly |\n| \"Minimum spend not met\" | Order total too low | Add more items to reach the minimum |\n| \"Not applicable\" | Item excluded | Check the coupon terms |\n| \"Already used\" | One-time use | Each code can only be used once per account |\n| \"Expired\" | Past validity date | Check the expiry date in My Vouchers |\n\n…\n\n| Condition | Details |\n|:----------|:--------|\n| Minimum spend | Coupon only applies if order total ≥ minimum amount |\n| Valid period | Coupon must be used before the expiry date |\n| Usage limit | Some coupons are limited to **first N users** |\n| Per user | Some coupons are **one-time use** per account |\n| Stacking | Most coupons **cannot** be combined with other promos |\n| Exclusions | May not apply to Flash Sale / Lucky Draw items |\n\n…\n\n- **Coupon stacking**: Using multiple "
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 11,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 4808,
+      "error": null
+    },
+    {
+      "id": "ml20",
+      "query": "mga bawal na produkto sa JoyMini, ano ang listahan?",
+      "expectedDocIds": [
+        "platform-rules"
+      ],
+      "intent": "rag",
+      "answer": "Ayon sa **Platform Rules**, narito ang mga produktong **hindi maaaring** i-list, ibenta, o bilhin sa JoyMini:\n\n**Illegal Items**\n- Drugs, narcotics, and drug paraphernalia\n- Firearms, weapons, and ammunition\n- Stolen goods\n- Counterfeit currency and stamps\n- Endangered species and wildlife products\n\n**Restricted Items**\n- Alcohol and tobacco products (requires special license)\n- Prescription medications\n- Fireworks and explosives\n- Nitrate products (regulated by PNP)\n- Radioactive materials\n\n**Prohibited Digital Goods**\n- Hacking tools and services\n- Fake documents and IDs\n- Account hacking services\n- Copyright-infringing content (pirated movies, software)\n- Gambling-related services\n\n**Other Prohibited Items**\n- Human remains or body parts\n- Obscene or pornographic materials\n- Items promoting discrimination or hate\n- Government-issued IDs and documents\n- Lottery tickets and sweepstakes\n\nTandaan: **This list is not exhaustive.** Inilalaan ng JoyMini ang karapatang alisin ang anumang listing na lumalabag sa aming policies. Maaaring i-update ang mga rules anumang oras, at aabisuhan ang mga user ng makabuluhang pagbabago via email at in-app notification.",
+      "sources": [
+        {
+          "chunkId": "cmxj5saz000wco04a6weydk16",
+          "documentId": "cmwbrlntt000amj3dn0ug7ge6",
+          "docId": "platform-rules",
+          "title": "Platform Rules",
+          "domain": "common",
+          "score": 0.64267378,
+          "content": "The following items **may not** be listed, sold, or purchased on JoyMini:\n\n### Illegal Items\n- Drugs, narcotics, and drug paraphernalia\n- Firearms, weapons, and ammunition\n- Stolen goods\n- Counterfeit currency and stamps\n- Endangered species and wildlife products\n\n### Restricted Items\n- Alcohol and tobacco products (requires special license)\n- Prescription medications\n- Fireworks and explosives\n- Nitrate products (regulated by PNP)\n- Radioactive materials\n\n### Prohibited Digital Goods\n- Hacking tools and services\n- Fake documents and IDs\n- Account hacking services\n- Copyright-infringing content (pirated movies, software)\n- Gambling-related services\n\n### Other Prohibited Items\n- Human remains or body parts\n- Obscene or pornographic materials\n- Items promoting discrimination or hate\n- Government-issued IDs and documents\n- Lottery tickets and sweepstakes\n\n> **Note**: This list is not exhaustive. JoyMini reserves the right to remove any listing that violates our policies.\n\n…\n\n- JoyMini may update these rules at any time.\n- Users will be notified of significant changes via email and in-app notification.\n- Continued use of the platform after changes means acceptance of the new rules.\n\n…\n\nIf you have a dispute with another user (seller/buyer):\n\n| Issue | Resolution Process |\n|:------|:-------------------|\n| Item not as described | File a dispute via **Order → Report Issue** within 48 hours |\n| Non-delivery | File a dispute after the estimated delivery date + 3 days |\n| Quality dispu"
+        },
+        {
+          "chunkId": "cmxnpz9ja000srr3z52nf827i",
+          "documentId": "cmwbxlh54004imj3ea1qn5kfd",
+          "docId": "product-authenticity",
+          "title": "Product Authenticity",
+          "domain": "product",
+          "score": 0.09266438,
+          "content": "If you believe you received a counterfeit product:\n\n1. **Do not use or dispose of the product.**\n2. Take clear photos of:\n   - The product\n   - Packaging (front and back)\n   - Any labels or serial numbers\n   - The delivery receipt\n3. Contact support **within 48 hours of delivery**.\n4. We will investigate and, if confirmed counterfeit:\n   - **Full refund** including shipping\n   - **₱500 compensation** for the inconvenience\n   - Take appropriate action against the seller under [Platform Rules](../common/platform-rules.en.md)\n\n…\n\nAll products sold on JoyMini are **100% authentic and genuine**. We work directly with brand distributors, authorized dealers, and manufacturers to ensure every item is authentic.\n\n…\n\n### Method 1: QR Code Scan\n1. Look for the **JoyMini Authenticity QR code** on the product packaging.\n2. Scan with your phone camera or the JoyMini app.\n3. The verification result will show: **\"Authentic Product\"** with product details.\n\n### Method 2: Serial Number Check\n1. Find the serial number on the product or packaging.\n2. Go to **Account → Verify Product**.\n3. Enter the serial number to check authenticity.\n\n### Method 3: Contact Support\nIf you have doubts about any product, contact support with:\n- Order number\n- Product photos (packaging, labels, serial number)\n- Receipt\n\nSee [Contact Support](../common/contact-support.en.md).\n\n…\n\n| Measure | Description |\n|:--------|:------------|\n| **Direct sourcing** | Products sourced directly from brands or authorized distributo"
+        },
+        {
+          "chunkId": "cmxj5san700vzo04afr837pzs",
+          "documentId": "cmwbx7msa0002mj3e8ccaamhw",
+          "docId": "contact-support",
+          "title": "Contact Support",
+          "domain": "common",
+          "score": 0.0535133,
+          "content": "When contacting support, please have the following ready:\n\n1. **Order number** (if the issue is about an order)\n2. **Account email** or **registered mobile number**\n3. **Screenshots** or photos of the issue\n4. **Payment reference** (if the issue is about payment)\n\n…\n\n**Q: How long does support take to respond?**\nA: Chat responses are usually within **5-10 minutes**. Email responses within **24 hours**.\n\n**Q: Do you support Tagalog?**\nA: Yes! Our support team speaks **English**, **Tagalog**, and **Cebuano**.\n\n**Q: Can I request a call back?**\nA: Yes. Use the in-app chat to request a callback. We will call you within **30 minutes** during business hours.\n\n**Q: Is there a physical store I can visit?**\nA: JoyMini is currently **online-only**. All support is handled through the channels listed above.\n\n…\n\n### How to Reach Us\n| Method | Details | Availability |\n|:-------|:--------|:-------------|\n| **In-App Chat** | Account → Help → Chat with us | 24/7 |\n| **Email** | support@joymini.com | Response within 24 hours |\n| **Phone** | 02-8888-7777 | Mon-Sat, 9AM-6PM |\n| **Facebook** | fb.com/JoyMiniPH | Mon-Sat, 9AM-6PM |\n| **Messenger** | m.me/JoyMiniPH | Mon-Sat, 9AM-6PM |"
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 0,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 4387,
+      "error": null
+    }
+  ]
+}

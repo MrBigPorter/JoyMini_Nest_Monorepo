@@ -1,4 +1,5 @@
 import { AgentState } from '../../state';
+import type { TurnSemanticSignals } from '../../utils/semantic-turn-gate';
 
 /** 明确要求转人工的关键词 */
 const EXPLICIT_TRANSFER_KEYWORDS = [
@@ -211,4 +212,46 @@ export function detectTransferRequest(
 
   // 5. 默认不转
   return { shouldTransfer: false, reason: 'none' };
+}
+
+/**
+ * 语义兜底：正则命中时保留快路结果；正则判 `none` 时才采用模型信号。
+ *
+ * 语义信号不可用/解析失败时为 null，原样返回正则结果；不改变已有转人工原因。
+ * 优先级与正则路径一致：咨询客服渠道 > 明确转人工 > 负面情绪。
+ */
+export function applySemanticTransferSignals(
+  base: TransferDecision,
+  semantic: Pick<
+    TurnSemanticSignals,
+    'wantsHumanAgent' | 'asksSupportChannel' | 'negativeSentiment'
+  > | null | undefined,
+): TransferDecision {
+  if (!semantic) return base;
+
+  if (base.shouldTransfer) {
+    return base;
+  }
+  if (base.reason === 'support_consultation') {
+    if (base.negativeSentiment || !semantic.negativeSentiment) return base;
+    return { ...base, negativeSentiment: true };
+  }
+
+  if (semantic.asksSupportChannel) {
+    return {
+      shouldTransfer: false,
+      reason: 'support_consultation',
+      negativeSentiment: semantic.negativeSentiment,
+    };
+  }
+
+  if (semantic.wantsHumanAgent) {
+    return { shouldTransfer: true, reason: 'explicit_request' };
+  }
+
+  if (semantic.negativeSentiment) {
+    return { shouldTransfer: true, reason: 'negative_sentiment' };
+  }
+
+  return base;
 }

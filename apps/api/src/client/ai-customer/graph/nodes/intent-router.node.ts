@@ -100,6 +100,39 @@ function parseLLMOutput(
   }
 }
 
+/** 明确的域切换 / 转人工信号：出现时不继承上一轮意图。 */
+const INTENT_SWITCH_PATTERN =
+  /\b(?:human|agent|support|operator|transfer|complaint|withdraw|order|coupon|wallet|product|kyc)\b|人工|转人工|客服|投诉|订单|优惠券|钱包|提现|商品|KYC/i;
+
+/**
+ * 是否为表单/追问场景下的短回复（如「宿务仓」「Metro Manila」「0917...」）。
+ */
+export function isShortFollowUpInput(userInput: string): boolean {
+  const trimmed = String(userInput ?? '').trim();
+  if (!trimmed) return false;
+  if (/[一-鿿]/.test(trimmed)) {
+    return [...trimmed].length <= 6;
+  }
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  return words.length <= 3 && trimmed.length <= 24;
+}
+
+/**
+ * embedding 高置信路径下的意图粘性守卫。
+ * 短回复且上一轮有非 general 意图、embedding 判成 general 时继承上一轮域。
+ */
+export function shouldStickToPreviousIntent(params: {
+  userInput: string;
+  embeddingIntent: string;
+  previousIntent?: string;
+}): boolean {
+  const prev = params.previousIntent?.trim();
+  if (!prev || prev === 'general') return false;
+  if (!isShortFollowUpInput(params.userInput)) return false;
+  if (INTENT_SWITCH_PATTERN.test(params.userInput)) return false;
+  return params.embeddingIntent === 'general';
+}
+
 /**
  * 回退解析：尝试将 LLM 原始输出解析为单意图格式
  */
@@ -289,10 +322,31 @@ export const createIntentRouterNode = (
       `[intentRouter] embedding result: intent="${embeddingResult.intent}" (${topScore.toFixed(2)}), labels=[${embeddingResult.labels.map((l) => `${l.label}:${l.score.toFixed(2)}`).join(', ')}]`,
     );
 
+    // 短回复粘性：embedding 判成 general 时继承上一轮域（如地址表单的「宿务仓」）。
+    let effectiveIntent = embeddingResult.intent;
+    let effectiveLabels = embeddingResult.labels;
+    if (
+      shouldStickToPreviousIntent({
+        userInput,
+        embeddingIntent: embeddingResult.intent,
+        previousIntent: state.previousIntent,
+      })
+    ) {
+      const prev = state.previousIntent;
+      effectiveIntent = prev;
+      effectiveLabels = [
+        { label: prev, score: Math.max(topScore, 0.7) },
+        ...embeddingResult.labels.filter((l) => l.label !== prev),
+      ];
+      logger.log(
+        `[intentRouter] short follow-up "${userInput.slice(0, 20)}" inherits previousIntent="${prev}"`,
+      );
+    }
+
     // 构造 state update
     const stateUpdate: Partial<typeof AgentState.State> = {
-      intent: embeddingResult.intent,
-      labels: embeddingResult.labels,
+      intent: effectiveIntent,
+      labels: effectiveLabels,
     };
 
     // debug=true 时写入 embedding 流水线追踪数据

@@ -58,16 +58,16 @@ If you believe you received a counterfeit product:
 4. We will investigate and, if confirmed counterfeit:
    - **Full refund** including shipping
    - **₱500 compensation** for the inconvenience
-   - Report the seller to authorities
+   - Take appropriate action against the seller under [Platform Rules](../common/platform-rules.en.md)
 
 ## Seller Authenticity Policy
 
 | Rule | Details |
 |:-----|:--------|
-| **Selling fakes** | First offense: permanent account suspension, legal action |
+| **Selling fakes** | Prohibited under [Platform Rules](../common/platform-rules.en.md); penalties follow the Platform Rules account suspension ladder for selling prohibited items |
 | **Mislabelling** | Selling used items as new: account suspension |
 | **Unauthorized goods** | Selling without distribution rights: delisting + warning |
-| **Repeat violations** | Automatic permanent ban |
+| **Other violations** | See [Platform Rules](../common/platform-rules.en.md) for the applicable penalties |
 
 ## Tips for Buyers
 

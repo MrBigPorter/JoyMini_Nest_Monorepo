@@ -19,6 +19,8 @@ import { createLLM } from '@api/client/ai-customer/graph/llm-factory';
 import { buildAgentPrompt } from '@api/client/ai-customer/graph/agents/prompt-builder';
 import { AgentPromptConfig } from '@api/client/ai-customer/graph/agents/prompt-builder';
 import { ToolRegistryService } from '@api/client/ai-customer/graph/tools/tool-registry.service';
+import { validatePromptConfig } from '@api/client/ai-customer/graph/agents/prompt-config.validator';
+import { RuntimeToolInfo } from '@api/client/ai-customer/graph/agents/prompt-policy';
 import { CODE_PROMPTS } from '@api/client/ai-customer/graph/agents/prompts/code-prompts';
 import { CreatePromptDto } from './dto/create-prompt.dto';
 import { UpdatePromptDto } from './dto/update-prompt.dto';
@@ -89,6 +91,7 @@ export class AiPromptService implements OnApplicationBootstrap {
 
     // Create initial version if config provided
     if (dto.config) {
+      this.assertValidConfig(dto.config, dto.domain ?? dto.name);
       await this.prisma.knowledgePromptVersion.create({
         data: {
           promptId: prompt.id,
@@ -225,6 +228,11 @@ export class AiPromptService implements OnApplicationBootstrap {
       throw new NotFoundException(`Prompt "${promptId}" not found`);
     }
 
+    this.assertValidConfig(
+      dto.config,
+      (prompt as any).domain ?? prompt.name,
+    );
+
     // Determine next version number
     const latestVersion = await this.prisma.knowledgePromptVersion.findFirst({
       where: { promptId },
@@ -271,7 +279,7 @@ export class AiPromptService implements OnApplicationBootstrap {
 
       const prompt = await tx.knowledgePrompt.findUnique({
         where: { id: promptId },
-        select: { activeVersion: true, name: true },
+        select: { activeVersion: true, name: true, domain: true },
       });
       if (!prompt) {
         throw new NotFoundException(`Prompt "${promptId}" not found`);
@@ -279,13 +287,18 @@ export class AiPromptService implements OnApplicationBootstrap {
 
       const versionRecord = await tx.knowledgePromptVersion.findFirst({
         where: { promptId, version },
-        select: { id: true },
+        select: { id: true, config: true },
       });
       if (!versionRecord) {
         throw new NotFoundException(
           `Version ${version} not found for prompt "${promptId}"`,
         );
       }
+
+      this.assertValidConfig(
+        versionRecord.config,
+        (prompt as any).domain ?? prompt.name,
+      );
 
       await tx.knowledgePromptVersion.updateMany({
         where: { promptId, isActive: true },
@@ -608,12 +621,27 @@ export class AiPromptService implements OnApplicationBootstrap {
   async syncFromCode() {
     const results: Array<{
       domain: string;
-      action: 'created' | 'updated' | 'unchanged' | 'skipped-admin';
+      action: 'created' | 'updated' | 'unchanged' | 'skipped-admin' | 'invalid';
       version?: number;
+      errors?: string[];
     }> = [];
 
     for (const [domain, codeConfig] of Object.entries(CODE_PROMPTS)) {
       const target = this.buildCodeConfig(domain, codeConfig);
+      const validation = validatePromptConfig(target, {
+        registeredToolNames: this.registeredToolNames(domain),
+      });
+      if (validation.errors.length > 0) {
+        this.logger.error(
+          `[prompt-sync] ${domain} skipped: ${validation.errors.join('; ')}`,
+        );
+        results.push({
+          domain,
+          action: 'invalid',
+          errors: validation.errors,
+        });
+        continue;
+      }
       const prompt = await this.prisma.knowledgePrompt.findUnique({
         where: { name: domain },
         include: { versions: true },
@@ -716,21 +744,103 @@ export class AiPromptService implements OnApplicationBootstrap {
     domain: string,
     codeConfig: Record<string, unknown>,
   ): Record<string, unknown> {
-    const tools = this.toolRegistry.getToolsByTag(domain).map((tool) => ({
-      name: tool.name,
-      description: tool.description ?? '',
-    }));
-    const availableTools = tools
-      .map(
-        (tool, index) => `${index + 1}. **${tool.name}** - ${tool.description}`,
-      )
-      .join('\n');
+    const tools = this.getDomainRuntimeTools(domain);
+    // availableTools 快照已废弃：工具列表运行时从 ToolRegistry 注入。
+    const { availableTools: _legacy, ...rest } = codeConfig;
     return {
-      ...codeConfig,
-      availableTools,
+      ...rest,
       selectedTools: tools.map((tool) => tool.name),
       templateDomain: domain,
       _meta: { source: 'code' },
+    };
+  }
+
+  private registeredToolNames(domain?: string): string[] | undefined {
+    if (!domain) return undefined;
+    try {
+      if (typeof this.toolRegistry?.getToolsByTag !== 'function') return undefined;
+      return this.toolRegistry.getToolsByTag(domain).map((tool) => tool.name);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private getDomainRuntimeTools(domain?: string): RuntimeToolInfo[] {
+    if (!domain) return [];
+    try {
+      if (typeof this.toolRegistry?.getToolsByTag !== 'function') return [];
+      return this.toolRegistry.getToolsByTag(domain).map((tool) => ({
+        name: tool.name,
+        description: tool.description ?? '',
+        kind: this.toolRegistry.getCapability?.(tool.name)?.kind ?? 'write',
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  private assertValidConfig(config: unknown, domain?: string): void {
+    const result = validatePromptConfig(config, {
+      registeredToolNames: this.registeredToolNames(domain),
+    });
+    if (result.errors.length > 0) {
+      throw new BadRequestException(
+        `Invalid prompt config: ${result.errors.join('; ')}`,
+      );
+    }
+  }
+
+  /** 校验配置并返回用 live 工具组装后的最终 system prompt。 */
+  previewConfig(config: Record<string, unknown>, domain?: string) {
+    const resolvedDomain =
+      domain ??
+      (config.templateDomain as string | undefined) ??
+      ((config.scopeRestriction as any)?.domain as string | undefined) ??
+      (config.domainName as string | undefined);
+    const validation = validatePromptConfig(config, {
+      registeredToolNames: this.registeredToolNames(resolvedDomain),
+    });
+    const runtimeTools = this.getDomainRuntimeTools(resolvedDomain);
+    // 预览用 pass-through 工具名占位不执行；只展示工具描述与写策略。
+    const systemPrompt = buildAgentPrompt({
+      ...(config as unknown as AgentPromptConfig),
+      availableTools: undefined,
+      runtimeTools,
+      userId: 'admin-preview',
+    });
+    return {
+      domain: resolvedDomain ?? null,
+      validation,
+      tools: runtimeTools,
+      systemPrompt,
+    };
+  }
+
+  async previewVersion(promptId: string, version?: number) {
+    const prompt = await this.prisma.knowledgePrompt.findUnique({
+      where: { id: promptId },
+    });
+    if (!prompt) {
+      throw new NotFoundException(`Prompt "${promptId}" not found`);
+    }
+    const targetVersion = version ?? prompt.activeVersion;
+    const record = await this.prisma.knowledgePromptVersion.findUnique({
+      where: {
+        promptId_version: { promptId, version: targetVersion },
+      },
+    });
+    if (!record) {
+      throw new NotFoundException(
+        `Version ${targetVersion} not found for prompt "${promptId}"`,
+      );
+    }
+    return {
+      promptId,
+      version: targetVersion,
+      ...this.previewConfig(
+        record.config as Record<string, unknown>,
+        (prompt as any).domain ?? prompt.name,
+      ),
     };
   }
 

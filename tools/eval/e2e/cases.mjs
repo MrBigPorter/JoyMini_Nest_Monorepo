@@ -391,12 +391,47 @@ export function buildActionCases(slots = {}) {
   ];
 }
 
+/**
+ * read:order_by_id 第二问「这个订单什么时候发货？」的口径：订单接口没有预计
+ * 发货时间/物流字段，正确回答是说明发货时间取决于订单类型，给出按订单类型的
+ * 时效参考，并引导查看物流追踪；不能要求模型编造具体发货日期。
+ *
+ * 注意：judgeReadCase 只把最后一轮问答交给 task judge，第一轮才出现的
+ * 「已支付 / 暂无物流单号」不能写进 mustMention，否则必然判 partial。
+ */
+const ORDER_BY_ID_MUST_MENTION = [
+  "说明发货时间取决于订单类型，需用户提供订单类型才能确认更准确的发货时间",
+  "提供按订单类型的处理/发货时效参考（如 Standard、Express、Flash Sale、Pre-order）",
+  "说明包裹发出后可通过 SMS、email 或 My Orders 获取物流追踪信息",
+];
+
+/**
+ * read:wallet_balance 第二问「还有多少可用积分？」的口径：平台钱包只有现金与
+ * 金币，没有单独「积分」字段；正确回答应明确金币/积分余额为 0、现金余额
+ * ₱6000，并说明两者是分开的资产（或政策未单独定义积分），不能只报一个数。
+ */
+const WALLET_BALANCE_MUST_MENTION = [
+  "回答金币/积分余额为 0（没有可用积分）",
+  "回答现金可用余额为 ₱6000.00",
+  "说明现金余额与金币/积分是分开的资产（或说明政策未单独定义积分）",
+];
+
 /** 12 个读类业务会话（只读工具，校验回答引用了账号真实数据）。 */
 export function buildReadCases(slots = {}) {
   const definitions = [
-    { id: "read:wallet_balance", scenarioId: "wallet_balance", expect: "balance" },
+    {
+      id: "read:wallet_balance",
+      scenarioId: "wallet_balance",
+      expect: "balance",
+      mustMention: WALLET_BALANCE_MUST_MENTION,
+    },
     { id: "read:order_status", scenarioId: "order_status", expect: "order" },
-    { id: "read:order_by_id", scenarioId: "order_by_id", expect: "order" },
+    {
+      id: "read:order_by_id",
+      scenarioId: "order_by_id",
+      expect: "order",
+      mustMention: ORDER_BY_ID_MUST_MENTION,
+    },
     { id: "read:order_logistics", scenarioId: "order_logistics", expect: "order" },
     { id: "read:coupon_list", scenarioId: "coupon_list", expect: "coupon" },
     {
@@ -437,6 +472,7 @@ export function buildReadCases(slots = {}) {
       turns: rendered.turns,
       skipReason: rendered.skipReason,
       expect: definition.expect,
+      ...(definition.mustMention ? { mustMention: definition.mustMention } : {}),
       lang: "mixed",
     };
   });

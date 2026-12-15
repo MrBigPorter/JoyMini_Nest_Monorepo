@@ -93,6 +93,34 @@ describe('PromptResolverService.mergeConfig', () => {
     expect((result.config as any).userId).toBeUndefined();
   });
 
+  it('DB 里的 availableTools / runtimeTools 快照被丢弃，selectedTools 保留', async () => {
+    const service = build({
+      name: 'wallet',
+      versions: [
+        {
+          version: 4,
+          config: {
+            role: 'DB role',
+            availableTools: '1. **Legacy Snapshot Tool** - stale',
+            runtimeTools: [{ name: 'injectedByDb', kind: 'write' }],
+            selectedTools: ['getWalletBalance'],
+          },
+        },
+      ],
+    });
+
+    const result = await service.mergeConfig('wallet', {
+      ...tsConfig,
+      availableTools: '1. **TsLegacy** - stale',
+      runtimeTools: [{ name: 'tsInjected', kind: 'write' }],
+    } as any);
+
+    const config = result.config as any;
+    expect(config.availableTools).toBeUndefined();
+    expect(config.runtimeTools).toBeUndefined();
+    expect(config.selectedTools).toEqual(['getWalletBalance']);
+  });
+
   it('没有 override 时返回 TS 默认', async () => {
     const service = build(null);
     const result = await service.mergeConfig('wallet', tsConfig);

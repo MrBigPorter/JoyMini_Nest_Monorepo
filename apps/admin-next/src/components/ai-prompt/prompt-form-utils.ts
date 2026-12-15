@@ -142,14 +142,8 @@ export function formToConfig(
   if (form.domainRules) config.domainRules = form.domainRules;
   if (form.displayFormat) config.displayFormat = form.displayFormat;
 
-  // availableTools: prefer selectedTools (checkbox mode), fallback to manual text
-  if (form.selectedTools.length > 0 && allTools) {
-    config.availableTools = formatToolList(allTools, form.selectedTools);
-  } else if (form.availableTools) {
-    config.availableTools = form.availableTools;
-  }
-
-  // Store selectedTools for round-trip fidelity
+  // availableTools 快照已废弃：运行时由 live ToolRegistry 生成工具列表。
+  // 管理端只保存 selectedTools（空数组 = 使用该域全部工具）。
   if (form.selectedTools.length > 0) {
     config.selectedTools = form.selectedTools;
   }
@@ -195,8 +189,13 @@ export function renderPrompt(config: Record<string, unknown>): string {
   const workflow = config.workflow as string;
   if (workflow) parts.push(`## Workflow\n\n${workflow}`);
 
+  const selectedTools = config.selectedTools as string[] | undefined;
   const availableTools = config.availableTools as string | undefined;
-  if (availableTools) parts.push(`## Available Tools\n\n${availableTools}`);
+  if (selectedTools && selectedTools.length > 0) {
+    parts.push(`## Available Tools\n\n${selectedTools.join('\n')}`);
+  } else if (availableTools) {
+    parts.push(`## Available Tools\n\n${availableTools}`);
+  }
 
   const domainRules = config.domainRules as string | undefined;
   if (domainRules) parts.push(domainRules);

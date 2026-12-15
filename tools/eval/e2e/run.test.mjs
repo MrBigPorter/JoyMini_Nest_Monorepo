@@ -7,6 +7,7 @@ import {
   maskPhonesInText,
   pickPoolEntry,
   sanitize,
+  shouldSendFallbackConsent,
 } from "./run.mjs";
 import {
   HARNESS_METRIC_SPEC_VERSION,
@@ -740,6 +741,45 @@ test("compareSummaryWithRecord：逐字段核对库内 summary", () => {
   assert.deepEqual(
     mismatch.mismatches.map((item) => item.field),
     ["judgeAgreement"],
+  );
+});
+
+test("shouldSendFallbackConsent：只在 AI 邀请确认且未缺字段时补同意轮", () => {
+  assert.equal(
+    shouldSendFallbackConsent({
+      expectConfirm: true,
+      lastReplyText: "信息都齐了，请确认是否保存这个地址？",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldSendFallbackConsent({
+      expectConfirm: true,
+      lastReplyText: "还差两项必填信息：1. Barangay 2. 详细地址。请确认后我会保存这个地址",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldSendFallbackConsent({
+      expectConfirm: true,
+      lastReplyText: "请问收货人姓名是什么？",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldSendFallbackConsent({
+      rawConfirm: { action: "create_address" },
+      expectConfirm: true,
+      lastReplyText: "请确认是否保存这个地址？",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldSendFallbackConsent({
+      expectConfirm: false,
+      lastReplyText: "请确认是否保存这个地址？",
+    }),
+    false,
   );
 });
 

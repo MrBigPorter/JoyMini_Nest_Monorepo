@@ -66,14 +66,18 @@ export function PromptContentTab({
           hint="Select the tools this agent can use."
         />
       ) : (
-        <FieldRow
-          label="Available Tools"
-          value={form.availableTools}
-          onChange={(v) => onChange({ availableTools: v })}
-          rows={3}
-          placeholder="searchProducts: Search/browse products&#10;getProductDetail: View product details"
-          hint="List of tools the agent can use (auto-populated from code, can be overridden)."
-        />
+        <div className="flex flex-col gap-1">
+          <label className="text-sm font-medium text-gray-700 dark:text-gray-300">
+            Available Tools
+          </label>
+          <pre className="px-3 py-2 border rounded-lg border-gray-200 dark:border-gray-700 text-xs font-mono whitespace-pre-wrap text-gray-500">
+            {form.availableTools || 'Tools are injected from the live registry at runtime.'}
+          </pre>
+          <p className="text-xs text-gray-400 dark:text-gray-500">
+            Read-only legacy preview. Effective tools are generated at runtime from
+            ToolRegistry based on the domain.
+          </p>
+        </div>
       )}
 
       {/* Domain Rules — pre-filled from template but always editable */}

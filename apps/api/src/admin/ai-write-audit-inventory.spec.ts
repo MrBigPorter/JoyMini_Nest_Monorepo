@@ -36,6 +36,7 @@ const EXEMPT_WRITE_METHODS: Record<string, string> = {
   'AiAnalysisController.ackAlert': 'service 内 auditSafely 写 ack',
   'AiEvalController.judge': '无状态判分，不落库',
   'AiPromptController.runTest': '无状态 Prompt 试跑，不落库',
+  'AiPromptController.previewConfig': '无状态校验与 Prompt 组装预览，不落库',
   'AdminChatController.getUploadToken': '只签发上传凭证，不写业务状态',
   'IntentExamplesController.testClassification': '无状态分类试跑，不落库',
   'RagController.judge': '无状态 LLM 判分，不落库',

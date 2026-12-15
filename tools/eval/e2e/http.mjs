@@ -2,7 +2,8 @@
  * 极小的 HTTP 封装：统一响应壳、节流、重试、错误分类。
  *
  * 为什么不用 tools/simulator 的 requestJson：它是模块私有的，而端到端
- * 验收需要自己的节流（全局 throttler 是 60 次/分/IP）和 429 计数。
+ * 验收需要自己的节流开关（默认不限流，可用 E2E_HTTP_PER_MINUTE 覆盖）
+ * 和 429 计数。
  */
 import { apiUrl } from "./config.mjs";
 
@@ -135,14 +136,21 @@ export async function requestJson({
  *
  * 用「下一次可用时间」而不是窗口计数：并发调用在同一个事件循环
  * turn 里分配到的都是不同时间片，不会出现同时打满。
+ * perMinute = 0 表示不限流（仅测试 harness 内使用，不改后端限流）。
  */
 export function createThrottle({
   perMinute,
   now = () => Date.now(),
   sleepImpl = sleep,
 } = {}) {
-  if (!Number.isFinite(perMinute) || perMinute <= 0) {
-    throw new Error(`perMinute 必须是正数，收到 ${perMinute}`);
+  if (!Number.isFinite(perMinute) || perMinute < 0) {
+    throw new Error(`perMinute 必须是非负数，收到 ${perMinute}`);
+  }
+  if (perMinute === 0) {
+    return {
+      intervalMs: 0,
+      async acquire() {},
+    };
   }
   const intervalMs = 60_000 / perMinute;
   let nextAt = 0;

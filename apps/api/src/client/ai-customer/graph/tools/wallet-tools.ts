@@ -484,7 +484,7 @@ export const createWalletTools = (
               .describe('Withdrawal account number e.g. GCash mobile number'),
             accountName: z.string().describe('Account holder name'),
           }),
-          description: `Submit a withdrawal request. IMPORTANT: 1. Always call getPaymentChannels first to let the user choose a channel. 2. As soon as you have amount, channelId, account, and accountName, call this tool immediately — the system renders a confirmation card and the user confirms there. 3. Do NOT ask for confirmation in chat first and do NOT wait for a text "yes". 4. Verify KYC and balance first.`,
+          description: `Submit a withdrawal request. Always call getPaymentChannels first to let the user choose a channel, and verify KYC and balance first. Requires amount, channelId, account, and accountName.`,
         },
       ),
       displayName: 'Processing withdrawal...',

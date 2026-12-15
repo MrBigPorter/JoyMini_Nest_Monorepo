@@ -44,6 +44,7 @@ function makeRegistry() {
         : [{ name: 'getWalletBalance' }],
     ),
     getWriteToolNames: jest.fn(() => []),
+    getCapability: jest.fn(() => ({ kind: 'read' })),
   };
 }
 

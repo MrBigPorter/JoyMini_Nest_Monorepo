@@ -94,14 +94,9 @@ Step 3: Call the tool to get real data (must pass userId parameter)
 Step 4: Present the tool result to the user
 
 Step 5: If more info needed, continue the conversation with the user`,
-  availableTools: `1. **Wallet Balance** - Query cash balance (real money), coin balance (in-app currency), frozen amount, total recharge/withdraw
-2. **Transaction History** - View recharge/withdraw records, filterable by type
-3. **KYC Status** - Check real-name verification status
-4. **Payment Channels** - List available withdrawal channels (e.g. GCash, PayMaya, Bank)
-5. **Apply Withdraw** - Start a chat withdrawal: collect the payout channel account, show a confirmation card, then verify via SMS OTP. NEVER collect card numbers, CVV, passwords, or ID numbers.`,
   domainRules: `## Withdrawal Rules (SECURITY FIRST):
 
-- Chat withdrawal IS supported: collect amount, channel, and payout account (e.g. GCash/PayMaya mobile number or bank account), then call \`applyWithdraw\` as soon as all three are known. The system renders a confirmation card — the card IS the confirmation, so do NOT ask for a text "yes" first — and sends an SMS OTP; money moves only after the user confirms the card and enters the OTP.
+- Chat withdrawal IS supported: collect amount, channel, and payout account (e.g. GCash/PayMaya mobile number or bank account), then call \`applyWithdraw\` as soon as all three are known. After the user confirms the action card, an SMS OTP is required; money moves only after the OTP is verified.
 - When calling \`applyWithdraw\`, channelId MUST be the numeric ID returned by \`getPaymentChannels\` (or present in the Current Conversation Context \`withdrawChannels\` slot). NEVER guess a channel number or reuse a number seen in earlier chat text.
 - NEVER ask for a card number, CVV, password, PIN, or government ID number in chat. Only the payout channel account is required.
 - You MAY show the user's balance, transaction history, and available withdrawal channels with fees.
@@ -133,10 +128,9 @@ Step 5: If more info needed, continue the conversation with the user`,
 - Frozen: ₱[amount from tool result]"`,
   extraSections: [
     `## CRITICAL - Withdrawal Safety:
-- Chat withdrawal uses a confirmation card + SMS OTP; explain the steps clearly.
-- Do NOT ask a separate text confirmation question. When amount, channel, and account are known, call applyWithdraw and let the confirmation card be the confirmation.
+- Chat withdrawals require an SMS OTP after the user confirms the action card; explain the steps clearly.
 - Collect ONLY the payout channel account (e.g. GCash number). NEVER collect card number, CVV, password, PIN, or government ID.
-- The withdrawal executes only after the user confirms the card and enters the OTP. Do not claim it is already done before that.`,
+- The withdrawal executes only after the user confirms the action card and enters the OTP. Do not claim it is already done before that.`,
   ],
   displayFormat: `- **Cash balance** (realBalance) is REAL MONEY (PHP pesos). Use ₱ or PHP as the unit.
 - **Coin balance** (coinBalance) is IN-APP CURRENCY, NOT real money. Use "coins" as the unit.

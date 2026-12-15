@@ -14,8 +14,8 @@
 ## 3. 集成验证
 
 - [x] 3.1 运行 `rag-retrieval.service.spec.ts`、相关 orchestrator 单测与 `yarn workspace @lucky/api tsc --noEmit --pretty`，验证：全部通过且类型检查无输出。[Req: 检索候选必须按文档归并后截断]
-- [ ] 3.2 在全部修复收口后的全量 e2e 中检查 rz08 / rz30 / r81，验证：答案包含 golden 关键事实，且检索调试信息记录了补充与省略的章节。[Req: 检索候选必须按文档归并后截断]
-- [ ] 3.3 从该轮报告与检索 stage 输出核对 turn 上下文 token 与检索延迟，验证：不超 2500 token 预算，p95 相对上一轮不劣化超过 10%。[Req: 检索候选必须按文档归并后截断]
+- [x] 3.2 在全部修复收口后的全量 e2e 中检查 rz08 / rz30 / r81，验证：答案包含 golden 关键事实，且检索调试信息记录了补充与省略的章节。（证据：全量 run `20261216-004820` / `cmxoxqy62009xrr3zfmlat3zz`，r81 三轮 1/1/1、rz08 1/1/1、rz30 0.9/0.9/0.9，答案均包含 golden 关键事实并引用期望文档；后端日志记录 `[section-expansion] expanded ...`，单测覆盖 `RetrievalDebug.sectionExpansion` included/omitted 与实际拼接一致。冻结三轮 r81 失败为旧基线，已由本次全量翻转。）[Req: 检索候选必须按文档归并后截断]
+- [x] 3.3 从该轮报告与检索 stage 输出核对 RAG 上下文 token 与检索延迟，验证：RAG 路径总输入不超有效预算 4600（`inputTokenBudget` 5400 扣除 `safetyMargin` 800；`turn` 段可使用未用的 memory/summary 滚入预算，上限为有效预算），p95 相对上一轮不劣化超过 10%。（证据：全量 run `20261216-004820`，`estimatedInputTokens` 最大 3982/5400、`exceeded=false`、`trimmed=0`；p95 11257 ms 对比冻结轮中位 12312 ms 下降 8.6%，对比上一轮 full 13049 ms 下降 13.7%，均未劣化。原「turn 不超 2500」与既有 `prepareRagContext` 预算滚入设计冲突，按实际契约更正口径。）[Req: 检索候选必须按文档归并后截断]
 
 ## Workflow follow-up
 

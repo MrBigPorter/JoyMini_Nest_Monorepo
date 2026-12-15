@@ -204,7 +204,21 @@ export async function runStandardAgent(
   // ① Handoff — 获取域工具 + flow 状态工具 + 额外工具
   // updateFlowData/updateFlowStatus 注册在 'flow' 标签下，不是某个域独有；
   // 不注入的话 Agent 无法写 flow 状态，状态机就是死代码。
-  const domainTools = opts.registry.getToolsByTag(opts.tag);
+  const allDomainTools = opts.registry.getToolsByTag(opts.tag);
+  const selected = opts.promptConfig.selectedTools;
+  if (Array.isArray(selected) && selected.length > 0) {
+    const known = new Set(allDomainTools.map((tool) => tool.name));
+    const unknown = selected.filter((name) => !known.has(name));
+    if (unknown.length > 0) {
+      logger.warn(
+        `[${opts.agentName}] selectedTools ignored unknown tools: ${unknown.join(', ')}`,
+      );
+    }
+  }
+  const domainTools =
+    Array.isArray(selected) && selected.length > 0
+      ? allDomainTools.filter((tool) => selected.includes(tool.name))
+      : allDomainTools;
   const flowTools = opts.registry.getToolsByTag('flow');
   const seen = new Set<string>();
   const allTools = [
@@ -238,9 +252,15 @@ export async function runStandardAgent(
             .join(' ')
         : '';
 
+  const runtimeTools = allTools.map((tool) => ({
+    name: tool.name,
+    description: tool.description ?? '',
+    kind: opts.registry.getCapability(tool.name)?.kind ?? 'write',
+  }));
   const systemPrompt = `${buildAgentPrompt({
     ...opts.promptConfig,
     userId: opts.userId,
+    runtimeTools,
     flowType: opts.flowDataAccumulator?.flowType ?? opts.promptConfig.flowType,
     flowStatus:
       opts.flowDataAccumulator?.flowStatus ?? opts.promptConfig.flowStatus,

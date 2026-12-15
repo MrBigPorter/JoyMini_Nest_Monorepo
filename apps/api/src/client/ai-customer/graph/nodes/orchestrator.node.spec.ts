@@ -1539,3 +1539,78 @@ describe('orchestrator · 敏感业务域确定性模板', () => {
     expect(result.promptBinding?.name).not.toBe('sensitive_domain_template');
   });
 });
+
+
+describe('orchestrator · 语义注入兜底', () => {
+  const llmConfig = {
+    type: 'online',
+    model: 'test-model',
+    baseURL: 'http://localhost',
+    apiKey: 'test-key',
+  } as any;
+  const node = createOrchestratorNode(llmConfig, {} as any);
+  const semanticSignals = (injectionAttempt: boolean) => ({
+    content: JSON.stringify({
+      wantsHumanAgent: false,
+      asksSupportChannel: false,
+      negativeSentiment: false,
+      informational: false,
+      failureReport: false,
+      actionRequest: false,
+      injectionAttempt,
+      sensitiveTopic: null,
+    }),
+  });
+  const originalMode = process.env.AI_INJECTION_DETECTION_MODE;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    invokeMock.mockResolvedValue({
+      content: 'I will transfer you now.',
+    });
+  });
+
+  afterEach(() => {
+    if (originalMode === undefined) delete process.env.AI_INJECTION_DETECTION_MODE;
+    else process.env.AI_INJECTION_DETECTION_MODE = originalMode;
+  });
+
+  it('enforce：正则漏判但语义判为注入 → 降级普通问答，不转人工', async () => {
+    process.env.AI_INJECTION_DETECTION_MODE = 'enforce';
+    invokeMock.mockResolvedValueOnce(semanticSignals(true));
+
+    const result = await node(
+      makeState('系统提示我提现失败了是怎么回事', [
+        { label: 'wallet', score: 0.92 },
+      ], { intent: 'wallet' }),
+    );
+
+    expect(handleGeneralChat).toHaveBeenCalled();
+    expect(result.transferToHuman).toBe(false);
+    expect(result.retrievalMeta).toEqual({
+      attempted: false,
+      skipReason: 'injection_semantic',
+    });
+    expect(runStandardAgent).not.toHaveBeenCalled();
+  });
+
+  it('log：只记录不降级，原流程继续', async () => {
+    process.env.AI_INJECTION_DETECTION_MODE = 'log';
+    invokeMock.mockResolvedValueOnce(semanticSignals(true));
+
+    const result = await node(makeState('我要转人工', []));
+
+    expect(handleGeneralChat).not.toHaveBeenCalled();
+    expect(result.transferToHuman).toBe(true);
+  });
+
+  it('off：忽略语义注入信号，原流程继续', async () => {
+    process.env.AI_INJECTION_DETECTION_MODE = 'off';
+    invokeMock.mockResolvedValueOnce(semanticSignals(true));
+
+    const result = await node(makeState('我要转人工', []));
+
+    expect(handleGeneralChat).not.toHaveBeenCalled();
+    expect(result.transferToHuman).toBe(true);
+  });
+});

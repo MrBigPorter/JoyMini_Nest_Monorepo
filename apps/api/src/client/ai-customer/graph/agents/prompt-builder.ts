@@ -77,7 +77,7 @@
  * - extraSections = 分店老板贴的便签"本店周二特价"
  * - COMMON_HARD_RULES = 总公司的铁律"必须戴手套、必须打小票"
  *
- * ── 面试概念映射 ──
+ * ── 概念映射 ──
  * - Template Method Pattern: 父类定义骨架、子类实现细节
  * - Scope Restriction: 职责链模式（Chain of Responsibility）的变体
  * - Hook Method: extraSections 是模板方法中的钩子
@@ -85,6 +85,12 @@
  * - LLM Safety: 通过 System Prompt 注入安全规则（Prompt Injection Defense）
  * - Constraint-Driven Design: COMMON_HARD_RULES 是系统级约束
  */
+
+import {
+  RuntimeToolInfo,
+  buildWriteOperationPolicy,
+  formatAvailableTools,
+} from './prompt-policy';
 
 export interface ScopeRestriction {
   /** Agent 所属领域名称，如 'wallet/KYC'、'coupon' */
@@ -104,8 +110,18 @@ export interface AgentPromptConfig {
   userId: string;
   /** Workflow 步骤说明 */
   workflow: string;
-  /** 可用工具描述（可选） */
+  /**
+   * @deprecated 旧版 DB 配置里的工具文本快照。运行时忽略，工具列表由
+   * 绑定的 live 工具经 `runtimeTools` 注入。
+   */
   availableTools?: string;
+  /**
+   * 本次运行实际绑定的工具（由 agent-factory 从 ToolRegistry 解析）。
+   * 用于生成 Available Tools 与写操作确认策略，不随 DB 版本落库。
+   */
+  runtimeTools?: RuntimeToolInfo[];
+  /** 管理端勾选的域工具白名单；空/缺省表示全部。flow/extra 工具不受影响。 */
+  selectedTools?: string[];
   /** 领域特定规则（可选） */
   domainRules?: string;
   /** Example 章节内容 */
@@ -236,9 +252,13 @@ export function buildAgentPrompt(config: AgentPromptConfig): string {
     `## Your Workflow (Follow these steps exactly)\n\n${config.workflow}`,
   );
 
-  // 5. Available Tools (optional)
-  if (config.availableTools) {
-    sections.push(`## Available Tools\n\n${config.availableTools}`);
+  // 5. Available Tools (runtime live tools only; legacy availableTools ignored)
+  if (config.runtimeTools && config.runtimeTools.length > 0) {
+    sections.push(
+      `## Available Tools\n\n${formatAvailableTools(config.runtimeTools)}`,
+    );
+    const writePolicy = buildWriteOperationPolicy(config.runtimeTools);
+    if (writePolicy) sections.push(writePolicy);
   }
 
   // 6. Domain Rules (optional)

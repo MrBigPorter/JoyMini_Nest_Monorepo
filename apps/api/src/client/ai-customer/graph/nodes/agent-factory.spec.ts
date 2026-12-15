@@ -30,6 +30,7 @@ function makeRegistry() {
         : [{ name: 'getWalletBalance' }],
     ),
     getWriteToolNames: jest.fn(() => []),
+    getCapability: jest.fn(() => ({ kind: 'read' })),
   };
 }
 
@@ -100,6 +101,53 @@ describe('runStandardAgent · flowState 接通', () => {
     expect(initialMessages[0].content).toContain('You are wallet assistant');
     expect(initialMessages[1].content).toContain('activeEntity: 包包');
     expect(initialMessages[1].content).toContain('苹果手机 -> 包包');
+  });
+
+  it('selectedTools 只保留白名单域工具，flow/extra 保留并告警未知名称', async () => {
+    const registry = {
+      getToolsByTag: jest.fn((tag: string) =>
+        tag === 'flow'
+          ? [{ name: 'updateFlowData', description: 'flow data' }]
+          : [
+              { name: 'getWalletBalance', description: 'Read balance' },
+              { name: 'applyWithdraw', description: 'Submit withdrawal' },
+            ],
+      ),
+      getCapability: jest.fn((name: string) => ({
+        kind: name === 'applyWithdraw' ? 'write' : 'read',
+      })),
+      getWriteToolNames: jest.fn(() => ['applyWithdraw']),
+    };
+    const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+
+    await runStandardAgent({
+      userId: 'u1',
+      messages: [],
+      promptConfig: {
+        ...promptConfig,
+        selectedTools: ['getWalletBalance', 'missingTool'],
+      } as any,
+      tag: 'wallet',
+      agentName: 'wallet',
+      llmConfig: {} as any,
+      registry: registry as any,
+      logger: logger as any,
+      extraTools: [{ name: 'extraTool', description: 'extra' }] as any,
+    });
+
+    const loopOptions = (runAgentLoop as jest.Mock).mock.calls[0][0];
+    expect(loopOptions.tools.map((t: any) => t.name)).toEqual([
+      'getWalletBalance',
+      'updateFlowData',
+      'extraTool',
+    ]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('missingTool'),
+    );
+    const systemPrompt = loopOptions.initialMessages[0].content;
+    expect(systemPrompt).toContain('getWalletBalance');
+    expect(systemPrompt).not.toContain('applyWithdraw');
+    expect(systemPrompt).not.toContain('Write Operations');
   });
 
   it('不再强制关闭 flowContext：prompt 里出现当前流程状态', async () => {

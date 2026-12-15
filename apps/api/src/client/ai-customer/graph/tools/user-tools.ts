@@ -192,14 +192,13 @@ export const createUserTools = (
     },
     /**
      * 新增收货地址（写操作）
-     * 注意：必须两阶段确认，先展示预览，用户确认后再执行
+     * 写工具会被系统截停渲染成确认卡，用户点确认后才执行
      *
-     * 工作流（类似取款表单流程）：
+     * 工作流：
      * 1. AI 先调 getUserProfile 预填 contactName 和 phone
      * 2. 逐个问用户 province, city, barangay
      * 3. 问 fullAddress（街道楼栋等）
-     * 4. 展示预览，等用户确认
-     * 5. 调 createAddress 执行
+     * 4. 必填齐全后立即调 createAddress → 系统弹确认卡
      */
     {
       tool: tool(
@@ -258,7 +257,7 @@ export const createUserTools = (
         {
           /**
            * 新增收货地址（写操作）
-           * 注意：必须两阶段确认，先展示预览，用户确认后再执行
+           * 写工具会被系统截停渲染成确认卡，用户点确认后才执行
            */
           name: 'createAddress',
           schema: z.object({
@@ -302,7 +301,7 @@ export const createUserTools = (
               .describe('Whether to set as default address'),
           }),
           description:
-            'Create a new delivery address (text-based region names). **IMPORTANT: Two-phase flow required: 1) First call getUserProfile to pre-fill name/phone, 2) Collect info naturally one field at a time (like a form), 3) Show preview for confirmation, 4) Only call this on user confirmation.**',
+            'Create a new delivery address using text-based region names. Requires contactName, phone, province, city, barangay and fullAddress; label and isDefault are optional.',
         },
       ),
       displayName: 'Saving new address...',
@@ -311,7 +310,7 @@ export const createUserTools = (
     },
     /**
      * 修改收货地址（写操作）
-     * 注意：必须两阶段确认
+     * 写工具会被系统截停渲染成确认卡，用户点确认后才执行
      */
     {
       tool: tool(
@@ -438,7 +437,7 @@ export const createUserTools = (
               .describe('Whether to set as default address'),
           }),
           description:
-            'Update an existing delivery address. Text-based region names supported. **IMPORTANT: First show a preview of the changes to the user and ask for confirmation before updating.**',
+            'Update an existing delivery address. Text-based region names supported. Requires addressId and at least one field to change.',
         },
       ),
       displayName: 'Updating address...',
@@ -447,7 +446,7 @@ export const createUserTools = (
     },
     /**
      * 删除收货地址（写操作）
-     * 注意：必须两阶段确认
+     * 写工具会被系统截停渲染成确认卡，用户点确认后才执行
      */
     {
       tool: tool(
@@ -491,7 +490,7 @@ export const createUserTools = (
               ),
           }),
           description:
-            'Delete a delivery address by addressId. **IMPORTANT: Confirm with the user before deleting.** Show the address details first and ask for confirmation; include the address label when known so the confirmation card identifies the address.',
+            'Delete a delivery address by addressId. Include the address label when known so the card identifies the address.',
         },
       ),
       displayName: 'Deleting address...',

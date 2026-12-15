@@ -25,6 +25,8 @@ import { HAS_CJK_RE, isNonEnglishQuery } from './query-language';
 const logger = new Logger('QueryRewrite');
 
 export const REWRITE_CACHE_PREFIX = 'rag:rewrite:';
+/** 改写 prompt 版本：进入缓存键，prompt 更新后旧缓存自动失效。 */
+export const REWRITE_PROMPT_VERSION = 'v2';
 export const REWRITE_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
 /** 默认改写超时；可由 `retrieval.rewriteTimeoutMs` 覆盖。 */
 export const REWRITE_TIMEOUT_MS = 1_200;
@@ -38,6 +40,9 @@ const REWRITE_PROMPT = ChatPromptTemplate.fromMessages([
       'You translate a customer-support question into a short English search query.',
       'Rules:',
       '- Output ONE line, no quotes, no explanation.',
+      '- Translate faithfully: preserve every object and the exact user intent; do not summarize, reinterpret, or change the action.',
+      '- Preserve question intent explicitly: when the source asks how to ask a question, keep the word "question" (do not shorten "ask a question" to just "ask" or turn it into another action).',
+      '- Keep question words (how, where, when, why) and nouns from the original.',
       '- Keep product names, order numbers and amounts as they are.',
       '- If the question is already English, return it unchanged.',
       '- If the question is not a business question, return it unchanged.',
@@ -76,7 +81,7 @@ export function buildRewriteCacheKey(question: string): string {
     .update(normalizeQuery(question))
     .digest('hex')
     .slice(0, 32);
-  return `${REWRITE_CACHE_PREFIX}${digest}`;
+  return `${REWRITE_CACHE_PREFIX}${REWRITE_PROMPT_VERSION}:${digest}`;
 }
 
 /** 模型输出清理：只留第一行、去掉包裹引号、限长。 */

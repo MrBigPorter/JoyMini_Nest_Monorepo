@@ -32,7 +32,11 @@ import {
   saveAccounts,
 } from "./provision.mjs";
 import { createAdminApi, readBackendEnv } from "./admin.mjs";
-import { confirmReplyFor, createAnswerDriver } from "./answers.mjs";
+import {
+  confirmReplyFor,
+  createAnswerDriver,
+  isConfirmationInvite,
+} from "./answers.mjs";
 import { createClientSession } from "./client.mjs";
 import {
   buildActionCases,
@@ -82,6 +86,22 @@ import {
 
 const CASE_DIR_NAME = "cases";
 const MULTI_PAIR_DEFAULT = 20;
+
+/**
+ * 写动作兜底同意轮是否该发：还没拿到确认卡、用例期望确认，并且 AI 最后一句
+ * 确实在邀请确认（缺必填字段时不算）。
+ */
+export function shouldSendFallbackConsent({
+  rawConfirm = null,
+  expectConfirm = false,
+  lastReplyText = "",
+} = {}) {
+  return (
+    !rawConfirm &&
+    Boolean(expectConfirm) &&
+    isConfirmationInvite(lastReplyText)
+  );
+}
 
 /** 后端 AI 配额耗尽时的兜底话术（日配额 / 会话配额共用同一句）。 */
 export function isQuotaReply(text) {
@@ -402,6 +422,7 @@ function baseResult(testCase) {
     action: testCase.action ?? null,
     assert: testCase.assert ?? null,
     expect: testCase.expect ?? null,
+    mustMention: testCase.mustMention ?? null,
     lang: testCase.lang ?? null,
     domain: testCase.domain ?? null,
     sourceType: testCase.sourceType ?? null,
@@ -523,13 +544,14 @@ async function runActionCase(runtime, testCase, session) {
   }
 
   // AI 按表单流追问（地址增改就是这种工具）时，用户要真的逐条回答；
-  // 最多 6 轮，答完仍没卡就退回到「确认」同意轮。
+  // 地址字段是逐个问的，追问轮数要覆盖到补齐全部必填字段后再确认。
+  const MAX_FOLLOW_UP_STEPS = 12;
   const answerNext = createAnswerDriver({
     action: testCase.action,
     slots: fixture?.slots ?? {},
     label: testCase.verify?.label,
   });
-  for (let step = 0; !rawConfirm && step < 6; step += 1) {
+  for (let step = 0; !rawConfirm && step < MAX_FOLLOW_UP_STEPS; step += 1) {
     const replyText = rounds[rounds.length - 1]?.reply?.content ?? "";
     const answer = answerNext(replyText);
     if (!answer) break;
@@ -539,8 +561,16 @@ async function runActionCase(runtime, testCase, session) {
     if (raw.outcome === "confirm") rawConfirm = raw.confirm;
   }
 
-  // 场景问句没让模型发卡时，允许一次「确认」同意轮（补同意，不改题）
-  if (!rawConfirm && testCase.expectConfirm) {
+  // 场景问句没让模型发卡时，允许一次「确认」同意轮（补同意，不改题）；
+  // 但只在 AI 确实在邀请确认时发，避免在还缺必填字段时替用户硬确认。
+  const lastReplyText = rounds[rounds.length - 1]?.reply?.content ?? "";
+  if (
+    shouldSendFallbackConsent({
+      rawConfirm,
+      expectConfirm: testCase.expectConfirm,
+      lastReplyText,
+    })
+  ) {
     const { raw, round } = await sendTurn(
       runtime,
       session,

@@ -261,11 +261,13 @@ describe('Layer 2: Prompt Template Output Validation', () => {
       );
     });
 
-    test('includes Available Tools when provided', () => {
+    test('includes Available Tools from runtime tools', () => {
       const promptWithTools = buildAgentPrompt({
         ...walletConfig,
-        availableTools:
-          '- getWalletBalance: Get current wallet balance\n- requestWithdrawOtp: Request OTP for withdrawal',
+        runtimeTools: [
+          { name: 'getWalletBalance', description: 'Get current wallet balance', kind: 'read' },
+          { name: 'requestWithdrawOtp', description: 'Request OTP for withdrawal', kind: 'internal' },
+        ],
       });
       expect(promptWithTools).toContain('Available Tools');
       expect(promptWithTools).toContain('getWalletBalance');

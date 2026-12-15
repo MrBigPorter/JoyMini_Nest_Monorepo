@@ -1,0 +1,68 @@
+{
+  "run_at": "2026-12-16T02:09:44",
+  "base_url": "http://localhost:3000/api/v1",
+  "golden_file": "/tmp/rz18.jsonl",
+  "limit": 1,
+  "summary": {
+    "total": 1,
+    "rag_answers": 1,
+    "with_sources_rate": 1.0,
+    "citation_rate": 1.0,
+    "numeric_rows": 1,
+    "numeric_support_rate": 1.0,
+    "expected_source_hit_rate": 1.0,
+    "avg_sources": 3.0,
+    "p50": 5587,
+    "p95": 5587,
+    "intents": {
+      "order": 1
+    }
+  },
+  "rows": [
+    {
+      "id": "rz18",
+      "query": "paano magtanong sa seller?",
+      "expectedDocIds": [
+        "product-faq"
+      ],
+      "intent": "order",
+      "answer": "If your question isn't answered here, please contact support with:\n1. The **product name or link**.\n2. Your specific question.\n3. Any relevant **screenshots**.\n\nRegarding your question about how to ask a seller: our policy documents do not include a specific procedure for contacting or messaging a seller. The documents do mention that if a seller sends inappropriate messages, you can report them via the chat/conversation (open the chat, tap and hold the message, select \"Report,\" choose the reason, and submit) — but they do not describe how to initiate a question to a seller.\n\nFor help with contacting a seller, please reach out to customer support using the details above. You can contact support via:\n- **In-App Chat**: Account → Help → Chat with us (24/7)\n- **Email**: support@joymini.com (response within 24 hours)\n- **Phone**: 02-8888-7777 (Mon-Sat, 9AM-6PM)\n- **Facebook**: fb.com/JoyMiniPH (Mon-Sat, 9AM-6PM)\n- **Messenger**: m.me/JoyMiniPH (Mon-Sat, 9AM-6PM)\n\nare you asking how to contact a seller about an existing order, or looking for general guidance on messaging sellers?",
+      "sources": [
+        {
+          "chunkId": "cmxj5sbl200xvo04aeelx1bmx",
+          "documentId": "cmwbxvgze008omj3eyujq35dy",
+          "docId": "report-seller",
+          "title": "Report a Seller or Listing",
+          "domain": "common",
+          "score": 0.14211323,
+          "content": "### Report a Product Listing\n\n1. Go to the **product page**.\n2. Tap the **flag icon** (⚑) or **\"Report\"** button near the listing.\n3. Select the **violation type** from the list.\n4. Add any **additional details** or evidence (optional but helpful).\n5. Tap **Submit**.\n\n### Report a Seller\n\n1. Go to the **seller's store page**.\n2. Tap the **three dots** (⋯) or **\"More\"** menu.\n3. Select **\"Report Seller\"**.\n4. Choose the **reason** for reporting.\n5. Add details and evidence.\n6. Tap **Submit**.\n\n### Report a Message\n\nIf a seller sends inappropriate messages:\n1. Open the **chat/conversation** with the seller.\n2. Tap and hold the message.\n3. Select **\"Report\"**.\n4. Choose the reason.\n5. Submit.\n\n…\n\n### \"Can I report anonymously?\"\nYes, all reports are anonymous.\n\n### \"What if I accidentally submitted a false report?\"\nContact support immediately to withdraw the report. Accidental false reports have no penalty if corrected promptly.\n\n### \"Can I report a buyer?\"\nYes, sellers can report buyers for harassment, false claims, or fraud using the same process.\n\n### \"How do I know if action was taken?\"\nYou will receive a notification. We cannot share specific details about actions taken against other accounts.\n\n### \"What if the same seller violates again after being penalized?\"\nReport again. Repeat violations result in **escalating penalties**, including permanent account suspension.\n\n…\n\nIf you receive a notification that your listing or account has been reported:\n\n1. **Review your listing**"
+        },
+        {
+          "chunkId": "cmxj5se9h0140o04a9paa4c2j",
+          "documentId": "cmwbxmcah004tmj3eqaxdl8cz",
+          "docId": "product-faq",
+          "title": "Product FAQ",
+          "domain": "product",
+          "score": 0.12294591,
+          "content": "If your question is not answered here, contact support with:\n1. The **product name or link**.\n2. Your specific question.\n3. Any relevant **screenshots**.\n\nSee [Contact Support](../common/contact-support.en.md).\n\n…\n\n### \"How do I find the right product for me?\"\n\n| If you want... | Try this |\n|:---------------|:---------|\n| Specific product | Use **search** with the product name or keyword. |\n| Browse categories | Go to **Categories** and explore by department. |\n| Best sellers | Check **Hot Products** for trending items. |\n| Best value | Sort by **Price: Low to High** or look for **Flash Sale** items. |\n| New arrivals | Sort by **Newest** on category pages. |\n| Recommendations | Check your **Recommended for You** section on the home page. |\n\n### \"How do I know if a product is good quality?\"\n\n1. **Check reviews and ratings** — other buyers' experiences are the best indicator.\n2. **Check seller rating** — verified sellers with high ratings are more reliable.\n3. **Look for verified badges** — products from authorized distributors are marked.\n4. **Check product photos** — detailed photos from multiple angles indicate confidence in the product.\n5. **Read the description carefully** — materials, dimensions, and features are listed.\n\n### \"Are the product photos accurate?\"\n\nWe require sellers to provide **actual product photos**. However:\n- Colors may vary slightly due to **monitor settings**.\n- For fashion items, **model photos** may show the item styled differently.\n- Check **custom"
+        },
+        {
+          "chunkId": "cmxj5san700vyo04alc0sk2kg",
+          "documentId": "cmwbx7msa0002mj3e8ccaamhw",
+          "docId": "contact-support",
+          "title": "Contact Support",
+          "domain": "common",
+          "score": 0.07617606,
+          "content": "| Method | Details | Availability |\n|:-------|:--------|:-------------|\n| **In-App Chat** | Account → Help → Chat with us | 24/7 |\n| **Email** | support@joymini.com | Response within 24 hours |\n| **Phone** | 02-8888-7777 | Mon-Sat, 9AM-6PM |\n| **Facebook** | fb.com/JoyMiniPH | Mon-Sat, 9AM-6PM |\n| **Messenger** | m.me/JoyMiniPH | Mon-Sat, 9AM-6PM |\n\n…\n\n| Issue | Where to Go |\n|:------|:------------|\n| Track order | My Orders → Select order |\n| Cancel order | My Orders → Cancel (before shipped) |\n| Request return | My Orders → Request Return |\n| Change address | My Orders → Edit Address (before shipped) |\n| Reset password | Login → Forgot Password |\n| Check coupon status | Account → My Vouchers |\n| Update profile | Account → Profile |\n| View wallet history | Account → Wallet → History |"
+        }
+      ],
+      "hasSources": true,
+      "cited": true,
+      "numericTotal": 15,
+      "numericUnsupported": [],
+      "expectedHit": true,
+      "latencyMs": 5587,
+      "error": null
+    }
+  ]
+}

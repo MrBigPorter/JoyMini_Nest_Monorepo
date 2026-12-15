@@ -70,6 +70,7 @@ function makeRegistry() {
   return {
     getToolsByTag: jest.fn(() => [{ name: 'getWalletBalance' }]),
     getWriteToolNames: jest.fn(() => []),
+    getCapability: jest.fn(() => ({ kind: 'read' })),
   };
 }
 

@@ -74,14 +74,40 @@ describe('buildAgentPrompt', () => {
     expect(prompt).not.toContain(minimalConfig.domainRules ?? '__NONEXISTENT__');
   });
 
-  it('includes Available Tools when provided', () => {
+  it('includes Available Tools from runtime tools, ignoring legacy availableTools snapshot', () => {
     const prompt = buildAgentPrompt({
       ...minimalConfig,
-      availableTools: '1. **Tool A** - Does X\n2. **Tool B** - Does Y',
+      availableTools: '1. **Legacy Snapshot Tool** - Should be ignored',
+      runtimeTools: [
+        { name: 'ToolA', description: 'Does X', kind: 'read' },
+        { name: 'ToolB', description: 'Does Y', kind: 'read' },
+      ],
     });
     expect(prompt).toContain('## Available Tools');
-    expect(prompt).toContain('Tool A');
-    expect(prompt).toContain('Tool B');
+    expect(prompt).toContain('**ToolA** - Does X');
+    expect(prompt).toContain('**ToolB** - Does Y');
+    expect(prompt).not.toContain('Legacy Snapshot Tool');
+  });
+
+  it('injects the canonical write operation policy only when a write tool is bound', () => {
+    const readOnly = buildAgentPrompt({
+      ...minimalConfig,
+      runtimeTools: [{ name: 'getThing', description: 'read', kind: 'read' }],
+    });
+    expect(readOnly).not.toContain('## Write Operations (System-Enforced)');
+
+    const withWrite = buildAgentPrompt({
+      ...minimalConfig,
+      runtimeTools: [
+        { name: 'getThing', description: 'read', kind: 'read' },
+        { name: 'createThing', description: 'write', kind: 'write' },
+      ],
+    });
+    expect(withWrite).toContain('## Write Operations (System-Enforced)');
+    expect(withWrite).toContain('`createThing`');
+    expect(withWrite).toContain('confirmation card');
+    expect(withWrite).toContain('Do NOT ask for a separate textual confirmation');
+    expect(withWrite).toContain('Do NOT ask for optional fields');
   });
 
   it('includes Display Format when provided', () => {

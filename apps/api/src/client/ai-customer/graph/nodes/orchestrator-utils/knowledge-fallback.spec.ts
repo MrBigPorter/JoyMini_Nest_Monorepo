@@ -29,6 +29,15 @@ describe('isInformationalQuestion', () => {
       expect(isInformationalQuestion(input)).toBe(false);
     },
   );
+
+  it('正则漏判时由语义信号兜底为信息题', () => {
+    expect(
+      isInformationalQuestion('那个钱啥时候能到', { informational: true }),
+    ).toBe(true);
+    expect(
+      isInformationalQuestion('那个钱啥时候能到', { informational: false }),
+    ).toBe(false);
+  });
 });
 
 describe('shouldConsultKnowledge', () => {

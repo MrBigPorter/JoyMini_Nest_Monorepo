@@ -3,6 +3,8 @@ import {
   hasCjk,
   normalizeQuery,
   QueryRewriteService,
+  REWRITE_CACHE_PREFIX,
+  REWRITE_PROMPT_VERSION,
   sanitizeRewrite,
 } from './query-rewrite.service';
 
@@ -34,6 +36,9 @@ describe('query rewrite helpers', () => {
     );
     expect(buildRewriteCacheKey('抽奖券')).not.toBe(
       buildRewriteCacheKey('退款'),
+    );
+    expect(buildRewriteCacheKey('抽奖券')).toContain(
+      `${REWRITE_CACHE_PREFIX}${REWRITE_PROMPT_VERSION}:`,
     );
   });
 
@@ -120,6 +125,21 @@ describe('QueryRewriteService', () => {
       'how to get lucky draw tickets',
     );
     expect(runModel).not.toHaveBeenCalled();
+  });
+
+  it('prompt 版本升级后不命中旧版缓存', async () => {
+    const legacyKey = `${REWRITE_CACHE_PREFIX}legacy-digest`;
+    const redis = fakeRedis({ [legacyKey]: 'how to ask the seller?' });
+    const runModel = jest.fn(async () => 'how to ask seller a question');
+    const service = new QueryRewriteService(llmConfig, redis, { runModel });
+
+    await expect(service.rewrite('paano magtanong sa seller?')).resolves.toBe(
+      'how to ask seller a question',
+    );
+    expect(runModel).toHaveBeenCalledTimes(1);
+    expect(redis.set.mock.calls[0][0]).toBe(
+      buildRewriteCacheKey('paano magtanong sa seller?'),
+    );
   });
 
   it('模型失败时返回 null，不抛异常', async () => {

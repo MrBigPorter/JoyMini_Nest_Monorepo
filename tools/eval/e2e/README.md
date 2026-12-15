@@ -44,7 +44,7 @@ node --test tools/eval/e2e/*.test.mjs
 E2E_KINDS=knowledge,action E2E_LIMIT=3 E2E_ACTIONS=claim_coupon \
   node tools/eval/e2e/run.mjs
 
-# 全量（约 20–35 分钟，主要受全局限流约束）
+# 全量（默认并发 8、harness 侧不限流；耗时取决于模型响应速度）
 node tools/eval/e2e/run.mjs
 
 # 断点续跑（复用 .runtime/cases/ 里已完成的用例）
@@ -91,8 +91,8 @@ node tools/eval/e2e/rejudge.mjs tools/eval/e2e/reports/<run>/detail.json --with-
 | `E2E_ACCOUNT_COUNT` | `12` | 真实注册账号数（1–40） |
 | `E2E_FIXTURE_ACCOUNTS` | `3` | 前置业务数据建在几个账号上（动作/读类/边界用例在它们之间轮转） |
 | `E2E_FIXTURE_ACCOUNT_OFFSET` | `0` | 从账号池第几个开始挑 fixture 账号；当日配额被知识题烧完时换一批 |
-| `E2E_CONCURRENCY` | `4` | 并发用例数（1–8） |
-| `E2E_HTTP_PER_MINUTE` | `50` | 客户端 + admin + judge 合计上限（5–240；dev 全局限流已放宽到 600/分时可提速） |
+| `E2E_CONCURRENCY` | `8` | 并发用例数（1–40） |
+| `E2E_HTTP_PER_MINUTE` | `0` | harness 侧客户端 + admin + judge 合计节流；`0` = 不限流，正数范围 1–240（只影响测试脚本，不改后端限流） |
 | `E2E_LIMIT` | `0` | 知识题条数（0 = 全部 195） |
 | `E2E_MULTI_LIMIT` | `20` | 多轮配对数 |
 | `E2E_KINDS` | 全部 | `knowledge,multi,action,read,boundary` 子集 |
@@ -112,8 +112,10 @@ node tools/eval/e2e/rejudge.mjs tools/eval/e2e/reports/<run>/detail.json --with-
 | `EVAL_DATASET_SOURCE` | `db` | 数据集主源：`db`（管理端数据集）或 `jsonl`（回切开关，仅导入导出/演练） |
 | `EVAL_GOLDEN_DATASET` | `golden-kb` | DB 数据集名；导入、导出、双读比对与 run 共用 |
 
-后端全局限流是 60 次/分/IP，client、admin、judge 三类请求共用同一个节流器。
-调高 `E2E_HTTP_PER_MINUTE` 只会撞 429，不会更快。
+测试默认不做 harness 侧节流（`E2E_HTTP_PER_MINUTE=0`），client、admin、judge
+三类请求共用同一节流器。后端全局限流（生产默认 60 次/分/IP，本地 dev 由
+`THROTTLE_LIMIT_PER_MIN` 配置）不受影响；若后端限流生效导致 429，harness 会
+按重试计数，不会改后端配置。需要还原限速时显式传 `E2E_HTTP_PER_MINUTE`。
 
 ### 服务端变量（API 容器，不是 harness）
 
@@ -544,7 +546,7 @@ admin 余额调整、客户端单人下单（异步发抽奖券）、客户端�
 - 发送走 `POST /v1/chat/message`（客户端生成 UUID），回复走 Socket `dispatch`。
 - 超时会 `PATCH .../handler {mode:'ai'}` 把会话切回 AI 再重发一次，轮次里标
   `rescued: true`，不把重发成功伪装成一次成功。
-- socket 发送令牌桶 1/s（突发 6）由后端限制；用例并发 4、每账号互斥。
+- socket 发送令牌桶 1/s（突发 6）由后端限制；用例默认并发 8、每账号互斥。
 - socket.io 开启自动重连：断线后重建连接并重新 `join_chat` 当前会话。等待
   回答期间掉线会立刻结束该轮（`outcome: disconnected`），重连后重发一次，
   轮次标 `socketDropped` —— 不把「连接掉了」算成「AI 不回」。全量跑时出现过
