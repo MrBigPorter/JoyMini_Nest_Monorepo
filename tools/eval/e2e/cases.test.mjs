@@ -7,6 +7,7 @@ import {
   buildKnowledgeCases,
   buildReadCases,
   loadGoldens,
+  MULTI_EXPECTED_GROUNDING,
   pairMultiTurn,
   parseGoldenLines,
   renderSlots,
@@ -160,6 +161,47 @@ test("pairMultiTurn：确定性配对、两轮都是既有题、不重复使用"
       assert.ok(!used.has(id), `重复配对 ${id}`);
       used.add(id);
     }
+  }
+});
+
+test("pairMultiTurn：4 对预期非知识库用例带标注，其余对不误标", () => {
+  const all = loadGoldens();
+  const answerById = new Map(all.map((item) => [item.id, item.expectedAnswer]));
+  const { positive } = splitGoldens(all);
+  const pairs = pairMultiTurn(positive, { maxPairs: 20 });
+  const byId = new Map(pairs.map((item) => [item.id, item]));
+
+  const expected = {
+    "multi:r41+r42": "fallback",
+    "multi:r08+r48": "tool",
+    "multi:r82+rz33": "tool",
+    "multi:r83+rz35": "tool",
+  };
+  assert.deepEqual(
+    Object.keys(MULTI_EXPECTED_GROUNDING).sort(),
+    Object.keys(expected).sort(),
+  );
+
+  for (const [id, kind] of Object.entries(expected)) {
+    const pair = byId.get(id);
+    assert.ok(pair, `缺少 multi 用例 ${id}`);
+    assert.equal(pair.expectedGroundingKind, kind, id);
+    assert.equal(
+      pair.expectedGroundingReason,
+      MULTI_EXPECTED_GROUNDING[id].reason,
+      id,
+    );
+    assert.ok(pair.expectedGroundingReason.length > 0, id);
+    // 标注不改变既定配对与参照答案
+    const secondId = id.replace("multi:", "").split("+")[1];
+    assert.equal(pair.turns.length, 2, id);
+    assert.equal(pair.expectedAnswer, answerById.get(secondId) ?? null, id);
+  }
+
+  for (const pair of pairs) {
+    if (pair.id in expected) continue;
+    assert.equal(pair.expectedGroundingKind, undefined, pair.id);
+    assert.equal(pair.expectedGroundingReason, undefined, pair.id);
   }
 });
 

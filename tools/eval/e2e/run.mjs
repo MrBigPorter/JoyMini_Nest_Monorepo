@@ -426,6 +426,8 @@ function baseResult(testCase) {
     lang: testCase.lang ?? null,
     domain: testCase.domain ?? null,
     sourceType: testCase.sourceType ?? null,
+    expectedGroundingKind: testCase.expectedGroundingKind ?? null,
+    expectedGroundingReason: testCase.expectedGroundingReason ?? null,
     manualQuestion: Boolean(testCase.manualQuestion),
     /** v5 correctness 的参照物；随 detail.json 落盘，供离线重判复用。 */
     expectedAnswer: testCase.expectedAnswer ?? null,

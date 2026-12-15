@@ -117,6 +117,32 @@ function pairKey(item) {
 }
 
 /**
+ * 已确认的 multi 预期非知识库路径。
+ *
+ * 这些配对第二轮在运行时按设计走工具或转人工兜底，知识库 golden 答案不适用
+ * （goldenAgreement.applicable=false 属于预期结果，不是失败）。
+ * 仅用于标注与报告透传，不改变用例数量、expectedAnswer、指标分母或数据集指纹。
+ */
+export const MULTI_EXPECTED_GROUNDING = Object.freeze({
+  "multi:r41+r42": Object.freeze({
+    kind: "fallback",
+    reason: "transfer_to_human_offline_handoff",
+  }),
+  "multi:r08+r48": Object.freeze({
+    kind: "tool",
+    reason: "coupon_status_triggers_get_user_coupons",
+  }),
+  "multi:r82+rz33": Object.freeze({
+    kind: "tool",
+    reason: "coupon_expiry_triggers_get_user_coupons",
+  }),
+  "multi:r83+rz35": Object.freeze({
+    kind: "tool",
+    reason: "coupon_use_triggers_user_coupons",
+  }),
+});
+
+/**
  * 多轮配对（确定性）：
  * 1. 先按「同一组 expectedDoc」分组，组内按 id 排序相邻配对；
  * 2. 不够再按 domain 分组补足；
@@ -149,8 +175,10 @@ export function pairMultiTurn(items, { maxPairs = 20 } = {}) {
         const second = group[index + 1];
         taken.add(first.id);
         taken.add(second.id);
+        const id = `multi:${first.id}+${second.id}`;
+        const expectedGrounding = MULTI_EXPECTED_GROUNDING[id];
         pairs.push({
-          id: `multi:${first.id}+${second.id}`,
+          id,
           kind: "multi",
           turns: [first.query, second.query],
           expectedDocIds: [
@@ -163,6 +191,12 @@ export function pairMultiTurn(items, { maxPairs = 20 } = {}) {
           lang: first.lang,
           sourceType: "paired-golden",
           pairing: key,
+          ...(expectedGrounding
+            ? {
+                expectedGroundingKind: expectedGrounding.kind,
+                expectedGroundingReason: expectedGrounding.reason,
+              }
+            : {}),
         });
       }
       if (pairs.length >= maxPairs) return true;

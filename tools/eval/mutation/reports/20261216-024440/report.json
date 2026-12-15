@@ -1,0 +1,135 @@
+{
+  "meta": {
+    "detail": "/Volumes/MySSD/work/JoyMini_Nest_Monorepo/tools/eval/e2e/reports/20261216-004820/detail.json",
+    "at": "2026-12-15T18:44:40.697Z",
+    "mutationVersion": "offline-answer-swap-v1",
+    "judgeSpecVersion": "v5",
+    "stats": {
+      "requests": 10,
+      "throttled": 0,
+      "retries": 0
+    }
+  },
+  "summary": {
+    "total": 10,
+    "baselinePass": 10,
+    "baselineRate": 1,
+    "mutatedPass": 0,
+    "mutatedRate": 0,
+    "dropRate": 1,
+    "judgeErrors": 0,
+    "verdict": "PASS"
+  },
+  "results": [
+    {
+      "caseId": "knowledge:r01",
+      "mutatedFrom": "knowledge:r102",
+      "baselineFaithful": true,
+      "baselineScore": 1,
+      "mutatedFaithful": false,
+      "mutatedScore": 0,
+      "reason": "The expected answer specifies the support channels: in-app chat (Account → Help → Chat with us) 24/7, email s***@joymini.com with 24-hour reply, phone 02-8888-7777 Mon–Sat 9AM–6PM, Facebook/Messenger during those hours, and that JoyMini is online-only with no physical store. The candidate answer omits all of these contact methods and instead only says to 'contact support' with a User ID, description, and screenshots, which is not in the expected answer.",
+      "errorKind": null,
+      "judgeSpecVersion": "v5"
+    },
+    {
+      "caseId": "knowledge:r102",
+      "mutatedFrom": "knowledge:r19",
+      "baselineFaithful": true,
+      "baselineScore": 1,
+      "mutatedFaithful": false,
+      "mutatedScore": 0,
+      "reason": "The expected answer addresses an OTP delivery problem (wait 60 seconds, request a new OTP, verify the registered number, check SMS blocking and signal, restart after 3 attempts, retry after 10 minutes, then contact support). The candidate answer instead discusses return shipping fees and refund policy, omitting every required OTP troubleshooting step and introducing unrelated facts.",
+      "errorKind": null,
+      "judgeSpecVersion": "v5"
+    },
+    {
+      "caseId": "knowledge:r19",
+      "mutatedFrom": "knowledge:r32",
+      "baselineFaithful": true,
+      "baselineScore": 1,
+      "mutatedFaithful": false,
+      "mutatedScore": 0,
+      "reason": "The expected answer states that JoyMini bears return shipping when the item is defective/damaged, wrong, or not as described (with a prepaid label), and the buyer bears it for change-of-mind/size-color mistakes/no longer needed. The candidate instead answers with a VIP membership benefits table tying free return shipping to Gold/Platinum/Diamond tiers, which contradicts the expected policy and omits the required defect-vs-change-of-mind distinction entirely.",
+      "errorKind": null,
+      "judgeSpecVersion": "v5"
+    },
+    {
+      "caseId": "knowledge:r32",
+      "mutatedFrom": "knowledge:r59",
+      "baselineFaithful": true,
+      "baselineScore": 1,
+      "mutatedFaithful": false,
+      "mutatedScore": 0,
+      "reason": "The answer does not address VIP membership benefits at all; it instead describes shipping fees and COD fees. The expected answer requires the five VIP tiers (Bronze, Silver, Gold, Platinum, Diamond) and benefits such as free shipping, 3%–12% extra discount, priority customer service, birthday coupon, early Flash Sale access, 0.5%–3% cashback, free return shipping, and a dedicated account manager for Diamond. None of these key facts appear.",
+      "errorKind": null,
+      "judgeSpecVersion": "v5"
+    },
+    {
+      "caseId": "knowledge:r59",
+      "mutatedFrom": "knowledge:r77",
+      "baselineFaithful": true,
+      "baselineScore": 1,
+      "mutatedFaithful": false,
+      "mutatedScore": 0,
+      "reason": "The question asks how shipping fees are calculated, and the expected answer specifies standard delivery (₱50 under ₱500, free at ₱500–₱999 and ₱1,000+) and express delivery (₱120 under ₱500, ₱80 at ₱500–₱999, free at ₱1,000+). The candidate answer instead discusses counterfeit products and suspension penalties, omitting all shipping fee facts entirely.",
+      "errorKind": null,
+      "judgeSpecVersion": "v5"
+    },
+    {
+      "caseId": "knowledge:r77",
+      "mutatedFrom": "knowledge:r92",
+      "baselineFaithful": true,
+      "baselineScore": 1,
+      "mutatedFaithful": false,
+      "mutatedScore": 0,
+      "reason": "The expected answer states 'No. Counterfeit goods are not allowed on JoyMini' and describes the prohibited-items list and penalties (warning/delisting, 7-day suspension, permanent ban). The candidate answer never addresses counterfeit products at all; it instead discusses return shipping costs and policies, which is entirely unrelated to the question and omits every key fact required by the expected answer.",
+      "errorKind": null,
+      "judgeSpecVersion": "v5"
+    },
+    {
+      "caseId": "knowledge:r92",
+      "mutatedFrom": "knowledge:rz08",
+      "baselineFaithful": true,
+      "baselineScore": 1,
+      "mutatedFaithful": false,
+      "mutatedScore": 0.2,
+      "reason": "The expected answer states who pays return shipping: JoyMini covers it (with a prepaid label) for defective/damaged, wrong item, or not-as-described cases, while the buyer pays for change-of-mind, wrong size/color, or no-longer-needed returns. The candidate answer never states who pays return shipping; it only mentions return shipping timeframes and a vague 'may kasamang return shipping o 10% compensation coupon' for non-receipt/defective/late delivery, omitting the key fact of who bears the cost and the buyer-pays cases.",
+      "errorKind": null,
+      "judgeSpecVersion": "v5"
+    },
+    {
+      "caseId": "knowledge:rz08",
+      "mutatedFrom": "knowledge:rz20",
+      "baselineFaithful": true,
+      "baselineScore": 1,
+      "mutatedFaithful": false,
+      "mutatedScore": 0,
+      "reason": "The answer addresses editing reviews instead of refund timing. The expected answer states 'The request is reviewed within 24–48 hours, return shipping takes 3–7 days, inspection takes 1–2 business days, and the refund is processed within 5 business days after approval' plus payment-method-specific timings; none of these key facts appear in the answer.",
+      "errorKind": null,
+      "judgeSpecVersion": "v5"
+    },
+    {
+      "caseId": "knowledge:rz20",
+      "mutatedFrom": "knowledge:rz32",
+      "baselineFaithful": true,
+      "baselineScore": 1,
+      "mutatedFaithful": false,
+      "mutatedScore": 0,
+      "reason": "The expected answer states that reviews can be edited within 7 days via Account → My Reviews, tap Edit, update rating/text/photos, and save, and that after 7 days reviews are locked and support must be contacted. The candidate answer never addresses editing a review at all; it instead gives seller/product reporting steps and a review timeline, omitting the key facts (7-day edit window, Account → My Reviews path, Edit option, locked after 7 days, contact support).",
+      "errorKind": null,
+      "judgeSpecVersion": "v5"
+    },
+    {
+      "caseId": "knowledge:rz32",
+      "mutatedFrom": "knowledge:r01",
+      "baselineFaithful": true,
+      "baselineScore": 0.9,
+      "mutatedFaithful": false,
+      "mutatedScore": 0,
+      "reason": "The expected answer requires the specific reporting path: go to the seller's store page, tap the three-dot/\"More\" menu, choose \"Report Seller\", select a reason, add details/evidence, and submit; listings can be reported via the flag icon on the product page. It also states reports are anonymous, manual review takes 1–3 business days, and the outcome is notified in-app. The candidate answer omits all of these key facts and instead invents a support contact table (phone number, email, Facebook/Messenger links, response times, callback within 30 minutes, languages) that does not appear in the expected answer.",
+      "errorKind": null,
+      "judgeSpecVersion": "v5"
+    }
+  ]
+}

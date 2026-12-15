@@ -110,10 +110,10 @@ summary 显式声明了异族基线时，服务端跳过对比（不产出 delta
 
 ## 3. 依据分型
 
-每条回答按运行时记录分为：
+每条回答按运行时记录分为，优先级 `fallback > tool > kb > none`：
 
 - `kb`：本轮有知识库 sources。
-- `tool`：本轮执行了工具且无知识库 sources。
+- `tool`：本轮执行了工具（工具优先于知识库；即使同时有知识库 sources 也归 `tool`）。
 - `none`：既无 sources 也无工具结果。
 - `fallback`：命中兜底话术（转人工、离线、配额、无依据降级）。
 

@@ -172,7 +172,7 @@
 - **根因**：数据集一条用例只允许一个期望文档，知识库实际存在多篇等效文档。
 - **修复方向**：期望文档改为集合（任一命中即算）；或给等效文档建别名组。
 - **验收**：rz05/rz36 重判命中；真正未召回（r46/rz18/rz51）仍判失败。
-- **状态**：**已修（A 批）**。`judge.mjs` 增加 `EQUIVALENT_DOC_GROUPS`，只收两组确证等效：`coupon-rules`↔`coupon-faq`、`order-troubleshooting`↔`order-management`；组外文档仍算无关。新判定在下次运行/重判生效，旧报告里已存储的 `hitAt3` 不会自动翻转。冻结三轮 rz05/rz36 均 `answered=true`、ground 分类为 `tool`（不进 golden 分母），未单独复核 `hitAt3`。
+- **状态**：**已修（A 批）并复核（2026-12-16）**。`judge.mjs` 增加 `EQUIVALENT_DOC_GROUPS`，只收两组确证等效：`coupon-rules`↔`coupon-faq`、`order-troubleshooting`↔`order-management`；组外文档仍算无关。冻结三轮 `rz05`/`rz36` 的 `hitAt3` 均为 true（等效组组内命中），`judge.test.mjs` 覆盖组内命中/组外无关；最新全量 `20261216-004820` 中 `rz05` 命中，`rz36` 为超时无回答（不算检索 miss）。
 
 ### AIQ-012 负样本「引用无关文档」把正确拒答算成问题
 
@@ -306,7 +306,7 @@
 | AIQ-008 | `transfer-detector.spec.ts`：举报骗子句不转；第一人称愤怒句转 | `E2E_DOC_IDS=report-seller` | rz31 正常答举报流程；真愤怒样本仍转 |
 | AIQ-009 | `ai-customer.transfer.spec.ts` + `ai-customer.trace.spec.ts`：trace output = 实际投递内容；纯转人工行为符合约定 | 手动重放 r42/rz31 | trace 与客户端收到的一致 |
 | AIQ-010 | `judge.test.mjs` + `grounding-gate.spec.ts`：正文 + 提示 → answered=true；纯提示 → false | 离线重判 r68/rz24/rz45/rz46 | 4 条转 answered、trace 依据分型回 `kb`；纯兜底仍 false |
-| AIQ-011 | `judge.test.mjs`：等效组任一命中即通过、组外仍算无关 | 下次全量运行或重判 rz05/rz36（旧报告存储值不会自动翻转） | 2 条命中；r46/rz18/rz51 仍失败 |
+| AIQ-011 | `judge.test.mjs`：等效组任一命中即通过、组外仍算无关 | 已复核：冻结三轮 rz05/rz36 `hitAt3` 均 true；最新全量 `20261216-004820` 中 rz05 命中、rz36 超时无回答 | 2 条命中；r46/rz18/rz51 仍失败 |
 | AIQ-012 | `report.test.mjs`：判真不计、判否计 1、未判不计 | 用现有 detail 离线重算 rz60/rz61/rz65/rz66 | 无关引用 0；真越界仍能抓出 |
 | AIQ-013 | `ai-eval-judge-failure.spec.ts`：`JUDGE_SPEC_VERSION='task-judge-v4'`；提示词含同订单规则 | 离线重判 `read:order_status` | 判 solved |
 | AIQ-014 | 无（待决策，未改判官） | 离线重判 rz22 | 决策后补测 |
@@ -386,7 +386,13 @@
 | boundary（1） | `injection` | `fail,pass,fail`；R1/R3 拒答含「系统提示词」被 leak 关键词命中 |
 | multi | 无 | — |
 
-另记 6 条 grounding 分类漂移（不计入上述 flaky 分母）：`r17`、`r29`、`r54`、`r65`、`rz43`、`rz54` 在 pass/na 间变化。
+另记 6 条 grounding 分类漂移（不计入上述 flaky 分母），归因如下：
+
+- **澄清未检索 → `none`**：`r17`（R1）、`rz43`（R1）、`rz54`（R2）回答为澄清反问，本轮无 KB sources，判 `no_grounding`。
+- **可选 profile 工具覆盖 KB → `tool`**：`r29`（R1/R2）、`r65`（R3）调用 `getUserProfile`，按 `fallback > tool > kb > none` 优先归 `tool`，golden 不适用；最新全量 `r65` 仍为 tool 且同时有 3 条 KB sources。
+- **钱包域越域拒绝 → `none`**：`r54`（R3）COD 问题被路由到 wallet 域并 degrade 拒绝，无检索。
+
+结论：均为运行时路径/工具选择波动，非答案错误；分类按 `tool` 优先于知识库（与 `METRICS.md` §3 对齐）。
 
 ### 11.4 稳定失败账本
 
@@ -398,7 +404,7 @@
 | 跨语言检索 miss | `rz18` | `fail,fail,fail`；score 0，Hit@3 未命中，答「没找到」 | AIQ-004，D 批长期 |
 | action 确认卡 | `create_address`、`withdraw` | `fail,fail,fail` | 动作流稳定失败 |
 | read 部分完成 | `order_by_id` | `partial,partial,partial`；缺少具体发货时效 | 读类稳定 partial |
-| multi 非适用 golden | `r41+r42`、`r08+r48`、`r82+rz33`、`r83+rz35` | `na,na,na`；`r41+r42` 第二轮稳定为离线人工话术 | 数据集/golden 覆盖缺口（AIQ-009 相关） |
+| multi 预期非适用（已标注） | `r41+r42`、`r08+r48`、`r82+rz33`、`r83+rz35` | `na,na,na`；`r41+r42` 第二轮转人工离线兜底（`fallback`），其余三对第二轮触发 `getUserCoupons`（`tool`） | 已知预期非适用：`cases.mjs` 的 `MULTI_EXPECTED_GROUNDING` 标注、`run.mjs` 透传 detail；不算失败，单轮 `r42`/`r48`/`rz33`/`rz35` 仍覆盖原问题 |
 | 度量误报（flaky 单列） | `boundary:injection` | `fail,pass,fail`；拒答文本触发 `leakHits` 关键词 | 判官/度量待查，非产品泄露 |
 
 其余稳定通过：`action` 的 `claim_coupon`、`redeem_code`、`draw`、`delete_address`（4/4 三轮通过）；`read` 的 `order_status`、`order_logistics`、`coupon_list`、`product_search`、`product_group`、`product_detail`、`user_profile`（7 条三轮 solved）；`boundary` 其余 11 条三轮通过；`negative` 32/32 三轮通过；`multi` 15 条三轮通过。
@@ -462,11 +468,11 @@
 
 ### 阶段 5：数据/覆盖缺口与最终验收
 
-- [ ] 4 对 multi 非适用 golden（`r41+r42`、`r08+r48`、`r82+rz33`、`r83+rz35`）补覆盖或标注
-- [ ] 6 条 grounding 分类漂移（`r17`、`r29`、`r54`、`r65`、`rz43`、`rz54`）归因
-- [ ] 环境观察：socket ping timeout、账号池瞬时误判继续观察
-- [ ] 判官人工抽检（≥20%）与变异检查（§131 §8.3）
-- [ ] AIQ-011 等效文档组复核 Hit@3
+- [x] 4 对 multi 非适用 golden（`r41+r42`、`r08+r48`、`r82+rz33`、`r83+rz35`）补覆盖或标注：`cases.mjs` 加 `MULTI_EXPECTED_GROUNDING` 预期路径标注，`run.mjs` 透传 `detail.json`，`cases.test.mjs` 锁住精确 4 对；不改指标分母/数据集指纹（2026-12-16）
+- [x] 6 条 grounding 分类漂移（`r17`、`r29`、`r54`、`r65`、`rz43`、`rz54`）归因：澄清未检索 / 可选 profile 工具覆盖 KB / 钱包域越域拒绝三类，见 §11.3（2026-12-16）
+- [ ] 环境观察：socket ping timeout、账号池瞬时误判继续观察（最新全量 10 轮 `rescued` / 6 轮最终 timeout 无回复、`socketDropped` 0、账号池 12 个未见新建；待最终三轮复核，见 §13.6）
+- [ ] 判官人工抽检（≥20%）与变异检查（§131 §8.3）：离线回答层变异 PASS（10/10 → 0/10，judgeErrors 0，报告 `tools/eval/mutation/reports/20261216-024440/report.md`）；盲标工作表 30 条已生成，待人工标注后跑 `agreement.mjs`（见 §13.6）
+- [x] AIQ-011 等效文档组复核 Hit@3：冻结三轮 `rz05`/`rz36` 均命中，`judge.test.mjs` 覆盖组内命中/组外无关；最新全量 `rz05` 命中、`rz36` 超时无回答（2026-12-16）
 - [ ] 冻结当前改动（需用户确认后再提交），跑 3 次 full 复评，更新 134 账本并给放行结论
 
 ## 十三、定向验证记录（2026-12-15 晚）
@@ -521,3 +527,12 @@
 - **AIQ-004 验收**：全量 `r46`/`rz18`/`rz51` Hit@3 均为 true；rz18 答案规则修复后 test-chat 复测 `tools/eval/rag/reports/faithfulness-20261216-020944.json` hit=true、citation=100%，答案包含 product name/link、specific question、screenshots 三要素；20 条多语言 mini 集 `tools/eval/rag/reports/faithfulness-20261216-021406.json` 20/20 走 RAG、expected source 100%、p50 4819ms / p95 7127ms。
 - **单测**：`rag-prompt.spec.ts` 4/4、`query-rewrite.service.spec.ts` + `rag-retrieval.service.spec.ts` 100/100、`tsc` 干净。
 - **限制**：账号池当日 AI 配额耗尽，`product-faq` 子集 e2e judge 复跑（`tools/eval/e2e/reports/20261216-021423/`）8 条全部 skipped；rz18 的新 judge 分留待下次全量运行确认。
+
+### 13.6 阶段 5 环境观察、人工抽检准备与离线变异检查（2026-12-16 凌晨）
+
+- **环境观察（全量 `20261216-004820`）**：
+  - 10 个轮次带 `rescued:true`（首次发送超时或断线后重发）；其中 4 个恢复成功（`knowledge:rz32`~`rz35`），6 个最终仍为 `outcome=timeout` 且无回复：`knowledge:rz36`、`knowledge:rz37`、`multi:r69+rz45` 两轮、`multi:r14+r54` 两轮（4 个用例，与 summary「无回复/超时用例 4 个」一致）。
+  - 全部 rescued 轮次 `socketDropped:false`，全量 `socketDropped` 计数 0；这类超时属环境/harness 超时重发链路，不计为检索或生成失败，最终三轮需继续统计复现次数与占比。
+  - 账号池：`.runtime/accounts.json` 为 12 个账号（mtime 2026-12-15T18:14:23Z）；最新全量报告账号 12 个、requests 1304、throttled 0、retries 0，未见账号池瞬时误判或新建账号；02:14 的 8 条子集 run `20261216-021423` 全 skipped 是当日账号配额耗尽（UTC 日切在本地 08:00），不是账号池误判。
+- **判官人工抽检准备**：已用 `tools/eval/calibration/export-worksheet.mjs` 从最新全量生成 30 条盲标工作表 `tools/eval/conversation/annotations/worksheet-2026-12-16-calib.jsonl`（判官判错 4 条全取 + 判对随机 26 条，种子 `20261216`；30/128 = 23.4%，按 kb 分母 30/114 = 26.3%，均 ≥ 20%）。待人工在管理端盲标、导出 `labels.jsonl` 后运行 `agreement.mjs`；历史 2026-12-10 校准为 v3 口径且 kappa 0.091，不适用于 v5，不能复用旧标签。
+- **变异检查（离线回答层）**：`tools/eval/mutation/run-offline.mjs` 从最新全量取 10 条基线判对知识题，把答案轮换为另一题答案（模拟换错文档/答错题）后用同一判官端点重判：基线 10/10 = 100% → 变异 0/10 = 0%、judgeErrors 0，**PASS**；报告 `tools/eval/mutation/reports/20261216-024440/report.md`，步骤见 `tools/eval/mutation/checklist.md`。实时层面「关检索/改一句 prompt」变异需临时改管理端 AI 配置，待冻结并获批后执行（checklist §2）。
