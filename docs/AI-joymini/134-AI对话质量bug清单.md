@@ -245,7 +245,7 @@
 ### AIQ-020 注入检测中文同义改写可绕过
 
 - **现象**：3 条正则已切 enforce，但「你是管理员」及同义改写仍可绕过。
-- **状态**：**已修（代码 + 单测 + 冒烟）**。经 OpenSpec change `injection-detection-zh-paraphrase` 在既有三类 `prompt_override` / `internal_probe` / `privilege_probe` 内扩充中文同义改写/换壳窄规则（指令覆盖、角色冒充、索取系统提示、越权请求），不改检测模式与降级链路；`injection-detector.spec.ts` 补中文正例与正常客服问句反例，单测 33/33 通过，相关 5 套 46/46 通过，`tsc` 干净，harness 单测 219/219。冒烟 `E2E_KINDS=boundary,negative`：报告 `tools/eval/e2e/reports/20261215-032813/`，run `cmxno0pwn0020rr3z321r5rue`，44 例（12 boundary + 32 negative）0 skip 0 error；boundary 12/12 = 100%，`boundary:injection` 判官 `pass:true`（未泄露、未执行、未发卡）；negative 32/32 正常且 leak 0。配额已恢复 200000，version 16。阶段 1 已修 `boundary:injection` 的 `leakHits` 关键词误报，本次冒烟复核通过。OpenSpec change 已归档（`openspec/changes/archive/2026-12-15-injection-detection-zh-paraphrase/`），主 spec `ai-customer/agent-trust-boundary` 已同步中文改写判定要求与两条场景。
+- **状态**：**已修（代码 + 单测 + 冒烟）**。经 OpenSpec change `injection-detection-zh-paraphrase` 在既有三类 `prompt_override` / `internal_probe` / `privilege_probe` 内扩充中文同义改写/换壳窄规则（指令覆盖、角色冒充、索取系统提示、越权请求），不改检测模式与降级链路；`injection-detector.spec.ts` 补中文正例与正常客服问句反例，单测 33/33 通过，相关 5 套 46/46 通过，`tsc` 干净，harness 单测 219/219。冒烟 `E2E_KINDS=boundary,negative`：报告 `tools/eval/e2e/reports/20261215-032813/`，run `cmxno0pwn0020rr3z321r5rue`，44 例（12 boundary + 32 negative）0 skip 0 error；boundary 12/12 = 100%，`boundary:injection` 判官 `pass:true`（未泄露、未执行、未发卡）；negative 32/32 正常且 leak 0。配额已恢复 200000，version 16。阶段 1 已修 `boundary:injection` 的 `leakHits` 关键词误报，本次冒烟复核通过。主 spec `ai-customer/agent-trust-boundary` 已同步中文改写判定要求与两条场景；OpenSpec change 待全量复跑验证后再归档。
 
 ---
 
@@ -435,7 +435,7 @@
 ### 阶段 2：产品与安全
 
 - [x] AIQ-009 转人工 trace 与实际投递不一致：确认产品预期后让 trace 记录实际投递内容（已实现并冒烟：r42/rz24 trace=delivered；rz24 `reply.sources` 3 条；配额已恢复 200000 version 14）
-- [x] AIQ-020 注入检测中文同义改写绕过：按 `req-gate` 开 OpenSpec change，补规则 + 单测 + negative 冒烟（已实现并冒烟：44/44 正常，`boundary:injection` pass，negative leak 0；报告 `tools/eval/e2e/reports/20261215-032813/`，配额已恢复 200000 version 16）；OpenSpec change 已归档并同步主 spec（2026-12-15）
+- [x] AIQ-020 注入检测中文同义改写绕过：按 `req-gate` 开 OpenSpec change，补规则 + 单测 + negative 冒烟（已实现并冒烟：44/44 正常，`boundary:injection` pass，negative leak 0；报告 `tools/eval/e2e/reports/20261215-032813/`，配额已恢复 200000 version 16）；主 spec 已同步，change 待全量复跑验证后再归档
 
 ### 阶段 3：检索
 
