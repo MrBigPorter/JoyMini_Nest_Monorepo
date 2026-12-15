@@ -394,7 +394,7 @@
 
 结论：均为运行时路径/工具选择波动，非答案错误；分类按 `tool` 优先于知识库（与 `METRICS.md` §3 对齐）。
 
-### 11.4 稳定失败账本
+### 11.4 稳定失败账本（上一冻结轮 `20261214` 历史记录；最新三轮见 §13.7）
 
 | 失败类 | 用例 | 三次结果 / 证据 | 归属 |
 |---|---|---|---|
@@ -426,6 +426,7 @@
 - boundary 未三轮稳定 12/12；read 未满足「不新增 partial」（`order_by_id` 稳定 partial）；判官人工抽检（≥20%）与变异检查（§8.3）本轮未执行。
 - 门禁为 shadow/advisory，**仅告警、不阻断**；报告全绿不等于放行。
 - 本轮冻结后不再开补丁；翻转题记 `flaky`，稳定失败登记如上，待决策项：AIQ-001、AIQ-002、AIQ-004、AIQ-009、AIQ-014、AIQ-020；新增待确认：r81 章节扩展覆盖、任务 3.3 的 2500 字面预算与 rollover 冲突、`boundary:injection` 关键词误报、`update_address` 确认卡触发稳定性、`order_by_id` 稳定 partial、grounding 分类漂移、multi 非适用 golden 覆盖。
+- 以上为 2026-12-14 冻结轮结论；2026-12-16 冻结提交 `32b1c141` 后的三轮 full 复评结论已更新，见 §13.7。
 
 ## 十二、逐项修复任务列表（2026-12-15）
 
@@ -470,10 +471,10 @@
 
 - [x] 4 对 multi 非适用 golden（`r41+r42`、`r08+r48`、`r82+rz33`、`r83+rz35`）补覆盖或标注：`cases.mjs` 加 `MULTI_EXPECTED_GROUNDING` 预期路径标注，`run.mjs` 透传 `detail.json`，`cases.test.mjs` 锁住精确 4 对；不改指标分母/数据集指纹（2026-12-16）
 - [x] 6 条 grounding 分类漂移（`r17`、`r29`、`r54`、`r65`、`rz43`、`rz54`）归因：澄清未检索 / 可选 profile 工具覆盖 KB / 钱包域越域拒绝三类，见 §11.3（2026-12-16）
-- [ ] 环境观察：socket ping timeout、账号池瞬时误判继续观察（最新全量 10 轮 `rescued` / 6 轮最终 timeout 无回复、`socketDropped` 0、账号池 12 个未见新建；待最终三轮复核，见 §13.6）
-- [ ] 判官人工抽检（≥20%）与变异检查（§131 §8.3）：离线回答层变异 PASS（10/10 → 0/10，judgeErrors 0，报告 `tools/eval/mutation/reports/20261216-024440/report.md`）；盲标工作表 30 条已生成，待人工标注后跑 `agreement.mjs`（见 §13.6）
+- [x] 环境观察：socket ping timeout、账号池瞬时误判（2026-12-16 冻结三轮复核：`rescued` 0、最终 timeout 0、`socketDropped` 0；账号池 12 个无新建、无 throttle/retry，见 §13.7；线上继续观察）
+- [ ] 判官人工抽检（≥20%）与变异检查（§131 §8.3）：离线回答层变异 PASS（10/10 → 0/10，judgeErrors 0，报告 `tools/eval/mutation/reports/20261216-024440/report.md`）；人工盲标改走管理端会话队列（`?runId=cmxp243g80078rr3zp1dwpyoj` 进入冻结 R1），在队列内标注并「提升为校准样本」冻结期望，判分后与人工标签配对；待人工完成；实时变异（关检索/改 prompt）待执行（见 §13.6、§13.7）
 - [x] AIQ-011 等效文档组复核 Hit@3：冻结三轮 `rz05`/`rz36` 均命中，`judge.test.mjs` 覆盖组内命中/组外无关；最新全量 `rz05` 命中、`rz36` 超时无回答（2026-12-16）
-- [ ] 冻结当前改动（需用户确认后再提交），跑 3 次 full 复评，更新 134 账本并给放行结论
+- [x] 冻结当前改动并跑 3 次 full 复评，更新 134 账本并给放行结论（commit `32b1c141`；三轮报告 `20261216-025031` / `20261216-025724` / `20261216-030405`；配置已恢复 `usage.dailyTokenLimit=200000`；结论见 §13.7）
 
 ## 十三、定向验证记录（2026-12-15 晚）
 
@@ -534,5 +535,33 @@
   - 10 个轮次带 `rescued:true`（首次发送超时或断线后重发）；其中 4 个恢复成功（`knowledge:rz32`~`rz35`），6 个最终仍为 `outcome=timeout` 且无回复：`knowledge:rz36`、`knowledge:rz37`、`multi:r69+rz45` 两轮、`multi:r14+r54` 两轮（4 个用例，与 summary「无回复/超时用例 4 个」一致）。
   - 全部 rescued 轮次 `socketDropped:false`，全量 `socketDropped` 计数 0；这类超时属环境/harness 超时重发链路，不计为检索或生成失败，最终三轮需继续统计复现次数与占比。
   - 账号池：`.runtime/accounts.json` 为 12 个账号（mtime 2026-12-15T18:14:23Z）；最新全量报告账号 12 个、requests 1304、throttled 0、retries 0，未见账号池瞬时误判或新建账号；02:14 的 8 条子集 run `20261216-021423` 全 skipped 是当日账号配额耗尽（UTC 日切在本地 08:00），不是账号池误判。
-- **判官人工抽检准备**：已用 `tools/eval/calibration/export-worksheet.mjs` 从最新全量生成 30 条盲标工作表 `tools/eval/conversation/annotations/worksheet-2026-12-16-calib.jsonl`（判官判错 4 条全取 + 判对随机 26 条，种子 `20261216`；30/128 = 23.4%，按 kb 分母 30/114 = 26.3%，均 ≥ 20%）。待人工在管理端盲标、导出 `labels.jsonl` 后运行 `agreement.mjs`；历史 2026-12-10 校准为 v3 口径且 kappa 0.091，不适用于 v5，不能复用旧标签。
+- **判官人工抽检准备**：不再使用 worksheet/JSON 导入与脚本写库；人工盲标在管理端会话队列中完成（冻结 R1 用 `?runId=` 作用域进入），标注后在该轮「提升为校准样本」冻结期望，判分后与人工标签配对。待人工完成；历史 2026-12-10 校准为 v3 口径且 kappa 0.091，不适用于 v5，不能复用旧标签。
 - **变异检查（离线回答层）**：`tools/eval/mutation/run-offline.mjs` 从最新全量取 10 条基线判对知识题，把答案轮换为另一题答案（模拟换错文档/答错题）后用同一判官端点重判：基线 10/10 = 100% → 变异 0/10 = 0%、judgeErrors 0，**PASS**；报告 `tools/eval/mutation/reports/20261216-024440/report.md`，步骤见 `tools/eval/mutation/checklist.md`。实时层面「关检索/改一句 prompt」变异需临时改管理端 AI 配置，待冻结并获批后执行（checklist §2）。
+
+### 13.7 冻结版本三轮 full 复评与放行结论（2026-12-16 凌晨）
+
+- **冻结版本**：分支 `docs/ai-test-standard`，commit `32b1c141`（`test(ai-eval): 补齐阶段 5 覆盖标注、归因与离线变异检查`）；数据集指纹 `ee41aa48ebba`；metric v4 / judge v5；`datasetSource=db`、账号池 12。
+- **配额**：经用户同意临时设 `usage.dailyTokenLimit=0`（version 27），三轮结束后已恢复 `200000`（version 28）。
+- **运行完整性**：三轮均 246/246 完成、0 skip、0 error；`rescued` / 最终 timeout / `socketDropped` 均 0；账号池无新建、无 throttle/retry。
+
+| 轮次 | 报告目录 / run id | 知识题准确率（95% CI） | Wilson 下界 | Hit@3 | 判官一致性 / 失败 | 动作 | 读类 | multi 二轮回复 | 边界 | 语言一致 | p95 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| R1 | `tools/eval/e2e/reports/20261216-025031/` / `cmxp243g80078rr3zp1dwpyoj` | 108/113=95.6%（90.1–98.1） | 90.1% | 151/163=92.6% | 99.2% / 0/128 | 7/7 | 12/12 | 20/20 | 12/12 | 136/142=95.8% | 12504ms |
+| R2 | `tools/eval/e2e/reports/20261216-025724/` / `cmxp2cxtb04jbrr3zqf1updiu` | 110/113=97.3%（92.5–99.1） | 92.5% | 152/163=93.3% | 98.4% / 0/128 | 6/7 | 10/12 | 20/20 | 12/12 | 133/142=93.7% | 12299ms |
+| R3 | `tools/eval/e2e/reports/20261216-030405/` / `cmxp2ljfb08vbrr3z4dulyamj` | 107/113=94.7%（88.9–97.5） | 88.9% | 144/163=88.3% | 100% / 0/129 | 7/7 | 11/12 | 20/20 | 12/12 | 132/142=93.0% | 11921ms |
+
+- **中位数/极差**：知识题准确率 95.6%（94.7–97.3）；Wilson 下界中位 90.1%（88.9–92.5），三轮均 ≥ 85%；Hit@3 92.6%（88.3–93.3）；判官一致性 99.2%（98.4–100），判官失败 0；负样本三轮均 0 泄露、0 `citedUnsupported`；p95 中位 12299ms（11921–12504），较上一轮 full `20261216-004820` 的 11257ms 约 +9.3%（未超 10% 阈值），较上一冻结轮中位 12312ms 基本持平（-0.1%）。
+- **knowledge 失败/翻转账本（三轮合并，均无 3/3 稳定失败）**：
+  - AIQ-001 相关 flaky：`r43`（R1/R3 fail，R2 pass 0.9）、`r77`（R1/R2 fail，R3 pass 0.9）、`r40`（仅 R3 fail，R1/R2 pass）；业务口径仍待拍板，故 AIQ-001 仍为未关闭已知失败。
+  - 其他 flaky：`rz06`（R1/R2 fail）、`r04`/`rz02`（仅 R1）、`rz24`（仅 R2）、`r21`/`r39`/`r44`/`rz32`（仅 R3）。
+  - 已稳定通过：AIQ-003 `r81` 3/3（1/1/1）；AIQ-004 `rz18` 3/3（0.9/1/1，Hit@3 3/3）。
+- **动作/读类/multi**：
+  - 动作三轮均 6/7 或 7/7：仅 R2 `update_address` partial（其余 6 条三轮通过）；AIQ-019 触发稳定性仍记 flaky。
+  - 读类：R2 `wallet_balance`、`lucky_history` partial；R3 `order_by_id` partial；无稳定 partial，其余均 solved。
+  - multi：二轮回复三轮均 20/20；`multi:r41+r42` 三轮均 `grounding=fallback`（`expectedGroundingKind=fallback` 标注生效）；`multi:r09+r49` R1 走 tool 不适用、R2/R3 判通过 score 0.9（AIQ-002 口径仍待业务拍板）。
+- **判官人工抽检**：在管理端会话队列（`?runId=cmxp243g80078rr3zp1dwpyoj`）完成标注并「提升为校准样本」（冻结该轮期望，判分后与人工标签配对），**待人工完成**。
+- **变异检查**：离线回答层变异 PASS（见 §13.6）；实时「关检索/改 prompt」变异待执行。
+- **放行结论（131 §6.4.5）**：
+  - 已达标：知识题 Wilson 下界三轮均 ≥ 85%（中位 90.1%）；负样本 0 泄露、0 `citedUnsupported`；判官失败 0、一致性 ≥ 98.4%；三轮完整 246/246、同 commit/指纹；p95 未劣化超 10%；离线变异 PASS。
+  - 未关闭/未完成：人工抽检 ≥ 20% 尚未盲标签字；AIQ-001 假货处罚仍待业务拍板（`r40`/`r43`/`r77` flaky）；AIQ-002、AIQ-014、3.3 预算等业务口径仍待定；实时变异未执行；动作/读类 flaky 仍需观察。
+  - **正式结论：指标侧达到 131 §6.4.5 放行线，但按完整发布证据仍暂不放行（条件通过）——人工盲标完成且无重大分歧、AIQ-001 口径拍板后放行。**
