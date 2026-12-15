@@ -2,7 +2,7 @@
 
 > 常驻文档：原地更新，不归档。新 badcase 直接追加「案例 N」。
 > 每条必须带：来源 run、证据路径、根因、修复、验收、可讲点；没证据的结论不写。
-> 最后更新：2026-12-13
+> 最后更新：2026-12-16
 
 ## 这批 badcase 的来路
 
@@ -15,6 +15,8 @@
 | `…4lbv` | 人脸识别/KYC 问到无关提示 | 敏感闸门把 KYC 引导判成索要 | `chat-sensitive-domain-templates` | 已修 |
 | `…bl44` | 大促问题返回提现确认卡 | 意图误路由 + 完成语守卫无动作时套错误模板 | `chat-claim-and-promo-routing` | 已修（知识内容另开） |
 | `…nj92` / `…wl91` | 假货处罚描述自相矛盾 | 知识内容质量 | 不在本批 | 语料另案 |
+
+2026-12-16 追加第二批：AIQ-003 长文档章节扩展、AIQ-004 跨语言检索与兜底回答、AIQ-021 写操作 prompt 冲突，见案例 5–7。
 
 ## 案例 1：大促问句的「幽灵提现卡」（bl44）
 
@@ -115,8 +117,124 @@
 
 判断口径：先看报告里的 skip 原因（配额 / 权限 / 数据集），别把环境缺口当代码回归。
 
+## 案例 5：长文档只召回片段，答案缺关键事实（AIQ-003 / r81）
+
+### 症状
+
+长文档类问题（`r81` 等）检索命中了文档，但按文档归并截断后只带进一两个 chunk，答案缺少 golden 关键事实。
+
+### 证据
+
+- 冻结基线三轮 `r81` 为 `fail,fail,fail`（score 0.6/0.6/0.5）；`rz08`/`rz30` 三轮通过。
+- 最新全量 run `20261216-004820`（`cmxoxqy62009xrr3zfmlat3zz`）：`r81` 三轮 1/1/1，`rz08` 三轮 1/1/1，`rz30` 三轮 0.9/0.9/0.9，均引用期望文档。
+- 后端日志出现 `[section-expansion] expanded ...`；报告 `tools/eval/e2e/reports/20261216-004820/summary.md`。
+
+### 根因
+
+`rag-retrieval.service` 的 `groupByDocument` 只归并已召回 chunk，`assembleGroupContent` 不补同一文档的其余章节；topK 按文档截断后，长文档上下文天然残缺。
+
+### 修复
+
+- 按文档归并后，对入选文档的未命中章节用 `tokenize(query)` 对 `title` / `headingPath` / `summary` 做词面打分，相关章节按整节补充。
+- 单文档默认 800 token 上限：整节放得下就追加，放不下就整节省略，不做半截拼接。
+- `RetrievalDebug.sectionExpansion` 记录 `included` / `omitted`；章节读取失败或无需补充时保持原行为。
+
+### 验收
+
+- 单测覆盖章节扩展与 `RetrievalDebug.sectionExpansion`；`tsc` 干净。
+- 上下文预算：`estimatedInputTokens` 最大 3982/5400，`exceeded=false`、`trimmed=0`。
+- 延迟：p95 11257ms，对比冻结轮中位 12312ms（-8.6%）、上一轮 full 13049ms（-13.7%），未劣化。
+- OpenSpec `rag-long-document-section-expansion` tasks 3.2/3.3 已勾并归档；主 spec `ai-customer/rag-retrieval` 已同步。
+
+### 面试讲法
+
+- **一句话**：不是 reranker 没召回到，而是「按文档截断」把长文档砍成了片段；我在归并后补入了与问句相关的其余章节，并设了单文档预算兜底。
+- **口径教训**：3.3 最初要求 turn 段字面 ≤2500，但 `prepareRagContext` 会把未用的 memory/summary 额度滚入 turn；正确口径是整条 RAG 输入不超过有效预算 4600（5400 - safetyMargin 800）。**预算验收要对着总有效预算，不要对着中间分段。**
+- **为什么整节省略**：半截章节既占预算又可能语义断裂，宁可漏一节也不制造不完整事实。
+
+## 案例 6：跨语言检索排序与「找不到」兜底回答（AIQ-004 / rz18 等）
+
+### 症状
+
+- 他加禄语 / Taglish 等非中文问句（`r46` / `rz18` / `rz51`）在冻结基线 Hit@3 不稳。
+- 全量修复检索后，`rz18` 命中了 `product-faq`，但模型仍回答「couldn't find specific information」，忽略了文档里的 support-contact 兜底指引。
+
+### 证据
+
+- 全量 run `20261216-004820`：`r46` 引用含 `promotion-rules`、`rz18` 引用含 `product-faq`、`rz51` 引用含 `wallet-troubleshooting`，三条 Hit@3 均为 true。
+- rz18 复测 `tools/eval/rag/reports/faithfulness-20261216-020944.json`：hit=true、citation=100%，答案以兜底句开头并列出 product name/link、specific question、screenshots 三项。
+- 多语言 mini 集 `tools/eval/rag/reports/faithfulness-20261216-021406.json`：20/20 走 RAG、expected source 100%、p50 4819ms / p95 7127ms。
+- 遗留：账号池当日 AI 配额耗尽，`product-faq` 子集 e2e judge 复跑 `20261216-021423` 的 8 条全部 skipped，新 judge 分待下次全量。
+
+### 根因（两层，分开修）
+
+1. **检索层**：`query-rewrite` 改写结果会丢原问句对象/意图；reranker 对跨语言的原问句与改写变体缺乏可信度校准，纯拉丁字母非英文问句（他加禄/Taglish）还可能被原问句高分误豁免。
+2. **生成层**：RAG prompt 把「文档有兜底指引但无直接步骤」当成「没有答案」，模型倾向输出礼貌拒答。
+
+### 修复
+
+- **改写**：`query-rewrite.service` prompt 升到 v2，要求保留原问句的对象、意图、疑问词、数字、专有名词；缓存键带版本；1.2s 超时，失败退回原问句。
+- **重排**：`rag-retrieval.service` 先重排原问句；仅当原问句重排成功、达到 `lexicalAnchorMinScore()` 可信线且不是 `latinNonEnglish` 时只用原问句分数与排序；否则并行重排原问句与各变体，逐 chunk 取最高分再排序；失败/超时回退 RRF。
+- **门卫**：相关性门卫用择优后的分数 + 原问句词项锚点，避免变体分数被原问句门卫误杀。
+- **兜底回答**：`RAG_PROMPT` 规则 2/13 明确——用户问如何 ask/contact/report/submit、无直接答案但文档含 support-contact fallback 指引时，必须输出 `"If your question isn't answered here, please contact support with: ..."` 并列出全部必填项，不得先说 couldn't find。
+- **防误触发**：规则措辞在容器内用孤立 DeepSeek 调用对比多个变体后选定；同时用负样本（如 `do you sell alcohol and cigarettes?`）确认仍会拒答。
+
+### 验收
+
+- 单测：query-rewrite + rag-retrieval 100/100；`rag-prompt.spec.ts` 4/4；`tsc` 干净。
+- 新增 20 条 held-out 多语言 mini 集（`tools/eval/rag/multilingual-mini.jsonl`，12 条他加禄/Taglish + 8 条中文，未入 golden），expected source 100%。
+- 主 spec 跨语言检索契约已同步并提交（commit `4b8fa2a1`）。
+
+### 面试讲法
+
+- **一句话**：同一个 rz18 失败其实有两层——检索层没把握他加禄问句，生成层又把「有兜底指引」理解成「没答案」；分层定位后分别修，先用全量 Hit@3 证明召回，再用 test-chat 复测证明回答。
+- **为什么不让原问句永远优先**：中文问句重排通常可靠，但纯拉丁非英文（他加禄/Taglish）英文 reranker 分可能虚高，必须强制变体参与择优；可信豁免只给真正可信的问句。
+- **为什么 prompt 要测变体**：prompt 文案不是「写上就生效」，模型对措辞敏感；用孤立调用做变体 A/B + 负样本，比线上盲改更便宜、更可复现。
+- **为什么用独立 mini 集**：修完 3 条基线很容易过拟合；20 条 held-out 问句专门防止「只对这 3 条有效」。
+
+## 案例 7：写操作 prompt 自相矛盾，字段齐全却不出确认卡（AIQ-021 / create_address）
+
+### 症状
+
+`action:create_address` 字段已齐全，模型仍只输出地址预览并追问可选 label/default，不调用 `createAddress`；补答「宿务仓」后意图被路由成 `general`，模型称没有添加地址工具。
+
+### 证据
+
+- run `cmxovslji04jurr3zudsijxjk`：`ai_traces` 前 7 轮 `intent=user`、`promptSource=db`（DB user prompt v5），除第 1 轮 `getUserProfile` 外 `toolCallCount=0`。
+- v5 prompt 同时存在两套相反规则：「必填齐全就调工具、系统出确认卡」与「MUST two-phase confirmation：先展示预览、用户确认后才调」；`user-tools.ts` 三个写工具描述也要求两阶段确认。
+- 第 7 轮回复 «If not, I'll go ahead and create it as is» 未被 e2e 补答器识别为确认邀请，反而命中 label 规则回了「宿务仓」。
+
+### 根因
+
+同一行为规则存在多个手写来源（域 prompt、hardRules、工具描述），彼此漂移且没有冲突校验；e2e 补答器又用零散正则猜模型话术。
+
+### 修复
+
+- `user-prompt.ts`、`user-tools.ts` 删除两阶段确认条款，统一为「写工具被系统截停成确认卡；必填齐全立即调用；不追问可选字段，不做文字二次确认」。
+- `syncFromCode` 生成并激活 DB user prompt v6；`answers.mjs` 增加确认邀请（`go ahead and create…`）与追问（`still need` / `let me know` / `tell me`）识别。
+- 补 `action-prompts.spec.ts`、`answers.test.mjs` 断言；后续把写操作策略集中到 `prompt-policy.ts`，并加配置校验与管理端预览，避免规则再复制。
+
+### 验收
+
+- `tsc` 干净；`action-prompts` 6/6；harness 单测 221/221。
+- 定向 `action:create_address` 通过（报告 `tools/eval/e2e/reports/20261216-001009/`，6 轮后出「新增地址确认」卡，字段全部通过）。
+- 定向 `action:update_address` 通过（报告 `tools/eval/e2e/reports/20261216-001339/`，run `cmxowicgk0071rr3y2p49yc2v`，6 轮后出「修改地址确认」卡）。
+- 验证期间临时把 `usage.dailyTokenLimit` 设为 0，结束后恢复 200000。
+
+### 面试讲法
+
+- **一句话**：模型不按 prompt 执行，先去看 prompt 本身——同一件事在库里有两套相反规则；先删冲突口径统一来源，再让工具描述与 prompt 对齐。
+- **为什么不是继续加一句「请调用工具」**：冲突没消除时加规则只会让模型在矛盾里二选一；**先找矛盾来源，再谈措辞。**
+- **补答器为什么也会错**：评测夹具同样需要状态化（必填/可选/已答），不能靠不断追加正则追模型话术。
+
 ## 复盘共识
 
 - 判官失败先看 per-case 的 intent、工具调用与 `actual_answer`，不要先怀疑模型或 prompt。
 - 链路里每一处「替换 / 拦截 / 转人工」都要能回答「依据是什么」；没有依据的硬编码场景就是 badcase 温床。
 - 环境缺口要写进证据附录，避免把 skip 当 fail；比分前先确认执行者与配额。
+- **先分层再修**：同一个失败样例可能同时有检索层、生成层、配置层问题（如 rz18 = 检索排序 + prompt 兜底；AIQ-021 = prompt 冲突 + 补答器）；用全量指标证明检索层，再用单案例复测证明生成层，不要混在一起下结论。
+- **规则单一来源**：共享行为规则（如写操作确认卡语义）从代码/工具注册表生成或集中管理，不手抄进多个 prompt；配置保存时做冲突校验，避免「两套相反口径」再次出现。
+- **prompt 改动也要做变体与负样本**：新规则要在真实路径复测，并用负样本确认没有过度触发；只看「改了 prompt」不算验收。
+- **防过拟合**：修完固定数条基线后，用未参与调优的 held-out 多语言 mini 集验收；子集 e2e 只做诊断，不替代全量。
+- **预算与口径写清楚**：验收口径对着总有效预算（如 RAG 4600），不要对着中间分段；统计口径变化先声明再用测试锁住。
+- **可复用测试资产**：把定位过程沉淀为确定性单测、mini 集与验证报告；下次遇到同类问题先跑已有资产，少重复排查。
