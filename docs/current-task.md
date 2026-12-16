@@ -1,6 +1,6 @@
 # Current Task — 两周补齐计划（生产化 + 岗位就绪）
 
-> 更新: 2026-12-05（5 个 MVP 全部归档：MVP-3 `ai-runtime-fallback`、MVP-4 `ai-ops-operations-loop`、MVP-5 `ai-verification-net`，delta spec 已同步主 spec；本地分支 `feat/ai-ops-operations-loop` 已提交 `594ccac9`/`3acb54ab`，未推送；PR #86 已合并，PR #84 仍卡 truth；实时状态以 `openspec list` 与 `openspec/changes/archive/` 为准）
+> 更新: 2026-12-17（核对遗留：当前 `main` 为 `d1411837`，工作区干净、无活跃 change；PR #84/#86/#90/#92/#93 已合并；N-19、N-20、本地 dev `human_support` 残留等仍未闭环，见下方「未完成」）
 > 依据: [#85 生产化差距审计](./AI-joymini/85-生产化差距审计与企业上线清单.md)、[#86 岗位匹配度与路线图](./AI-joymini/86-岗位匹配度评估与两周补齐路线图.md)
 > 当前得分: **≈79 / 100**（2026-11-20 按 #86 §10 逐维重评）
 
@@ -13,22 +13,22 @@
 
 ---
 
-## 当前进度（2026-12-05）：5 个 MVP 全部归档，无活跃 change；PR #86 已合并，PR #84 卡 truth
+## 当前进度（2026-12-17）：无活跃 change；PR #84/#86/#90/#92/#93 已合并
 
 > 状态源：`openspec list` + `openspec/changes/archive/`。本节只记「现在还剩什么、卡在哪」。
-> monorepo PR #79–#83、#89 已合并；PR #86（`feat/annotation-production-queue`）于 2026-12-05 合并；PR #84（`feat/ai-kb-soft-delete-api`，truth 检查因生产文档漂移失败）仍开着。本地 `feat/ai-ops-operations-loop` 已提交 MVP-3/4/5 两个提交，未推送。生产 `commitSha=1d2a22a1`、health `ok:true`（2026-12-01）。
+> 当前 `main` = `d1411837`，工作区干净，无 open PR。MVP-3/4/5 所在的 `feat/ai-ops-operations-loop` 提交 `594ccac9`/`3acb54ab` 已随 PR #90（`b40310fd`）合入 `main`；PR #84（`e11a10cc`）已合并。最近一次成功的 Deploy Backend 为 PR #93（`96be76f1`，2026-12-13）；推送 `d1411837` 触发的 run `49868359290` 核对时为 in_progress。
 
 ### 已完成（已归档，可签字）
 
 | change | 归档 | 结果 |
 |---|---|---|
 | `ai-ops-result-integrity`（MVP-1 观测可信，分支 `feat/annotation-production-queue`） | 2026-12-05 | 16/16。窗口重跑保留集对账、告警方向修正与撤销、旧 EXTERNAL 判官状态、工作表 traffic 过滤、维度中文标签全部落地。dev 库实测（先备份）：11-29 事件 3→0，11-26/11-29 告警各 2→0，全库 `value<=baseline` 告警 6→0（仅剩 1 条真实上升），11-24/11-25 验收污染事件 345→5、445→47，5 次重跑 `createdBy` 均为管理员。检查：api tsc 0、admin-next check-types 0、48 定向单测、502 admin-next 测试、11 条 batch5 e2e、`openspec validate --strict` 通过；delta 已同步主 spec（problem-analysis +2 Requirement、quality-console +1 scenario），验收记录见归档目录内 `acceptance.md`。代码已提交 `2320736b` 并推送至 PR #86 |
-| `ai-runtime-fallback`（MVP-3 运行时兜底，分支 `feat/ai-ops-operations-loop`） | 2026-12-05 | 15/15。checkpointer 持久化失败 fail-loud + 健康检查可见降级、跨 provider 降级上下文、注入检测默认开、agent 迭代上限如实标注、grounding shadow 演练。本地提交 `594ccac9`，未推送 |
-| `ai-ops-operations-loop`（MVP-4 运营闭环，分支 `feat/ai-ops-operations-loop`） | 2026-12-05 | 30/30。快照 acceptance 隔离（sim 按主 spec 计入）、运营审计视图、Prompt 热更生命周期（回滚=低于 active 的最大版本）、发布开关读应用侧 `ai.eval.release_gate_mode`（`deploy-backend.yml` 已改）。本地提交 `594ccac9`/`3acb54ab`，未推送 |
-| `ai-verification-net`（MVP-5 验证网，分支 `feat/ai-ops-operations-loop`） | 2026-12-05 | 15/15。admin controller 单测（ai-analysis 11 / ai-prompt 13 / operation-log 7）、api-contract e2e 14、多实例 checkpointer e2e 2、评测 processor/executeRun 失败可见、SSE 断连取消 3。测试暴露并修复 listener done 标记锁内外竞态。本地提交 `594ccac9`/`3acb54ab`，未推送 |
-| `rag-section-index-foundation`（章节级入库，分支 `feat/ai-ops-operability`） | 2026-12-10 | 27/27。新增 `document_sections` 两级索引与 chunk section/heading/charOffset 字段；6 处写入统一到 `DocumentPersistenceService`；重建改 build-first（CAS 版本 +1，旧版本激活前继续服务）；purge 成对清理 section 与 chunk；Meili 补 section 字段；管理端 sections manifest。本地全量重建 30 篇：173 active chunk 全部带 section、纯标题 chunk 0、section 173；回滚/保留期 purge/重建期间检索均已实测；api tsc 0、21 suites / 269 tests 通过。文档 [#127](./AI-joymini/127-知识库章节级入库-SDD.md)；本地提交 `7d81cce0`（实现+归档+文档），随后 `9780b969` 修复整篇兜底层；未推送。后续 Change 2 见 #128，Change 3–4（broad 文档模式 / 入库健壮性）未开工 |
-| `rag-retrieval-specific-path`（检索 specific 路径，分支 `feat/ai-ops-operability`） | 2026-12-11 | 20/20。召回收敛为向量 + 全文两层（ILIKE 两层默认停用、保留回滚开关）；非英文查询服务端归一化（`ano ang rules ng platform` → `rules platform`），全文命中 0 → 40；每层 30–40 候选、去重后整池重排（输入含 headingPath、1800ms 超时回退 RRF）；重排后按文档分组、章节还原、同文档只占一个结果位；预算按内容分配、表格整表保留/省略。本地 129 题 RAG golden 回放：Hit@1 78.9% → 92.7%、Hit@3 97.2% → 100%、MRR 0.878 → 0.956，负样本误召回 1/20 不变；api tsc 0、全量 Jest 244 suites / 3041 tests 通过。文档 [#128](./AI-joymini/128-检索specific路径与文档归并-SDD.md)；未推送。Change 3–4（broad 文档模式 / 入库健壮性）未开工 |
-| `rag-broad-question-mode`（泛问题文档模式，分支 `feat/ai-ops-operability`） | 2026-12-11 | 19/19。检索前路由 specific / broad（具体标记优先、泛问法 + 标题/heading 锚点或多 section 集中度、默认 specific、可一键关闭）；入库生成 section 摘要 + summary_embedding（`summaryHash` 复用、失败回退 extractive）；Meili 新增 `document_sections` 索引并与 chunk 索引随版本成对激活/回滚/清理；broad 按 H2 aspect 选组、每篇 2200 token 整节装配、每文档一条结果、显式 included/omitted，prompt 禁止推断未包含章节；broad 全链路可降级到 specific/RRF。本地 129 题回放 Hit@1 92.7%、Hit@3 99.1%、负样本 1/20 不高于基线；knowledge e2e 7 例 0 异常、负样本泄漏 0；归档 `2026-12-11-rag-broad-question-mode`，delta 已同步主 spec。文档 [#129](./AI-joymini/129-泛问题文档模式-SDD.md)；未推送。Change 4（入库健壮性）未开工 |
+| `ai-runtime-fallback`（MVP-3 运行时兜底，分支 `feat/ai-ops-operations-loop`） | 2026-12-05 | 15/15。checkpointer 持久化失败 fail-loud + 健康检查可见降级、跨 provider 降级上下文、注入检测默认开、agent 迭代上限如实标注、grounding shadow 演练。提交 `594ccac9` 已随 PR #90（`b40310fd`）合入 `main` |
+| `ai-ops-operations-loop`（MVP-4 运营闭环，分支 `feat/ai-ops-operations-loop`） | 2026-12-05 | 30/30。快照 acceptance 隔离（sim 按主 spec 计入）、运营审计视图、Prompt 热更生命周期（回滚=低于 active 的最大版本）、发布开关读应用侧 `ai.eval.release_gate_mode`（`deploy-backend.yml` 已改）。提交 `594ccac9`/`3acb54ab` 已随 PR #90（`b40310fd`）合入 `main` |
+| `ai-verification-net`（MVP-5 验证网，分支 `feat/ai-ops-operations-loop`） | 2026-12-05 | 15/15。admin controller 单测（ai-analysis 11 / ai-prompt 13 / operation-log 7）、api-contract e2e 14、多实例 checkpointer e2e 2、评测 processor/executeRun 失败可见、SSE 断连取消 3。测试暴露并修复 listener done 标记锁内外竞态。提交 `594ccac9`/`3acb54ab` 已随 PR #90（`b40310fd`）合入 `main` |
+| `rag-section-index-foundation`（章节级入库，分支 `feat/ai-ops-operability`） | 2026-12-10 | 27/27。新增 `document_sections` 两级索引与 chunk section/heading/charOffset 字段；6 处写入统一到 `DocumentPersistenceService`；重建改 build-first（CAS 版本 +1，旧版本激活前继续服务）；purge 成对清理 section 与 chunk；Meili 补 section 字段；管理端 sections manifest。本地全量重建 30 篇：173 active chunk 全部带 section、纯标题 chunk 0、section 173；回滚/保留期 purge/重建期间检索均已实测；api tsc 0、21 suites / 269 tests 通过。文档 [#127](./AI-joymini/127-知识库章节级入库-SDD.md)；本地提交 `7d81cce0`（实现+归档+文档），随后 `9780b969` 修复整篇兜底层；均已随 PR #93（`96be76f1`）合入 `main`。后续 Change 2 见 #128，Change 3–4（broad 文档模式 / 入库健壮性）未开工 |
+| `rag-retrieval-specific-path`（检索 specific 路径，分支 `feat/ai-ops-operability`） | 2026-12-11 | 20/20。召回收敛为向量 + 全文两层（ILIKE 两层默认停用、保留回滚开关）；非英文查询服务端归一化（`ano ang rules ng platform` → `rules platform`），全文命中 0 → 40；每层 30–40 候选、去重后整池重排（输入含 headingPath、1800ms 超时回退 RRF）；重排后按文档分组、章节还原、同文档只占一个结果位；预算按内容分配、表格整表保留/省略。本地 129 题 RAG golden 回放：Hit@1 78.9% → 92.7%、Hit@3 97.2% → 100%、MRR 0.878 → 0.956，负样本误召回 1/20 不变；api tsc 0、全量 Jest 244 suites / 3041 tests 通过。文档 [#128](./AI-joymini/128-检索specific路径与文档归并-SDD.md)；已随 PR #93（`96be76f1`）合入 `main`。Change 3–4（broad 文档模式 / 入库健壮性）未开工 |
+| `rag-broad-question-mode`（泛问题文档模式，分支 `feat/ai-ops-operability`） | 2026-12-11 | 19/19。检索前路由 specific / broad（具体标记优先、泛问法 + 标题/heading 锚点或多 section 集中度、默认 specific、可一键关闭）；入库生成 section 摘要 + summary_embedding（`summaryHash` 复用、失败回退 extractive）；Meili 新增 `document_sections` 索引并与 chunk 索引随版本成对激活/回滚/清理；broad 按 H2 aspect 选组、每篇 2200 token 整节装配、每文档一条结果、显式 included/omitted，prompt 禁止推断未包含章节；broad 全链路可降级到 specific/RRF。本地 129 题回放 Hit@1 92.7%、Hit@3 99.1%、负样本 1/20 不高于基线；knowledge e2e 7 例 0 异常、负样本泄漏 0；归档 `2026-12-11-rag-broad-question-mode`，delta 已同步主 spec。文档 [#129](./AI-joymini/129-泛问题文档模式-SDD.md)；已随 PR #93（`96be76f1`）合入 `main`。Change 4（入库健壮性）未开工 |
 | `ai-truth-layer` | 2026-11-28 | 15/15。4.2 run `46058571608` 绿、prod 两篇 guide 写回（v1→v2 / v2→v3）；5.1 费率 0.0080→0.0050 变红、改回变绿；PR #78 合并 `acd306c9`，main 六条 workflow 全绿，生产 health `commitSha=acd306c9…` |
 | `kb-regression-gate` | 2026-11-30 | 32/32。7.1 用生产全量 run `46038789689` 收口（记录 `cmwz8m7px03ddpd1qhor6t8rn`，scope=full、指纹/快照/stable 齐全）；7.3 enforce/advisory 双演练完成；spec 已同步 |
 | `fix-ai-coupon-claim-correctness` | 2026-11-30 | 35/35。App 空列表验收：有券 3 张正常展开 → 券过期后券区整块消失、无红屏，nginx 日志 `claimable` 200 且响应 559B→85B（`data:[]`）→ 还原后重现；spec 新建 `ai-customer/coupon-claim`、`coupon/claimable-coupons` |
@@ -42,15 +42,30 @@
 | `eval-console-ops` / `quality-console-trust` / `eval-run-integrity` / `ai-quality-loop-contract` | 2026-11-25/26 | 全部归档 |
 | —（生产配置，非 change） | 2026-11-30 | 生产 `AI_EVAL_ENABLED=true` 已开（源站 `129.121.97.120`，Cloudflare 橙云直连）；备份 `deploy/.env.prod.bak-20261129175646`，重建 backend 后 `features.evalEnabled=true`、`runs/cmwz8m7…/evidence` 从 403 → **200**（响应体 `ok:false` 仅因该 run 语料指纹过期，属预期）。注意：`docker compose up backend` 连带重建了 db/redis（volume 保留、Redis 临时状态清空） |
 
-### 未完成
+### 未完成（2026-12-17 核对）
 
 | 项 | 状态 | 卡点 / 下一步 |
 |---|---|---|
-| MVP-3/4/5 提交 | 已提交未推送 | `feat/ai-ops-operations-loop` 上 `594ccac9`（实现+测试）、`3acb54ab`（归档+主 spec）；无 upstream。下一步：push + 开 PR，或按需拆单 |
-| 两周补齐计划 M6 剩余 | 待合并 | 软删后端、队列失败可见、`human_support` 清理均在 PR #84（`feat/ai-kb-soft-delete-api`），CI 仅 `truth` 失败 |
-| 仓库收尾 | 部分完成 | PR #86 已于 2026-12-05 合并；PR #84 被 `truth` 阻塞（生产 `withdrawal-guide` 费率 1% vs 真值 0.8%，2026-12-05 决定暂不修生产文档）；`.worktrees/kb-regression-eval-token` 已清理 |
-| 生产部署 | 推迟 | 5 个 MVP 已全部收口，按既定约束等统一部署指令；部署会触发后端发布，需逐项确认 host/path/变量后再执行 |
-| 本地环境清理 | 部分完成 | dev 库无 `coupons_bak` 表（已不存在）；4 个未跟踪 RAG 报告已移至 `/Volumes/MySSD/tmp/rag-reports-20261205/`；`make tunnel` 已随上个会话结束停止（无 cloudflared 进程，dev-api 公网隧道当前关闭） |
+| N-19：`OTP_PEPPER` 读取时机 | 未修复 | `apps/api/src/client/otp/otp.service.ts:16` 仍为模块级常量；`feat/otp-semaphore`（`1a5ef138`）已改为调用时读取，但分支落后 `main` 430 个提交且未合并 |
+| N-20：公开群白名单 | 未实现 | `join_chat` 只放行会话成员、本人私有房间和管理端 SUPPORT 会话；若存在「未登录游客浏览公开群」场景需补白名单 |
+| 本地 dev 库 `human_support` 残留 | 待清理 | 清理命令已随 PR #84 合入；本地 dev 库实测 `intent_examples` 30 条 + `intent_example_configs` 1 条仍在（未执行 `--apply`），`intent_domains` 0 条 |
+| 真实短信供应商 | 待确认 | `main` 生产为固定测试码 + `UnconfiguredSmsProvider`；Semaphore 实现只在未合并的 `feat/otp-semaphore`。需确认是维持「永久测试码」决策还是合入分支 |
+| M1 联调项 | 待确认 | `kb-generation` 代码与单测在 `main`，但「真实上传、断 LLM 仍发布、停监听 10 分钟补偿、内容未变不重复生成」4 项未找到后续验收记录 |
+| 确认卡观察 1：同会话历史文案导致不调用写工具 | 未验收 | 当前 `prompt-policy` 已禁止单独文字确认、要求直接调用写工具，但没有针对该模型行为的回归记录 |
+
+### 已解决（2026-12-17 核对）
+
+| 旧条目 | 当前证据 |
+|---|---|
+| MVP-3/4/5 提交未推送 | PR #90（`b40310fd`）已合并，`594ccac9`/`3acb54ab` 均为 `main` 祖先 |
+| 两周补齐计划 M6 剩余 / PR #84 卡 truth | PR #84（`e11a10cc`，2026-12-05）已合并：软删、队列失败可见、`human_support` 清理均落地 |
+| 仓库收尾 | PR #86、#84 均已合并，无 open PR；worktree 只剩主目录 |
+| 生产部署推迟 | 已恢复部署：PR #90/#92/#93 的 Deploy Backend 成功；`d1411837` 的 run `49868359290` 核对时为 in_progress |
+| 本地环境清理 | dev 库无 `coupons_bak` 表；RAG 报告已移至 `/Volumes/MySSD/tmp/rag-reports-20261205/`；无 `cloudflared` 进程；工作区干净 |
+| 确认卡 D1 / 观察 2 / 观察 4 / 观察 5 | D1 已修（`b2121674`）；观察 2/5 已修（`c729268e`、`06807ff7`）；观察 4 已由 Flutter 终态映射修复；2026-12-17 定向测试 33 passed |
+| A-7 双重确认 | 已修：[prompt-policy.ts:27](../apps/api/src/client/ai-customer/graph/agents/prompt-policy.ts#L27) 要求拿齐参数直接调用写工具，禁止单独文字确认 |
+| A-11 前端倒计时 / Flutter `requestId` | 已实现并有测试覆盖；2026-12-17 定向测试 33 passed |
+| TB-4 生产注入检测 log 观察 | PR #92 已于 2026-12-05 切换 enforce，`compose.prod.yml:56` 为 enforce |
 
 **状态核对命令**
 
@@ -79,8 +94,8 @@ git worktree list
 | M2b | 示例/golden 人工审核 API + `/knowledge/candidates` | ✅ 2026-11-23（后端 + 前端） |
 | M3 | 合成评测集 + RAG 报告 API/UI | ✅ 2026-11-24（评测控制台 `/ai-ops/quality`：数据集 / 运行 / 证据 / KB 回归） |
 | M4 | 评测 CI 闸门 + 语料指纹 + 基线治理 | ✅ 2026-11-30（`d380dcb3`；`kb-regression-gate` 32/32 已归档，7.1 生产全量 run、7.3 门禁演练均收口） |
-| M5 | 可观测与运营趋势 | ✅ 2026-12-04（`ai-ops-trends` 20/20 已归档，代码 PR #83 待合并；快照从上线开始积累，不回溯历史） |
-| M6 | 既有缺陷修复（元数据 PATCH、软删、队列错误、未注册标签） | 🟡 部分：PATCH 正文已收口；软删、队列错误、未注册 `human_support` 未做 |
+| M5 | 可观测与运营趋势 | ✅ 2026-12-04（`ai-ops-trends` 20/20 已归档，代码 PR #83 已于 2026-12-03 合并；快照从上线开始积累，不回溯历史） |
+| M6 | 既有缺陷修复（元数据 PATCH、软删、队列错误、未注册标签） | ✅ 2026-12-05 PR #84（`e11a10cc`）已合并：PATCH、软删、队列错误、`human_support` 清理均落地；本地 dev 残留见顶部「未完成」 |
 
 **2026-11-25 状态校正（此前 M3–M6 标「待做」已失实）**
 
@@ -91,7 +106,7 @@ git worktree list
 
 **M0 完成（2026-11-23）**：增量迁移 `20261123190000_add_kb_generation_pipeline` 已 apply；`intent_domains` 9 行、`knowledge_domains` 8 行已灌种子。新增 `intent-domain-registry`（DB 优先 + 60s 缓存 + 空表/报错回退 TS seed）、`IntentDomainService`、`KnowledgeDomainService`、`domain-normalization`。分类器与 LLM 兜底 prompt 改读注册表；LLM 返回未注册标签一律丢弃并回退 `general`。文档上传/创建/更新统一走域归一 + 校验（`general → common`）。parity 测试覆盖种子 ↔ 标签表 ↔ `AGENT_BASE_MAP` ↔ prompt；`tsc` 0 error，相关 19+33 条测试通过。存量盘点：文档域 8 个全部合法（order 6 / common 5 / product 5 / wallet 3 / user 3 / coupon 2 / kyc 2 / lucky-draw 1）；`intent_examples` 中 `human_support` 30 条为未注册孤儿，M0 起分类时忽略并告警，M6 决定注册为 transfer 或删除。
 
-**M1 进展（2026-11-23，代码完成）**：新增发布事件契约 `kb.document.published.v1`，在 `KbVersionService` 的 CAS 成功与 `already-active` 分支发射（`trigger` 由 upload/reindex/manual/rollback 透传，rollback 不触发生成）。新增 `admin/kb-generation/`：listener（发布即入队）、queue（jobId=sha256(documentId:version:contentHash)）、processor（concurrency=1）、生成服务（幂等 run、内容未变跳过、30 分钟失败重试、小时配额、内容类型门）、LLM 生成器（`<document>` 不可信边界 + JSON 截断）、启发式过滤器（注入/泛词/动作型 rag 例句/非问句 golden）、精确 + 同域向量 ≥0.92 去重、补偿扫描（重置 stale RUNNING、旧版 PENDING → SUPERSEDED、删除文档的合成用例失效、补投漏跑文档）。`tsc` 0 error；kb-generation 30 条单测 + RAG/示例/注册表 57 条回归通过。**待联调**：真实上传 → run + 三类候选；断 LLM 发布仍成功；停监听 10 分钟内补偿补上；内容未变不重复生成。
+**M1 进展（2026-11-23，代码完成）**：新增发布事件契约 `kb.document.published.v1`，在 `KbVersionService` 的 CAS 成功与 `already-active` 分支发射（`trigger` 由 upload/reindex/manual/rollback 透传，rollback 不触发生成）。新增 `admin/kb-generation/`：listener（发布即入队）、queue（jobId=sha256(documentId:version:contentHash)）、processor（concurrency=1）、生成服务（幂等 run、内容未变跳过、30 分钟失败重试、小时配额、内容类型门）、LLM 生成器（`<document>` 不可信边界 + JSON 截断）、启发式过滤器（注入/泛词/动作型 rag 例句/非问句 golden）、精确 + 同域向量 ≥0.92 去重、补偿扫描（重置 stale RUNNING、旧版 PENDING → SUPERSEDED、删除文档的合成用例失效、补投漏跑文档）。`tsc` 0 error；kb-generation 30 条单测 + RAG/示例/注册表 57 条回归通过。**待联调**：真实上传 → run + 三类候选；断 LLM 发布仍成功；停监听 10 分钟内补偿补上；内容未变不重复生成。（2026-12-17 核对：代码与单测在 `main`，未找到这 4 项后续联调验收记录，仍待确认。）
 
 **M2a 进展（2026-11-23，后端完成）**：`KB_KEYWORD_AUTO_APPLY=true` 时，生成后的关键词候选先过门槛（文档 `indexed`、未删除、版本未过期、非注入、长度 2–64、`keywords ∪ autoKeywords ≤ 20`），再 CAS 领取并追加到独立 `autoKeywords` 列；快照写 `previousValue`，`rollbackableUntil=30 天`。Meili 用新增的 `updateChunkMetadata(chunkIds, {keywords})` 做字段合并，不重嵌入；失败则候选 `FAILED`，补偿扫描每 10 分钟幂等重试。回滚接口 `POST /v1/admin/kb-candidates/:id/rollback-keyword` 只移除该候选加的词。检索侧统一改用 `keywords ∪ auto_keywords`：Meili 索引、pgvector/词面 SQL 均已切换。有效关键词的第一拼写优先（人工在前、自动在后）。新增 19 条自动生效/回滚/Meili 单测；`tsc` 0 error，RAG/检索/Meili 回归全绿。
 
@@ -165,7 +180,7 @@ git worktree list
 >
 > T2-6 运行时验证（2026-11-12）：`WITH_FAILURE=1` 追加第 9 场景「模型故障降级」——Redis 写故障开关 + 发 `__CHAOS__ 你好`，断言兜底话术落库、`handler_id=awaiting_human`、`transfer{source:fallback,reason:ai_error}`、`chat.error`。**9/9 PASS**，N-15 转 ✅。
 >
-> T1-1 部分闭环（2026-11-12）：删掉所有环境都执行的验证码明文日志；`isProd` 改 `isDev`（fail-closed，只有明确 `development` 才用固定码并返回 `devCode`）；生产环境 `OTP_PEPPER` 缺失或 < 16 字符直接拒绝启动；`requestIp` 经 `@RealIP()` 入库；发送状态改为 `PENDING → send → SENT/FAILED`，不再抢在实际发送之前写「已发送」；发短信抽成 `SmsProvider` 接口 + 工厂，生产暂用显式抛错的占位实现。顺带修两处未登记缺陷：`verifyTimes` 每次尝试被 +2（5 次实为 3 次）、`verify` 用未 trim 的 `phone` 查单。**仍缺真实短信供应商**（生产调用抛 `NotImplementedException`），另遗留 pepper 两个读取时机的隐患（#87 N-19）。`tsc` 0 error，全量 308 passed。
+> T1-1 部分闭环（2026-11-12）：删掉所有环境都执行的验证码明文日志；`isProd` 改 `isDev`（fail-closed，只有明确 `development` 才用固定码并返回 `devCode`）；生产环境 `OTP_PEPPER` 缺失或 < 16 字符直接拒绝启动；`requestIp` 经 `@RealIP()` 入库；发送状态改为 `PENDING → send → SENT/FAILED`，不再抢在实际发送之前写「已发送」；发短信抽成 `SmsProvider` 接口 + 工厂，生产暂用显式抛错的占位实现。顺带修两处未登记缺陷：`verifyTimes` 每次尝试被 +2（5 次实为 3 次）、`verify` 用未 trim 的 `phone` 查单。**仍缺真实短信供应商**（生产调用抛 `NotImplementedException`），另遗留 pepper 两个读取时机的隐患（#87 N-19）。`tsc` 0 error，全量 308 passed。（2026-12-17 核对：`main` 仍为固定测试码 + 未配置短信占位；N-19 仍在 `otp.service.ts:16`；`feat/otp-semaphore` `1a5ef138` 同时实现 Semaphore 与 pepper 修复，但落后 `main` 430 个提交、未合并。）
 >
 > T1-3 闭环（2026-11-12）：审核只置 `PROCESSING`、回调/cron/审核失败统一走 `settleWithdrawal`（新建 `withdraw-settlement.service.ts`）、冻结扣毛额 `withdrawAmount` 而累计提现记净额 `actualAmount`、补单 cron 修掉"查询异常当成查无此单"的误判。新增单测 8 例；`tsc` 0 error，全量 308 passed。
 >
@@ -181,7 +196,7 @@ git worktree list
 >
 > T2-5 S1 完成（2026-11-13）：转人工闭环的**认领动作**落地。`SupportHandlerService.claim` 用条件 `updateMany({ where: { id, handlerId: 'awaiting_human' } })` 把「还在排队」下推到 SQL——改到 1 行=抢到，0 行=被抢走；随后才查一次库只为区分 404 / 409（结论仍由 CAS 定死，那次查询不参与判定）。`AdminChatService.claimConversation` 只做「三选一 → HTTP」翻译，自身不查库（有测试钉住）。接口 `POST /api/v1/admin/chat/conversations/:id/claim`，`VIEWER` 角色不可调用。新增迁移 `20261113080843`：三个可空列（`transfer_reason` / `transferred_at` / `first_response_at`）+ 待接入队列索引 `idx_conv_support_queue`，`Conversation` 首次有索引。**实测**：同一会话连点两次 200 → 409；8 个并发只有 1 个 200、7 个 409。单测 9 例（含 CAS 探针与「翻译层不碰库」）。**未做**：admin 待接入列表、socket 事件推送、SLA 定时回收（S2–S4）。
 >
-> T1-4 闭环（2026-11-13）：`join_chat` 补成员校验（匿名直接拒、不查库）；`send_message` 在 `$transaction` **之前**补成员校验（非成员连事务都开不起来），并把缺 `conversationId` 的错误码从 `Forbidden` 纠正为 `Invalid payload`；`createOrGetAiConversation` 改为 `findFirst` + `members: { some: { userId } }`，非成员与「会话不存在」同走 404（不泄露会话是否存在）。Socket 两侧共用 `EventsGateway.isConversationMember`；AI 侧用 Prisma 关系过滤，不重复写校验逻辑。新增 `events.gateway.spec.ts` 7 条 + `ai-memory.service.spec.ts` 3 条，均做过「拆锁 → 红、装锁 → 绿」验证。`tsc` 0 error，全量 318 passed（3 条已知过期断言不变）。**遗留**：若 App 存在「未登录游客浏览公开群」场景，`join_chat` 现在会拒绝 —— 需要公开群白名单（N-20）。
+> T1-4 闭环（2026-11-13）：`join_chat` 补成员校验（匿名直接拒、不查库）；`send_message` 在 `$transaction` **之前**补成员校验（非成员连事务都开不起来），并把缺 `conversationId` 的错误码从 `Forbidden` 纠正为 `Invalid payload`；`createOrGetAiConversation` 改为 `findFirst` + `members: { some: { userId } }`，非成员与「会话不存在」同走 404（不泄露会话是否存在）。Socket 两侧共用 `EventsGateway.isConversationMember`；AI 侧用 Prisma 关系过滤，不重复写校验逻辑。新增 `events.gateway.spec.ts` 7 条 + `ai-memory.service.spec.ts` 3 条，均做过「拆锁 → 红、装锁 → 绿」验证。`tsc` 0 error，全量 318 passed（3 条已知过期断言不变）。**遗留**：若 App 存在「未登录游客浏览公开群」场景，`join_chat` 现在会拒绝 —— 需要公开群白名单（N-20）。（2026-12-17 核对：`join_chat` 仍无公开群白名单，N-20 未实现。）
 >
 > T1-2 闭环（2026-11-12）：`peek → verify → pop`（验码失败不再毁任务）、`TOKEN_TTL_SEC=60` / `PENDING_TTL_SEC=330` 拆开、`plainToInstance + validate` 真校验并拒多余字段。新增 `ai-action-confirm.service.spec.ts`（6 例）+ `ai-customer.service.spec.ts`（8 例）；`tsc --noEmit` 0 error，全量 300 passed（`auth` / `flash-sale` 两个已知过期 suite 除外）。
 
@@ -189,7 +204,7 @@ git worktree list
 
 |  #   | 任务                                                                  |   #85 ID   | 文件                                                                                                           |                                                         状态                                                          |
 | :--: | --------------------------------------------------------------------- | :--------: | -------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------: |
-| T1-1 | 生产 OTP：接短信 + 启动校验 pepper + 去明文日志                       |    P0-4    | `client/otp/otp.service.ts`                                                                                    | ✅ 2026-11-20 生产永久使用测试码（`compose.prod.yml`，默认 `999999`，可用 `OTP_FIXED_CODE` 覆盖；不再计划接真实短信） |
+| T1-1 | 生产 OTP：接短信 + 启动校验 pepper + 去明文日志                       |    P0-4    | `client/otp/otp.service.ts`                                                                                    | ✅ 2026-11-20 生产永久使用测试码（`compose.prod.yml`，默认 `999999`，可用 `OTP_FIXED_CODE` 覆盖；不再计划接真实短信）。2026-12-17 核对：`main` 仍为固定测试码；Semaphore 实现在未合并分支 `feat/otp-semaphore` |
 | T1-2 | 确认链路三洞：验码后再删 / TTL 对齐 300s / 复用 DTO 校验              | P1-7/17/18 | `ai-customer.service.ts`、`ai-action-confirm.service.ts`                                                       |                   ✅ 2026-11-12（单测 14 例，见 [#93 §3.1](./AI-joymini/93-确认链路三个洞-SDD.md)）                   |
 | T1-3 | 提现冻结状态机：审核只置 PROCESSING + `settleWithdrawal`              |    P0-3    | `admin/finance/finance.service.ts`、`client/wallet/client-wallet.service.ts`                                   |                   ✅ 2026-11-12（单测 8 例，见 [#95 §5.1](./AI-joymini/95-提现冻结状态机-SDD.md)）                    |
 | T1-4 | Socket 成员校验 + AI 会话 IDOR + `AI_CONFIRM` 改私有房间              |   P0-1/2   | `events.gateway.ts`、`ai-memory.service.ts`、`ai-customer.service.ts`                                          |                                         ✅ 2026-11-13（3 处入口 + 14 条测试）                                         |
@@ -218,7 +233,7 @@ git worktree list
 | TB-1 | 工具身份只来自请求上下文（`requireToolUserId` / AsyncLocalStorage），schema 删除 `userId` |  P1-6 根因  | `graph/tools/tool-identity.ts`、`common/logger/trace-context.ts`     | ✅ 2026-11-19（无上下文 fail-closed；7 个工具套件断言模型伪造 `userId` 无效）                                                                                                |
 | TB-2 | 写工具能力标记 + 确认流程由 `capability.kind === 'write'` 推导                            |    P1-6     | `tool-registry.service.ts`、`orchestrator.node.ts`                   | ✅ 2026-11-20（7 个写工具；启动自检已落地，实测报出 `requestWithdrawOtp`/`verifyWithdrawOtp` 未声明 write）                                                                  |
 | TB-3 | 归属校验：`draw` / `updateAddress` / `deleteAddress` 执行前比对归属                       | P1-6 / P2-4 | `lucky-tools.ts`、`user-tools.ts`                                    | ✅ 2026-11-19（他人目标 → 结构化 `FORBIDDEN` + `tool.denied`）                                                                                                               |
-| TB-4 | 输入注入检测（覆盖指令 / 索取内部结构 / 越权试探），命中降级 `general`                    |    P2-4     | `injection-detector.ts`、`intent-router.node.ts`                     | ✅ 2026-11-20（三档模式 off/log/enforce 已合入；生产 `compose.prod.yml` 使用 log 观察，误报率确认后切 enforce）                                                              |
+| TB-4 | 输入注入检测（覆盖指令 / 索取内部结构 / 越权试探），命中降级 `general`                    |    P2-4     | `injection-detector.ts`、`intent-router.node.ts`                     | ✅ 2026-11-20（三档模式 off/log/enforce 已合入；2026-12-05 PR #92 已切 enforce，`compose.prod.yml` 当前为 enforce）                                                              |
 | TB-5 | SSE 帧白名单（类型 + `step` 字段）                                                        |    P1-22    | `ai-stream-frames.ts`、`ai-customer.controller.ts`                   | ✅ 2026-11-19（见 T2-4）                                                                                                                                                     |
 | TB-6 | 同会话单飞：进程内队列 + Redis `SET NX PX` 锁，异常路径释放                               |    P1-3     | `ai-message.listener.ts`、`redis-lock.service.ts`                    | ✅ 2026-11-19（`ai-message.listener.spec.ts` 4 例；超时有界等待后 warn 放弃）                                                                                                |
 | TB-7 | Socket 触发 AI 入口复用 SSE 令牌桶                                                        |    P1-3     | `events.gateway.ts`、`common/rate-limit/sse-rate-limiter.service.ts` | ✅ 2026-11-19（工作区已接 `tryAcquireLight`，与 HTTP 共用 key；`events.gateway.ai-rate-limit.spec.ts` 4 例 + `sse-rate-limiter.service.spec.ts` 3 例；生成文档时**未提交**） |
@@ -253,7 +268,7 @@ git worktree list
 | A-4  | 提现渠道手续费**只暴露固定部分，漏掉费率**，AI 报「GCash 手续费 ₱5.00」，实际 ₱5.80（₱100 × 0.8% + ₱5），到账应为 ₱94.20 而非 ₱95.00 | 实测 2026-11-22 15:38 AI 渠道表写 `GCash Withdraw … 手续费 ₱5.00`；15:44 用户给出全部参数后，AI 的确认前摘要再次写「手续费 ₱5.00 / 实际到账 ₱95.00」。库里 `payment_channels` 两条都有 `fee_rate`（0.008 / 0.01）+ `fee_fixed`（5 / 10）。根因：`PaymentConfigItemDto` 只映射 `feeFixed → fee`，**没有 feeRate 字段**（[payment-channel.dto.ts:54-61](../apps/api/src/client/payment-channel/dto/payment-channel.dto.ts#L54-L61)），模型看不到费率。确认卡（`routeConfirm`）算费时用的是完整公式，所以**卡片会显示 ₱5.80 / ₱94.20，与 AI 的文字摘要对不上** | DTO 增加费率字段，或在工具输出里直接给出按金额算好的总手续费 | 待修 |
 | A-5  | **会话 token 配额耗尽被当成 AI 故障**：用户看到「人工客服暂时不在线，您可以先留言」，实际是配额满了，AI 并没有听不懂 | 实测 2026-11-22 15:40：用户发「金额：100，渠道：Gcash」→ `ai_traces` 12ms `status=ERROR`，`metadata.errorName=SessionQuotaExceededError`；Redis `ai:session:tokens:cmrj13rnm…=50083`（limit 50000，`ai-usage.service.ts:146-171` 默认值），TTL 还有 ~24h。50k 只够约 6~10 轮（单轮 prompt 4k~8k）。`handleStreamError` 把配额异常与其他故障同样处理 → `degradeToHuman` → 无客服在线 → 留言话术（[ai-failure-handler.ts:37-38](../apps/api/src/client/ai-customer/ai-failure-handler.ts#L37-L38)） | 配额耗尽单独话术（如「本次对话较长，已转人工」）；开发环境提高 `AI_SESSION_TOKEN_LIMIT`；配额耗尽不应静默走离线留言。**验收现场已手动 `DEL` 该 Redis key 继续测试** | 待修 |
 | A-6  | **AI 客服没有「新会话」边界，配额对长期用户永远不重置**（A-5 的根因，属于生产级缺陷）               | ① 会话是永久的：`ai-memory.service.ts:82-99` 用 `businessId = ai_chat:{userId}` find-or-create，一个用户一辈子一个会话；当前测试会话创建于 2026-07-13。② 配额 key 也是永久的：`ai-usage.service.ts:185-189` 每条消息 `INCRBY` 后都 `EXPIRE 24h`，TTL 被不断续期——只要用户每天用一次，计数器**永远不过期**，攒够 50k 后 AI 对该用户永久不可用（直到连续 24h 不说话）。「会话通常很短」的假设与「一个用户一个会话」的实现互相矛盾 | 定义真正的会话边界：按自然日计数（key 里带日期）或首次写入后才设 TTL、后续不续期；或直接改用已有「按天聚合」配额，删掉会话级配额；另需给配额耗尽单独话术 | 待修 |
-| A-7  | 提现是**双重确认**：AI 先在文字里问「是否确认？」，用户回「确认」后才调用写工具、才弹确认卡 | 实测 2026-11-22 15:44：AI 输出摘要并问「确认无误的话…请问是否确认？」，但本条 trace 只有 intent/rag/llm 三个 span，**没有调用 `applyWithdraw`**，`pendingConfirm` 为 null、无 `ai_action_requests` 记录。写工具描述本身要求「Must get user explicit confirmation before calling this tool」，而 orchestrator 又有一层确认卡（[orchestrator.node.ts:695-708](../apps/api/src/client/ai-customer/graph/nodes/orchestrator.node.ts#L695-L708)） | 二选一：留卡片作为唯一确认（模型拿齐参数直接调工具）或留文字确认（卡片改为执行确认）；当前两层叠加，用户要说两次「确认」 | 待定 |
+| A-7  | 提现是**双重确认**：AI 先在文字里问「是否确认？」，用户回「确认」后才调用写工具、才弹确认卡 | 实测 2026-11-22 15:44：AI 输出摘要并问「确认无误的话…请问是否确认？」，但本条 trace 只有 intent/rag/llm 三个 span，**没有调用 `applyWithdraw`**，`pendingConfirm` 为 null、无 `ai_action_requests` 记录。写工具描述本身要求「Must get user explicit confirmation before calling this tool」，而 orchestrator 又有一层确认卡（[orchestrator.node.ts:695-708](../apps/api/src/client/ai-customer/graph/nodes/orchestrator.node.ts#L695-L708)） | 二选一：留卡片作为唯一确认（模型拿齐参数直接调工具）或留文字确认（卡片改为执行确认）；当前两层叠加，用户要说两次「确认」 | ✅ 已修（2026-12-17 核对：`prompt-policy.ts` 已禁止单独文字确认，要求拿齐参数直接调用写工具） |
 | A-8  | **模型把「GCash Withdraw」解析成 channelId=1（PH_GCASH 充值渠道）**，确认卡按错误渠道算费 ₱0、到账 ₱100；若 60s 内确认会按充值渠道执行提现 | 实测 2026-11-22 15:46：`ai_action_requests` `withdraw` 的 `params.channelId=1`（正确应为 5），`summary={fee:"0", netAmount:"100"}`；同一流程里出现三个金额：文字摘要 ₱5/₱95、卡片 ₱0/₱100、GCash Withdraw 真实 ₱5.80/₱94.20。根因：① AI 展示的渠道表没有渠道 ID 列，模型只能自行映射；② [`applyWithdraw`](../apps/api/src/client/wallet/client-wallet.service.ts#L441-L446) 只查 `id + status`，**不校验 `channel.type === 2`**，充值渠道也能提现 | 渠道列表向模型暴露 ID；写工具执行前校验 `channel.type=2`；卡片展示渠道名而不是 ID | 待修 |
 | A-9  | 确认卡显示「渠道 #1」——**原始 ID 直接渲染给用户**                                                                          | 同 15:46 卡片文案「请确认：提现确认 / 渠道：渠道 #1」。即使 ID 正确也会显示「渠道 #5」，用户无法判断是哪个渠道                                                | 卡片 summary 里带渠道名（`channelName`），前端只展示名称                                                                                 | 待修 |
 | A-10 | **AI 谎报成功**：卡片过期后用户输入「确认」，AI 回复「提现申请已提交，正在等待短信验证码」，实际什么都没发生                | 实测 2026-11-22 15:48 两次「确认」：`ai_action_requests` 无新记录（上一条 `withdraw` 已于 15:47:58 `EXPIRED`），trace 只有 intent/rag/llm 三个 span、无 tool；`user_wallets.frozen_balance` 仍为 0；未调用 `requestWithdrawOtp`，没有 OTP 下发。同时意图被分类成 **`kyc`**（连续三轮），不是 wallet | 确认卡只接受卡片按钮（token）；文字「确认」应检测 pending/expired 动作并提示「已过期，请重新发起」；意图路由不应把短确认语判成 kyc | 待修 |
@@ -261,7 +276,9 @@ git worktree list
 | A-12 | **已过期的券仍出现在「可领取」列表，并能生成领券确认卡** | 实测 2026-11-22 18:33：`💰 Big Spender — ₱200 Off` 模板 `valid_end_time=2026-08-10`（已过期），`status=1`，AI 仍为它创建了 `claim_coupon` 确认卡（`ai_action_requests.status=CONFIRM_CREATED`）。根因：`getClaimableCoupons` 只按 `issueType=2 + status=1` 过滤，**不校验 validity 窗口**；`claimCoupon` 执行时会以 `This coupon has expired` 拒绝，所以不会真的发出过期券，但用户会先看到卡再收到错误 | 可领取列表按 `validType=1` 的 `validStart <= now <= validEnd` 过滤；`issueConfirmCard` 的 claim 守卫也补一次过期校验；`getMyCoupons` 对过期券标 `已过期` 而不是当可用券展示 | ✅ 已修（b744ea37 / ec001bcc / f3be78c8） |
 | A-13 | **用户说的券序号被解析到另一张列表**（说「领取1」却领了第2张） | 实测 2026-11-22 18:33：用户刚看到「我的券」列表（1 Fixture、2 Big Spender），说「帮我领取1」；模型改调 `getClaimableCoupons`，把 1 解析成 Big Spender。根因：序号没有绑定「最近展示的列表」，模型在两套列表间切换；同时可领取列表未过滤过期券（A-12） | 同一轮只展示一个带编号列表；编号只解析最近展示列表；弹卡前复述券名；不可领解释原因不换券；切换列表重新展示；`getUserCoupons` 默认只查未使用 | ✅ 已修（4cb0df0c / 7b604e69） |
 
-> **2026-11-23 修复进度**：A-1～A-6、A-8～A-13 已修；A-7（双重确认）与生产 OTP 固定码留待产品决策。逐条状态见 [审计 §7](./system-review/2026-11-22-ai-customer-flow-audit.md)，手工回归清单见 [2026-11-23-ai-customer-manual-regression](./system-review/2026-11-23-ai-customer-manual-regression.md)。
+> **2026-11-23 修复进度**：A-1～A-6、A-8～A-13 已修；生产 OTP 固定码留待产品决策。逐条状态见 [审计 §7](./system-review/2026-11-22-ai-customer-flow-audit.md)，手工回归清单见 [2026-11-23-ai-customer-manual-regression](./system-review/2026-11-23-ai-customer-manual-regression.md)。
+>
+> **2026-12-17 核对**：A-7 已修（提示策略禁止单独文字确认，直接调用写工具）；生产 OTP 固定码为既定决策；Flutter 侧 `requestId` 与卡片倒计时已实现，定向测试 33 passed。
 ---
 
 ## 每次开工前的 3 个问题
@@ -309,7 +326,9 @@ git worktree list
 
 ---
 
-## 当前进度（2026-11-23，新窗口从这里接着做）
+## 历史进度（2026-11-23，已过期快照，不作为当前待办）
+
+> 2026-12-17 核对：以下指标与「下一步」为 2026-11-23 当时状态，后续已被 RAG 专项与多轮重构取代；当前状态以本文件顶部「未完成」和 `openspec` 为准。
 
 **分支**：`feat/ai-ops-operator-console`
 
@@ -350,4 +369,4 @@ tools/eval/run-replay.sh --golden tools/eval/golden/intent.holdout4.jsonl    # �
 yarn workspace @lucky/api test && yarn workspace @lucky/api tsc --noEmit --pretty
 ```
 
-**注意**：`tools/eval/rag/reports/` 下还有 4 个未跟踪的中间报告（134226/135003/141619/142204），是调参过程文件，未提交；`151722`（向量锚点校准）与最终复跑 `164203`/`164716` 已提交。`151722` 是 Jina 配额耗尽后的降级运行，只用于向量层校准，不能当作质量指标。
+**注意**：`tools/eval/rag/reports/` 下曾有 4 个未跟踪的中间报告（134226/135003/141619/142204）；2026-12-17 核对已不在工作区，工作区干净。`151722`（向量锚点校准）与最终复跑 `164203`/`164716` 已提交；`151722` 是 Jina 配额耗尽后的降级运行，只用于向量层校准，不能当作质量指标。
