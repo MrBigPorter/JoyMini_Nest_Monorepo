@@ -2281,10 +2281,18 @@ export const aiQualityApi = {
       `/v1/admin/ai-eval/config/datasets/${datasetId}/versions/publish`,
       data,
     ),
-  activateDatasetVersion: (datasetId: string, versionId: string) =>
+  activateDatasetVersion: (
+    datasetId: string,
+    versionId: string,
+    data?: { reason?: string },
+  ) =>
     http.post<import('@/type/types').EvalDataset>(
       `/v1/admin/ai-eval/config/datasets/${datasetId}/versions/${versionId}/activate`,
-      {},
+      data ?? {},
+    ),
+  getDatasetVersionChanges: (datasetId: string, versionId: string) =>
+    http.get<import('@/type/types').EvalDatasetVersionChanges>(
+      `/v1/admin/ai-eval/config/datasets/${datasetId}/versions/${versionId}/changes`,
     ),
   readDatasetVersionCases: (
     datasetId: string,

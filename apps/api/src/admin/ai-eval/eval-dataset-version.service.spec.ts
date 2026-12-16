@@ -15,6 +15,7 @@ function makeFakePrisma() {
   const cases = new Map<string, any>();
   const caseVersions = new Map<string, any>();
   const datasetVersions = new Map<string, any>();
+  const admins = new Map<string, any>();
   let seq = 0;
 
   const uniqueError = () =>
@@ -32,6 +33,19 @@ function makeFakePrisma() {
     cases,
     caseVersions,
     datasetVersions,
+    admins,
+    adminUser: {
+      findMany: jest.fn(async ({ where }: any) => {
+        const ids = new Set(where.id.in);
+        return [...admins.values()].filter((row) => ids.has(row.id));
+      }),
+    },
+    adminOperationLog: {
+      findMany: jest.fn(async () => []),
+    },
+    aiEvalRun: {
+      findMany: jest.fn(async () => []),
+    },
     aiEvalDataset: {
       findUnique: jest.fn(async ({ where, include }: any) => {
         const dataset = datasets.get(where.id);
@@ -60,9 +74,22 @@ function makeFakePrisma() {
         );
       }),
       findFirst: jest.fn(async ({ where }: any) => {
-        const row = datasetVersions.get(where.id);
-        if (!row || row.datasetId !== where.datasetId) return null;
-        return row;
+        if (where.id) {
+          const row = datasetVersions.get(where.id);
+          if (!row || row.datasetId !== where.datasetId) return null;
+          return row;
+        }
+        if (where.version?.lt !== undefined) {
+          const rows = [...datasetVersions.values()]
+            .filter(
+              (row) =>
+                row.datasetId === where.datasetId &&
+                row.version < where.version.lt,
+            )
+            .sort((a, b) => b.version - a.version);
+          return rows[0] ?? null;
+        }
+        return null;
       }),
       aggregate: jest.fn(async ({ where }: any) => {
         const rows = [...datasetVersions.values()].filter(
@@ -288,6 +315,382 @@ describe('EvalDatasetVersionService', () => {
       reason: '补充售后回归题',
       actorId: 'admin-1',
     });
+  });
+
+  it('发布新版本时持久化去空白后的原因', async () => {
+    const service = build();
+    addCase({ id: 'c1', question: '多久发货？' });
+
+    const { version } = await service.publish(
+      'ds-1',
+      'admin-1',
+      '  补充售后回归题  ',
+    );
+
+    expect(version.reason).toBe('补充售后回归题');
+  });
+
+  it('发布原因为空或仅空白时版本原因为 null', async () => {
+    const service = build();
+    addCase({ id: 'c1', question: '多久发货？' });
+
+    const { version } = await service.publish('ds-1', 'admin-1', '   ');
+
+    expect(version.reason).toBeNull();
+  });
+
+  it('同内容重复发布保留原版本的发布原因', async () => {
+    const service = build();
+    addCase({ id: 'c1', question: '多久发货？' });
+
+    const first = await service.publish('ds-1', 'admin-1', '首次发布原因');
+    const second = await service.publish('ds-1', 'admin-1', '再次发布原因');
+
+    expect(second.created).toBe(false);
+    expect(second.version.id).toBe(first.version.id);
+    expect(second.version.reason).toBe('首次发布原因');
+    expect(fake.datasets.get('ds-1').activeVersionId).toBe(first.version.id);
+  });
+
+  it('版本历史返回相邻版本变更摘要、发布原因与发布人', async () => {
+    const service = build();
+    fake.admins.set('admin-1', { id: 'admin-1', username: 'alice' });
+    addCase({
+      id: 'c1',
+      question: 'v1 问题',
+      expectedAnswer: 'v1 答案',
+    });
+    const v1 = await service.publish('ds-1', 'admin-1', '首版');
+
+    fake.cases.get('c1').version = 2;
+    fake.cases.get('c1').question = 'v2 问题';
+    addCaseVersion('c1', 2, {
+      question: 'v2 问题',
+      expectedAnswer: 'v2 答案',
+    });
+    addCase({ id: 'c2', question: '新增题', expectedAnswer: '答案' });
+    const v2 = await service.publish('ds-1', 'admin-1', '  补充新题  ');
+
+    fake.cases.get('c2').isDeleted = true;
+    const v3 = await service.publish('ds-1', 'admin-1', '删除旧题');
+
+    // 历史版本无持久化原因时回查审计；无审计记录时为 null。
+    fake.datasetVersions.get(v1.version.id).reason = null;
+    fake.datasetVersions.get(v2.version.id).reason = null;
+    fake.adminOperationLog.findMany.mockResolvedValue([
+      {
+        details: JSON.stringify({
+          target: 'ds-1',
+          to: `v1:${v1.version.id}`,
+          reason: '审计里的首版原因',
+        }),
+      },
+      {
+        details: JSON.stringify({
+          target: 'other-ds',
+          to: `v2:${v2.version.id}`,
+          reason: '别的数据集',
+        }),
+      },
+      {
+        details: JSON.stringify({
+          target: 'ds-1',
+          to: 'v2:dsv-unknown',
+          reason: '别的版本',
+        }),
+      },
+    ]);
+
+    const versions = await service.listVersions('ds-1');
+
+    expect(versions.map((row: any) => row.version)).toEqual([3, 2, 1]);
+    expect(versions[0]).toMatchObject({
+      publishReason: '删除旧题',
+      createdByName: 'alice',
+      changeSummary: {
+        baseVersion: 2,
+        isFirstVersion: false,
+        total: 1,
+        added: 0,
+        modified: 0,
+        removed: 1,
+        unchanged: 1,
+      },
+    });
+    expect(versions[1]).toMatchObject({
+      publishReason: null,
+      changeSummary: {
+        baseVersion: 1,
+        isFirstVersion: false,
+        total: 2,
+        added: 1,
+        modified: 1,
+        removed: 0,
+        unchanged: 0,
+      },
+    });
+    expect(versions[2]).toMatchObject({
+      publishReason: '审计里的首版原因',
+      createdByName: 'alice',
+      changeSummary: {
+        baseVersion: null,
+        isFirstVersion: true,
+        total: 1,
+        added: 1,
+        modified: 0,
+        removed: 0,
+        unchanged: 0,
+      },
+    });
+    expect(fake.adminOperationLog.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          action: expect.any(String),
+          details: { contains: 'ds-1' },
+        }),
+      }),
+    );
+  });
+
+  it('版本历史按基线优先、全量兜底选择关联运行，排除子集并归一指标', async () => {
+    const service = build();
+    addCase({ id: 'c1', question: '题一' });
+    const v1 = await service.publish('ds-1', null as any, 'v1');
+    addCase({ id: 'c2', question: '题二' });
+    const v2 = await service.publish('ds-1', null as any, 'v2');
+    addCase({ id: 'c3', question: '题三' });
+    const v3 = await service.publish('ds-1', null as any, 'v3');
+
+    fake.aiEvalRun.findMany.mockResolvedValue([
+      {
+        id: 'run-v2-newer-full',
+        datasetVersionId: v2.version.id,
+        mode: 'EXTERNAL',
+        scope: 'full',
+        isBaseline: false,
+        metricFamily: 'answer_accuracy-v3',
+        startedAt: new Date('2026-12-16T10:00:00Z'),
+        finishedAt: new Date('2026-12-16T10:10:00Z'),
+        judgeModel: 'newer-model',
+        judgeVendor: 'groq',
+        judgeSpecVersion: 'judge-v1',
+        judgePromptHash: 'aaaaaaaa',
+        metricSpecVersion: 'metric-v3',
+        codeVersion: 'sha-new',
+        variableMappingVersionId: 'map-1',
+        knowledgeFingerprint: 'kp-1',
+        summary: { accuracy: 0.9, judgedCases: 10, coverage: 0.8 },
+      },
+      {
+        id: 'run-v2-baseline',
+        datasetVersionId: v2.version.id,
+        mode: 'EXTERNAL',
+        scope: 'full',
+        isBaseline: true,
+        metricFamily: 'answer_accuracy-v3',
+        startedAt: new Date('2026-12-15T10:00:00Z'),
+        finishedAt: new Date('2026-12-15T10:10:00Z'),
+        judgeModel: 'baseline-model',
+        judgeVendor: 'groq',
+        judgeSpecVersion: 'judge-v1',
+        judgePromptHash: 'bbbbbbbb',
+        metricSpecVersion: 'metric-v3',
+        codeVersion: 'sha-base',
+        variableMappingVersionId: 'map-1',
+        knowledgeFingerprint: 'kp-1',
+        summary: {
+          accuracy: 0.8,
+          judgedCases: 8,
+          coverage: 1,
+          correct: 7,
+          incorrect: 1,
+          judgeError: 0,
+          judgeAgreement: 0.95,
+          judgeAgreementMeasured: 8,
+        },
+      },
+      {
+        id: 'run-v1-subset-newer',
+        datasetVersionId: v1.version.id,
+        mode: 'EXTERNAL',
+        scope: 'subset',
+        isBaseline: false,
+        metricFamily: 'answer_accuracy-v3',
+        startedAt: new Date('2026-12-16T10:00:00Z'),
+        finishedAt: new Date('2026-12-16T10:10:00Z'),
+        summary: { accuracy: 0.1 },
+      },
+      {
+        id: 'run-v1-full',
+        datasetVersionId: v1.version.id,
+        mode: 'LIVE',
+        scope: 'full',
+        isBaseline: false,
+        metricFamily: null,
+        startedAt: new Date('2026-12-14T10:00:00Z'),
+        finishedAt: new Date('2026-12-14T10:10:00Z'),
+        judgeModel: null,
+        summary: {
+          passRate: 0.75,
+          validPassRate: 0.8,
+          judged: 8,
+          total: 10,
+          judgeErrorRate: 0.1,
+          executionErrorRate: 0,
+          metricFamily: 'verdict3',
+        },
+      },
+      {
+        id: 'run-v1-older-full',
+        datasetVersionId: v1.version.id,
+        mode: 'LIVE',
+        scope: null,
+        isBaseline: false,
+        metricFamily: 'verdict3',
+        startedAt: new Date('2026-12-13T10:00:00Z'),
+        finishedAt: new Date('2026-12-13T10:10:00Z'),
+        summary: { passRate: 0.5 },
+      },
+    ]);
+
+    const versions = await service.listVersions('ds-1');
+    const byVersion = new Map(versions.map((row: any) => [row.version, row]));
+
+    expect(byVersion.get(2).latestRun).toMatchObject({
+      id: 'run-v2-baseline',
+      mode: 'EXTERNAL',
+      isBaseline: true,
+      metricFamily: 'answer_accuracy-v3',
+      judgeModel: 'baseline-model',
+      metrics: {
+        rateKind: 'accuracy',
+        rate: 0.8,
+        judgedCases: 8,
+        coverage: 1,
+        correct: 7,
+        incorrect: 1,
+        judgeError: 0,
+        judgeAgreement: 0.95,
+        judgeAgreementMeasured: 8,
+      },
+    });
+    expect(byVersion.get(1).latestRun).toMatchObject({
+      id: 'run-v1-full',
+      mode: 'LIVE',
+      metricFamily: 'verdict3',
+      judgeModel: null,
+      metrics: {
+        rateKind: 'passRate',
+        rate: 0.75,
+        validPassRate: 0.8,
+        judged: 8,
+        total: 10,
+        judgeErrorRate: 0.1,
+        executionErrorRate: 0,
+      },
+    });
+    expect(byVersion.get(3).latestRun).toBeNull();
+  });
+
+  it('版本变更明细：首版列出全部用例', async () => {
+    const service = build();
+    addCase({ id: 'c1', question: '题一' });
+    addCase({ id: 'c2', question: '题二' });
+    const v1 = await service.publish('ds-1', null as any, '首版');
+
+    const result = await service.readVersionChanges('ds-1', v1.version.id);
+
+    expect(result).toMatchObject({
+      versionId: v1.version.id,
+      version: 1,
+      baseVersion: null,
+      isFirstVersion: true,
+      summary: { total: 2, added: 2, modified: 0, removed: 0, unchanged: 0 },
+      modified: [],
+      removed: [],
+      unchanged: 0,
+    });
+    expect(result.added.map((item: any) => item.caseId)).toEqual(['c1', 'c2']);
+    expect(result.added[0]).toMatchObject({
+      question: '题一',
+      toVersion: 1,
+    });
+  });
+
+  it('版本变更明细：返回修改字段与删除项，并校验版本归属', async () => {
+    const service = build();
+    addCase({ id: 'c1', question: '题一', expectedAnswer: '答一' });
+    addCase({ id: 'c2', question: '题二' });
+    const v1 = await service.publish('ds-1');
+
+    fake.cases.get('c1').version = 2;
+    fake.cases.get('c1').question = '题一改';
+    addCaseVersion('c1', 2, {
+      question: '题一改',
+      expectedAnswer: '答二',
+    });
+    fake.cases.get('c2').isDeleted = true;
+    addCase({ id: 'c3', question: '题三' });
+    const v2 = await service.publish('ds-1');
+
+    const result = await service.readVersionChanges('ds-1', v2.version.id);
+
+    expect(result).toMatchObject({
+      versionId: v2.version.id,
+      version: 2,
+      baseVersion: v1.version.version,
+      isFirstVersion: false,
+      summary: { total: 2, added: 1, modified: 1, removed: 1, unchanged: 0 },
+    });
+    expect(result.modified).toEqual([
+      expect.objectContaining({
+        caseId: 'c1',
+        question: '题一改',
+        changedFields: ['question', 'expectedAnswer'],
+        fromVersion: 1,
+        toVersion: 2,
+      }),
+    ]);
+    expect(result.removed).toEqual([
+      expect.objectContaining({
+        caseId: 'c2',
+        question: '题二',
+        fromVersion: 1,
+      }),
+    ]);
+    expect(result.added).toEqual([
+      expect.objectContaining({ caseId: 'c3', question: '题三', toVersion: 1 }),
+    ]);
+
+    await expect(
+      service.readVersionChanges('ds-1', 'missing-version'),
+    ).rejects.toThrow('数据集版本不存在');
+
+    fake.datasetVersions.set('dsv-other', {
+      id: 'dsv-other',
+      datasetId: 'ds-other',
+      version: 1,
+      cases: [],
+    });
+    await expect(
+      service.readVersionChanges('ds-1', 'dsv-other'),
+    ).rejects.toThrow('数据集版本不存在');
+  });
+
+  it('版本历史查询审计或运行失败时显式报错', async () => {
+    const service = build();
+    addCase({ id: 'c1', question: '题' });
+    await service.publish('ds-1', null as any, 'v1');
+    fake.datasetVersions.values().next().value.reason = null;
+
+    fake.adminOperationLog.findMany.mockRejectedValueOnce(
+      new Error('audit down'),
+    );
+    await expect(service.listVersions('ds-1')).rejects.toThrow('audit down');
+
+    fake.adminOperationLog.findMany.mockResolvedValueOnce([]);
+    fake.aiEvalRun.findMany.mockRejectedValueOnce(new Error('run db down'));
+    await expect(service.listVersions('ds-1')).rejects.toThrow('run db down');
   });
 
   it('两实例并发发布同一内容只产生一个版本', async () => {

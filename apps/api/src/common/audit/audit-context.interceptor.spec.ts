@@ -1,7 +1,10 @@
-import { CallHandler, ExecutionContext } from '@nestjs/common';
+import { CallHandler, ExecutionContext, Logger } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { defer, firstValueFrom, of, throwError } from 'rxjs';
-import { getAuditContext, markAuditHandled } from '@api/common/logger/trace-context';
+import {
+  getAuditContext,
+  markAuditHandled,
+} from '@api/common/logger/trace-context';
 import { AuditContextInterceptor } from './audit-context.interceptor';
 import { AuditLogService } from './audit-log.service';
 import { AuditMetadata } from './audit.decorator';
@@ -27,7 +30,9 @@ function createRequest() {
   };
 }
 
-function createContext(request: ReturnType<typeof createRequest>): ExecutionContext {
+function createContext(
+  request: ReturnType<typeof createRequest>,
+): ExecutionContext {
   return {
     getHandler: () => function handler() {},
     getClass: () => class TestController {},
@@ -54,7 +59,9 @@ describe('AuditContextInterceptor', () => {
     const next: CallHandler = { handle: () => of('ok') };
 
     await expect(
-      firstValueFrom(interceptor.intercept(createContext(createRequest()), next)),
+      firstValueFrom(
+        interceptor.intercept(createContext(createRequest()), next),
+      ),
     ).resolves.toBe('ok');
     expect(auditLog.record).not.toHaveBeenCalled();
   });
@@ -103,9 +110,46 @@ describe('AuditContextInterceptor', () => {
     };
 
     await expect(
-      firstValueFrom(interceptor.intercept(createContext(createRequest()), next)),
+      firstValueFrom(
+        interceptor.intercept(createContext(createRequest()), next),
+      ),
     ).rejects.toThrow('boom');
     expect(auditLog.record).not.toHaveBeenCalled();
+  });
+
+  it('回滚激活审计写入失败时不阻塞激活结果返回', async () => {
+    const prisma = {
+      adminOperationLog: {
+        create: jest.fn().mockRejectedValue(new Error('audit db down')),
+      },
+      adminUser: { findUnique: jest.fn() },
+    };
+    const realAuditLog = new AuditLogService(prisma as never);
+    const realInterceptor = new AuditContextInterceptor(
+      reflector as unknown as Reflector,
+      realAuditLog,
+    );
+    reflector.getAllAndOverride.mockReturnValue({
+      module: 'ai-eval',
+      action: 'dataset-version-activate',
+      targetParam: 'versionId',
+      reasonParam: 'reason',
+    });
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    const request = Object.assign(createRequest(), {
+      params: { datasetId: 'ds-1', versionId: 'dsv-1' },
+      body: { reason: '回滚到稳定版' },
+    });
+    const next: CallHandler = {
+      handle: () => of({ activeVersionId: 'dsv-1' }),
+    };
+
+    const result = await firstValueFrom(
+      realInterceptor.intercept(createContext(request), next),
+    );
+
+    expect(result).toEqual({ activeVersionId: 'dsv-1' });
+    expect(prisma.adminOperationLog.create).toHaveBeenCalledTimes(1);
   });
 
   it('目标字段缺失时回退为 METHOD route', async () => {

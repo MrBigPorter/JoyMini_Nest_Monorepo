@@ -283,11 +283,18 @@ export class CreateVariableMappingVersionDto {
   mapping!: Record<string, unknown>;
 }
 
-
 /** POST /datasets/:datasetId/versions/publish：发布必须填写原因。 */
 export class PublishDatasetVersionDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(500)
   reason!: string;
+}
+
+/** POST /datasets/:datasetId/versions/:versionId/activate：回滚原因可选。 */
+export class ActivateDatasetVersionDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
 }

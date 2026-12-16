@@ -14,7 +14,10 @@ import {
   IngestExternalResultsDto,
 } from './external-eval.dto';
 import { ImportEvalCasesDto, PrecheckEvalDatasetDto } from './eval-import.dto';
-import { PublishDatasetVersionDto } from './eval-config.dto';
+import {
+  ActivateDatasetVersionDto,
+  PublishDatasetVersionDto,
+} from './eval-config.dto';
 
 const baseCase = {
   question: '怎么退款',
@@ -309,7 +312,6 @@ describe('评测用例 DTO 输入上限', () => {
   });
 });
 
-
 describe('数据集治理与预校验 DTO', () => {
   it('预校验接收多格式行、复杂 metadata 与格式/放行开关', async () => {
     expect(
@@ -349,6 +351,21 @@ describe('数据集治理与预校验 DTO', () => {
     ).toContain('maxLength');
   });
 
+  it('激活版本的可选回滚原因为空或填写时均合法，超长拒绝', async () => {
+    expect(await errorsOf(ActivateDatasetVersionDto, {})).toEqual([]);
+    expect(await errorsOf(ActivateDatasetVersionDto, { reason: '' })).toEqual(
+      [],
+    );
+    expect(
+      await errorsOf(ActivateDatasetVersionDto, { reason: '回滚到稳定版' }),
+    ).toEqual([]);
+    expect(
+      flatten(
+        await errorsOf(ActivateDatasetVersionDto, { reason: 'x'.repeat(501) }),
+      ),
+    ).toContain('maxLength');
+  });
+
   it('治理元数据校验 status 枚举与原因长度', async () => {
     expect(
       await errorsOf(UpdateEvalDatasetMetadataDto, {
@@ -375,8 +392,8 @@ describe('数据集治理与预校验 DTO', () => {
     expect(
       await errorsOf(CloneEvalDatasetDto, { name: 'golden-kb-copy' }),
     ).toEqual([]);
-    expect(flatten(await errorsOf(CloneEvalDatasetDto, { name: '' }))).toContain(
-      'isNotEmpty',
-    );
+    expect(
+      flatten(await errorsOf(CloneEvalDatasetDto, { name: '' })),
+    ).toContain('isNotEmpty');
   });
 });

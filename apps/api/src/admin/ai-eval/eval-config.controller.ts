@@ -24,6 +24,7 @@ import { EvalScoreService } from './eval-score.service';
 import { EvalDatasetVersionService } from './eval-dataset-version.service';
 import { EvalVariableMappingService } from './eval-variable-mapping.service';
 import {
+  ActivateDatasetVersionDto,
   AssignRuleEvaluatorDto,
   CreateEvalEvaluatorDto,
   CreateEvalRuleVersionDto,
@@ -223,13 +224,26 @@ export class EvalConfigController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_DATASET_VERSION_ACTIVATE,
     targetParam: 'versionId',
+    reasonParam: 'reason',
   })
   @ApiOperation({ summary: '激活/回滚数据集版本（只切指针）' })
   activateDatasetVersion(
     @Param('datasetId') datasetId: string,
     @Param('versionId') versionId: string,
+    @Body() _dto: ActivateDatasetVersionDto = {},
   ) {
+    // 回滚原因由审计拦截器从请求体读取，服务只负责切换激活指针。
     return this.datasetVersionService.activate(datasetId, versionId);
+  }
+
+  @Get('datasets/:datasetId/versions/:versionId/changes')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: '相邻版本用例差异明细（首版列出全部）' })
+  readVersionChanges(
+    @Param('datasetId') datasetId: string,
+    @Param('versionId') versionId: string,
+  ) {
+    return this.datasetVersionService.readVersionChanges(datasetId, versionId);
   }
 
   @Get('datasets/:datasetId/versions/:versionId/cases')
@@ -298,11 +312,7 @@ export class EvalConfigController {
     @Body() dto: CreateVariableMappingVersionDto,
     @CurrentUserId() actorId: string,
   ) {
-    return this.variableMappingService.createVersion(
-      mappingId,
-      dto,
-      actorId,
-    );
+    return this.variableMappingService.createVersion(mappingId, dto, actorId);
   }
 
   @Post('variable-mappings/:mappingId/versions/:versionId/activate')

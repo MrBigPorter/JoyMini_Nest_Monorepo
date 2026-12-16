@@ -33,6 +33,7 @@ function makeController() {
     publish: jest.fn(),
     activate: jest.fn(),
     readPinnedCases: jest.fn(),
+    readVersionChanges: jest.fn(),
   };
   const variableMapping = {
     list: jest.fn(),
@@ -100,6 +101,7 @@ describe('EvalConfigController', () => {
       proto.listDatasetVersions,
       proto.getActiveDatasetVersion,
       proto.readPinnedCases,
+      proto.readVersionChanges,
       proto.listVariableMappings,
       proto.listVariableMappingVersions,
     ]) {
@@ -156,6 +158,51 @@ describe('EvalConfigController', () => {
       'admin-1',
       '补充退款题',
     );
+  });
+
+  it('激活版本接口透传原因字段给审计，未填原因也接受', async () => {
+    const { controller, datasetVersion } = makeController();
+    const proto = Object.getPrototypeOf(controller) as Record<string, any>;
+    const audit = Reflect.getMetadata(
+      AUDIT_METADATA_KEY,
+      proto.activateDatasetVersion,
+    ) as { targetParam?: string; reasonParam?: string };
+    expect(audit).toMatchObject({
+      targetParam: 'versionId',
+      reasonParam: 'reason',
+    });
+
+    datasetVersion.activate.mockResolvedValue({ id: 'ds-1' });
+    await controller.activateDatasetVersion('ds-1', 'dsv-1', {
+      reason: '回滚到稳定版',
+    });
+    await controller.activateDatasetVersion('ds-1', 'dsv-1', {});
+
+    expect(datasetVersion.activate).toHaveBeenNthCalledWith(1, 'ds-1', 'dsv-1');
+    expect(datasetVersion.activate).toHaveBeenNthCalledWith(2, 'ds-1', 'dsv-1');
+  });
+
+  it('读取版本变更明细接口校验数据集与版本并透传', async () => {
+    const { controller, datasetVersion } = makeController();
+    datasetVersion.readVersionChanges.mockResolvedValue({
+      versionId: 'dsv-1',
+      version: 1,
+      baseVersion: null,
+      isFirstVersion: true,
+      added: [],
+      modified: [],
+      removed: [],
+      unchanged: 0,
+      summary: { total: 0, added: 0, modified: 0, removed: 0, unchanged: 0 },
+    });
+
+    const result = await controller.readVersionChanges('ds-1', 'dsv-1');
+
+    expect(datasetVersion.readVersionChanges).toHaveBeenCalledWith(
+      'ds-1',
+      'dsv-1',
+    );
+    expect(result).toMatchObject({ versionId: 'dsv-1', isFirstVersion: true });
   });
 
   it('新建判官返回含版本号与来源', async () => {

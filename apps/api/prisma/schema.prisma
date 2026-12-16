@@ -2988,6 +2988,8 @@ model EvalDatasetVersion {
   contentHash String   @map("content_hash") @db.VarChar(64)
   /// 快照：[{ caseId, caseVersion }]
   cases       Json
+  /// 发布原因：创建版本时写入，版本不可变；历史版本可通过审计回查
+  reason      String?  @db.VarChar(500)
   createdBy   String?  @map("created_by") @db.VarChar(32)
   createdAt   DateTime @default(now()) @map("created_at")
 

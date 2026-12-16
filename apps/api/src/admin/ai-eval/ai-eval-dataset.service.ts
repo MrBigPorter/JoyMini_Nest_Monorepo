@@ -34,6 +34,7 @@ import {
   loadPriceTable,
 } from '@api/common/ai/model-pricing';
 import { runTraceabilityIssues, type RunTrace } from './run-comparability';
+import { diffCaseSets, sortJsonValue } from './eval-case-diff';
 import { CorpusFingerprintService } from '@api/common/knowledge/corpus-fingerprint.service';
 import { evaluateKnowledgeStability } from '@api/common/knowledge/corpus-fingerprint';
 import type { AiCustomerService } from '@api/client/ai-customer/ai-customer.service';
@@ -854,7 +855,12 @@ export class AiEvalDatasetService {
         inputSchema: inputSchema as any,
         expectedOutputSchema: expectedOutputSchema as any,
         ...(input.metadata !== undefined
-          ? { metadata: normalizeDatasetMetadata(input.metadata, input.name) as any }
+          ? {
+              metadata: normalizeDatasetMetadata(
+                input.metadata,
+                input.name,
+              ) as any,
+            }
           : {}),
         createdBy: input.createdBy,
       },
@@ -931,9 +937,7 @@ export class AiEvalDatasetService {
     });
     if (!dataset) throw new NotFoundException('Eval dataset not found');
     this.assertDatasetNotDeleted(dataset, '更新数据集元数据');
-    if (
-      dataset.name.trim().toLowerCase().startsWith(EXTERNAL_DATASET_PREFIX)
-    ) {
+    if (dataset.name.trim().toLowerCase().startsWith(EXTERNAL_DATASET_PREFIX)) {
       throw new BadRequestException(
         'External harness datasets are read-only; cannot update dataset metadata',
       );
@@ -958,8 +962,7 @@ export class AiEvalDatasetService {
         target: id,
         from: before.status,
         to: next.status,
-        reason:
-          typeof input.reason === 'string' ? input.reason : null,
+        reason: typeof input.reason === 'string' ? input.reason : null,
         actorId: actorId ?? null,
       });
     }
@@ -1039,7 +1042,13 @@ export class AiEvalDatasetService {
         select: { id: true, externalKey: true, source: true },
       });
       const currentById = new Map(
-        current.map((row: { id: string; externalKey: string | null; source: string | null }) => [row.id, row]),
+        current.map(
+          (row: {
+            id: string;
+            externalKey: string | null;
+            source: string | null;
+          }) => [row.id, row],
+        ),
       );
       rows = pinned.map((row) => ({
         question: row.question,
@@ -1311,7 +1320,9 @@ export class AiEvalDatasetService {
     const datasetExternalKeys = new Set(
       existing
         .map((row: { externalKey?: string | null }) => row.externalKey)
-        .filter((key): key is string => typeof key === 'string' && key.length > 0),
+        .filter(
+          (key): key is string => typeof key === 'string' && key.length > 0,
+        ),
     );
     const batchKeys = new Set<string>();
     const batchExternalKeys = new Set<string>();
@@ -1322,7 +1333,9 @@ export class AiEvalDatasetService {
         | 'DUPLICATE_IN_BATCH'
         | 'DUPLICATE_EXTERNAL_KEY';
     }> = [];
-    const toCreate: Array<(typeof dto.cases)[number] & { externalKey: string }> = [];
+    const toCreate: Array<
+      (typeof dto.cases)[number] & { externalKey: string }
+    > = [];
     for (const item of dto.cases) {
       const key = normalizeEvalQuestion(item.question);
       const externalKey = resolveEvalExternalKey(
@@ -1633,7 +1646,7 @@ export class AiEvalDatasetService {
     tags?: unknown;
   }): string {
     const canonical = JSON.stringify(
-      this.sortJson({
+      sortJsonValue({
         question: row.question ?? null,
         // 与 create 分支的默认值保持一致，否则重导会把同一条判成「已变更」。
         answer: row.answer ?? '',
@@ -1645,20 +1658,6 @@ export class AiEvalDatasetService {
       }),
     );
     return createHash('sha256').update(canonical).digest('hex');
-  }
-
-  /** 递归排序对象键，保证同一内容即使键顺序不同也得到同一指纹。 */
-  private sortJson(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map((item) => this.sortJson(item));
-    if (value && typeof value === 'object') {
-      return Object.keys(value as Record<string, unknown>)
-        .sort()
-        .reduce<Record<string, unknown>>((acc, key) => {
-          acc[key] = this.sortJson((value as Record<string, unknown>)[key]);
-          return acc;
-        }, {});
-    }
-    return value;
   }
 
   /** 共享导入行评估：外部键解析、schema 结构化校验与批内重复标记。 */
@@ -1819,7 +1818,8 @@ export class AiEvalDatasetService {
     const sameDatasetQuestions = new Set<string>();
     for (const row of existingCases as any[]) {
       if (row.externalKey) existingByKey.set(row.externalKey, row);
-      if (!row.isDeleted) sameDatasetQuestions.add(normalizeEvalQuestion(row.question));
+      if (!row.isDeleted)
+        sameDatasetQuestions.add(normalizeEvalQuestion(row.question));
     }
     const otherDatasetById = new Map(
       (otherDatasets as any[]).map((row) => [row.id, row]),
@@ -1913,13 +1913,11 @@ export class AiEvalDatasetService {
         });
       }
       const crossMatches = entry.normalizedQuestion
-        ? otherByQuestion.get(entry.normalizedQuestion) ?? []
+        ? (otherByQuestion.get(entry.normalizedQuestion) ?? [])
         : [];
       for (const match of crossMatches) {
         const governance = datasetGovernance(match);
-        const isHoldout =
-          governance.frozen ||
-          /holdout/i.test(match.name);
+        const isHoldout = governance.frozen || /holdout/i.test(match.name);
         warnings.push({
           row: rowNum,
           externalKey,
@@ -1958,7 +1956,10 @@ export class AiEvalDatasetService {
     if (!dataset) throw new NotFoundException('Eval dataset not found');
     const [pinned, allCases] = await Promise.all([
       dataset.activeVersionId
-        ? this.datasetVersions.readPinnedCases(datasetId, dataset.activeVersionId)
+        ? this.datasetVersions.readPinnedCases(
+            datasetId,
+            dataset.activeVersionId,
+          )
         : Promise.resolve([]),
       this.prisma.aiEvalCase.findMany({
         where: { datasetId },
@@ -1967,77 +1968,48 @@ export class AiEvalDatasetService {
     ]);
     const activeCases = (allCases as any[]).filter((row) => !row.isDeleted);
     const allById = new Map((allCases as any[]).map((row) => [row.id, row]));
-    const activeById = new Map(activeCases.map((row) => [row.id, row]));
-    const pinnedById = new Map(pinned.map((row) => [row.caseId, row]));
-
-    const added: Array<Record<string, unknown>> = [];
-    const modified: Array<Record<string, unknown>> = [];
-    const removed: Array<Record<string, unknown>> = [];
-    let unchanged = 0;
-
-    for (const row of activeCases) {
-      const base = pinnedById.get(row.id);
-      if (!base) {
-        added.push({
-          caseId: row.id,
-          externalKey: row.externalKey ?? null,
-          question: row.question,
-          toVersion: row.version,
-        });
-        continue;
-      }
-      const fields = [
-        'question',
-        'answer',
-        'expect',
-        'expected',
-        'expectedAnswer',
-        'metadata',
-        'tags',
-      ] as const;
-      const changedFields = fields.filter(
-        (field) =>
-          JSON.stringify(this.sortJson((row as any)[field] ?? null)) !==
-          JSON.stringify(this.sortJson((base as any)[field] ?? null)),
-      );
-      if (changedFields.length > 0) {
-        modified.push({
-          caseId: row.id,
-          externalKey: row.externalKey ?? null,
-          question: row.question,
-          changedFields,
-          fromVersion: base.caseVersion,
-          toVersion: row.version,
-        });
-      } else {
-        unchanged += 1;
-      }
-    }
-    for (const base of pinned) {
-      if (!activeById.has(base.caseId)) {
-        const row = allById.get(base.caseId);
-        removed.push({
-          caseId: base.caseId,
-          externalKey: row?.externalKey ?? null,
-          question: base.question,
-          fromVersion: base.caseVersion,
-        });
-      }
-    }
+    const { added, modified, removed, unchanged, summary } = diffCaseSets(
+      pinned.map((row) => ({
+        caseId: row.caseId,
+        caseVersion: row.caseVersion,
+        externalKey:
+          row.externalKey ?? allById.get(row.caseId)?.externalKey ?? null,
+        question: row.question,
+        answer: row.answer,
+        expect: row.expect,
+        expected: row.expected,
+        expectedAnswer: row.expectedAnswer,
+        metadata: row.metadata,
+        tags: row.tags,
+      })),
+      activeCases.map((row) => ({
+        caseId: row.id,
+        caseVersion: row.version,
+        externalKey: row.externalKey ?? null,
+        question: row.question,
+        answer: row.answer,
+        expect: row.expect,
+        expected: row.expected,
+        expectedAnswer: row.expectedAnswer,
+        metadata: row.metadata,
+        tags: row.tags,
+      })),
+    );
+    const unpublishedCount = added.length + modified.length + removed.length;
     return {
       datasetId,
       activeVersionId: dataset.activeVersionId ?? null,
-      hasUnpublishedChanges: added.length + modified.length + removed.length > 0,
-      unpublishedCount: added.length + modified.length + removed.length,
+      hasUnpublishedChanges: unpublishedCount > 0,
+      unpublishedCount,
       added,
       modified,
       removed,
       unchanged,
       summary: {
-        added: added.length,
-        modified: modified.length,
-        removed: removed.length,
-        unchanged,
+        added: summary.added,
+        modified: summary.modified,
+        removed: summary.removed,
+        unchanged: summary.unchanged,
       },
     };
   }
@@ -3769,9 +3741,7 @@ export class AiEvalDatasetService {
         run &&
         (run.datasetId !== dataset.id || run.mode !== 'STORED')
       ) {
-        throw new BadRequestException(
-          '该运行不是校准数据集的 STORED 判分运行',
-        );
+        throw new BadRequestException('该运行不是校准数据集的 STORED 判分运行');
       }
       if (options.runId && run && run.status !== 'COMPLETED') {
         throw new BadRequestException('校准判分尚未完成，请等待运行结束');
@@ -3806,10 +3776,7 @@ export class AiEvalDatasetService {
           .map((item) => `${item.sourceConversationId}#${item.sourceTurn}`),
       );
 
-      const resultByKey = new Map<
-        string,
-        (typeof run.results)[number]
-      >();
+      const resultByKey = new Map<string, (typeof run.results)[number]>();
       for (const result of run.results) {
         const conversationId = result.case.sourceConversationId;
         const turn = result.case.sourceTurn;
@@ -4184,9 +4151,8 @@ export class AiEvalDatasetService {
               : summary.note;
           return {
             metricFamily: family,
-            conversations: new Set(
-              pairs.map((pair) => pair.conversationId),
-            ).size,
+            conversations: new Set(pairs.map((pair) => pair.conversationId))
+              .size,
             status: summary.status,
             n: summary.n,
             excluded: summary.excluded,
@@ -4231,7 +4197,9 @@ export class AiEvalDatasetService {
   ): string {
     const parts: string[] = [];
     if (groups.length === 0) {
-      parts.push('暂无可配对的会话标注：需要先对运行关联会话的首轮做人工标注。');
+      parts.push(
+        '暂无可配对的会话标注：需要先对运行关联会话的首轮做人工标注。',
+      );
     } else if (groups.length > 1) {
       parts.push(
         `标注覆盖 ${groups.length} 个指标族，已按族分别计算，未合并一致率。`,
@@ -4964,9 +4932,7 @@ export class AiEvalDatasetService {
     // 回写到会话。缺会话（已清理）不阻塞结果落库，标注侧会因无关联而明示不可校准。
     const conversationLinks = rows.flatMap((row, index) => {
       const conversationId = results[index]?.conversationId;
-      return conversationId
-        ? [{ conversationId, caseId: row.caseId }]
-        : [];
+      return conversationId ? [{ conversationId, caseId: row.caseId }] : [];
     });
 
     await this.writeWithAttempts(

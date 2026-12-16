@@ -10,12 +10,92 @@ import { PrismaService } from '@api/common/prisma/prisma.service';
 import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
 import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { AuditLogService } from '@api/common/audit/audit-log.service';
+import { parseAuditDetails } from '@api/common/audit/audit-log.util';
 import { hashCanonical } from './eval-canonical-json';
+import { ComparableCase, diffCaseSets, CaseSetDiff } from './eval-case-diff';
+import { EXTERNAL_METRIC_FAMILY, INTERNAL_METRIC_FAMILY } from './judge-spec';
 
 interface DatasetVersionCaseRef {
   caseId: string;
   caseVersion: number;
 }
+
+/** 版本历史中相邻版本的用例变更摘要（按快照 {caseId, caseVersion} 计算）。 */
+export interface VersionChangeSummary {
+  baseVersion: number | null;
+  isFirstVersion: boolean;
+  total: number;
+  added: number;
+  modified: number;
+  removed: number;
+  unchanged: number;
+}
+
+export interface VersionRunMetrics {
+  rateKind: 'accuracy' | 'passRate';
+  rate: number | null;
+  // 外部指标族（answer_accuracy）口径
+  judgedCases?: number | null;
+  coverage?: number | null;
+  correct?: number | null;
+  incorrect?: number | null;
+  judgeError?: number | null;
+  judgeAgreement?: number | null;
+  judgeAgreementMeasured?: number | null;
+  // 内部指标族（verdict3）口径
+  validPassRate?: number | null;
+  judged?: number | null;
+  total?: number | null;
+  judgeErrorRate?: number | null;
+  executionErrorRate?: number | null;
+}
+
+export interface VersionLatestRun {
+  id: string;
+  mode: string;
+  scope: string | null;
+  isBaseline: boolean;
+  metricFamily: string;
+  judgeModel: string | null;
+  judgeVendor: string | null;
+  judgeSpecVersion: string | null;
+  judgePromptHash: string | null;
+  metricSpecVersion: string | null;
+  codeVersion: string | null;
+  variableMappingVersionId: string | null;
+  knowledgeFingerprint: string | null;
+  startedAt: Date | null;
+  finishedAt: Date | null;
+  metrics: VersionRunMetrics;
+}
+
+export interface DatasetVersionHistoryItem {
+  [key: string]: unknown;
+  publishReason: string | null;
+  createdByName: string | null;
+  changeSummary: VersionChangeSummary;
+  latestRun: VersionLatestRun | null;
+}
+
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+const numberOrNull = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null;
+
+const stringOrNull = (value: unknown): string | null =>
+  typeof value === 'string' && value.length > 0 ? value : null;
+
+const timeOf = (value: unknown): number => {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+};
 
 /** 按钉住版本还原后的用例内容。 */
 export interface PinnedDatasetCase {
@@ -46,12 +126,316 @@ export class EvalDatasetVersionService {
     @Optional() private readonly audit?: AuditLogService,
   ) {}
 
-  async listVersions(datasetId: string) {
+  async listVersions(datasetId: string): Promise<DatasetVersionHistoryItem[]> {
     await this.assertDataset(datasetId);
-    return this.prisma.evalDatasetVersion.findMany({
+    const versions = await this.prisma.evalDatasetVersion.findMany({
       where: { datasetId },
       orderBy: { version: 'desc' },
     });
+    if (versions.length === 0) return [];
+
+    const sortedDesc = [...versions].sort((a, b) => b.version - a.version);
+    const changeByVersionId = new Map<string, VersionChangeSummary>();
+    const ascending = [...sortedDesc].reverse();
+    for (let i = 0; i < ascending.length; i += 1) {
+      const current = ascending[i];
+      const previous = i > 0 ? ascending[i - 1] : null;
+      changeByVersionId.set(
+        current.id,
+        this.computeChangeSummary(previous, current),
+      );
+    }
+
+    const createdByIds = [
+      ...new Set(
+        sortedDesc
+          .map((row) => row.createdBy)
+          .filter(
+            (id): id is string => typeof id === 'string' && id.length > 0,
+          ),
+      ),
+    ];
+    const needAuditReason = sortedDesc.some((row) => !row.reason);
+    const versionIds = sortedDesc.map((row) => row.id);
+
+    const [admins, auditLogs, runs] = await Promise.all([
+      createdByIds.length > 0
+        ? this.prisma.adminUser.findMany({
+            where: { id: { in: createdByIds } },
+            select: { id: true, username: true },
+          })
+        : Promise.resolve([]),
+      needAuditReason
+        ? this.prisma.adminOperationLog.findMany({
+            where: {
+              module: AUDIT_MODULE.EVAL,
+              action: AUDIT_ACTION.EVAL_DATASET_VERSION_PUBLISH,
+              details: { contains: datasetId },
+            },
+            select: { details: true },
+            orderBy: { createdAt: 'asc' },
+          })
+        : Promise.resolve([]),
+      this.prisma.aiEvalRun.findMany({
+        where: {
+          datasetVersionId: { in: versionIds },
+          status: 'COMPLETED',
+        },
+        select: {
+          id: true,
+          datasetVersionId: true,
+          mode: true,
+          scope: true,
+          isBaseline: true,
+          metricFamily: true,
+          judgeModel: true,
+          judgeVendor: true,
+          judgeSpecVersion: true,
+          judgePromptHash: true,
+          metricSpecVersion: true,
+          codeVersion: true,
+          variableMappingVersionId: true,
+          knowledgeFingerprint: true,
+          startedAt: true,
+          finishedAt: true,
+          summary: true,
+        },
+      }),
+    ]);
+
+    const nameById = new Map<string, string | null>(
+      admins.map((row) => [row.id, stringOrNull(row.username)]),
+    );
+    const auditReasonByVersionId = this.pickPublishReasons(
+      datasetId,
+      auditLogs,
+    );
+    const runsByVersionId = new Map<string, Array<Record<string, unknown>>>();
+    for (const run of runs as Array<Record<string, unknown>>) {
+      const versionId = stringOrNull(run.datasetVersionId);
+      if (!versionId || !versionIds.includes(versionId)) continue;
+      const list = runsByVersionId.get(versionId) ?? [];
+      list.push(run);
+      runsByVersionId.set(versionId, list);
+    }
+
+    return sortedDesc.map((version) => {
+      const persistedReason = stringOrNull(version.reason);
+      return {
+        ...version,
+        publishReason:
+          persistedReason ?? auditReasonByVersionId.get(version.id) ?? null,
+        createdByName:
+          typeof version.createdBy === 'string'
+            ? (nameById.get(version.createdBy) ?? null)
+            : null,
+        changeSummary: changeByVersionId.get(version.id) ?? {
+          baseVersion: null,
+          isFirstVersion: true,
+          total: 0,
+          added: 0,
+          modified: 0,
+          removed: 0,
+          unchanged: 0,
+        },
+        latestRun: this.pickLatestRun(runsByVersionId.get(version.id) ?? []),
+      };
+    });
+  }
+
+  /**
+   * 相邻两版字段级差异明细；首版把全部用例列在 added 中。
+   * 版本快照须属于当前数据集，否则视为不存在。
+   */
+  async readVersionChanges(datasetId: string, versionId: string) {
+    const version = await this.getVersion(datasetId, versionId);
+    const previous = await this.prisma.evalDatasetVersion.findFirst({
+      where: { datasetId, version: { lt: version.version } },
+      orderBy: { version: 'desc' },
+    });
+    const [currentCases, previousCases] = await Promise.all([
+      this.readPinnedCases(datasetId, version.id),
+      previous
+        ? this.readPinnedCases(datasetId, previous.id)
+        : Promise.resolve([]),
+    ]);
+    const diff = diffCaseSets(
+      previousCases.map((item) => this.toComparableCase(item)),
+      currentCases.map((item) => this.toComparableCase(item)),
+    );
+    return {
+      versionId: version.id,
+      version: version.version,
+      baseVersion: previous?.version ?? null,
+      isFirstVersion: !previous,
+      summary: diff.summary,
+      added: diff.added,
+      modified: diff.modified,
+      removed: diff.removed,
+      unchanged: diff.unchanged,
+    };
+  }
+
+  private toComparableCase(item: PinnedDatasetCase): ComparableCase {
+    return {
+      caseId: item.caseId,
+      caseVersion: item.caseVersion,
+      externalKey: item.externalKey,
+      question: item.question,
+      answer: item.answer,
+      expect: item.expect,
+      expected: item.expected,
+      expectedAnswer: item.expectedAnswer,
+      metadata: item.metadata,
+      tags: item.tags,
+    };
+  }
+
+  private computeChangeSummary(
+    previous: any,
+    current: any,
+  ): VersionChangeSummary {
+    const currentRefs = this.parseCaseRefs(current);
+    if (!previous) {
+      return {
+        baseVersion: null,
+        isFirstVersion: true,
+        total: currentRefs.length,
+        added: currentRefs.length,
+        modified: 0,
+        removed: 0,
+        unchanged: 0,
+      };
+    }
+    const previousRefs = this.parseCaseRefs(previous);
+    const prevByCaseId = new Map(
+      previousRefs.map((ref) => [ref.caseId, ref.caseVersion]),
+    );
+    const currentIds = new Set(currentRefs.map((ref) => ref.caseId));
+    let added = 0;
+    let modified = 0;
+    let unchanged = 0;
+    for (const ref of currentRefs) {
+      if (!prevByCaseId.has(ref.caseId)) {
+        added += 1;
+      } else if (prevByCaseId.get(ref.caseId) === ref.caseVersion) {
+        unchanged += 1;
+      } else {
+        modified += 1;
+      }
+    }
+    const removed = previousRefs.filter(
+      (ref) => !currentIds.has(ref.caseId),
+    ).length;
+    return {
+      baseVersion: previous.version,
+      isFirstVersion: false,
+      total: currentRefs.length,
+      added,
+      modified,
+      removed,
+      unchanged,
+    };
+  }
+
+  private parseCaseRefs(version: any): DatasetVersionCaseRef[] {
+    const entries = version.cases as unknown;
+    if (!Array.isArray(entries)) {
+      throw new BadRequestException('数据集版本快照格式非法');
+    }
+    return entries as DatasetVersionCaseRef[];
+  }
+
+  private pickPublishReasons(
+    datasetId: string,
+    logs: Array<{ details?: string | null }>,
+  ): Map<string, string> {
+    const byVersionId = new Map<string, string>();
+    for (const log of logs) {
+      const details = parseAuditDetails(log.details)?.details;
+      if (!details || details.target !== datasetId) continue;
+      if (typeof details.to !== 'string') continue;
+      const reason =
+        typeof details.reason === 'string' ? details.reason.trim() : '';
+      if (!reason) continue;
+      const separator = details.to.indexOf(':');
+      if (separator < 0) continue;
+      const versionId = details.to.slice(separator + 1);
+      if (!versionId || byVersionId.has(versionId)) continue;
+      byVersionId.set(versionId, reason);
+    }
+    return byVersionId;
+  }
+
+  private pickLatestRun(
+    runs: Array<Record<string, unknown>>,
+  ): VersionLatestRun | null {
+    if (runs.length === 0) return null;
+    const isFullScope = (run: Record<string, unknown>) => {
+      const scope = run.scope;
+      return scope == null || scope === '' || scope === 'full';
+    };
+    const fullRuns = runs.filter(isFullScope);
+    if (fullRuns.length === 0) return null;
+    const byNewest = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+      timeOf(b.finishedAt ?? b.startedAt) - timeOf(a.finishedAt ?? a.startedAt);
+    const baselines = fullRuns.filter((run) => run.isBaseline === true);
+    const chosen = (
+      baselines.length > 0 ? baselines.sort(byNewest) : fullRuns.sort(byNewest)
+    )[0];
+    return this.normalizeRun(chosen);
+  }
+
+  private normalizeRun(run: Record<string, unknown>): VersionLatestRun {
+    const summary = asRecord(run.summary);
+    const metricFamily =
+      stringOrNull(run.metricFamily) ??
+      stringOrNull(summary.metricFamily) ??
+      (run.mode === 'EXTERNAL'
+        ? EXTERNAL_METRIC_FAMILY
+        : INTERNAL_METRIC_FAMILY);
+    const isExternal =
+      metricFamily === EXTERNAL_METRIC_FAMILY ||
+      metricFamily.startsWith('answer_accuracy');
+    const metrics: VersionRunMetrics = isExternal
+      ? {
+          rateKind: 'accuracy',
+          rate: numberOrNull(summary.accuracy),
+          judgedCases: numberOrNull(summary.judgedCases),
+          coverage: numberOrNull(summary.coverage),
+          correct: numberOrNull(summary.correct),
+          incorrect: numberOrNull(summary.incorrect),
+          judgeError: numberOrNull(summary.judgeError),
+          judgeAgreement: numberOrNull(summary.judgeAgreement),
+          judgeAgreementMeasured: numberOrNull(summary.judgeAgreementMeasured),
+        }
+      : {
+          rateKind: 'passRate',
+          rate: numberOrNull(summary.passRate),
+          validPassRate: numberOrNull(summary.validPassRate),
+          judged: numberOrNull(summary.judged),
+          total: numberOrNull(summary.total),
+          judgeErrorRate: numberOrNull(summary.judgeErrorRate),
+          executionErrorRate: numberOrNull(summary.executionErrorRate),
+        };
+    return {
+      id: String(run.id),
+      mode: String(run.mode ?? ''),
+      scope: stringOrNull(run.scope),
+      isBaseline: run.isBaseline === true,
+      metricFamily,
+      judgeModel: stringOrNull(run.judgeModel),
+      judgeVendor: stringOrNull(run.judgeVendor),
+      judgeSpecVersion: stringOrNull(run.judgeSpecVersion),
+      judgePromptHash: stringOrNull(run.judgePromptHash),
+      metricSpecVersion: stringOrNull(run.metricSpecVersion),
+      codeVersion: stringOrNull(run.codeVersion),
+      variableMappingVersionId: stringOrNull(run.variableMappingVersionId),
+      knowledgeFingerprint: stringOrNull(run.knowledgeFingerprint),
+      startedAt: (run.startedAt as Date) ?? null,
+      finishedAt: (run.finishedAt as Date) ?? null,
+      metrics,
+    };
   }
 
   async getActiveVersion(datasetId: string) {
@@ -123,12 +507,14 @@ export class EvalDatasetVersionService {
           where: { datasetId },
           _max: { version: true },
         });
+        const normalizedReason = reason?.trim() || null;
         const version = await tx.evalDatasetVersion.create({
           data: {
             datasetId,
             version: (aggregate._max.version ?? 0) + 1,
             contentHash,
             cases: snapshot as unknown as Prisma.InputJsonValue,
+            reason: normalizedReason,
             createdBy: actorId,
           },
         });

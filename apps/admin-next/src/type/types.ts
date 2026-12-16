@@ -2917,6 +2917,52 @@ export interface EvalDatasetDraftDiff {
   };
 }
 
+export interface EvalVersionChangeSummary {
+  baseVersion: number | null;
+  isFirstVersion: boolean;
+  total: number;
+  added: number;
+  modified: number;
+  removed: number;
+  unchanged: number;
+}
+
+export interface EvalDatasetVersionRunMetrics {
+  rateKind: 'accuracy' | 'passRate';
+  rate: number | null;
+  judgedCases?: number | null;
+  coverage?: number | null;
+  correct?: number | null;
+  incorrect?: number | null;
+  judgeError?: number | null;
+  judgeAgreement?: number | null;
+  judgeAgreementMeasured?: number | null;
+  validPassRate?: number | null;
+  judged?: number | null;
+  total?: number | null;
+  judgeErrorRate?: number | null;
+  executionErrorRate?: number | null;
+}
+
+export interface EvalDatasetVersionLatestRun {
+  id: string;
+  mode: string;
+  scope: string | null;
+  isBaseline: boolean;
+  metricFamily: string;
+  judgeModel: string | null;
+  judgeVendor: string | null;
+  judgeSpecVersion: string | null;
+  judgePromptHash: string | null;
+  metricSpecVersion: string | null;
+  codeVersion: string | null;
+  variableMappingVersionId: string | null;
+  knowledgeFingerprint: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  metrics: EvalDatasetVersionRunMetrics;
+}
+
 export interface EvalDatasetVersion {
   id: string;
   datasetId: string;
@@ -2925,6 +2971,30 @@ export interface EvalDatasetVersion {
   cases: Array<{ caseId: string; caseVersion: number }>;
   createdBy: string | null;
   createdAt: string;
+  reason?: string | null;
+  /** 版本历史聚合字段：发布原因（持久化优先，历史版本回查审计） */
+  publishReason?: string | null;
+  createdByName?: string | null;
+  changeSummary?: EvalVersionChangeSummary;
+  latestRun?: EvalDatasetVersionLatestRun | null;
+}
+
+export interface EvalDatasetVersionChanges {
+  versionId: string;
+  version: number;
+  baseVersion: number | null;
+  isFirstVersion: boolean;
+  summary: {
+    total: number;
+    added: number;
+    modified: number;
+    removed: number;
+    unchanged: number;
+  };
+  added: EvalDraftDiffCase[];
+  modified: EvalDraftDiffCase[];
+  removed: EvalDraftDiffCase[];
+  unchanged: number;
 }
 
 export interface EvalDatasetPublishResult {
