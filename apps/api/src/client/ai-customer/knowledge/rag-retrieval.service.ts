@@ -1623,7 +1623,7 @@ export class RagRetrievalService {
       };
     }
 
-    const top = chunks[0]?.score ?? 0;
+    const top = chunks.reduce((max, c) => Math.max(max, c.score ?? 0), 0);
 
     // 中文侧：地板、关键词层命中、向量锚点，满足一个就放行。
     // 中文问英文知识库时 rerank 分整体低，但关键词层（含 keywords 数组）
@@ -1896,7 +1896,7 @@ export class RagRetrievalService {
         );
         return {
           results: this.fallbackSort(chunks),
-          used: true,
+          used: false,
           timedOut: true,
         };
       }
@@ -2755,9 +2755,13 @@ export class RagRetrievalService {
     chunks: RetrievedChunk[],
     topK?: number,
   ): RetrievedChunk[] {
-    const sorted = [...chunks].sort(
-      (a, b) => (b.rrfScore ?? b.score) - (a.rrfScore ?? a.score),
-    );
+    const sorted = [...chunks].sort((a, b) => {
+      const diff = (b.rrfScore ?? b.score) - (a.rrfScore ?? a.score);
+      if (diff !== 0) return diff;
+      return (a.chunkId || a.docId || '').localeCompare(
+        b.chunkId || b.docId || '',
+      );
+    });
     return topK === undefined ? sorted : sorted.slice(0, topK);
   }
 

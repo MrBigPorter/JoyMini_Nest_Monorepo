@@ -508,42 +508,76 @@ describe('RagRetrievalService 全池重排', () => {
     expect(debug.rerankTimedOut).toBe(true);
     expect(debug.rerank).toBe(true);
     expect(debug.rerankInput).toBe(2);
+    expect(debug.relevanceGate.applied).toBe(false);
+    expect(debug.relevanceGate.reason).toBe('rerank_unavailable');
     expect(results.map((r: any) => r.docId)).toEqual(['doc-a', 'doc-b']);
   });
 
-  it('重排超时且最高分低于阈值 → 仍拒答', async () => {
-    const service: any = build();
+  it('重排超时与 reranker 失败语义一致：都按 rerank_unavailable 放行 RRF 结果', async () => {
+    const timedOutService: any = build();
     jest
-      .spyOn(service, 'vectorSearch')
+      .spyOn(timedOutService, 'vectorSearch')
       .mockResolvedValue([
         { ...chunk('noise', 0.01), content: 'unrelated content' },
       ]);
-    jest.spyOn(service, 'rerankTimeoutMs').mockReturnValue(10);
-    service.aiService.rerank.mockReturnValue(new Promise(() => undefined));
-
-    const { results, debug } = await service.retrieveDetailed(
+    jest.spyOn(timedOutService, 'rerankTimeoutMs').mockReturnValue(10);
+    timedOutService.aiService.rerank.mockReturnValue(
+      new Promise(() => undefined),
+    );
+    const timedOut = await timedOutService.retrieveDetailed(
       'what is the weather today',
       { topK: 3 },
     );
 
-    expect(debug.rerankTimedOut).toBe(true);
-    expect(results).toEqual([]);
+    const failedService: any = build();
+    jest
+      .spyOn(failedService, 'vectorSearch')
+      .mockResolvedValue([
+        { ...chunk('noise', 0.01), content: 'unrelated content' },
+      ]);
+    failedService.aiService.rerank.mockResolvedValue(null);
+    const failed = await failedService.retrieveDetailed(
+      'what is the weather today',
+      { topK: 3 },
+    );
+
+    expect(timedOut.debug.rerankTimedOut).toBe(true);
+    expect(failed.debug.rerankTimedOut).toBe(false);
+    expect(timedOut.debug.relevanceGate.reason).toBe('rerank_unavailable');
+    expect(failed.debug.relevanceGate.reason).toBe('rerank_unavailable');
+    expect(timedOut.results.map((r: any) => r.docId)).toEqual(
+      failed.results.map((r: any) => r.docId),
+    );
   });
 
-  it('重排超时但最高分达到阈值且带词面锚点 → 正常回答', async () => {
+  it('fallbackSort 同 RRF 分时按 chunkId 稳定排序', () => {
     const service: any = build();
-    jest
-      .spyOn(service, 'vectorSearch')
-      .mockResolvedValue([chunk('refund', 0.6)]);
-    jest.spyOn(service, 'rerankTimeoutMs').mockReturnValue(10);
-    service.aiService.rerank.mockReturnValue(new Promise(() => undefined));
-
-    const { results, debug } = await service.retrieveDetailed('refund status', {
-      topK: 3,
+    const mk = (chunkId: string) => ({
+      ...chunk(chunkId, 0.5),
+      rrfScore: 0.1,
     });
+    const input = [mk('c'), mk('a'), mk('b')];
+    const sorted = service.fallbackSort(input);
+    expect(sorted.map((r: any) => r.chunkId)).toEqual(
+      input.map((r: any) => r.chunkId).sort(),
+    );
+  });
 
-    expect(debug.rerankTimedOut).toBe(true);
-    expect(results.map((r: any) => r.docId)).toEqual(['doc-refund']);
+  it('门卫按候选最高分判断，不受排序首条低分影响', () => {
+    const service: any = build();
+    const gate = service.applyRelevanceGate(
+      'refund policy',
+      [
+        { ...chunk('low', 0.01), content: 'unrelated content' },
+        { ...chunk('high', 0.9), content: 'refund policy details' },
+      ],
+      true,
+      false,
+      0,
+    );
+    expect(gate.applied).toBe(true);
+    expect(gate.reason).toBe('accepted');
+    expect(gate.results).toHaveLength(2);
   });
 });
 

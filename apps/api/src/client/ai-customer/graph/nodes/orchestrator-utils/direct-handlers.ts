@@ -416,7 +416,7 @@ export async function handleRagQuery(
     contextState,
   );
   reportContextBudget(prepared.report, logger);
-  const model = createLlmFromConfig(llmConfig, { temperature: 0.3 });
+  const model = createLlmFromConfig(llmConfig, { temperature: 0 });
   const chain = RAG_PROMPT.pipe(model).pipe(new StringOutputParser());
   const result = await chain.invoke({
     input: userInput,

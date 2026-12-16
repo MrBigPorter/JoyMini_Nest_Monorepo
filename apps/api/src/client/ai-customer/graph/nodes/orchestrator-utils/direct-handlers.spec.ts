@@ -7,6 +7,7 @@ import {
   retrieveKnowledge,
   toRagCitations,
 } from './direct-handlers';
+import { createLlmFromConfig } from '@api/client/ai-customer/graph/llm-factory';
 
 // 合成/生成阶段的模型调用：必须包成 Runnable，pipe 才会真正走 invoke。
 const invokeMock = jest.fn(async () => ({ content: '答案：5-8 个工作日。' }));
@@ -160,6 +161,22 @@ describe('handleRagQuery · 预取结果复用', () => {
     expect(result.ragSources?.map((s: any) => s.docId)).toEqual([
       'shipping-policy',
     ]);
+  });
+
+  it('RAG 回答使用 temperature 0 降低生成波动', async () => {
+    const ragService = { retrieve: jest.fn(async () => [chunk]) };
+
+    await handleRagQuery(
+      state('退款多久到账'),
+      {} as any,
+      ragService as any,
+      null,
+      {},
+    );
+
+    expect(createLlmFromConfig).toHaveBeenCalledWith(expect.anything(), {
+      temperature: 0,
+    });
   });
 
   it('改写失败不影响用户可见回答', async () => {
