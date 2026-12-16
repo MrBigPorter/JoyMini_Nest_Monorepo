@@ -569,3 +569,38 @@ test("renderSummary：输出结论表、动作明细与判定口径", () => {
   assert.match(text, /未覆盖与已知限制/);
   assert.match(text, /`update_address` 使用 1 句人工补题/);
 });
+
+test("renderSummary：报告头展示用户模拟模型与 prompt 版本，未调用时显式标注", () => {
+  const baseMeta = {
+    startedAt: "2026-12-17T10:00:00Z",
+    finishedAt: "2026-12-17T10:30:00Z",
+    apiBaseUrl: "http://localhost:3000/api",
+    businessId: "simulation_support_v1",
+    trafficSource: "e2e_acceptance_v1",
+    gitSha: "abc1234",
+    branch: "main",
+    accountCount: 2,
+    concurrency: 1,
+    datasetFingerprint: "deadbeef1234",
+    chatModel: "deepseek-chat",
+    judgeModel: "deepseek-chat",
+  };
+  const render = (userSimulator) =>
+    renderSummary({
+      meta: { ...baseMeta, ...(userSimulator ? { userSimulator } : {}) },
+      fixtures: { log: [], blockers: [] },
+      stats: { requests: 1, throttled: 0, retries: 0 },
+      cases: [knowledgeCase()],
+    });
+
+  assert.ok(
+    render({
+      vendor: "deepseek",
+      model: "deepseek-chat",
+      promptVersion: "user-sim-v1",
+    }).includes(
+      "- 用户模拟模型：deepseek-chat（vendor deepseek，prompt `user-sim-v1`）",
+    ),
+  );
+  assert.ok(render(null).includes("- 用户模拟模型：未调用"));
+});

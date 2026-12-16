@@ -12,6 +12,7 @@ import { AnnotationQueueController } from './annotation-queue.controller';
 import { AnnotationQueueService } from './annotation-queue.service';
 import { EvalReportsService } from './eval-reports.service';
 import { AiEvalJudgeService } from './ai-eval-judge.service';
+import { AiEvalUserSimulatorService } from './ai-eval-user-simulator.service';
 import {
   AI_EVAL_LIVE_AI,
   AiEvalDatasetService,
@@ -37,7 +38,10 @@ import { EvalScoreService } from './eval-score.service';
 import { EvalDatasetVersionService } from './eval-dataset-version.service';
 import { EvalVariableMappingService } from './eval-variable-mapping.service';
 import { EvalRuleDispatchService } from './eval-rule-dispatch.service';
-import { EvalJudgeInvoker, EVAL_JUDGE_MODEL_FACTORY } from './eval-judge-invoker';
+import {
+  EvalJudgeInvoker,
+  EVAL_JUDGE_MODEL_FACTORY,
+} from './eval-judge-invoker';
 import { EvalAssignmentJudgeService } from './eval-assignment-judge.service';
 
 @Module({
@@ -58,6 +62,7 @@ import { EvalAssignmentJudgeService } from './eval-assignment-judge.service';
   exports: [AiEvalDatasetService],
   providers: [
     AiEvalJudgeService,
+    AiEvalUserSimulatorService,
     AiEvalDatasetService,
     EvalReportsService,
     AnnotationQueueService,

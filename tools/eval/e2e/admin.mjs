@@ -434,6 +434,14 @@ export function createAdminApi(
       });
     },
 
+    /** 评测用户模拟器：按 action/goal/facts/history 生成下一句用户发言或停止。 */
+    simulateUserTurn({ action, goal, facts = {}, history = [] }) {
+      return request("/v1/admin/ai-eval/user-simulator/next", {
+        method: "POST",
+        body: { action, goal, facts, history },
+      });
+    },
+
     // ── 评测运行记录（评测闭环 · EXTERNAL）──────────────────────
     /** 创建一次外部运行，返回 AiEvalRun（含 id）。 */
     createExternalEvalRun(payload) {

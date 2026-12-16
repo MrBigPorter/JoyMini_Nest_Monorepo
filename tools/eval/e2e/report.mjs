@@ -553,6 +553,13 @@ export function renderSummary(result) {
     push(`- 评测记录写入失败：${meta.externalRun.error ?? "unknown"}`);
   }
   push(`- 聊天模型：${meta.chatModel ?? "unknown"}；判定模型：${meta.judgeModel ?? "服务端默认"}`);
+  const simulator = meta.userSimulator ?? null;
+  push(
+    `- 用户模拟模型：${simulator?.model ?? "未调用"}` +
+      (simulator?.model
+        ? `（vendor ${simulator.vendor ?? "unknown"}，prompt \`${simulator.promptVersion ?? "—"}\`）`
+        : ""),
+  );
   push(`- 用例总数：${summary.totals.cases}（完成 ${summary.totals.ok}，跳过 ${summary.totals.skipped}，异常 ${summary.totals.errored}）`);
   if (meta.rejudge) {
     push(

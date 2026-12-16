@@ -242,16 +242,27 @@ function createController() {
       recent: [],
     }),
   };
+  const userSimulatorService = {
+    next: jest.fn().mockResolvedValue({
+      reply: 'Cebu City',
+      stop: false,
+      vendor: 'groq',
+      model: 'llama-3.3-70b-versatile',
+      promptVersion: 'user-sim-v1',
+    }),
+  };
 
   return {
     datasetService,
     attemptService,
     triggerService,
+    userSimulatorService,
     controller: new AiEvalController(
       judgeService as any,
       datasetService as any,
       attemptService as any,
       triggerService as any,
+      userSimulatorService as any,
     ),
   };
 }
@@ -268,6 +279,54 @@ describe('AiEvalController 角色边界', () => {
     );
     expect(roles).not.toContain(Role.VIEWER);
     expect(roles).not.toContain(Role.EDITOR);
+  });
+
+  it('user simulator 不允许 VIEWER / EDITOR 调用', () => {
+    const roles = Reflect.getMetadata(
+      ROLES_KEY,
+      AiEvalController.prototype.userSimulatorNext,
+    ) as Role[];
+
+    expect(roles).toEqual(
+      expect.arrayContaining([Role.SUPER_ADMIN, Role.ADMIN]),
+    );
+    expect(roles).not.toContain(Role.VIEWER);
+    expect(roles).not.toContain(Role.EDITOR);
+  });
+
+  it('user simulator 透传输入并返回服务结果', async () => {
+    const { controller, userSimulatorService } = createController();
+    const input = {
+      action: 'update_address' as const,
+      goal: '改成宿务地址',
+      facts: { city: 'Cebu City' },
+      history: [{ role: 'assistant' as const, content: '请确认城市' }],
+    };
+
+    await expect(controller.userSimulatorNext(input)).resolves.toMatchObject({
+      reply: 'Cebu City',
+      stop: false,
+      promptVersion: 'user-sim-v1',
+    });
+    expect(userSimulatorService.next).toHaveBeenCalledWith(input);
+  });
+
+  it('user simulator 在评测开关关闭时拒绝且不调用服务', async () => {
+    const { controller, userSimulatorService } = createController();
+    process.env.AI_EVAL_ENABLED = 'false';
+    try {
+      await expect(
+        controller.userSimulatorNext({
+          action: 'update_address',
+          goal: '改成宿务地址',
+          facts: {},
+          history: [],
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(userSimulatorService.next).not.toHaveBeenCalled();
+    } finally {
+      process.env.AI_EVAL_ENABLED = 'true';
+    }
   });
 
   it('评测读取仍允许 VIEWER', () => {

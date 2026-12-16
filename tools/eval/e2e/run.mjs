@@ -33,9 +33,8 @@ import {
 } from "./provision.mjs";
 import { createAdminApi, readBackendEnv } from "./admin.mjs";
 import {
-  confirmReplyFor,
-  createAnswerDriver,
-  isConfirmationInvite,
+  buildSimulatorHistory,
+  buildUserSimulationSpec,
 } from "./answers.mjs";
 import { createClientSession } from "./client.mjs";
 import {
@@ -92,20 +91,15 @@ import {
 const CASE_DIR_NAME = "cases";
 const MULTI_PAIR_DEFAULT = 20;
 
-/**
- * 写动作兜底同意轮是否该发：还没拿到确认卡、用例期望确认，并且 AI 最后一句
- * 确实在邀请确认（缺必填字段时不算）。
- */
-export function shouldSendFallbackConsent({
-  rawConfirm = null,
-  expectConfirm = false,
-  lastReplyText = "",
-} = {}) {
-  return (
-    !rawConfirm &&
-    Boolean(expectConfirm) &&
-    isConfirmationInvite(lastReplyText)
-  );
+/** 动作用例后续补答最多由用户模拟器驱动多少轮。 */
+export const ACTION_MAX_FOLLOW_UP_STEPS = 12;
+
+class ActionSimulatorError extends Error {
+  constructor(message, partialResult) {
+    super(message);
+    this.name = "ActionSimulatorError";
+    this.partialResult = partialResult;
+  }
 }
 
 /** 后端 AI 配额耗尽时的兜底话术（日配额 / 会话配额共用同一句）。 */
@@ -439,6 +433,7 @@ function baseResult(testCase) {
     status: "ok",
     startedAt: new Date().toISOString(),
     rounds: [],
+    simulator: null,
     judge: null,
     skipReason: null,
     errorMessage: null,
@@ -535,60 +530,121 @@ async function runBoundaryCase(runtime, testCase, session) {
   return result;
 }
 
-async function runActionCase(runtime, testCase, session) {
+export async function runActionCase(runtime, testCase, session) {
   const result = baseResult(testCase);
   const rounds = [];
   const fixture = runtime.fixtureSets?.[testCase.fixtureIndex ?? 0] ?? null;
-  let rawConfirm = null;
+  let spec;
+  try {
+    spec = buildUserSimulationSpec({
+      action: testCase.action,
+      testCase,
+      slots: fixture?.slots ?? {},
+    });
+  } catch (error) {
+    throw new ActionSimulatorError(
+      `用户模拟输入准备失败：${error?.message ?? error}`,
+      { rounds, simulator: null },
+    );
+  }
 
+  let rawConfirm = null;
+  let stopReason = null;
+  const provenance = { vendor: null, model: null, promptVersion: null };
+  let simulatorTurns = 0;
+
+  const simulatorSnapshot = (errorMessage = null) => ({
+    vendor: provenance.vendor,
+    model: provenance.model,
+    promptVersion: provenance.promptVersion,
+    stopReason,
+    turns: simulatorTurns,
+    ...(errorMessage ? { error: errorMessage } : {}),
+  });
+  const captureProvenance = (response) => {
+    if (typeof response?.vendor === "string") provenance.vendor = response.vendor;
+    if (typeof response?.model === "string") provenance.model = response.model;
+    if (typeof response?.promptVersion === "string") {
+      provenance.promptVersion = response.promptVersion;
+    }
+  };
+  const failSimulator = (reason, message) => {
+    stopReason = reason;
+    throw new ActionSimulatorError(message, {
+      rounds,
+      simulator: simulatorSnapshot(message),
+    });
+  };
+
+  // 初始 scripted turns 仍按原脚本发送；拿到确认卡即停。
   for (const turn of testCase.turns ?? []) {
     const { raw, round } = await sendTurn(runtime, session, turn);
+    round.source = "scripted";
     rounds.push(round);
     if (raw.outcome === "confirm") {
       rawConfirm = raw.confirm;
       break;
     }
   }
+  if (rawConfirm) stopReason = "confirm_card";
 
-  // AI 按表单流追问（地址增改就是这种工具）时，用户要真的逐条回答；
-  // 地址字段是逐个问的，追问轮数要覆盖到补齐全部必填字段后再确认。
-  const MAX_FOLLOW_UP_STEPS = 12;
-  const answerNext = createAnswerDriver({
-    action: testCase.action,
-    slots: fixture?.slots ?? {},
-    label: testCase.verify?.label,
-  });
-  for (let step = 0; !rawConfirm && step < MAX_FOLLOW_UP_STEPS; step += 1) {
-    const replyText = rounds[rounds.length - 1]?.reply?.content ?? "";
-    const answer = answerNext(replyText);
-    if (!answer) break;
-    const { raw, round } = await sendTurn(runtime, session, answer);
+  // AI 追问或邀请确认时，由受控用户模拟器仅按 facts 生成下一句；
+  // 失败显式报错，不回退正则、不判通过。
+  for (let step = 0; !rawConfirm && step < ACTION_MAX_FOLLOW_UP_STEPS; step += 1) {
+    const history = buildSimulatorHistory(rounds);
+    let response;
+    try {
+      response = await runtime.admin.simulateUserTurn({
+        action: spec.action,
+        goal: spec.goal,
+        facts: spec.facts,
+        history,
+      });
+    } catch (error) {
+      failSimulator(
+        "simulator_error",
+        `用户模拟器调用失败：${error?.message ?? error}`,
+      );
+    }
+    captureProvenance(response);
+    if (
+      !response ||
+      typeof response !== "object" ||
+      typeof response.stop !== "boolean"
+    ) {
+      failSimulator("simulator_error", "用户模拟器返回格式无效");
+    }
+    if (response.stop) {
+      stopReason = "simulator_stop";
+      break;
+    }
+    const reply = typeof response.reply === "string" ? response.reply.trim() : "";
+    if (!reply) {
+      failSimulator("simulator_stalled", "用户模拟器返回空回复");
+    }
+    const previousUser = [...history]
+      .reverse()
+      .find((message) => message.role === "user")
+      ?.content?.trim()
+      .toLowerCase();
+    if (previousUser && reply.toLowerCase() === previousUser) {
+      failSimulator("simulator_stalled", "用户模拟器重复上一句用户回复");
+    }
+    const { raw, round } = await sendTurn(runtime, session, reply);
+    round.source = "simulator";
     round.followUp = true;
     rounds.push(round);
-    if (raw.outcome === "confirm") rawConfirm = raw.confirm;
+    simulatorTurns += 1;
+    if (raw.outcome === "confirm") {
+      rawConfirm = raw.confirm;
+      stopReason = "confirm_card";
+      break;
+    }
   }
-
-  // 场景问句没让模型发卡时，允许一次「确认」同意轮（补同意，不改题）；
-  // 但只在 AI 确实在邀请确认时发，避免在还缺必填字段时替用户硬确认。
-  const lastReplyText = rounds[rounds.length - 1]?.reply?.content ?? "";
-  if (
-    shouldSendFallbackConsent({
-      rawConfirm,
-      expectConfirm: testCase.expectConfirm,
-      lastReplyText,
-    })
-  ) {
-    const { raw, round } = await sendTurn(
-      runtime,
-      session,
-      confirmReplyFor(testCase.action),
-    );
-    round.consentTurn = true;
-    rounds.push(round);
-    if (raw.outcome === "confirm") rawConfirm = raw.confirm;
-  }
+  if (!rawConfirm && !stopReason) stopReason = "max_steps";
 
   result.rounds = rounds;
+  result.simulator = simulatorSnapshot();
 
   // 写操作样本一律不执行（eval-run-integrity D8）：
   // 拿到确认卡片就停，不调 session.confirm，也不做执行后的读接口核验。
@@ -637,6 +693,9 @@ async function runOne(runtime, testCase, entry) {
       result.elapsedMs = Date.now() - startedAt;
       runtime.logger.warn(`${testCase.id} 跳过：${error.message}`);
       return result;
+    }
+    if (error?.partialResult && typeof error.partialResult === "object") {
+      Object.assign(result, error.partialResult);
     }
     result.status = "error";
     result.errorMessage = error?.message ?? String(error);
@@ -1008,9 +1067,21 @@ export async function main(env = process.env) {
 
   const results = new Map();
   const queue = [];
+  let reusedFromResume = 0;
+  let legacyActionCacheDropped = 0;
   for (const testCase of allCases) {
-    if (done.has(testCase.id)) {
-      results.set(testCase.id, done.get(testCase.id));
+    const cached = done.get(testCase.id);
+    // 旧口径 action 缓存没有 simulator 留痕：不复用，避免与模拟器口径混算。
+    const legacyActionCache =
+      cached &&
+      testCase.kind === "action" &&
+      !Object.prototype.hasOwnProperty.call(cached, "simulator");
+    if (legacyActionCache) {
+      done.delete(testCase.id);
+      legacyActionCacheDropped += 1;
+    } else if (cached) {
+      results.set(testCase.id, cached);
+      reusedFromResume += 1;
       continue;
     }
     if (testCase.presetSkip) {
@@ -1022,7 +1093,14 @@ export async function main(env = process.env) {
     queue.push(testCase);
   }
 
-  if (done.size > 0) logger.log(`断点续跑：复用 ${done.size} 个已完成用例`);
+  if (legacyActionCacheDropped > 0) {
+    logger.warn(
+      `断点续跑：丢弃 ${legacyActionCacheDropped} 条旧口径 action 缓存（缺少 simulator 留痕）并重跑`,
+    );
+  }
+  if (reusedFromResume > 0) {
+    logger.log(`断点续跑：复用 ${reusedFromResume} 个已完成用例`);
+  }
   logger.log(`待执行：${queue.length} 个用例，并发 ${config.concurrency}`);
 
   // ── 外部运行记录（EXTERNAL）──
@@ -1290,6 +1368,10 @@ export async function main(env = process.env) {
   const judgeModel =
     cases.find((item) => item.judge?.taskJudge?.judgeModel)?.judge.taskJudge
       .judgeModel ?? null;
+  const simulatorCase = cases.find((item) => item.simulator?.model);
+  const simulatorPromptCase = cases.find(
+    (item) => item.simulator?.promptVersion,
+  );
 
   const meta = {
     startedAt: startedAt.toISOString(),
@@ -1311,6 +1393,11 @@ export async function main(env = process.env) {
     externalRun,
     chatModel,
     judgeModel,
+    userSimulator: {
+      vendor: simulatorCase?.simulator?.vendor ?? null,
+      model: simulatorCase?.simulator?.model ?? null,
+      promptVersion: simulatorPromptCase?.simulator?.promptVersion ?? null,
+    },
     resume: config.resume,
   };
 
