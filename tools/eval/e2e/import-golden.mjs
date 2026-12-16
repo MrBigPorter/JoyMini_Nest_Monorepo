@@ -1,10 +1,12 @@
 /**
- * 把两份 golden JSONL 幂等导入 DB 数据集。
+ * 把 golden JSONL（导出备份或外部迁移文件）幂等导入 DB 数据集。
  *
  * 用法：
- *   node tools/eval/e2e/import-golden.mjs
+ *   node tools/eval/e2e/import-golden.mjs --file /tmp/golden-export.jsonl
  *   EVAL_GOLDEN_DATASET=golden-kb E2E_API_BASE_URL=http://localhost:3000/api \
- *     node tools/eval/e2e/import-golden.mjs
+ *     node tools/eval/e2e/import-golden.mjs --file /tmp/golden-export.jsonl
+ *
+ * 仓库运行目录的在用题集 JSONL 已删除，因此 CLI 必须显式指定 `--file`。
  *
  * 行为：
  *   - 数据集不存在时按 golden 输入 schema 创建（question 必填，answer/expectedAnswer 可选）；
@@ -14,11 +16,12 @@
  * 令牌走 admin.mjs 的解析顺序（E2E_ADMIN_TOKEN → test-login → 容器内签发），
  * 任何路径都不打印令牌。
  */
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { loadConfig } from "./config.mjs";
-import { loadGoldens } from "./cases.mjs";
+import { parseGoldenLines } from "./cases.mjs";
 import { createAdminApi } from "./admin.mjs";
 
 /** 服务端单批上限，与 EVAL_CASE_LIMITS.caseBatch 一致。 */
@@ -78,7 +81,7 @@ async function ensureDataset(admin, name, logger) {
     method: "POST",
     body: {
       name,
-      description: "golden.jsonl + golden.realistic.jsonl 的幂等导入",
+      description: "golden JSONL 的幂等导入（导出备份/外部迁移文件）",
       inputSchema: GOLDEN_INPUT_SCHEMA,
     },
   });
@@ -87,9 +90,14 @@ async function ensureDataset(admin, name, logger) {
 }
 
 export async function importGolden(
-  { datasetName = DEFAULT_DATASET_NAME, items = loadGoldens() } = {},
+  { datasetName = DEFAULT_DATASET_NAME, items } = {},
   { config = loadConfig(), logger = console, admin } = {},
 ) {
+  if (!Array.isArray(items)) {
+    throw new Error(
+      "importGolden 需要显式传入 items；CLI 请用 --file 指定 golden JSONL",
+    );
+  }
   const api = admin ?? createAdminApi(config, { logger });
   const datasetId = await ensureDataset(api, datasetName, logger);
   const payload = buildImportPayload(items);
@@ -118,10 +126,25 @@ export async function importGolden(
   return { datasetId, datasetName, ...totals, failures };
 }
 
-export async function main(env = process.env) {
+export function parseImportArgs(argv = []) {
+  const args = { file: null };
+  for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === "--file") args.file = argv[++index] ?? null;
+  }
+  return args;
+}
+
+export async function main(env = process.env, argv = process.argv.slice(2)) {
   const config = loadConfig(env);
   const datasetName = env.EVAL_GOLDEN_DATASET?.trim() || DEFAULT_DATASET_NAME;
-  const result = await importGolden({ datasetName }, { config });
+  const { file } = parseImportArgs(argv);
+  if (!file) {
+    throw new Error(
+      "缺少 --file：仓库在用题集 JSONL 已删除，请指定要导入的 golden JSONL 文件",
+    );
+  }
+  const items = parseGoldenLines(fs.readFileSync(file, "utf8"), { file });
+  const result = await importGolden({ datasetName, items }, { config });
   console.log(JSON.stringify(result, null, 2));
   if (result.failed > 0) {
     process.exitCode = 1;

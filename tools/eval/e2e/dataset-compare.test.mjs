@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   buildCompareJudgeInput,
+  compareDatasetSources,
   compareDatasets,
   compareJudgeInputHash,
   parseCompareArgs,
@@ -73,9 +74,21 @@ test("compareDatasets：完全一致时 ok，双向缺行与内容变化逐条�
   assert.deepEqual(differing.jsonlOnly, ["r04"]);
 });
 
-test("parseCompareArgs：--dataset 可省略", () => {
-  assert.deepEqual(parseCompareArgs([]), { dataset: null });
+test("parseCompareArgs：--dataset 可省略，--file 显式指定对照 JSONL", () => {
+  assert.deepEqual(parseCompareArgs([]), { dataset: null, file: null });
   assert.deepEqual(parseCompareArgs(["--dataset", "golden-kb"]), {
     dataset: "golden-kb",
+    file: null,
   });
+  assert.deepEqual(
+    parseCompareArgs(["--dataset", "golden-kb", "--file", "/tmp/golden.jsonl"]),
+    { dataset: "golden-kb", file: "/tmp/golden.jsonl" },
+  );
+});
+
+test("compareDatasetSources：缺少迁移前 JSONL 路径时显式报错", async () => {
+  await assert.rejects(
+    () => compareDatasetSources({ admin: {}, datasetName: "golden-kb" }),
+    /jsonlPath/,
+  );
 });

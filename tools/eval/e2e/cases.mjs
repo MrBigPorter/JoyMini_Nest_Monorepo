@@ -1,23 +1,14 @@
 /**
  * 用例装配：全部来自现有资产，不改编、不由模型生成。
  *
- * - 单轮知识：tools/eval/rag/golden.jsonl + golden.realistic.jsonl 原文
+ * - 单轮知识：已发布数据集（默认 golden-kb）中的知识题原文
  * - 多轮追问：同一 expectedDoc / 同域的两条既有题，按 id 排序相邻配对
  * - 业务动作/读类/边界：tools/simulator/scenarios.mjs 的既有场景
  *   只把 `{amount}` / `{city}` 这类槽位换成本次 fixture 的真实值
  * - 唯一新增：update_address 的 1 句人工题（报告中单独标注）
  */
-import fs from "node:fs";
-import path from "node:path";
-
-import { REPO_ROOT } from "./config.mjs";
 import { ADDRESS_LABELS } from "./fixtures.mjs";
 import { SCENARIOS } from "../../simulator/scenarios.mjs";
-
-export const GOLDEN_FILES = Object.freeze([
-  "tools/eval/rag/golden.jsonl",
-  "tools/eval/rag/golden.realistic.jsonl",
-]);
 
 /** 预期答案上限：与判官单源预算一致，超过就不能作为参照物送进去。 */
 export const EXPECTED_ANSWER_MAX_CHARS = 4000;
@@ -72,17 +63,6 @@ export function parseGoldenLines(text, { file = "golden" } = {}) {
         file,
       });
     });
-  return items;
-}
-
-export function loadGoldens(root = REPO_ROOT) {
-  const items = [];
-  for (const relative of GOLDEN_FILES) {
-    const absolute = path.join(root, relative);
-    items.push(...parseGoldenLines(fs.readFileSync(absolute, "utf8"), {
-      file: relative,
-    }));
-  }
   return items;
 }
 

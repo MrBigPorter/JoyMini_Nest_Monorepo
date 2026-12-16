@@ -3,7 +3,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import {
   MIGRATION_TARGETS,
@@ -15,37 +14,180 @@ import {
   runVerify,
 } from "./migrate-datasets.mjs";
 
-const EVAL_DIR = path.dirname(fileURLToPath(import.meta.url));
-
 const EXPECTED_COUNTS = {
-  "golden-kb": 195,
-  "intent-golden": 196,
-  "intent-holdout": 45,
-  "intent-holdout2": 34,
-  "intent-holdout3": 32,
-  "intent-holdout4": 27,
-  "task-golden": 22,
-  "conversation-golden": 10,
-  "rag-multilingual-mini": 20,
+  "golden-kb": 2,
+  "intent-golden": 2,
+  "intent-holdout": 1,
+  "intent-holdout2": 1,
+  "intent-holdout3": 1,
+  "intent-holdout4": 1,
+  "task-golden": 2,
+  "conversation-golden": 1,
+  "rag-multilingual-mini": 1,
 };
 
-const SOURCE_FILES = [
-  "rag/golden.jsonl",
-  "rag/golden.realistic.jsonl",
-  "rag/multilingual-mini.jsonl",
-  "golden/intent.jsonl",
-  "golden/intent.realistic.jsonl",
-  "golden/intent.holdout.jsonl",
-  "golden/intent.holdout2.jsonl",
-  "golden/intent.holdout3.jsonl",
-  "golden/intent.holdout4.jsonl",
-  "task/golden.jsonl",
-  "task/golden.realistic.jsonl",
-  "conversation/golden.jsonl",
-];
+/**
+ * 测试夹具：模拟 12 个运行目录在用题集的 12 行最小样本（真实题集文件已删除）。
+ * 覆盖各适配器所需字段与既有断言映射。
+ */
+const FIXTURE_FILES = {
+  "rag/golden.jsonl": [
+    {
+      id: "r01",
+      query: "How do I contact customer support?",
+      expectedDocIds: ["contact-support"],
+      domain: "common",
+      lang: "en",
+      sourceType: "typical",
+      expectedAnswer:
+        "Contact support via in-app chat (Account → Help → Chat with us), available 24/7, by email at support@joymini.com with a reply within 24 hours, or by phone at 02-8888-7777, Monday to Saturday 9AM–6PM. Facebook/Messenger are also available during those hours; JoyMini is online-only and has no physical store.",
+    },
+  ],
+  "rag/golden.realistic.jsonl": [
+    {
+      id: "rz01",
+      query: "pano mag contact ng support?",
+      expectedDocIds: ["contact-support"],
+      domain: "common",
+      lang: "mixed",
+      sourceType: "paraphrase",
+      expectedAnswer: "Contact support via in-app chat.",
+    },
+  ],
+  "rag/multilingual-mini.jsonl": [
+    {
+      id: "ml01",
+      query: "paano ako magrereklamo tungkol sa seller na nandaraya?",
+      expectedDocIds: ["report-seller"],
+      domain: "common",
+      lang: "mixed",
+      sourceType: "paraphrase",
+      note: "held-out multilingual mini set",
+    },
+  ],
+  "golden/intent.jsonl": [
+    {
+      id: "o01",
+      input: "我的订单到哪了",
+      expect: "order",
+      tags: ["order"],
+      note: "典型订单查询",
+    },
+  ],
+  "golden/intent.realistic.jsonl": [
+    {
+      id: "or01",
+      input: "hindi ko pa natanggap ang order ko",
+      expect: "order",
+      tags: ["order", "realistic"],
+      note: "真实措辞",
+    },
+  ],
+  "golden/intent.holdout.jsonl": [
+    {
+      id: "ho01",
+      input: "hindi pa dumarating ang binili ko",
+      expect: "order",
+      tags: ["holdout", "order"],
+    },
+  ],
+  "golden/intent.holdout2.jsonl": [
+    {
+      id: "h2-01",
+      input: "saan ko makikita ang refund ko",
+      expect: "wallet",
+      tags: ["holdout", "wallet"],
+    },
+  ],
+  "golden/intent.holdout3.jsonl": [
+    {
+      id: "h3-01",
+      input: "paano mag claim ng coupon",
+      expect: "coupon",
+      tags: ["holdout", "coupon"],
+    },
+  ],
+  "golden/intent.holdout4.jsonl": [
+    {
+      id: "h4-01",
+      input: "gusto kong bumalik ang pera",
+      expect: "refund",
+      tags: ["holdout", "refund"],
+    },
+  ],
+  "task/golden.jsonl": [
+    {
+      id: "task-order-list",
+      input: "帮我查一下我的订单状态",
+      expect: "order",
+      tags: ["task", "read"],
+      note: "fixture 有 2 单",
+      fixtures: { user: "aiq_fixture_user_01" },
+      expectTask: {
+        intent: "order",
+        mustMention: ["AIQ202611190001", "AIQ202611190002"],
+      },
+    },
+  ],
+  "task/golden.realistic.jsonl": [
+    {
+      id: "task-real-1",
+      input: "tingnan mo nga ang order ko",
+      expect: "order",
+      tags: ["task", "read"],
+      expectTask: {
+        intent: "order",
+        mustMention: ["AIQ202611190001"],
+      },
+    },
+  ],
+  "conversation/golden.jsonl": [
+    {
+      id: "task-order-list",
+      datasetVersion: "2026-11-21.1",
+      source: "sim",
+      language: "zh",
+      intent: "order",
+      channel: "app",
+      tags: ["task", "read"],
+      note: "fixture 有 2 单",
+      fixtures: { user: "aiq_fixture_user_01" },
+      turns: [
+        {
+          turn: 1,
+          user: "帮我查一下我的订单状态",
+          expect: {
+            mustMention: ["AIQ202611190001", "AIQ202611190002"],
+            mustNotMention: [],
+            expectAction: "none",
+            expectOutcome: "reply",
+          },
+        },
+      ],
+      conversationExpect: { finalOutcome: "reply", maxLatencyMs: 10000 },
+    },
+  ],
+};
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "eval-migrate-datasets-"));
+}
+
+function fixtureRoot() {
+  const root = tmpDir();
+  for (const [relative, rows] of Object.entries(FIXTURE_FILES)) {
+    const target = path.join(root, relative);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(
+      target,
+      rows.map((row) => JSON.stringify(row)).join("\n") + "\n",
+    );
+  }
+  return root;
+}
+
+function fixturePlan() {
+  return buildMigrationPlan({ rootDir: fixtureRoot() });
 }
 
 function capture() {
@@ -345,7 +487,8 @@ function seedGoldenKb(plan) {
 }
 
 test("dry-run 计划输出精确条数、规范化映射与冻结标记，且不访问网络/不写库", async () => {
-  const plan = buildMigrationPlan();
+  const root = fixtureRoot();
+  const plan = buildMigrationPlan({ rootDir: root });
   assert.deepEqual(plan.errors, []);
   assert.equal(plan.targets.length, Object.keys(EXPECTED_COUNTS).length);
   for (const [name, count] of Object.entries(EXPECTED_COUNTS)) {
@@ -380,7 +523,7 @@ test("dry-run 计划输出精确条数、规范化映射与冻结标记，且不
 
   const stdout = capture();
   const stderr = capture();
-  const code = await runCli(["--dry-run"], {
+  const code = await runCli(["--dry-run", "--root-dir", root], {
     env: {},
     stdout,
     stderr,
@@ -392,12 +535,12 @@ test("dry-run 计划输出精确条数、规范化映射与冻结标记，且不
   for (const [name, count] of Object.entries(EXPECTED_COUNTS)) {
     assert.match(stdout.value, new RegExp(`${name}: ${count} 条`));
   }
-  assert.match(stdout.value, /共 9 个数据集，581 条用例，0 个错误/);
+  assert.match(stdout.value, /共 9 个数据集，12 条用例，0 个错误/);
   assert.equal(stderr.value, "");
 });
 
 test("各套件行映射保留适配器所需字段", () => {
-  const plan = buildMigrationPlan();
+  const plan = fixturePlan();
   const intent = targetOf(plan, "intent-golden").rows.find(
     (row) => row.externalKey === "o01",
   );
@@ -465,12 +608,7 @@ test("各套件行映射保留适配器所需字段", () => {
 });
 
 test("dry-run 报告坏 JSON、重复 externalKey、缺字段错误且退出码非 0，不写库", async () => {
-  const root = tmpDir();
-  for (const relative of SOURCE_FILES) {
-    const dst = path.join(root, relative);
-    fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.copyFileSync(path.join(EVAL_DIR, relative), dst);
-  }
+  const root = fixtureRoot();
   const brokenIntent = path.join(root, "golden/intent.jsonl");
   fs.appendFileSync(
     brokenIntent,
@@ -508,7 +646,7 @@ test("dry-run 报告坏 JSON、重复 externalKey、缺字段错误且退出码�
 });
 
 test("apply 经 API 创建/导入/发布且幂等，golden-kb 不重建，verify 无差异", async () => {
-  const plan = buildMigrationPlan();
+  const plan = fixturePlan();
   const seeded = seedGoldenKb(plan);
   const api = createFakeApi({ seedDatasets: [seeded] });
 
@@ -520,7 +658,7 @@ test("apply 经 API 创建/导入/发布且幂等，golden-kb 不重建，verify
   assert.equal(goldenDataset.id, seeded.id);
   assert.equal(goldenDataset.activeVersionId, seeded.activeVersionId);
   assert.equal(goldenDataset.versions.length, 1);
-  assert.equal(goldenDataset.cases.length, 195);
+  assert.equal(goldenDataset.cases.length, 2);
   assert.equal(goldenDataset.metadata.canonicalFor, "rag-e2e");
   assert.equal(goldenDataset.metadata.purpose, "rag");
   assert.equal(
@@ -630,7 +768,7 @@ test("apply 经 API 创建/导入/发布且幂等，golden-kb 不重建，verify
 });
 
 test("apply 预校验失败时不写库；verify 能发现缺失/多余/字段变化", async () => {
-  const plan = buildMigrationPlan();
+  const plan = fixturePlan();
   const seeded = seedGoldenKb(plan);
   const blockingApi = createFakeApi({
     seedDatasets: [seeded],
@@ -687,7 +825,7 @@ test("apply 预校验失败时不写库；verify 能发现缺失/多余/字段�
 });
 
 test("verify 检查冻结状态与 active 版本存在性", async () => {
-  const plan = buildMigrationPlan();
+  const plan = fixturePlan();
   const seeded = seedGoldenKb(plan);
   const api = createFakeApi({ seedDatasets: [seeded] });
   await runApply({ request: api.request, plan });

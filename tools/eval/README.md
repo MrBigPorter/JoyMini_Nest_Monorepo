@@ -118,7 +118,6 @@ python3 tools/eval/replay.py --dry-run --dataset intent-golden --offline
 |---|---|
 | `dataset-cache.mjs` | Node 唯一缓存物化器（版本解析、分页下载、契约校验、原子缓存、offline 校验） |
 | `dataset_client.py` | Python 薄封装（调用 Node CLI + 各套件行适配） |
-| `golden/intent.jsonl` | 存量意图题迁移源/导出对照（运行不直接读取，迁移完成后可清理） |
 | `replay.py` | 回放 + 打分 + 出报告（含 95% Wilson 置信区间，仅标准库） |
 | `run-replay.sh` | 签 token → 查重门禁 → 调 Python，数据集参数同时透传 |
 | `check_duplicates.py` | 数据集内部/线上例句库查重；有重复则拒绝回放 |

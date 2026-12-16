@@ -43,7 +43,8 @@ EVAL_TOKEN=<admin-jwt> python3 tools/eval/rag/run.py
 ## 数据集（默认 `golden-kb`）
 
 运行只读管理端**已发布数据集版本**（默认 `golden-kb`），经共享缓存物化；
-`golden.jsonl` / `golden.realistic.jsonl` 只作为历史迁移源与导出对照，不再被运行入口直接读取。
+原 `golden.jsonl` / `golden.realistic.jsonl` 已在迁移核对后删除（git 历史保留），
+导出备份用 `tools/eval/e2e/export-golden.mjs`。
 
 用例字段（DB 公共契约 / 导出 JSONL）：
 

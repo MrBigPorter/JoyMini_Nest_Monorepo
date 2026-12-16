@@ -4,7 +4,8 @@
 复），跑现有**人工题库**与业务场景，对**回答里真实携带的 sources** 做 LLM
 判定，产出一份带分子/分母的报告。
 
-- 题目来源：`tools/eval/rag/golden.jsonl`(129) + `golden.realistic.jsonl`(66)
+- 题目来源：已发布数据集 `golden-kb`（首版由 `tools/eval/rag/golden.jsonl`(129) +
+  `golden.realistic.jsonl`(66) 导入；两个仓库 JSONL 已删除，git 历史保留）
   + `tools/simulator/scenarios.mjs` 既有场景。不改编、不由模型生成。
   唯一例外：`update_address` 补了 1 句人工题（报告中单列）。
 - 业务数据：**只走产品接口**（客户端 + admin），不插 DB、不写 fixture 注入。
@@ -284,9 +285,10 @@ v1/v2/v3 的准确率不可混比——换口径必须同时换 `judgeSpecVersio
 
 ## 数据集主源、版本与缓存
 
-题集以 **DB 为准**：`golden.jsonl` + `golden.realistic.jsonl` 只用来说明来源、
-导入初始数据与导出备份；harness 运行只读管理端**已发布数据集版本**，经共享缓存
-`tools/eval/dataset-cache.mjs` 物化，不再直接读仓库 JSONL。
+题集以 **DB 为准**：已发布数据集（默认 `golden-kb`）是唯一运行配置源；
+harness 只读管理端**已发布数据集版本**，经共享缓存 `tools/eval/dataset-cache.mjs`
+物化，不再读仓库 JSONL。原 `golden.jsonl` + `golden.realistic.jsonl` 已在迁移核对后删除
+（git 历史保留）；导出备份用 `export-golden.mjs`。
 
 ```bash
 node tools/eval/e2e/run.mjs
@@ -348,15 +350,16 @@ curl -s -X POST \
 ### 导入 / 导出 / 双读比对
 
 ```bash
-# 导入（幂等，externalKey=knowledge:<id>；数据集不存在时按 golden schema 创建）
-node tools/eval/e2e/import-golden.mjs
+# 导入导出备份（幂等，externalKey=knowledge:<id>；数据集不存在时按 golden schema 创建）
+# 仓库在用题集 JSONL 已删除，必须用 --file 显式指定来源
+node tools/eval/e2e/import-golden.mjs --file /tmp/golden-export.jsonl
 
 # 导出 DB 数据集为规范 JSONL（按 id 排序、字段顺序固定、可再导入）
 node tools/eval/e2e/export-golden.mjs --out /tmp/golden-export.jsonl
 
-# 迁移校验专用：已发布 DB 版本 vs 迁移前仓库 JSONL，逐条比 judgeInputHash
+# 迁移校验专用：已发布 DB 版本 vs 显式指定的迁移前 JSONL，逐条比 judgeInputHash
 # 一致退出 0；有差异逐条列出 id 并以非零退出（不是运行期数据源）
-node tools/eval/e2e/dataset-compare.mjs --dataset golden-kb
+node tools/eval/e2e/dataset-compare.mjs --file /tmp/pre-migration.jsonl --dataset golden-kb
 ```
 
 比对用固定假答案 `answer-<id>` 计算 hash，只证明两侧数据集内容一致，不是某次

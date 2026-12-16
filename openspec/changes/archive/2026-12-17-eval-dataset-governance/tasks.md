@@ -45,7 +45,7 @@
 
 - [x] 6.1 实现 `tools/eval/migrate-datasets.mjs` 的 `--dry-run`/`--apply`/`--verify`（原 id → externalKey、冻结集标记、`golden-kb` 不重建、经 API 幂等导入发布、规范化逐行 diff 验证），验证 dry-run 输出条数与错误且不写库
 - [x] 6.2 在本地环境执行迁移并核对 `golden-kb` 保持 195 条与既有激活版本、主集与冻结集条数/schema/状态、历史运行可读，验证 `--verify` 无差异
-- [ ] 6.3 人工确认后删除运行目录在用题集 JSONL并更新引用，验证 grep 确认运行路径不再读取仓库题集 JSONL，证据/夹具文件保留
+- [x] 6.3 人工确认后删除运行目录在用题集 JSONL并更新引用，验证 grep 确认运行路径不再读取仓库题集 JSONL，证据/夹具文件保留
 
 ## 7. 整体验证与契约收口
 

@@ -3,7 +3,9 @@
  * 双读比对（I2）：DB 数据集 vs JSONL，逐条比 judgeInputHash。
  *
  * 用法：
- *   node tools/eval/e2e/dataset-compare.mjs [--dataset golden-kb]
+ *   node tools/eval/e2e/dataset-compare.mjs --file <迁移前 JSONL> [--dataset golden-kb]
+ *
+ * 仓库在用题集 JSONL 已删除，必须用 `--file` 指定对照文件（可从 git 历史恢复）。
  *
  * 一致退出 0；有差异逐条列出 id 并退出非零。
  *
@@ -13,12 +15,13 @@
  * 只用于比对两侧数据集内容是否完全相同，不代表某次真实运行的 hash。
  */
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createAdminApi } from "./admin.mjs";
-import { loadGoldens } from "./cases.mjs";
-import { REPO_ROOT, loadConfig } from "./config.mjs";
+import { parseGoldenLines } from "./cases.mjs";
+import { loadConfig } from "./config.mjs";
 import {
   fetchDatasetCases,
   mapDbCaseToGoldenItem,
@@ -112,17 +115,22 @@ export function compareDatasets(dbItems, jsonlItems) {
 }
 
 /**
- * 从已发布数据集版本与本地迁移源 JSONL 取两侧数据并比对。
+ * 从已发布数据集版本与显式指定的迁移前 JSONL 取两侧数据并比对。
  * 仅用于存量迁移的规范化逐行验证，不是运行期数据源。
  */
 export async function compareDatasetSources({
   admin,
   datasetName = DEFAULT_DATASET_NAME,
-  root = REPO_ROOT,
+  jsonlPath,
   versionId,
   cacheRoot,
   offline = false,
 } = {}) {
+  if (!jsonlPath) {
+    throw new Error(
+      "compareDatasetSources 需要 jsonlPath；仓库在用题集 JSONL 已删除，请显式指定对照文件",
+    );
+  }
   const dbItems = (
     await fetchDatasetCases(admin, {
       datasetName,
@@ -131,7 +139,9 @@ export async function compareDatasetSources({
       offline,
     })
   ).map(mapDbCaseToGoldenItem);
-  const jsonlItems = loadGoldens(root);
+  const jsonlItems = parseGoldenLines(fs.readFileSync(jsonlPath, "utf8"), {
+    file: jsonlPath,
+  });
   if (!Array.isArray(jsonlItems) || jsonlItems.length === 0) {
     throw new Error("JSONL migration source is empty");
   }
@@ -139,9 +149,10 @@ export async function compareDatasetSources({
 }
 
 export function parseCompareArgs(argv = []) {
-  const args = { dataset: null };
+  const args = { dataset: null, file: null };
   for (let index = 0; index < argv.length; index += 1) {
     if (argv[index] === "--dataset") args.dataset = argv[++index] ?? null;
+    if (argv[index] === "--file") args.file = argv[++index] ?? null;
   }
   return args;
 }
@@ -151,8 +162,17 @@ export async function main(env = process.env, argv = process.argv.slice(2)) {
   const config = loadConfig(env);
   const datasetName =
     args.dataset ?? env.EVAL_GOLDEN_DATASET?.trim() ?? DEFAULT_DATASET_NAME;
+  if (!args.file) {
+    throw new Error(
+      "缺少 --file：仓库在用题集 JSONL 已删除，请指定迁移前 JSONL 对照文件",
+    );
+  }
   const admin = createAdminApi(config, { logger: console });
-  const result = await compareDatasetSources({ admin, datasetName });
+  const result = await compareDatasetSources({
+    admin,
+    datasetName,
+    jsonlPath: args.file,
+  });
   const summary = {
     dataset: datasetName,
     ok: result.ok,

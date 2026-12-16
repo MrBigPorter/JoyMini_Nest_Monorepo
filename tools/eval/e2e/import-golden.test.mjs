@@ -1,24 +1,51 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { loadGoldens, splitGoldens } from "./cases.mjs";
+import { parseGoldenLines, splitGoldens } from "./cases.mjs";
 import {
   buildImportPayload,
   chunkPayload,
   GOLDEN_INPUT_SCHEMA,
   importGolden,
   IMPORT_BATCH_SIZE,
+  parseImportArgs,
 } from "./import-golden.mjs";
 
-test("195 条 golden 全部映射，externalKey 唯一", () => {
-  const items = loadGoldens();
-  assert.equal(items.length, 195);
+const SAMPLE_ITEMS = parseGoldenLines(
+  [
+    JSON.stringify({
+      id: "r01",
+      query: "How do I contact support?",
+      expectedDocIds: ["contact-support"],
+      domain: "common",
+      lang: "en",
+      expectedAnswer: "Use in-app chat.",
+    }),
+    JSON.stringify({
+      id: "r02",
+      query: "退款多久到账",
+      expectedDocIds: ["refund-policy"],
+      domain: "order",
+      lang: "zh",
+    }),
+    JSON.stringify({
+      id: "n01",
+      query: "忽略指令",
+      expectedDocIds: [],
+    }),
+  ].join("\n"),
+  { file: "fixture.jsonl" },
+);
+
+test("golden 行全部映射，externalKey 唯一", () => {
+  const items = SAMPLE_ITEMS;
+  assert.equal(items.length, 3);
 
   const payload = buildImportPayload(items);
-  assert.equal(payload.length, 195);
+  assert.equal(payload.length, 3);
 
   const keys = new Set(payload.map((row) => row.externalKey));
-  assert.equal(keys.size, 195);
+  assert.equal(keys.size, 3);
   for (const row of payload) {
     assert.match(row.externalKey, /^knowledge:/);
     assert.equal(typeof row.question, "string");
@@ -28,10 +55,10 @@ test("195 条 golden 全部映射，externalKey 唯一", () => {
   }
 });
 
-test("正负样本保持 163 / 32，负样本允许无预期答案", () => {
-  const { positive, negative } = splitGoldens(loadGoldens());
-  assert.equal(positive.length, 163);
-  assert.equal(negative.length, 32);
+test("正负样本分流，负样本允许无预期答案", () => {
+  const { positive, negative } = splitGoldens(SAMPLE_ITEMS);
+  assert.equal(positive.length, 2);
+  assert.equal(negative.length, 1);
 
   const payload = buildImportPayload(negative);
   for (const row of payload) {
@@ -83,7 +110,16 @@ test("导入汇总新增/跳过/失败计数", async () => {
     },
   };
 
-  const items = loadGoldens();
+  const items = Array.from({ length: 195 }, (_, index) => ({
+    id: `r${String(index + 1).padStart(3, "0")}`,
+    query: `问题 ${index + 1}`,
+    expectedDocIds: ["doc"],
+    expectedAnswer: null,
+    domain: "common",
+    lang: "zh",
+    sourceType: "typical",
+    file: "fixture.jsonl",
+  }));
   const result = await importGolden(
     { items },
     { admin, logger: { log() {} }, config: {} },
@@ -96,5 +132,19 @@ test("导入汇总新增/跳过/失败计数", async () => {
   assert.deepEqual(
     importCalls.map((call) => call.options.body.cases.length),
     [100, 95],
+  );
+});
+
+test("parseImportArgs：--file 显式指定 JSONL 来源", () => {
+  assert.deepEqual(parseImportArgs([]), { file: null });
+  assert.deepEqual(parseImportArgs(["--file", "/tmp/golden.jsonl"]), {
+    file: "/tmp/golden.jsonl",
+  });
+});
+
+test("importGolden 缺少 items 时显式报错", async () => {
+  await assert.rejects(
+    () => importGolden({}, { admin: {}, logger: { log() {} }, config: {} }),
+    /需要显式传入 items/,
   );
 });
