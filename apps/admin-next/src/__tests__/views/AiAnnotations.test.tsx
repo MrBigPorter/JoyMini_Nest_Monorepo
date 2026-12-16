@@ -414,6 +414,59 @@ describe('AiAnnotationsPage', () => {
     expect(within(card).queryByText(/%/)).toBeNull();
   });
 
+  it('会话集校准分歧以结构化列表展示，中文结论并可按需展开', () => {
+    wireQueue(undefined, {
+      scope: 'conversation_set',
+      threshold: 20,
+      groups: [
+        {
+          metricFamily: 'verdict3',
+          conversations: 1,
+          status: 'insufficientSample',
+          n: 1,
+          excluded: 0,
+          unavailable: 0,
+          humanPassRate: null,
+          judgePassRate: null,
+          disagreements: [
+            {
+              caseId: 'case-x',
+              conversationId: 'conv-x',
+              question: '退款多久到账',
+              judgeVerdict: 'partial',
+              humanCorrectness: 'solved',
+              judgeReason: '只答了部分',
+              humanComment: '其实解决了',
+              labelerId: 'admin-1',
+            },
+          ],
+          note: '样本不足（1/20）：不下结论，仅列出分歧明细供人工判断。',
+        },
+      ],
+      unlinked: 0,
+      excluded: 0,
+      note: '一致率只用于评估判官口径。',
+    });
+    render(<AiAnnotationsPage />);
+
+    const card = screen.getByTestId('conversation-calibration');
+    const list = within(card).getByTestId('calibration-disagreements');
+    const rowEl = within(list).getByRole('listitem');
+    expect(within(rowEl).getByText('判官偏严')).toBeTruthy();
+    expect(within(rowEl).getByText('判官 部分解决 / 人工 解决')).toBeTruthy();
+    expect(within(rowEl).getByText('conv-x')).toBeTruthy();
+    expect(list.textContent).not.toContain('partial');
+    expect(list.textContent).not.toContain('只答了部分');
+
+    fireEvent.click(
+      within(list).getByRole('button', { name: '分歧详情 conv-x' }),
+    );
+    expect(within(list).getByText(/只答了部分/)).toBeTruthy();
+    expect(within(list).getByText(/其实解决了/)).toBeTruthy();
+    expect(within(list).getByLabelText('按分歧方向筛选')).toBeTruthy();
+    expect(within(list).getByLabelText('搜索分歧标识')).toBeTruthy();
+  });
+
   it('填写期望要点后提升为校准样本，按行拆分 mustMention', async () => {
     render(<AiAnnotationsPage />);
 

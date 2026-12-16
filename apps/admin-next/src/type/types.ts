@@ -2732,10 +2732,77 @@ export interface AiMemorySummaryRow {
 
 // ==================== AI Quality / Security / Support / Insights ====================
 
+export type EvalDatasetStatus = 'active' | 'frozen' | 'archived';
+export type EvalDatasetCategory =
+  | 'canonical'
+  | 'frozen'
+  | 'archived'
+  | 'system'
+  | 'active';
+
+export interface EvalDatasetMetadata {
+  purpose?: string;
+  status?: EvalDatasetStatus;
+  owner?: string;
+  frozen?: boolean;
+  system?: boolean;
+  canonicalFor?: string;
+  [key: string]: unknown;
+}
+
+export interface EvalDatasetGovernance {
+  purpose: string | null;
+  status: EvalDatasetStatus;
+  owner: string | null;
+  frozen: boolean;
+  system: boolean;
+  canonicalFor: string | null;
+  category: EvalDatasetCategory;
+}
+
+/** 轻量递归 schema 节点：兼容旧 { fields } 与新 { type:'object', properties }。 */
+export interface EvalSchemaNode {
+  type: 'string' | 'number' | 'boolean' | 'string[]' | 'object' | 'array';
+  /** 节点级必填；原始递归 schema 输入也允许对象级 required 字段名数组。 */
+  required?: boolean | string[];
+  maxLength?: number;
+  enum?: string[];
+  minItems?: number;
+  maxItems?: number;
+  properties?: Record<string, EvalSchemaNode>;
+  additionalProperties?: boolean;
+  items?: EvalSchemaNode;
+  title?: string;
+  description?: string;
+  placeholder?: string;
+  example?: unknown;
+}
+
+export interface EvalObjectSchema {
+  type?: 'object';
+  fields?: Record<string, EvalSchemaNode>;
+  properties?: Record<string, EvalSchemaNode>;
+  required?: string[];
+  additionalProperties?: boolean;
+  [key: string]: unknown;
+}
+
 export interface EvalDataset {
   id: string;
   name: string;
   description: string | null;
+  inputSchema?: EvalObjectSchema | null;
+  expectedOutputSchema?: EvalObjectSchema | null;
+  metadata?: EvalDatasetMetadata | null;
+  governance?: EvalDatasetGovernance;
+  activeVersionId?: string | null;
+  activeVersion?: {
+    id: string;
+    version: number;
+    contentHash?: string;
+  } | null;
+  hasUnpublishedChanges?: boolean;
+  unpublishedCount?: number;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
@@ -2749,6 +2816,7 @@ export interface EvalDataset {
 export interface EvalCase {
   id: string;
   datasetId: string;
+  externalKey?: string | null;
   question: string;
   answer: string;
   expect: Record<string, any>;
@@ -2762,7 +2830,106 @@ export interface EvalCase {
   /** 行级版本号：编辑产生新版本，冲突时回传 expectedCaseVersion */
   version?: number;
   isDeleted?: boolean;
+  deletedAt?: string | null;
   createdAt: string;
+  updatedAt?: string;
+}
+
+/** 创建/导入/预校验共用的归一化用例输入。 */
+export interface EvalCaseInput {
+  externalKey?: string;
+  question: string;
+  answer?: string;
+  expect?: Record<string, any>;
+  expected?: string | Record<string, any>;
+  expectedAnswer?: string;
+  metadata?: Record<string, any>;
+  sourceFeedbackId?: string;
+  source?: string;
+  tags?: string[];
+}
+
+export interface EvalImportResult {
+  datasetId: string;
+  total: number;
+  created: number;
+  updated: number;
+  skipped: Array<{ externalKey: string; reason: string }>;
+  failed: Array<{
+    index: number;
+    externalKey: string | null;
+    reason: string;
+    issues?: Array<{ path: string; code: string; message: string }>;
+  }>;
+}
+
+export interface EvalPrecheckError {
+  row: number;
+  externalKey: string | null;
+  path: string;
+  code: string;
+  message: string;
+}
+
+export interface EvalPrecheckWarning {
+  row: number;
+  code: string;
+  severity: 'warning' | 'blocking';
+  message: string;
+  externalKey?: string | null;
+  datasetId?: string;
+  datasetName?: string;
+}
+
+export interface EvalPrecheckResponse {
+  datasetId: string;
+  sourceFormat: string | null;
+  total: number;
+  validCount: number;
+  errors: EvalPrecheckError[];
+  warnings: EvalPrecheckWarning[];
+  summary: { willCreate: number; willUpdate: number; willSkip: number };
+}
+
+export interface EvalDraftDiffCase {
+  caseId: string;
+  externalKey: string | null;
+  question: string;
+  changedFields?: string[];
+  fromVersion?: number;
+  toVersion?: number;
+}
+
+export interface EvalDatasetDraftDiff {
+  datasetId: string;
+  activeVersionId: string | null;
+  hasUnpublishedChanges: boolean;
+  unpublishedCount: number;
+  added: EvalDraftDiffCase[];
+  modified: EvalDraftDiffCase[];
+  removed: EvalDraftDiffCase[];
+  unchanged: number;
+  summary: {
+    added: number;
+    modified: number;
+    removed: number;
+    unchanged: number;
+  };
+}
+
+export interface EvalDatasetVersion {
+  id: string;
+  datasetId: string;
+  version: number;
+  contentHash: string;
+  cases: Array<{ caseId: string; caseVersion: number }>;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface EvalDatasetPublishResult {
+  version: EvalDatasetVersion;
+  created: boolean;
 }
 
 /** 用例不可变历史行（AiEvalCaseVersion）。 */

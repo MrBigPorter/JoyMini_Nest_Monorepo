@@ -28,6 +28,7 @@ const mockUpdateCase = vi.hoisted(() => vi.fn());
 const mockListCaseVersions = vi.hoisted(() => vi.fn());
 const mockRestoreCase = vi.hoisted(() => vi.fn());
 const mockGetDataset = vi.hoisted(() => vi.fn());
+const mockDeleteDataset = vi.hoisted(() => vi.fn());
 const mockGetRun = vi.hoisted(() => vi.fn());
 const mockGetRunDiff = vi.hoisted(() => vi.fn());
 const mockGetCaseHistory = vi.hoisted(() => vi.fn());
@@ -72,6 +73,7 @@ vi.mock('@/api', () => ({
       mockBatchExcludeFeedback(...args),
     listDatasets: (...args: unknown[]) => mockListDatasets(...args),
     getDataset: (...args: unknown[]) => mockGetDataset(...args),
+    deleteDataset: (...args: unknown[]) => mockDeleteDataset(...args),
     createDataset: vi.fn(),
     addCases: (...args: unknown[]) => mockAddCases(...args),
     updateCase: (...args: unknown[]) => mockUpdateCase(...args),
@@ -363,6 +365,30 @@ function openTab(name: string) {
 }
 
 /**
+ * 通过数据集列表卡片选择评测集。列表按分类 Tab 分组，
+ * 目标卡片不在当前 Tab 时先切换分类。
+ */
+function selectEvalDataset(name: string) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const cardName = new RegExp(escaped);
+  if (!screen.queryByRole('button', { name: cardName })) {
+    for (const category of [
+      '主评测集',
+      '冻结集（只读）',
+      '归档数据集',
+      '普通数据集',
+      '系统数据集',
+    ]) {
+      const tab = screen.queryByRole('tab', { name: new RegExp(category) });
+      if (!tab) continue;
+      fireEvent.click(tab);
+      if (screen.queryByRole('button', { name: cardName })) break;
+    }
+  }
+  fireEvent.click(screen.getByRole('button', { name: cardName }));
+}
+
+/**
  * 面板级测试外壳。
  *
  * 质量台已经拆成 /ai-ops/quality、/ai-ops/eval、/ai-ops/knowledge-quality
@@ -420,6 +446,11 @@ function wireEvalTab(
   },
   kbTriggerData: unknown = kbTriggerIdle,
   sampleCalibrationData: unknown = null,
+  datasetsHook?: {
+    data?: unknown;
+    error?: Error;
+    refresh?: () => void;
+  },
 ) {
   let index = 0;
   let inEval = false;
@@ -462,7 +493,17 @@ function wireEvalTab(
     // 0–5 是数据集/详情/运行/证据/差异/运行校准；第 7 个 hook 是样本运行状态。
     const slot = index;
     index += 1;
-    if (slot === 0) return makeUseRequest(datasetsData);
+    if (slot === 0) {
+      if (datasetsHook) {
+        const hook = makeUseRequest(
+          'data' in datasetsHook ? datasetsHook.data : datasetsData,
+        );
+        if (datasetsHook.error) hook.error = datasetsHook.error as any;
+        if (datasetsHook.refresh) hook.refresh = datasetsHook.refresh as any;
+        return hook;
+      }
+      return makeUseRequest(datasetsData);
+    }
     if (slot === 1) return makeUseRequest(detail);
     if (slot === 2) return makeUseRequest(runData);
     if (slot === 3) return makeUseRequest(null);
@@ -1689,10 +1730,9 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     openTab('回归测试');
 
+    expect(screen.queryByLabelText('选择评测集')).toBeNull();
     expect(screen.queryByLabelText('评测用例 JSON')).toBeNull();
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: '高级模式' }));
 
     expect(screen.getByLabelText('评测用例 JSON')).toBeTruthy();
@@ -1707,9 +1747,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     expect(screen.getByText('用例（120）')).toBeTruthy();
     expect(screen.getAllByText('120').length).toBeGreaterThan(0);
@@ -1726,9 +1764,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: '高级模式' }));
     fireEvent.change(screen.getByLabelText('评测用例 JSON'), {
       target: {
@@ -1770,9 +1806,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     expect(
       screen.getByText(/判分条件（expect）：3 个工作日；原路退回/),
@@ -1800,9 +1834,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     fireEvent.click(screen.getByRole('button', { name: '编辑期望' }));
 
@@ -1844,9 +1876,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     fireEvent.click(screen.getByRole('button', { name: '编辑期望' }));
     fireEvent.change(screen.getByLabelText('必含关键词'), {
@@ -1878,9 +1908,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     fireEvent.click(screen.getByRole('button', { name: '编辑期望' }));
     fireEvent.change(screen.getByLabelText('必含关键词'), {
@@ -1915,9 +1943,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     fireEvent.click(screen.getByRole('button', { name: '编辑用例' }));
     fireEvent.change(screen.getByLabelText('用例题干'), {
@@ -1965,9 +1991,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     fireEvent.click(screen.getByRole('button', { name: '编辑用例' }));
     fireEvent.click(screen.getByRole('button', { name: '保存用例' }));
@@ -2030,9 +2054,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     fireEvent.click(screen.getByRole('button', { name: '版本历史' }));
 
@@ -2059,9 +2081,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     expect(screen.getByText('已删除')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '编辑用例' })).toBeNull();
@@ -2079,9 +2099,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     fireEvent.click(screen.getByLabelText('显示已删除'));
 
@@ -2103,9 +2121,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     expect(screen.getByText('第 1 / 3 页')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
@@ -2142,9 +2158,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: '启动批量评测' }));
     await waitFor(() => expect(mockGetRun).toHaveBeenCalled());
 
@@ -2174,9 +2188,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
 
     const link = await screen.findByText('去标注该运行会话');
@@ -2203,9 +2215,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: /running/ }));
 
     await waitFor(() =>
@@ -2234,9 +2244,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: '启动批量评测' }));
 
     await waitFor(() =>
@@ -2251,9 +2259,7 @@ describe('AiQualityPage', () => {
     enterEval();
     openTab('回归测试');
 
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'e2e-1' },
-    });
+    selectEvalDataset('e2e:54e7ac269671');
 
     expect(screen.getByText('最近一次准确率')).toBeTruthy();
     expect(screen.getByText('95.7%（已完成）')).toBeTruthy();
@@ -2276,6 +2282,214 @@ describe('AiQualityPage', () => {
     openTab('回归测试');
 
     expect(document.body.textContent).toContain('准确率 90.0%');
+  });
+
+  describe('数据集软删除与列表失败重试', () => {
+    it('删除普通数据集前弹出确认框，取消不会调用删除接口', () => {
+      const enterEval = wireEvalTab(evalDatasetDetail);
+      render(<AiQualityPage />);
+      enterEval();
+      openTab('回归测试');
+      selectEvalDataset('售后退款回归集');
+
+      fireEvent.click(screen.getByRole('button', { name: '删除数据集' }));
+
+      const confirmDialog = screen.getByRole('dialog', {
+        name: '确认删除数据集',
+      });
+      expect(within(confirmDialog).getByText(/售后退款回归集/)).toBeTruthy();
+      expect(within(confirmDialog).getByText(/8 条用例/)).toBeTruthy();
+
+      fireEvent.click(
+        within(confirmDialog).getByRole('button', { name: '取消' }),
+      );
+
+      expect(
+        screen.queryByRole('dialog', { name: '确认删除数据集' }),
+      ).toBeNull();
+      expect(mockDeleteDataset).not.toHaveBeenCalled();
+    });
+
+    it('确认删除后调用接口、刷新列表并关闭详情抽屉', async () => {
+      mockDeleteDataset.mockResolvedValueOnce({ id: 'ds-1', deleted: true });
+      const refresh = vi.fn();
+      const enterEval = wireEvalTab(
+        evalDatasetDetail,
+        null,
+        datasets,
+        kbRegressionStatus,
+        null,
+        null,
+        { feedbackUiEnabled: true, evalEnabled: true },
+        kbTriggerIdle,
+        null,
+        { refresh },
+      );
+      render(<AiQualityPage />);
+      enterEval();
+      openTab('回归测试');
+      selectEvalDataset('售后退款回归集');
+
+      fireEvent.click(screen.getByRole('button', { name: '删除数据集' }));
+      const confirmDialog = screen.getByRole('dialog', {
+        name: '确认删除数据集',
+      });
+      fireEvent.click(
+        within(confirmDialog).getByRole('button', { name: '确认删除' }),
+      );
+
+      await waitFor(() =>
+        expect(mockDeleteDataset).toHaveBeenCalledWith('ds-1'),
+      );
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('dialog', { name: '售后退款回归集' }),
+        ).toBeNull(),
+      );
+      expect(refresh).toHaveBeenCalled();
+      expect(screen.getByText('数据集已删除')).toBeTruthy();
+    });
+
+    it('删除失败时保留详情并提示错误信息', async () => {
+      mockDeleteDataset.mockRejectedValueOnce(
+        new Error('删除数据集失败，请稍后重试'),
+      );
+      const enterEval = wireEvalTab(evalDatasetDetail);
+      render(<AiQualityPage />);
+      enterEval();
+      openTab('回归测试');
+      selectEvalDataset('售后退款回归集');
+
+      fireEvent.click(screen.getByRole('button', { name: '删除数据集' }));
+      fireEvent.click(
+        within(
+          screen.getByRole('dialog', { name: '确认删除数据集' }),
+        ).getByRole('button', { name: '确认删除' }),
+      );
+
+      await waitFor(() =>
+        expect(screen.getByText('删除数据集失败，请稍后重试')).toBeTruthy(),
+      );
+      expect(
+        screen.getByRole('dialog', { name: '售后退款回归集' }),
+      ).toBeTruthy();
+    });
+
+    it('冻结集与规范主集的删除入口禁用并说明原因', () => {
+      const frozen = {
+        id: 'ds-frozen',
+        name: 'intent-holdout',
+        description: null,
+        metadata: { frozen: true, status: 'frozen' },
+        createdBy: 'admin',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        _count: { cases: 30, runs: 1 },
+      };
+      const frozenDetail = {
+        ...evalDatasetDetail,
+        ...frozen,
+        cases: [],
+        runs: [],
+      };
+      const enterEval = wireEvalTab(frozenDetail, null, [...datasets, frozen]);
+      render(<AiQualityPage />);
+      enterEval();
+      openTab('回归测试');
+      selectEvalDataset('intent-holdout');
+
+      const frozenButton = screen.getByRole('button', {
+        name: '删除数据集',
+      }) as HTMLButtonElement;
+      expect(frozenButton.disabled).toBe(true);
+      expect(
+        screen.getByText('数据集已冻结（只读），不能删除；请先克隆为新数据集'),
+      ).toBeTruthy();
+    });
+
+    it('规范主集与 harness 系统集禁止删除', () => {
+      const canonical = {
+        id: 'ds-canon',
+        name: 'golden-kb',
+        description: null,
+        metadata: { canonicalFor: 'rag-e2e' },
+        createdBy: 'admin',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        _count: { cases: 195, runs: 3 },
+      };
+      const canonicalDetail = {
+        ...evalDatasetDetail,
+        ...canonical,
+        cases: [],
+      };
+      const enterEval = wireEvalTab(canonicalDetail, null, [
+        canonical,
+        ...datasets,
+      ]);
+      render(<AiQualityPage />);
+      enterEval();
+      openTab('回归测试');
+      selectEvalDataset('golden-kb');
+
+      expect(
+        (
+          screen.getByRole('button', {
+            name: '删除数据集',
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(true);
+      expect(screen.getByText('规范主评测集受保护，不能删除')).toBeTruthy();
+    });
+
+    it('harness 系统数据集禁止删除', () => {
+      const enterEval = wireEvalTab(
+        harnessDatasetDetail,
+        null,
+        harnessDatasets,
+      );
+      render(<AiQualityPage />);
+      enterEval();
+      openTab('回归测试');
+      selectEvalDataset('e2e:54e7ac269671');
+
+      expect(
+        (
+          screen.getByRole('button', {
+            name: '删除数据集',
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(true);
+      expect(screen.getByText('系统数据集受保护，不能删除')).toBeTruthy();
+    });
+
+    it('列表加载失败时显示错误与重试，不渲染旧列表', () => {
+      const refresh = vi.fn();
+      const enterEval = wireEvalTab(
+        evalDatasetDetail,
+        null,
+        datasets,
+        kbRegressionStatus,
+        null,
+        null,
+        { feedbackUiEnabled: true, evalEnabled: true },
+        kbTriggerIdle,
+        null,
+        { data: datasets, error: new Error('list failed'), refresh },
+      );
+      render(<AiQualityPage />);
+      enterEval();
+      openTab('回归测试');
+
+      expect(screen.getByText('数据集列表加载失败，请重试')).toBeTruthy();
+      expect(screen.queryByRole('tablist', { name: '数据集分类' })).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: /售后退款回归集/ }),
+      ).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: '重试' }));
+      expect(refresh).toHaveBeenCalled();
+    });
   });
 
   describe('知识库回归一键触发', () => {
@@ -2584,9 +2798,7 @@ describe('AiQualityPage', () => {
     enterEval();
     openTab('回归测试');
 
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'e2e-1' },
-    });
+    selectEvalDataset('e2e:54e7ac269671');
 
     expect(screen.getByText('harness 数据集 · 只读')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '启动批量评测' })).toBeNull();
@@ -2604,9 +2816,7 @@ describe('AiQualityPage', () => {
     enterEval();
     openTab('回归测试');
 
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'e2e-1' },
-    });
+    selectEvalDataset('e2e:54e7ac269671');
 
     expect(screen.queryByRole('button', { name: '启动批量评测' })).toBeNull();
     expect(screen.getByText('harness 数据集 · 只读')).toBeTruthy();
@@ -2618,9 +2828,7 @@ describe('AiQualityPage', () => {
     enterEval();
     openTab('回归测试');
 
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     expect(screen.getByRole('button', { name: '启动批量评测' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '编辑期望' })).toBeTruthy();
@@ -2637,15 +2845,11 @@ describe('AiQualityPage', () => {
     enterEval();
     openTab('回归测试');
 
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: '高级模式' }));
     expect(screen.getByLabelText('评测用例 JSON')).toBeTruthy();
 
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'e2e-1' },
-    });
+    selectEvalDataset('e2e:54e7ac269671');
 
     expect(screen.queryByLabelText('评测用例 JSON')).toBeNull();
     expect(screen.queryByRole('button', { name: '高级模式' })).toBeNull();
@@ -2659,9 +2863,7 @@ describe('AiQualityPage', () => {
     enterEval();
     openTab('回归测试');
 
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.change(screen.getByLabelText(/评测模式/), {
       target: { value: 'LIVE' },
     });
@@ -2692,9 +2894,7 @@ describe('AiQualityPage', () => {
     enterEval();
     openTab('回归测试');
 
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     const button = screen.getByRole('button', { name: '启动批量评测' });
     fireEvent.click(button);
     fireEvent.click(button);
@@ -2719,9 +2919,7 @@ describe('AiQualityPage', () => {
     enterEval();
     openTab('回归测试');
 
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: '启动批量评测' }));
 
     expect(await screen.findByText(/已有运行/)).toBeTruthy();
@@ -2751,9 +2949,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
     await waitFor(() => expect(mockGetRun).toHaveBeenCalled());
 
@@ -2780,9 +2976,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
     await waitFor(() => expect(mockGetRun).toHaveBeenCalled());
 
@@ -2817,9 +3011,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
 
     expect(screen.getByText(/依据分型：未检查/)).toBeTruthy();
@@ -2852,9 +3044,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
 
     expect(screen.getByText(/^正确 · 分数 0\.9/)).toBeTruthy();
@@ -2894,9 +3084,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
 
     expect(screen.getByText(/已判 3 条 · 覆盖率 100\.0%/)).toBeTruthy();
@@ -2919,9 +3107,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
 
     expect(screen.getByText(/覆盖率 未记录/)).toBeTruthy();
@@ -2957,9 +3143,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
 
     expect(screen.queryByText(/覆盖率/)).toBeNull();
@@ -3047,9 +3231,7 @@ describe('AiQualityPage', () => {
     enterEval();
     openTab('回归测试');
 
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     const select = screen.getByLabelText('对比基线') as HTMLSelectElement;
     const options = Array.from(select.options).map((option) => option.text);
@@ -3103,9 +3285,7 @@ describe('AiQualityPage', () => {
     enterEval();
     openTab('回归测试');
 
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
 
     const options = Array.from(
       (screen.getByLabelText('对比基线') as HTMLSelectElement).options,
@@ -3233,9 +3413,7 @@ describe('AiQualityPage', () => {
     const { rerender } = render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: '启动批量评测' }));
     await waitFor(() => expect(mockGetRun).toHaveBeenCalled());
 
@@ -3268,9 +3446,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
 
     await waitFor(() =>
@@ -3298,9 +3474,7 @@ describe('AiQualityPage', () => {
     render(<AiQualityPage />);
     enterEval();
     openTab('回归测试');
-    fireEvent.change(screen.getByLabelText('选择评测集'), {
-      target: { value: 'ds-1' },
-    });
+    selectEvalDataset('售后退款回归集');
     fireEvent.click(screen.getByRole('button', { name: '取消运行' }));
 
     await waitFor(() => expect(refreshDataset).toHaveBeenCalledTimes(1));
@@ -3627,9 +3801,7 @@ describe('AiQualityPage', () => {
       render(<AiQualityPage />);
       enterEval();
       openTab('回归测试');
-      fireEvent.change(screen.getByLabelText('选择评测集'), {
-        target: { value: 'ds-1' },
-      });
+      selectEvalDataset('售后退款回归集');
       fireEvent.click(screen.getByRole('button', { name: /run-diff/ }));
     }
 
@@ -3855,9 +4027,7 @@ describe('AiQualityPage', () => {
       render(<AiQualityPage />);
       enterEval();
       openTab('回归测试');
-      fireEvent.change(screen.getByLabelText('选择评测集'), {
-        target: { value: 'ds-1' },
-      });
+      selectEvalDataset('售后退款回归集');
       fireEvent.click(screen.getByRole('button', { name: /run-cal/ }));
     }
 
@@ -3893,7 +4063,18 @@ describe('AiQualityPage', () => {
       expect(within(card).getByText(/样本不足（10\/20）/)).toBeTruthy();
       // 样本不足不得出现一致率百分比。
       expect(within(card).queryByText(/%/)).toBeNull();
-      expect(within(card).getByText(/实际没解决/)).toBeTruthy();
+      const list = within(card).getByTestId('calibration-disagreements');
+      const row = within(list).getByRole('listitem');
+      expect(within(row).getByText('判官偏宽')).toBeTruthy();
+      expect(within(row).getByText('判官 解决 / 人工 未解决')).toBeTruthy();
+      expect(list.textContent).not.toContain('solved');
+      expect(list.textContent).not.toContain('unsolved');
+      expect(list.textContent).not.toContain('实际没解决');
+      fireEvent.click(
+        within(list).getByRole('button', { name: '分歧详情 case-1' }),
+      );
+      expect(within(list).getByText(/判官认为已给出步骤/)).toBeTruthy();
+      expect(within(list).getByText(/实际没解决/)).toBeTruthy();
     });
 
     it('样本充足时显示一致率与未纳入条数', async () => {
@@ -3999,9 +4180,19 @@ describe('AiQualityPage', () => {
       expect(within(card).getByText('未提升 3 条')).toBeTruthy();
       expect(within(card).getByText('本次运行无结果 2 条')).toBeTruthy();
       expect(within(card).getByText('判官未判定 1 条')).toBeTruthy();
-      expect(
-        within(card).getByText(/判官 solved \/ 人工 unsolved/),
-      ).toBeTruthy();
+      const list = within(card).getByTestId('calibration-disagreements');
+      const row = within(list).getByRole('listitem');
+      expect(within(row).getByText('判官偏宽')).toBeTruthy();
+      expect(within(row).getByText('判官 解决 / 人工 未解决')).toBeTruthy();
+      expect(list.textContent).not.toContain('solved');
+      expect(list.textContent).not.toContain('unsolved');
+      expect(list.textContent).not.toContain('答非所问');
+      fireEvent.click(
+        within(list).getByRole('button', { name: '分歧详情 conv-9' }),
+      );
+      expect(within(list).getByText(/答非所问/)).toBeTruthy();
+      expect(within(list).getByText(/没解决/)).toBeTruthy();
+      expect(within(list).getByText('退货怎么退')).toBeTruthy();
     });
 
     it('分类一致时渲染 3×3 矩阵、κ、加权 F1 与排除计数', async () => {
@@ -4203,9 +4394,7 @@ describe('AiQualityPage', () => {
       render(<AiQualityPage />);
       enterEval();
       openTab('回归测试');
-      fireEvent.change(screen.getByLabelText('选择评测集'), {
-        target: { value: 'ds-1' },
-      });
+      selectEvalDataset('售后退款回归集');
       fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
     }
 
@@ -4234,9 +4423,7 @@ describe('AiQualityPage', () => {
       render(<AiQualityPage />);
       enterEval();
       openTab('回归测试');
-      fireEvent.change(screen.getByLabelText('选择评测集'), {
-        target: { value: 'ds-1' },
-      });
+      selectEvalDataset('售后退款回归集');
       fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
     }
 
@@ -4344,10 +4531,7 @@ describe('AiQualityPage', () => {
   });
 
   describe('角色默认视图', () => {
-    const selectDataset = () =>
-      fireEvent.change(screen.getByLabelText('选择评测集'), {
-        target: { value: 'ds-1' },
-      });
+    const selectDataset = () => selectEvalDataset('售后退款回归集');
 
     it('运营、研发默认落在质量待办，可直接进入队列', () => {
       for (const role of ['EDITOR', 'ADMIN', 'VIEWER']) {

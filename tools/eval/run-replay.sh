@@ -48,8 +48,31 @@ DEDUP_ARGS=()
 if [ "${EVAL_DEDUP_AGAINST_API:-0}" = "1" ]; then
   DEDUP_ARGS[0]="--against-api"
 fi
+# 数据集相关参数同时传给查重与回放（保持两处读同一数据集/版本）。
+DATASET_ARGS=()
+args=("$@")
+i=0
+while [ $i -lt ${#args[@]} ]; do
+  arg="${args[$i]}"
+  case "$arg" in
+    --dataset|--golden|--version-id)
+      DATASET_ARGS+=("$arg")
+      if [ $((i + 1)) -lt ${#args[@]} ]; then
+        i=$((i + 1))
+        DATASET_ARGS+=("${args[$i]}")
+      fi
+      ;;
+    --dataset=*|--golden=*|--version-id=*|--offline)
+      DATASET_ARGS+=("$arg")
+      ;;
+  esac
+  i=$((i + 1))
+done
+
 # macOS 自带 bash 3.2：空数组在 set -u 下直接展开会报 unbound
-"$PYTHON" "$SCRIPT_DIR/check_duplicates.py" ${DEDUP_ARGS[@]+"${DEDUP_ARGS[@]}"} || {
+"$PYTHON" "$SCRIPT_DIR/check_duplicates.py" \
+  ${DEDUP_ARGS[@]+"${DEDUP_ARGS[@]}"} \
+  ${DATASET_ARGS[@]+"${DATASET_ARGS[@]}"} || {
   echo "❌ 查重未通过，已拒绝回放。先替换/删除重复样本。" >&2
   exit 1
 }

@@ -129,6 +129,35 @@ describe('EvalConfigController', () => {
     ).toBeTruthy();
   });
 
+  it('发布接口要求并透传原因，审计记录 reason', async () => {
+    const { controller, datasetVersion } = makeController();
+    const proto = Object.getPrototypeOf(controller) as Record<string, any>;
+    const audit = Reflect.getMetadata(
+      AUDIT_METADATA_KEY,
+      proto.publishDatasetVersion,
+    ) as { targetParam?: string; reasonParam?: string };
+    expect(audit).toMatchObject({
+      targetParam: 'datasetId',
+      reasonParam: 'reason',
+    });
+
+    datasetVersion.publish.mockResolvedValue({
+      version: { id: 'dsv-1', version: 1 },
+      created: true,
+    });
+    await controller.publishDatasetVersion(
+      'ds-1',
+      { reason: '补充退款题' },
+      'admin-1',
+    );
+
+    expect(datasetVersion.publish).toHaveBeenCalledWith(
+      'ds-1',
+      'admin-1',
+      '补充退款题',
+    );
+  });
+
   it('新建判官返回含版本号与来源', async () => {
     const { controller, evaluator } = makeController();
 

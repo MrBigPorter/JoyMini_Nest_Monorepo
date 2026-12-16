@@ -29,14 +29,19 @@ import { JudgeAttemptQueryDto } from './dto/judge-attempt.dto';
 import { AiEvalDatasetService } from './ai-eval-dataset.service';
 import {
   AddEvalCasesDto,
+  CloneEvalDatasetDto,
   CreateEvalDatasetDto,
   EvalCaseMutationQueryDto,
   EvalDatasetQueryDto,
   StartEvalRunDto,
   UpdateEvalCaseDto,
   UpdateEvalDatasetDto,
+  UpdateEvalDatasetMetadataDto,
 } from './dto/eval-dataset.dto';
-import { ImportEvalCasesDto } from './dto/eval-import.dto';
+import {
+  ImportEvalCasesDto,
+  PrecheckEvalDatasetDto,
+} from './dto/eval-import.dto';
 import {
   CreateExternalRunDto,
   IngestExternalResultsDto,
@@ -176,6 +181,60 @@ export class AiEvalController {
     return this.datasetService.updateDataset(id, dto);
   }
 
+  @Patch('datasets/:id/metadata')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+    targetParam: 'id',
+    reasonParam: 'reason',
+  })
+  @ApiOperation({ summary: '更新数据集治理元数据（用途/状态/负责人/冻结）' })
+  async updateDatasetMetadata(
+    @Param('id') id: string,
+    @Body() dto: UpdateEvalDatasetMetadataDto,
+    @CurrentUserId() adminId: string,
+  ) {
+    this.assertEnabled();
+    return this.datasetService.updateDatasetMetadata(
+      id,
+      dto as unknown as Record<string, unknown>,
+      adminId,
+    );
+  }
+
+  @Post('datasets/:id/clone')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.EVAL_DATASET_CREATE,
+    targetParam: 'id',
+  })
+  @ApiOperation({ summary: '克隆数据集为新的可写数据集' })
+  async cloneDataset(
+    @Param('id') id: string,
+    @Body() dto: CloneEvalDatasetDto,
+    @CurrentUserId() adminId: string,
+  ) {
+    this.assertEnabled();
+    return this.datasetService.cloneDataset(id, {
+      ...dto,
+      createdBy: adminId,
+    });
+  }
+
+  @Delete('datasets/:id')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @ApiOperation({ summary: '软删除评测集（受保护集拒绝；重复删除幂等）' })
+  async deleteDataset(
+    @Param('id') id: string,
+    @Query() query: EvalCaseMutationQueryDto,
+    @CurrentUserId() adminId: string,
+  ) {
+    this.assertEnabled();
+    return this.datasetService.deleteDataset(id, adminId, query.reason);
+  }
+
   @Post('datasets/:id/cases')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @Audit({
@@ -200,6 +259,30 @@ export class AiEvalController {
   async importCases(@Param('id') id: string, @Body() dto: ImportEvalCasesDto) {
     this.assertEnabled();
     return this.datasetService.importCases(id, dto);
+  }
+
+  @Post('datasets/:id/precheck')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @ApiOperation({
+    summary: '导入预校验（只读，不写库不写审计，返回错误与新增/更新/跳过预估）',
+  })
+  async precheckImport(
+    @Param('id') id: string,
+    @Body() dto: PrecheckEvalDatasetDto,
+  ) {
+    this.assertEnabled();
+    return this.datasetService.precheckImport(id, dto.rows, {
+      sourceFormat: dto.sourceFormat,
+      allowHoldoutLeak: dto.allowHoldoutLeak,
+    });
+  }
+
+  @Get('datasets/:id/draft-diff')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({ summary: '草稿相对激活版本的新增/修改/删除差异' })
+  async getDatasetDraftDiff(@Param('id') id: string) {
+    this.assertEnabled();
+    return this.datasetService.getDatasetDraftDiff(id);
   }
 
   @Patch('datasets/:id/cases/:caseId')

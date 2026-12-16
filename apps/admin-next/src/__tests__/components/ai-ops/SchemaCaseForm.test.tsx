@@ -1,0 +1,225 @@
+import React, { useState } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+
+vi.mock('@repo/ui', () => {
+  const MockButton = React.forwardRef<
+    HTMLButtonElement,
+    React.PropsWithChildren<
+      React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string }
+    >
+  >(({ children, variant: _variant, ...props }, ref) => (
+    <button ref={ref} {...props}>
+      {children}
+    </button>
+  ));
+  MockButton.displayName = 'MockButton';
+  return { Button: MockButton };
+});
+
+import { SchemaCaseForm } from '@/components/ai-ops/dataset-governance/SchemaCaseForm';
+
+const schema = {
+  type: 'object',
+  required: ['question'],
+  properties: {
+    question: { type: 'string', title: '题干', maxLength: 5 },
+    answer: { type: 'string', title: '回答' },
+    metadata: {
+      type: 'object',
+      title: '扩展信息',
+      properties: {
+        score: { type: 'number', title: '分值' },
+        enabled: { type: 'boolean', title: '启用标记' },
+        turns: {
+          type: 'array',
+          title: '轮次',
+          items: {
+            type: 'object',
+            properties: {
+              text: { type: 'string', title: '文本' },
+            },
+          },
+        },
+      },
+    },
+    tags: { type: 'string[]', title: '标签', maxItems: 1 },
+  },
+} as any;
+
+function Harness({
+  initial,
+  onSubmit,
+}: {
+  initial: Record<string, any>;
+  onSubmit?: (value: any) => void;
+}) {
+  const [value, setValue] = useState<Record<string, any>>(initial);
+  return (
+    <SchemaCaseForm
+      schema={schema}
+      value={value}
+      onChange={setValue}
+      onSubmit={onSubmit}
+      submitLabel="保存新用例"
+    />
+  );
+}
+
+describe('SchemaCaseForm', () => {
+  it('按 schema 递归渲染文本/数字/布尔/标签/对象/数组', () => {
+    const onChangeSpy = vi.fn();
+    function SpyHarness() {
+      const [value, setValue] = useState<Record<string, any>>({
+        question: 'ok',
+        metadata: { score: 3, enabled: true, turns: [{ text: '你好' }] },
+        tags: ['a'],
+      });
+      return (
+        <SchemaCaseForm
+          schema={schema}
+          value={value}
+          onChange={(next) => {
+            onChangeSpy(next);
+            setValue(next);
+          }}
+          submitLabel="保存新用例"
+        />
+      );
+    }
+    render(<SpyHarness />);
+
+    expect((screen.getByLabelText('题干') as HTMLInputElement).value).toBe(
+      'ok',
+    );
+    expect((screen.getByLabelText('分值') as HTMLInputElement).value).toBe('3');
+    expect(
+      (screen.getByLabelText('启用标记') as HTMLInputElement).checked,
+    ).toBe(true);
+    expect((screen.getByLabelText('标签') as HTMLTextAreaElement).value).toBe(
+      'a',
+    );
+    expect((screen.getByLabelText('文本') as HTMLInputElement).value).toBe(
+      '你好',
+    );
+
+    fireEvent.change(screen.getByLabelText('题干'), {
+      target: { value: 'ok2' },
+    });
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ question: 'ok2' }),
+    );
+
+    fireEvent.change(screen.getByLabelText('分值'), {
+      target: { value: '5' },
+    });
+    expect(onChangeSpy.mock.calls.at(-1)?.[0].metadata.score).toBe(5);
+
+    fireEvent.click(screen.getByLabelText('启用标记'));
+    expect(onChangeSpy.mock.calls.at(-1)?.[0].metadata.enabled).toBe(false);
+
+    fireEvent.change(screen.getByLabelText('标签'), {
+      target: { value: 'x, y' },
+    });
+    expect(onChangeSpy.mock.calls.at(-1)?.[0].tags).toEqual(['x', 'y']);
+
+    fireEvent.change(screen.getByLabelText('文本'), {
+      target: { value: '改过了' },
+    });
+    expect(onChangeSpy.mock.calls.at(-1)?.[0].metadata.turns[0].text).toBe(
+      '改过了',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '添加轮次' }));
+    expect(onChangeSpy.mock.calls.at(-1)?.[0].metadata.turns).toHaveLength(2);
+    expect(screen.getAllByLabelText('文本')).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole('button', { name: '删除轮次 第 2 项' }));
+    expect(onChangeSpy.mock.calls.at(-1)?.[0].metadata.turns).toHaveLength(1);
+  });
+
+  it('即时校验并定位到中文字段与路径', () => {
+    render(<Harness initial={{ question: '123456' }} />);
+
+    expect(screen.getByText('长度 6 超过上限 5')).toBeTruthy();
+    expect(screen.getByText(/题干（question）/)).toBeTruthy();
+  });
+
+  it('原始 JSON 模式解析失败时报错并保留输入，校验通过才提交', () => {
+    const onSubmit = vi.fn();
+    render(<Harness initial={{ question: 'ok' }} onSubmit={onSubmit} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '原始 JSON 模式' }));
+    const textarea = screen.getByLabelText('用例 JSON') as HTMLTextAreaElement;
+    expect(JSON.parse(textarea.value).question).toBe('ok');
+
+    fireEvent.change(textarea, { target: { value: '{bad' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存新用例' }));
+
+    expect(screen.getByText(/JSON 解析失败/)).toBeTruthy();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(textarea.value).toBe('{bad');
+
+    fireEvent.change(textarea, {
+      target: {
+        value: JSON.stringify({
+          question: 'ok',
+          metadata: { score: 'not-number' },
+        }),
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存新用例' }));
+    expect(screen.getByText('必须是数字')).toBeTruthy();
+    expect(screen.getByText(/扩展信息\.分值（metadata\.score）/)).toBeTruthy();
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.change(textarea, {
+      target: {
+        value: JSON.stringify({ question: 'ok', metadata: { score: 2 } }),
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存新用例' }));
+    expect(onSubmit).toHaveBeenCalledWith({
+      question: 'ok',
+      metadata: { score: 2 },
+    });
+  });
+
+  it('校验失败时不提交且保留未提交字段', () => {
+    const onSubmit = vi.fn();
+    render(
+      <Harness
+        initial={{ question: 'ok', answer: '保留的回答' }}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('题干'), {
+      target: { value: '超过五个字符' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存新用例' }));
+    expect(screen.getByText('长度 6 超过上限 5')).toBeTruthy();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect((screen.getByLabelText('题干') as HTMLInputElement).value).toBe(
+      '超过五个字符',
+    );
+    expect((screen.getByLabelText('回答') as HTMLInputElement).value).toBe(
+      '保留的回答',
+    );
+
+    fireEvent.change(screen.getByLabelText('题干'), {
+      target: { value: 'ok' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存新用例' }));
+    expect(onSubmit).toHaveBeenCalledWith({
+      question: 'ok',
+      answer: '保留的回答',
+    });
+  });
+
+  it('包含外部键可选字段', () => {
+    render(<Harness initial={{ question: 'ok' }} />);
+    const input = screen.getByLabelText('外部键（可选）');
+    expect(input).toBeTruthy();
+  });
+});

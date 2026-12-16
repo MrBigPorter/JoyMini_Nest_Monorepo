@@ -13,6 +13,11 @@ import { Prisma } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { createHash } from 'crypto';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import {
+  datasetGovernance,
+  isDatasetFrozen,
+  normalizeDatasetMetadata,
+} from '@api/common/ai/eval-dataset-governance';
 import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
 import { Role } from '@lucky/shared';
 import { redactPiiText } from '@api/common/utils/pii-redaction';
@@ -74,9 +79,11 @@ import { ImportEvalCasesDto, ImportEvalCaseDto } from './dto/eval-import.dto';
 import {
   DEFAULT_EVAL_EXPECTED_OUTPUT_SCHEMA,
   DEFAULT_EVAL_INPUT_SCHEMA,
+  EvalCaseIssue,
   EvalObjectSchema,
-  SchemaIssue,
-  validateEvalCaseInput,
+  normalizeEvalQuestionKey,
+  resolveEvalExternalKey,
+  validateEvalCase,
   validateEvalSchema,
 } from './eval-schema';
 import {
@@ -492,7 +499,7 @@ export function snapshotHashOfCaseIds(ids: string[]): string {
  * 只用于查重，不改写入值——审核者仍看到原始题干。
  */
 export function normalizeEvalQuestion(question: string): string {
-  return question.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+  return normalizeEvalQuestionKey(question);
 }
 
 /** 运行代码版本：与 /health 同口径（APP_VERSION > GIT_SHA > unknown）。 */
@@ -715,7 +722,8 @@ export class AiEvalDatasetService {
   }
 
   async listDatasets() {
-    return this.prisma.aiEvalDataset.findMany({
+    const datasets = await this.prisma.aiEvalDataset.findMany({
+      where: { deletedAt: null },
       orderBy: { updatedAt: 'desc' },
       include: {
         _count: {
@@ -723,19 +731,95 @@ export class AiEvalDatasetService {
         },
       },
     });
+    return datasets.map((dataset) => ({
+      ...dataset,
+      metadata: normalizeDatasetMetadata(
+        (dataset as { metadata?: unknown }).metadata,
+        dataset.name,
+      ),
+      governance: datasetGovernance(dataset),
+    }));
   }
 
-  /** harness 物化的数据集是快照，任何控制台写操作都会破坏同步与历史证据。 */
-  private assertDatasetWritable(
-    name: string | null | undefined,
+  /**
+   * 软删除数据集：仅标记 deletedAt/deletedBy，列表隐藏，历史运行/版本/审计保留。
+   * 冻结、规范主评测集与系统集受保护；重复/并发删除幂等且只写一次审计。
+   */
+  async deleteDataset(id: string, actorId?: string, reason?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const dataset = await tx.aiEvalDataset.findUnique({
+        where: { id },
+        select: { id: true, name: true, metadata: true, deletedAt: true },
+      });
+      if (!dataset) throw new NotFoundException('Eval dataset not found');
+      if (dataset.deletedAt) {
+        return { id, deleted: false, alreadyDeleted: true };
+      }
+      const governance = datasetGovernance(dataset);
+      if (governance.system) {
+        throw new BadRequestException('系统数据集受保护，不能删除');
+      }
+      if (governance.frozen) {
+        throw new BadRequestException(
+          '数据集已冻结（只读），不能删除；请先克隆为新数据集',
+        );
+      }
+      if (governance.canonicalFor) {
+        throw new BadRequestException('规范主评测集受保护，不能删除');
+      }
+      const result = await tx.aiEvalDataset.updateMany({
+        where: { id, deletedAt: null },
+        data: { deletedAt: new Date(), deletedBy: actorId ?? null },
+      });
+      if (result.count === 0) {
+        return { id, deleted: false, alreadyDeleted: true };
+      }
+      await this.audit.recordTx(tx, {
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_DATASET_DELETE,
+        target: id,
+        from: governance.status,
+        to: 'deleted',
+        reason: reason ?? null,
+        actorId: actorId ?? null,
+      });
+      return { id, name: dataset.name, deleted: true };
+    });
+  }
+
+  /**
+   * harness 物化的数据集是快照，任何控制台写操作都会破坏同步与历史证据；
+   * 冻结数据集只读，必须克隆为新数据集后才能修改。
+   */
+  private assertDatasetNotDeleted(
+    dataset: { deletedAt?: Date | null } | null | undefined,
     action: string,
   ): void {
+    if (dataset?.deletedAt) {
+      throw new BadRequestException(`数据集已删除，无法${action}`);
+    }
+  }
+
+  private assertDatasetWritable(
+    dataset:
+      | { name?: string | null; metadata?: unknown; deletedAt?: Date | null }
+      | null
+      | undefined,
+    action: string,
+  ): void {
+    this.assertDatasetNotDeleted(dataset, `执行 ${action}`);
+    const name = dataset?.name;
     if (
       typeof name === 'string' &&
       name.trim().toLowerCase().startsWith(EXTERNAL_DATASET_PREFIX)
     ) {
       throw new BadRequestException(
         `External harness datasets are read-only; cannot ${action}`,
+      );
+    }
+    if (isDatasetFrozen(dataset?.metadata)) {
+      throw new BadRequestException(
+        `数据集已冻结（只读），请克隆为新数据集后再修改；cannot ${action}`,
       );
     }
   }
@@ -745,6 +829,7 @@ export class AiEvalDatasetService {
     description?: string;
     inputSchema?: Record<string, unknown>;
     expectedOutputSchema?: Record<string, unknown>;
+    metadata?: Record<string, unknown>;
     createdBy?: string;
   }) {
     if (input.name.trim().toLowerCase().startsWith(EXTERNAL_DATASET_PREFIX)) {
@@ -768,6 +853,9 @@ export class AiEvalDatasetService {
         description: input.description,
         inputSchema: inputSchema as any,
         expectedOutputSchema: expectedOutputSchema as any,
+        ...(input.metadata !== undefined
+          ? { metadata: normalizeDatasetMetadata(input.metadata, input.name) as any }
+          : {}),
         createdBy: input.createdBy,
       },
     });
@@ -784,14 +872,15 @@ export class AiEvalDatasetService {
       description?: string;
       inputSchema?: Record<string, unknown>;
       expectedOutputSchema?: Record<string, unknown>;
+      metadata?: Record<string, unknown>;
     },
   ) {
     const dataset = await this.prisma.aiEvalDataset.findUnique({
       where: { id },
-      select: { id: true, name: true },
+      select: { id: true, name: true, metadata: true, deletedAt: true },
     });
     if (!dataset) throw new NotFoundException('Eval dataset not found');
-    this.assertDatasetWritable(dataset.name, 'update dataset');
+    this.assertDatasetWritable(dataset, 'update dataset');
 
     return this.prisma.aiEvalDataset.update({
       where: { id },
@@ -818,8 +907,245 @@ export class AiEvalDatasetService {
               ) as any,
             }
           : {}),
+        ...(input.metadata !== undefined
+          ? {
+              metadata: normalizeDatasetMetadata(
+                input.metadata,
+                input.name ?? dataset.name,
+              ) as any,
+            }
+          : {}),
       },
     });
+  }
+
+  /** 更新治理元数据（用途/状态/负责人/冻结/规范主集）；冻结状态切换写审计。 */
+  async updateDatasetMetadata(
+    id: string,
+    input: Record<string, unknown>,
+    actorId?: string,
+  ) {
+    const dataset = await this.prisma.aiEvalDataset.findUnique({
+      where: { id },
+      select: { id: true, name: true, metadata: true, deletedAt: true },
+    });
+    if (!dataset) throw new NotFoundException('Eval dataset not found');
+    this.assertDatasetNotDeleted(dataset, '更新数据集元数据');
+    if (
+      dataset.name.trim().toLowerCase().startsWith(EXTERNAL_DATASET_PREFIX)
+    ) {
+      throw new BadRequestException(
+        'External harness datasets are read-only; cannot update dataset metadata',
+      );
+    }
+    const before = normalizeDatasetMetadata(dataset.metadata, dataset.name);
+    const next = normalizeDatasetMetadata(
+      { ...before, ...input },
+      input.name === undefined ? dataset.name : String(input.name),
+    );
+    const updated = await this.prisma.aiEvalDataset.update({
+      where: { id },
+      data: { metadata: next as any },
+    });
+    if (
+      input.status !== undefined ||
+      input.frozen !== undefined ||
+      input.canonicalFor !== undefined
+    ) {
+      await this.auditSafely({
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+        target: id,
+        from: before.status,
+        to: next.status,
+        reason:
+          typeof input.reason === 'string' ? input.reason : null,
+        actorId: actorId ?? null,
+      });
+    }
+    return {
+      ...updated,
+      metadata: normalizeDatasetMetadata(
+        (updated as { metadata?: unknown }).metadata,
+        updated.name,
+      ),
+      governance: datasetGovernance(updated),
+    };
+  }
+
+  /**
+   * 克隆数据集：复制 schema 与内容（优先激活版本快照，无激活版本则当前
+   * 有效用例），创建可写的新数据集。冻结源集保持不变，只能通过克隆派生。
+   */
+  async cloneDataset(
+    sourceId: string,
+    input: {
+      name: string;
+      description?: string;
+      purpose?: string;
+      owner?: string;
+      metadata?: Record<string, unknown>;
+      createdBy?: string;
+    },
+  ) {
+    const source = await this.prisma.aiEvalDataset.findUnique({
+      where: { id: sourceId },
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        inputSchema: true,
+        expectedOutputSchema: true,
+        metadata: true,
+        activeVersionId: true,
+        deletedAt: true,
+      },
+    });
+    if (!source) throw new NotFoundException('Eval dataset not found');
+    this.assertDatasetNotDeleted(source, '克隆数据集');
+    const name = input.name.trim();
+    if (name.toLowerCase().startsWith(EXTERNAL_DATASET_PREFIX)) {
+      throw new BadRequestException(
+        'Dataset name prefix "e2e:" is reserved for harness snapshots',
+      );
+    }
+    const duplicate = await this.prisma.aiEvalDataset.findUnique({
+      where: { name },
+      select: { id: true },
+    });
+    if (duplicate) {
+      throw new ConflictException(`数据集名称已存在：${name}`);
+    }
+
+    type CloneRow = {
+      question: string;
+      answer: string;
+      expect: unknown;
+      tags: unknown;
+      expected: unknown;
+      expectedAnswer: string | null;
+      metadata: unknown;
+      externalKey: string | null;
+      source: string | null;
+    };
+    let rows: CloneRow[] = [];
+    if (source.activeVersionId) {
+      const pinned = await this.datasetVersions.readPinnedCases(
+        sourceId,
+        source.activeVersionId,
+      );
+      const current = await this.prisma.aiEvalCase.findMany({
+        where: { id: { in: pinned.map((row) => row.caseId) } },
+        select: { id: true, externalKey: true, source: true },
+      });
+      const currentById = new Map(
+        current.map((row: { id: string; externalKey: string | null; source: string | null }) => [row.id, row]),
+      );
+      rows = pinned.map((row) => ({
+        question: row.question,
+        answer: row.answer,
+        expect: row.expect,
+        tags: row.tags,
+        expected: row.expected,
+        expectedAnswer: row.expectedAnswer,
+        metadata: row.metadata,
+        externalKey: currentById.get(row.caseId)?.externalKey ?? null,
+        source: currentById.get(row.caseId)?.source ?? 'clone',
+      }));
+    } else {
+      const cases = await this.prisma.aiEvalCase.findMany({
+        where: { datasetId: sourceId, isDeleted: false },
+        orderBy: { createdAt: 'asc' },
+      });
+      rows = cases.map((row: any) => ({
+        question: row.question,
+        answer: row.answer,
+        expect: row.expect,
+        tags: row.tags,
+        expected: row.expected,
+        expectedAnswer: row.expectedAnswer,
+        metadata: row.metadata,
+        externalKey: row.externalKey ?? null,
+        source: row.source ?? 'clone',
+      }));
+    }
+
+    const sourceMeta = normalizeDatasetMetadata(source.metadata, source.name);
+    const clonedMeta = normalizeDatasetMetadata(
+      {
+        ...(input.metadata ?? {}),
+        purpose: input.purpose ?? sourceMeta.purpose,
+        owner: input.owner ?? sourceMeta.owner,
+        status: 'active',
+        frozen: false,
+        system: false,
+        canonicalFor: undefined,
+      },
+      name,
+    );
+    // 不继承源集的冻结/归档/规范主集标识，避免克隆体变成新的只读主集。
+    delete (clonedMeta as Record<string, unknown>).canonicalFor;
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const created = await tx.aiEvalDataset.create({
+          data: {
+            name,
+            description: input.description ?? source.description ?? undefined,
+            inputSchema: (source.inputSchema ??
+              DEFAULT_EVAL_INPUT_SCHEMA) as any,
+            expectedOutputSchema: (source.expectedOutputSchema ??
+              DEFAULT_EVAL_EXPECTED_OUTPUT_SCHEMA) as any,
+            metadata: clonedMeta as any,
+            createdBy: input.createdBy,
+          },
+        });
+        for (const row of rows) {
+          const createdCase = await tx.aiEvalCase.create({
+            data: {
+              datasetId: created.id,
+              externalKey: row.externalKey,
+              question: row.question,
+              answer: row.answer,
+              expect: (row.expect ?? {}) as any,
+              tags: (row.tags ?? []) as any,
+              expected: (row.expected ?? null) as any,
+              expectedAnswer: row.expectedAnswer ?? null,
+              metadata: (row.metadata ?? null) as any,
+              source: row.source ?? 'clone',
+            },
+          });
+          await tx.aiEvalCaseVersion.create({
+            data: {
+              caseId: createdCase.id,
+              version: createdCase.version,
+              question: createdCase.question,
+              answer: createdCase.answer,
+              expect: createdCase.expect as any,
+              tags: (createdCase.tags ?? null) as any,
+              expected: (createdCase.expected ?? null) as any,
+              expectedAnswer: createdCase.expectedAnswer ?? null,
+              metadata: (createdCase.metadata ?? null) as any,
+              validFrom: createdCase.createdAt,
+            },
+          });
+        }
+        return {
+          ...created,
+          metadata: normalizeDatasetMetadata(
+            (created as { metadata?: unknown }).metadata,
+            created.name,
+          ),
+          governance: datasetGovernance(created),
+          copiedCases: rows.length,
+        };
+      });
+    } catch (error) {
+      if (isPrismaUniqueConstraintError(error)) {
+        throw new ConflictException(`数据集名称已存在：${name}`);
+      }
+      throw error;
+    }
   }
 
   /** schema 缺省用默认值；显式传入则必须是合法结构。 */
@@ -851,22 +1177,33 @@ export class AiEvalDatasetService {
       question?: string;
       answer?: string;
       expectedAnswer?: string | null;
+      expect?: unknown;
+      expected?: unknown;
+      metadata?: unknown;
+      tags?: unknown;
     }>,
     schema: EvalObjectSchema,
   ): void {
-    const issues: Array<SchemaIssue & { index: number }> = [];
+    const issues: Array<EvalCaseIssue & { index: number }> = [];
     items.forEach((item, index) => {
-      for (const issue of validateEvalCaseInput(item, schema)) {
+      for (const issue of validateEvalCase(item, schema)) {
         issues.push({ index, ...issue });
       }
     });
     if (issues.length > 0) {
-      throw new BadRequestException(
-        `用例不符合数据集 schema：${issues
+      throw new BadRequestException({
+        message: `用例不符合数据集 schema：${issues
           .slice(0, 20)
-          .map((i) => `[${i.index}] ${i.field}: ${i.reason}`)
+          .map((i) => `[${i.index}] ${i.path}: ${i.reason}`)
           .join('; ')}`,
-      );
+        issues: issues.slice(0, 100).map((i) => ({
+          index: i.index,
+          field: i.field,
+          path: i.path,
+          code: i.code,
+          reason: i.reason,
+        })),
+      });
     }
   }
 
@@ -935,6 +1272,11 @@ export class AiEvalDatasetService {
 
     return {
       ...dataset,
+      metadata: normalizeDatasetMetadata(
+        (dataset as { metadata?: unknown }).metadata,
+        dataset.name,
+      ),
+      governance: datasetGovernance(dataset),
       cases,
       casesTotal,
       page,
@@ -945,29 +1287,49 @@ export class AiEvalDatasetService {
   async addCases(datasetId: string, dto: AddEvalCasesDto) {
     const dataset = await this.prisma.aiEvalDataset.findUnique({
       where: { id: datasetId },
-      select: { id: true, name: true, inputSchema: true },
+      select: {
+        id: true,
+        name: true,
+        inputSchema: true,
+        metadata: true,
+        deletedAt: true,
+      },
     });
     if (!dataset) throw new NotFoundException('Eval dataset not found');
-    this.assertDatasetWritable(dataset.name, 'add cases');
+    this.assertDatasetWritable(dataset, 'add cases');
 
     // schema 校验先于任何写入：批次中任一条非法，整批不落库。
     this.assertCasesValid(dto.cases, this.inputSchemaOf(dataset));
 
     const existing = await this.prisma.aiEvalCase.findMany({
       where: { datasetId, isDeleted: false },
-      select: { question: true },
+      select: { question: true, externalKey: true },
     });
     const datasetKeys = new Set(
       existing.map((row) => normalizeEvalQuestion(row.question)),
     );
+    const datasetExternalKeys = new Set(
+      existing
+        .map((row: { externalKey?: string | null }) => row.externalKey)
+        .filter((key): key is string => typeof key === 'string' && key.length > 0),
+    );
     const batchKeys = new Set<string>();
+    const batchExternalKeys = new Set<string>();
     const skipped: Array<{
       question: string;
-      reason: 'DUPLICATE_IN_DATASET' | 'DUPLICATE_IN_BATCH';
+      reason:
+        | 'DUPLICATE_IN_DATASET'
+        | 'DUPLICATE_IN_BATCH'
+        | 'DUPLICATE_EXTERNAL_KEY';
     }> = [];
-    const toCreate: typeof dto.cases = [];
+    const toCreate: Array<(typeof dto.cases)[number] & { externalKey: string }> = [];
     for (const item of dto.cases) {
       const key = normalizeEvalQuestion(item.question);
+      const externalKey = resolveEvalExternalKey(
+        item.externalKey,
+        item.question,
+        'manual',
+      );
       if (datasetKeys.has(key)) {
         skipped.push({
           question: item.question,
@@ -979,14 +1341,26 @@ export class AiEvalDatasetService {
         skipped.push({ question: item.question, reason: 'DUPLICATE_IN_BATCH' });
         continue;
       }
+      if (
+        datasetExternalKeys.has(externalKey) ||
+        batchExternalKeys.has(externalKey)
+      ) {
+        skipped.push({
+          question: item.question,
+          reason: 'DUPLICATE_EXTERNAL_KEY',
+        });
+        continue;
+      }
       batchKeys.add(key);
-      toCreate.push(item);
+      batchExternalKeys.add(externalKey);
+      toCreate.push({ ...item, externalKey });
     }
 
     if (toCreate.length > 0) {
       await this.prisma.aiEvalCase.createMany({
         data: toCreate.map((item) => ({
           datasetId,
+          externalKey: item.externalKey,
           question: item.question,
           answer: item.answer,
           expect: (item.expect ?? {}) as any,
@@ -1063,37 +1437,68 @@ export class AiEvalDatasetService {
   async importCases(datasetId: string, dto: ImportEvalCasesDto) {
     const dataset = await this.prisma.aiEvalDataset.findUnique({
       where: { id: datasetId },
-      select: { id: true, name: true, inputSchema: true },
+      select: {
+        id: true,
+        name: true,
+        metadata: true,
+        inputSchema: true,
+        deletedAt: true,
+      },
     });
     if (!dataset) throw new NotFoundException('Eval dataset not found');
-    this.assertDatasetWritable(dataset.name, 'import cases');
+    this.assertDatasetWritable(dataset, 'import cases');
 
     const schema = this.inputSchemaOf(dataset);
     const failed: Array<{
       index: number;
       externalKey: string | null;
       reason: string;
+      issues?: Array<{ path: string; code: string; message: string }>;
     }> = [];
-    const accepted: Array<{ index: number; row: ImportEvalCaseDto }> = [];
-    dto.cases.forEach((row, index) => {
-      const externalKey = row.externalKey?.trim() ?? '';
-      if (!externalKey) {
-        failed.push({ index, externalKey: null, reason: 'externalKey 必填' });
-        return;
-      }
-      const issues = validateEvalCaseInput(row, schema);
-      if (issues.length > 0) {
-        failed.push({
-          index,
-          externalKey,
-          reason: issues.map((i) => `${i.field}: ${i.reason}`).join('; '),
-        });
-        return;
-      }
-      accepted.push({ index, row });
-    });
-
+    const accepted: Array<{
+      index: number;
+      row: ImportEvalCaseDto;
+      externalKey: string;
+    }> = [];
     const skipped: Array<{ externalKey: string; reason: string }> = [];
+    for (const entry of this.evaluateImportRows(dto.cases, schema)) {
+      if (entry.issues.length > 0) {
+        failed.push({
+          index: entry.index,
+          externalKey: entry.externalKey,
+          reason: entry.issues
+            .map((i) => `${i.path}: ${i.reason}（${i.code}）`)
+            .join('; '),
+          issues: entry.issues.map((i) => ({
+            path: i.path,
+            code: i.code,
+            message: i.reason,
+          })),
+        });
+        continue;
+      }
+      if (!entry.externalKey) {
+        failed.push({
+          index: entry.index,
+          externalKey: null,
+          reason: 'externalKey 必填',
+        });
+        continue;
+      }
+      if (entry.batchDuplicateExternalKey) {
+        skipped.push({
+          externalKey: entry.externalKey,
+          reason: 'DUPLICATE_IN_BATCH',
+        });
+        continue;
+      }
+      accepted.push({
+        index: entry.index,
+        row: entry.row,
+        externalKey: entry.externalKey,
+      });
+    }
+
     let created = 0;
     let updated = 0;
 
@@ -1104,8 +1509,7 @@ export class AiEvalDatasetService {
         `eval-import:${datasetId}`,
       );
 
-      for (const { row } of accepted) {
-        const externalKey = row.externalKey.trim();
+      for (const { row, externalKey } of accepted) {
         const existing = await tx.aiEvalCase.findUnique({
           where: {
             datasetId_externalKey: { datasetId, externalKey },
@@ -1257,6 +1661,387 @@ export class AiEvalDatasetService {
     return value;
   }
 
+  /** 共享导入行评估：外部键解析、schema 结构化校验与批内重复标记。 */
+  private evaluateImportRows(
+    rows: ImportEvalCaseDto[],
+    schema: EvalObjectSchema,
+  ): Array<{
+    index: number;
+    row: ImportEvalCaseDto;
+    externalKey: string | null;
+    issues: EvalCaseIssue[];
+    batchDuplicateExternalKey: boolean;
+    batchDuplicateQuestion: boolean;
+    normalizedQuestion: string;
+  }> {
+    const seenKeys = new Set<string>();
+    const seenQuestions = new Set<string>();
+    const result: Array<{
+      index: number;
+      row: ImportEvalCaseDto;
+      externalKey: string | null;
+      issues: EvalCaseIssue[];
+      batchDuplicateExternalKey: boolean;
+      batchDuplicateQuestion: boolean;
+      normalizedQuestion: string;
+    }> = [];
+    rows.forEach((row, index) => {
+      const explicitKey = row.externalKey?.trim() ?? '';
+      const externalKey = explicitKey
+        ? explicitKey
+        : row.question?.trim()
+          ? resolveEvalExternalKey(undefined, row.question, 'import')
+          : null;
+      const issues = validateEvalCase({ ...row }, schema);
+      const normalizedQuestion = normalizeEvalQuestion(row.question ?? '');
+      const batchDuplicateExternalKey =
+        externalKey !== null && seenKeys.has(externalKey);
+      const batchDuplicateQuestion =
+        normalizedQuestion !== '' && seenQuestions.has(normalizedQuestion);
+      if (externalKey) seenKeys.add(externalKey);
+      if (normalizedQuestion) seenQuestions.add(normalizedQuestion);
+      result.push({
+        index,
+        row,
+        externalKey,
+        issues,
+        batchDuplicateExternalKey,
+        batchDuplicateQuestion,
+        normalizedQuestion,
+      });
+    });
+    return result;
+  }
+
+  /**
+   * 只读预校验：与 import 共用同一行校验/外部键管线，返回错误、重复与
+   * 留出集泄露提示以及将新增/更新/跳过数量；不写库、不写审计。
+   */
+  async precheckImport(
+    datasetId: string,
+    rows: ImportEvalCaseDto[],
+    options: {
+      sourceFormat?: string;
+      allowHoldoutLeak?: boolean;
+    } = {},
+  ) {
+    const dataset = await this.prisma.aiEvalDataset.findUnique({
+      where: { id: datasetId },
+      select: {
+        id: true,
+        name: true,
+        metadata: true,
+        inputSchema: true,
+        deletedAt: true,
+      },
+    });
+    if (!dataset) throw new NotFoundException('Eval dataset not found');
+    this.assertDatasetNotDeleted(dataset, '导入用例');
+    const schema = this.inputSchemaOf(dataset);
+    const entries = this.evaluateImportRows(rows, schema);
+
+    const errors: Array<{
+      row: number;
+      externalKey: string | null;
+      path: string;
+      code: string;
+      message: string;
+    }> = [];
+    const warnings: Array<{
+      row: number;
+      code: string;
+      severity: 'warning' | 'blocking';
+      message: string;
+      externalKey?: string | null;
+      datasetId?: string;
+      datasetName?: string;
+    }> = [];
+    const summary = { willCreate: 0, willUpdate: 0, willSkip: 0 };
+    let validCount = 0;
+
+    for (const entry of entries) {
+      if (entry.issues.length > 0 || !entry.externalKey) {
+        if (!entry.externalKey && entry.issues.length === 0) {
+          errors.push({
+            row: entry.index + 1,
+            externalKey: null,
+            path: 'externalKey',
+            code: 'required',
+            message: '必填字段缺失',
+          });
+        }
+        for (const issue of entry.issues) {
+          errors.push({
+            row: entry.index + 1,
+            externalKey: entry.externalKey,
+            path: issue.path,
+            code: issue.code,
+            message: issue.reason,
+          });
+        }
+        continue;
+      }
+      validCount += 1;
+    }
+
+    const validEntries = entries.filter(
+      (entry) => entry.issues.length === 0 && entry.externalKey,
+    );
+    const [existingCases, otherCases, otherDatasets] = await Promise.all([
+      this.prisma.aiEvalCase.findMany({
+        where: { datasetId },
+        select: {
+          id: true,
+          externalKey: true,
+          question: true,
+          answer: true,
+          expect: true,
+          expected: true,
+          expectedAnswer: true,
+          metadata: true,
+          tags: true,
+          isDeleted: true,
+        },
+      }),
+      this.prisma.aiEvalCase.findMany({
+        where: {
+          datasetId: { not: datasetId },
+          isDeleted: false,
+        },
+        select: { question: true, datasetId: true },
+      }),
+      this.prisma.aiEvalDataset.findMany({
+        where: { deletedAt: null },
+        select: { id: true, name: true, metadata: true },
+      }),
+    ]);
+    const existingByKey = new Map<string, any>();
+    const sameDatasetQuestions = new Set<string>();
+    for (const row of existingCases as any[]) {
+      if (row.externalKey) existingByKey.set(row.externalKey, row);
+      if (!row.isDeleted) sameDatasetQuestions.add(normalizeEvalQuestion(row.question));
+    }
+    const otherDatasetById = new Map(
+      (otherDatasets as any[]).map((row) => [row.id, row]),
+    );
+    const otherByQuestion = new Map<
+      string,
+      Array<{ datasetId: string; name: string; metadata: unknown }>
+    >();
+    for (const row of otherCases as any[]) {
+      const key = normalizeEvalQuestion(row.question ?? '');
+      if (!key) continue;
+      const ds = otherDatasetById.get(row.datasetId);
+      if (!ds) continue;
+      const list = otherByQuestion.get(key) ?? [];
+      if (!list.some((item) => item.datasetId === ds.id)) {
+        list.push({ datasetId: ds.id, name: ds.name, metadata: ds.metadata });
+      }
+      otherByQuestion.set(key, list);
+    }
+
+    for (const entry of validEntries) {
+      const externalKey = entry.externalKey as string;
+      const rowNum = entry.index + 1;
+      if (entry.batchDuplicateExternalKey) {
+        warnings.push({
+          row: rowNum,
+          externalKey,
+          code: 'DUPLICATE_EXTERNAL_KEY',
+          severity: 'warning',
+          message: '同批存在重复 externalKey，该行将被跳过',
+        });
+        summary.willSkip += 1;
+        continue;
+      }
+      if (entry.batchDuplicateQuestion) {
+        warnings.push({
+          row: rowNum,
+          externalKey,
+          code: 'DUPLICATE_IN_BATCH_QUESTION',
+          severity: 'warning',
+          message: '同一批内题干规范化后重复',
+        });
+      }
+      const existing = existingByKey.get(externalKey);
+      if (existing) {
+        if (existing.isDeleted) {
+          summary.willSkip += 1;
+          continue;
+        }
+        const merged = {
+          question: entry.row.question,
+          answer: entry.row.answer ?? existing.answer,
+          expect:
+            entry.row.expect !== undefined
+              ? entry.row.expect
+              : (existing.expect ?? {}),
+          expected:
+            entry.row.expected !== undefined
+              ? entry.row.expected
+              : existing.expected,
+          expectedAnswer:
+            entry.row.expectedAnswer !== undefined
+              ? entry.row.expectedAnswer
+              : existing.expectedAnswer,
+          metadata:
+            entry.row.metadata !== undefined
+              ? entry.row.metadata
+              : existing.metadata,
+          tags: entry.row.tags !== undefined ? entry.row.tags : existing.tags,
+        };
+        if (
+          this.importContentHash(merged) === this.importContentHash(existing)
+        ) {
+          summary.willSkip += 1;
+        } else {
+          summary.willUpdate += 1;
+        }
+        continue;
+      }
+      summary.willCreate += 1;
+      if (
+        entry.normalizedQuestion &&
+        sameDatasetQuestions.has(entry.normalizedQuestion)
+      ) {
+        warnings.push({
+          row: rowNum,
+          externalKey,
+          code: 'DUPLICATE_IN_DATASET_QUESTION',
+          severity: 'warning',
+          message: '规范化题干与当前数据集已有用例重复',
+        });
+      }
+      const crossMatches = entry.normalizedQuestion
+        ? otherByQuestion.get(entry.normalizedQuestion) ?? []
+        : [];
+      for (const match of crossMatches) {
+        const governance = datasetGovernance(match);
+        const isHoldout =
+          governance.frozen ||
+          /holdout/i.test(match.name);
+        warnings.push({
+          row: rowNum,
+          externalKey,
+          code: isHoldout ? 'HOLDOUT_LEAK' : 'CROSS_DATASET_DUPLICATE',
+          severity:
+            isHoldout && !options.allowHoldoutLeak ? 'blocking' : 'warning',
+          message: isHoldout
+            ? `题干与冻结留出集「${match.name}」重复，可能泄露留出题`
+            : `题干与数据集「${match.name}」重复`,
+          datasetId: match.datasetId,
+          datasetName: match.name,
+        });
+      }
+    }
+
+    return {
+      datasetId,
+      sourceFormat: options.sourceFormat ?? null,
+      total: rows.length,
+      validCount,
+      errors,
+      warnings,
+      summary,
+    };
+  }
+
+  /**
+   * 草稿相对激活版本的差异：新增/修改/删除与字段级变化。
+   * 只读，不写审计；未发布草稿不影响回归读取的已发布版本。
+   */
+  async getDatasetDraftDiff(datasetId: string) {
+    const dataset = await this.prisma.aiEvalDataset.findUnique({
+      where: { id: datasetId },
+      select: { id: true, activeVersionId: true },
+    });
+    if (!dataset) throw new NotFoundException('Eval dataset not found');
+    const [pinned, allCases] = await Promise.all([
+      dataset.activeVersionId
+        ? this.datasetVersions.readPinnedCases(datasetId, dataset.activeVersionId)
+        : Promise.resolve([]),
+      this.prisma.aiEvalCase.findMany({
+        where: { datasetId },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+    const activeCases = (allCases as any[]).filter((row) => !row.isDeleted);
+    const allById = new Map((allCases as any[]).map((row) => [row.id, row]));
+    const activeById = new Map(activeCases.map((row) => [row.id, row]));
+    const pinnedById = new Map(pinned.map((row) => [row.caseId, row]));
+
+    const added: Array<Record<string, unknown>> = [];
+    const modified: Array<Record<string, unknown>> = [];
+    const removed: Array<Record<string, unknown>> = [];
+    let unchanged = 0;
+
+    for (const row of activeCases) {
+      const base = pinnedById.get(row.id);
+      if (!base) {
+        added.push({
+          caseId: row.id,
+          externalKey: row.externalKey ?? null,
+          question: row.question,
+          toVersion: row.version,
+        });
+        continue;
+      }
+      const fields = [
+        'question',
+        'answer',
+        'expect',
+        'expected',
+        'expectedAnswer',
+        'metadata',
+        'tags',
+      ] as const;
+      const changedFields = fields.filter(
+        (field) =>
+          JSON.stringify(this.sortJson((row as any)[field] ?? null)) !==
+          JSON.stringify(this.sortJson((base as any)[field] ?? null)),
+      );
+      if (changedFields.length > 0) {
+        modified.push({
+          caseId: row.id,
+          externalKey: row.externalKey ?? null,
+          question: row.question,
+          changedFields,
+          fromVersion: base.caseVersion,
+          toVersion: row.version,
+        });
+      } else {
+        unchanged += 1;
+      }
+    }
+    for (const base of pinned) {
+      if (!activeById.has(base.caseId)) {
+        const row = allById.get(base.caseId);
+        removed.push({
+          caseId: base.caseId,
+          externalKey: row?.externalKey ?? null,
+          question: base.question,
+          fromVersion: base.caseVersion,
+        });
+      }
+    }
+    return {
+      datasetId,
+      activeVersionId: dataset.activeVersionId ?? null,
+      hasUnpublishedChanges: added.length + modified.length + removed.length > 0,
+      unpublishedCount: added.length + modified.length + removed.length,
+      added,
+      modified,
+      removed,
+      unchanged,
+      summary: {
+        added: added.length,
+        modified: modified.length,
+        removed: removed.length,
+        unchanged,
+      },
+    };
+  }
+
   async updateCase(
     datasetId: string,
     caseId: string,
@@ -1274,10 +2059,15 @@ export class AiEvalDatasetService {
   ) {
     const dataset = await this.prisma.aiEvalDataset.findUnique({
       where: { id: datasetId },
-      select: { name: true, inputSchema: true },
+      select: {
+        name: true,
+        inputSchema: true,
+        metadata: true,
+        deletedAt: true,
+      },
     });
     if (!dataset) throw new NotFoundException('Eval dataset not found');
-    this.assertDatasetWritable(dataset.name, 'edit cases');
+    this.assertDatasetWritable(dataset, 'edit cases');
 
     await this.prisma.$transaction(async (tx) => {
       // 同一用例的并发编辑串行化：版本号与历史区间在锁内计算。
@@ -1409,9 +2199,9 @@ export class AiEvalDatasetService {
     if (existing.isDeleted) return this.getDataset(datasetId);
     const dataset = await this.prisma.aiEvalDataset.findUnique({
       where: { id: datasetId },
-      select: { name: true },
+      select: { name: true, metadata: true, deletedAt: true },
     });
-    this.assertDatasetWritable(dataset?.name, 'delete cases');
+    this.assertDatasetWritable(dataset, 'delete cases');
 
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
@@ -1448,9 +2238,9 @@ export class AiEvalDatasetService {
     if (!existing.isDeleted) return this.getDataset(datasetId);
     const dataset = await this.prisma.aiEvalDataset.findUnique({
       where: { id: datasetId },
-      select: { name: true },
+      select: { name: true, metadata: true, deletedAt: true },
     });
-    this.assertDatasetWritable(dataset?.name, 'restore cases');
+    this.assertDatasetWritable(dataset, 'restore cases');
 
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {

@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { EvalDatasetVersionService } from './eval-dataset-version.service';
 
 /**
@@ -76,8 +77,7 @@ function makeFakePrisma() {
         if (
           rows.some(
             (row) =>
-              row.datasetId === data.datasetId &&
-              row.version === data.version,
+              row.datasetId === data.datasetId && row.version === data.version,
           ) ||
           rows.some(
             (row) =>
@@ -167,7 +167,11 @@ function addCase(options: {
 function addCaseVersion(
   caseId: string,
   version: number,
-  options: { question: string; answer?: string; expectedAnswer?: string | null },
+  options: {
+    question: string;
+    answer?: string;
+    expectedAnswer?: string | null;
+  },
 ) {
   fake.caseVersions.set(`${caseId}:${version}`, {
     caseId,
@@ -264,6 +268,28 @@ describe('EvalDatasetVersionService', () => {
     expect(pinnedV2[0].question).toBe('v2 问题');
   });
 
+  it('发布记录原因与版本号审计，操作者为传入管理员', async () => {
+    fake = makeFakePrisma();
+    const audit = { record: jest.fn().mockResolvedValue(undefined) };
+    const service = new EvalDatasetVersionService(fake, audit as any);
+    addCase({ id: 'c1', question: '多久发货？' });
+
+    const { version } = await service.publish(
+      'ds-1',
+      'admin-1',
+      '补充售后回归题',
+    );
+
+    expect(audit.record).toHaveBeenCalledWith({
+      module: expect.any(String),
+      action: expect.any(String),
+      target: 'ds-1',
+      to: `v${version.version}:${version.id}`,
+      reason: '补充售后回归题',
+      actorId: 'admin-1',
+    });
+  });
+
   it('两实例并发发布同一内容只产生一个版本', async () => {
     const service = build();
     addCase({ id: 'c1', question: '并发问题', expectedAnswer: '答案' });
@@ -276,5 +302,23 @@ describe('EvalDatasetVersionService', () => {
     expect(fake.datasetVersions.size).toBe(1);
     expect(left.version.id).toBe(right.version.id);
     expect([left.created, right.created].filter(Boolean)).toHaveLength(1);
+  });
+
+  it('已删除数据集拒绝发布且不产生版本', async () => {
+    const service = build();
+    fake.datasets.set('ds-deleted', {
+      id: 'ds-deleted',
+      inputSchema: null,
+      expectedOutputSchema: null,
+      activeVersionId: null,
+      deletedAt: new Date('2026-12-17T00:00:00.000Z'),
+    });
+    addCase({ id: 'c1', question: '已删除集的题' });
+
+    await expect(service.publish('ds-deleted')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(fake.datasetVersions.size).toBe(0);
+    expect(fake.datasets.get('ds-deleted').activeVersionId).toBeNull();
   });
 });

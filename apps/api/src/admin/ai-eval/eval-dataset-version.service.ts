@@ -3,10 +3,13 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
+import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
+import { AuditLogService } from '@api/common/audit/audit-log.service';
 import { hashCanonical } from './eval-canonical-json';
 
 interface DatasetVersionCaseRef {
@@ -18,6 +21,7 @@ interface DatasetVersionCaseRef {
 export interface PinnedDatasetCase {
   caseId: string;
   caseVersion: number;
+  externalKey: string | null;
   question: string;
   answer: string;
   expect: unknown;
@@ -37,7 +41,10 @@ export interface PinnedDatasetCase {
  */
 @Injectable()
 export class EvalDatasetVersionService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly audit?: AuditLogService,
+  ) {}
 
   async listVersions(datasetId: string) {
     await this.assertDataset(datasetId);
@@ -71,9 +78,9 @@ export class EvalDatasetVersionService {
    * 发布当前有效用例为不可变版本，并切换激活指针。
    * 重复发布同一内容不会产生新版本，只把指针指回已有版本。
    */
-  async publish(datasetId: string, actorId?: string) {
+  async publish(datasetId: string, actorId?: string, reason?: string) {
     try {
-      return await this.prisma.$transaction(async (tx) => {
+      const result = await this.prisma.$transaction(async (tx) => {
         await this.lockKey(tx, datasetId);
 
         const dataset = await tx.aiEvalDataset.findUnique({
@@ -87,6 +94,9 @@ export class EvalDatasetVersionService {
           },
         });
         if (!dataset) throw new NotFoundException('数据集不存在');
+        if (dataset.deletedAt) {
+          throw new BadRequestException('数据集已删除，无法发布版本');
+        }
 
         const snapshot: DatasetVersionCaseRef[] = dataset.cases.map((row) => ({
           caseId: row.id,
@@ -128,6 +138,19 @@ export class EvalDatasetVersionService {
         });
         return { version, created: true };
       });
+      if (this.audit) {
+        await this.audit
+          .record({
+            module: AUDIT_MODULE.EVAL,
+            action: AUDIT_ACTION.EVAL_DATASET_VERSION_PUBLISH,
+            target: datasetId,
+            to: `v${result.version.version}:${result.version.id}`,
+            reason: reason ?? null,
+            actorId: actorId ?? null,
+          })
+          .catch(() => undefined);
+      }
+      return result;
     } catch (error) {
       if (isPrismaUniqueConstraintError(error)) {
         throw new ConflictException(
@@ -181,10 +204,12 @@ export class EvalDatasetVersionService {
         (row) =>
           row.caseId === entry.caseId && row.version === entry.caseVersion,
       );
+      const liveRow = current.find((row) => row.id === entry.caseId);
       if (historical) {
         return {
           caseId: historical.caseId,
           caseVersion: historical.version,
+          externalKey: liveRow?.externalKey ?? null,
           question: historical.question,
           answer: historical.answer,
           expect: historical.expect,
@@ -201,6 +226,7 @@ export class EvalDatasetVersionService {
         return {
           caseId: live.id,
           caseVersion: live.version,
+          externalKey: live.externalKey ?? null,
           question: live.question,
           answer: live.answer,
           expect: live.expect,

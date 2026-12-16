@@ -1,9 +1,10 @@
-# tools/eval — 意图准确率回放（T0-3）
+# tools/eval — 评测入口与已发布数据集
 
 > 设计说明：[docs/AI-joymini/94-意图准确率基线-T0-3.md](../../docs/AI-joymini/94-意图准确率基线-T0-3.md)
 >
 > 多轮评测契约（Phase 0）：见 [`conversation/README.md`](./conversation/README.md) 与 [`schema/`](./schema/)。
-> 新用例一律进 `conversation/`，旧 `task/golden.jsonl` 保留给单轮 runner。
+>
+> 题库以管理端已发布数据集版本为唯一配置源；仓库 JSONL 只用于导入/导出与一次性迁移，不作为运行读取路径。
 
 
 ## 一条命令
@@ -16,11 +17,48 @@ tools/eval/run-replay.sh
 它会在 `lucky-backend-dev` 容器里临时签一个只读 admin token（不打印、不落盘），
 逐条调用 `POST /admin/intent-examples/test`，然后把报告写到 `tools/eval/reports/`。
 
+## 数据集统一读取（所有评测入口共用）
+
+所有 Python / Node 入口都通过 `tools/eval/dataset-cache.mjs`（Python 经 `tools/eval/dataset_client.py` 薄封装）读取**已发布数据集版本**，运行前解析一次版本并全程钉住，草稿编辑不影响回归。
+
+```bash
+# 默认使用各入口的规范主集：
+#   RAG / e2e / benchmark → golden-kb
+#   意图回放 / 查重     → intent-golden
+#   任务                → task-golden
+#   会话 / 契约校验     → conversation-golden
+tools/eval/run-replay.sh
+
+# 指定数据集、钉住已发布版本、仅读本地缓存离线运行
+tools/eval/run-replay.sh --dataset intent-holdout --version-id <versionId>
+tools/eval/run-replay.sh --offline
+EVAL_DATASET_VERSION_ID=<versionId> EVAL_OFFLINE=1 python3 tools/eval/replay.py --dry-run
+```
+
+统一参数与语义：
+
+| 参数 / 环境变量 | 说明 |
+|---|---|
+| `--dataset <name\|id>` | 选择数据集，默认见上；旧 `--golden` 参数保留为同义别名 |
+| `--version-id <id>` | 钉住指定已发布版本；未设置取数据集 active 版本，也可用 `EVAL_DATASET_VERSION_ID` / `EVAL_VERSION_ID` |
+| `--offline` / `EVAL_OFFLINE=1` | 只读本地合法缓存，不访问后端；无缓存或缓存损坏直接报错 |
+| `EVAL_DATASET_CACHE_DIR` | 覆盖缓存根目录；默认 `tools/eval/.runtime/datasets`（已 gitignore） |
+| `EVAL_API_BASE_URL` | 数据集缓存查询/下载的后端 API 基址（默认 `http://localhost:3000/api`，与业务请求的 `EVAL_BASE_URL` 独立；Node CLI 也可用 `--api-base`） |
+| `EVAL_TOKEN` | 缓存下载鉴权；未设置时 Node CLI 复用 e2e 的 admin token 解析（不打印、不落盘） |
+
+- 缓存结构：`<cacheRoot>/<datasetId>/<versionId>/{cases.jsonl,meta.json}`，`meta.json` 记录数据集/版本/内容哈希/条数/`cacheSha256`/抓取时间；版本路径不可变、写入原子完成。
+- 命中条件：版本一致且本地内容 sha256 与 `meta.json` 一致；新版本才重新下载。
+- 失败语义：在线查询/下载失败默认**明确报错退出**，不回退旧缓存或仓库 JSONL；只有显式 `--offline` / `EVAL_OFFLINE=1` 且缓存合法才运行，报告标记 `offline=true`。
+- 报告 provenance：各入口报告均记录 `dataset` 与 `datasetProvenance`（datasetId、datasetName、versionId、version、contentHash、offline）及对应平铺字段。
+- 缓存清理：缓存是可删除、可重建的只读派生。直接删除 `tools/eval/.runtime/datasets/<datasetId>/<versionId>/`（或整个 `tools/eval/.runtime/datasets/`）后，下次在线运行会按需重新下载；需要留证时先复制到别处。
+- 会话入口的 `selection-*.jsonl` 是临时采样输入，不属于题库；`--selection <path>` 继续按原路径读取，旧 `--dataset <selection.jsonl>` 仍兼容并提示改用 `--selection`。
+
 ## 常用参数
 
 ```bash
 tools/eval/run-replay.sh --limit 10 --verbose   # 调试前 10 条
 tools/eval/run-replay.sh --tag trap             # 只跑陷阱题
+tools/eval/run-replay.sh --dataset intent-holdout --version-id <id>
 tools/eval/run-replay.sh --fail-under 0.7       # 准确率低于 70% 退出码 1
 tools/eval/run-replay.sh --update-baseline      # 人工确认后更新基线
 tools/eval/run-replay.sh --delay 0              # 不怕限流时关掉间隔
@@ -28,7 +66,7 @@ tools/eval/run-replay.sh --delay 0              # 不怕限流时关掉间隔
 
 ## 题集 schema（1.5）
 
-一行一条 JSON。基础字段与旧题完全兼容，新增两个可选字段：
+DB 已发布版本中的用例保留原始业务字段；JSONL 导入/导出与旧题格式完全兼容，另有可选字段：
 
 ```jsonc
 {
@@ -55,6 +93,7 @@ tools/eval/run-replay.sh --delay 0              # 不怕限流时关掉间隔
 
 ```bash
 python3 tools/eval/replay.py --dry-run
+python3 tools/eval/replay.py --dry-run --dataset intent-golden --offline
 ```
 
 ## 看看它测什么
@@ -77,13 +116,15 @@ python3 tools/eval/replay.py --dry-run
 
 | 文件 | 说明 |
 |---|---|
-| `golden/intent.jsonl` | 153 条人工标注题（9 个意图，每个 ≥16 条；一行一条 JSON） |
+| `dataset-cache.mjs` | Node 唯一缓存物化器（版本解析、分页下载、契约校验、原子缓存、offline 校验） |
+| `dataset_client.py` | Python 薄封装（调用 Node CLI + 各套件行适配） |
+| `golden/intent.jsonl` | 存量意图题迁移源/导出对照（运行不直接读取，迁移完成后可清理） |
 | `replay.py` | 回放 + 打分 + 出报告（含 95% Wilson 置信区间，仅标准库） |
-| `run-replay.sh` | 签 token → 查重门禁 → 调 Python |
-| `check_duplicates.py` | 题集内部/线上例句库查重；有重复则拒绝回放 |
+| `run-replay.sh` | 签 token → 查重门禁 → 调 Python，数据集参数同时透传 |
+| `check_duplicates.py` | 数据集内部/线上例句库查重；有重复则拒绝回放 |
 | `compare.py` | 两次回放的 McNemar 配对检验（改前 vs 改后） |
 | `seed-zh-examples.py` | 把代码 seed 里的中文示例 append 进 `intent_examples`（一次性运维） |
-| `baseline.json` | 当前基线（提交进仓库，改代码后对比它） |
+| `baseline.json` | 当前基线（按数据集名索引，记录 datasetVersionId / contentHash；版本内容变化时显式标记不可比） |
 | `reports/*.md` / `*.json` | 每次运行的完整结果，`*.md` 给人看 |
 
 ## 改了代码，怎么证明变好了
@@ -114,5 +155,5 @@ python3 tools/eval/compare.py \
 
 - [ ] 「请求失败」= 0
 - [ ] 答错的题逐条看过：是系统错了，还是标签错了？
-- [ ] 若是标签错：改 golden set 的 `note` 写清理由，再重跑
+- [ ] 若是标签错：在管理端数据集（或导入模板）的 `note` 写清理由并发布新版本，钉住/切换版本后重跑
 - [ ] 再 `--update-baseline`

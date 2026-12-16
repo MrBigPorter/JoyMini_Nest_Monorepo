@@ -9,6 +9,18 @@ import { aiOpsApi, aiQualityApi, chatApi, knowledgeApi } from '@/api';
 import { isLocalAdmin } from '@/api/http';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
+import { CalibrationDisagreementList } from '@/components/ai-ops/CalibrationDisagreementList';
+import { DatasetListPanel } from '@/components/ai-ops/dataset-governance/DatasetListPanel';
+import { DatasetDetailDrawer } from '@/components/ai-ops/dataset-governance/DatasetDetailDrawer';
+import { DatasetCreateWizard } from '@/components/ai-ops/dataset-governance/DatasetCreateWizard';
+import { SchemaCaseForm } from '@/components/ai-ops/dataset-governance/SchemaCaseForm';
+import { DatasetImportPanel } from '@/components/ai-ops/dataset-governance/DatasetImportPanel';
+import { DatasetPublishPanel } from '@/components/ai-ops/dataset-governance/DatasetPublishPanel';
+import {
+  caseSourceLabel,
+  datasetCategoryOf,
+  errorMessage,
+} from '@/components/ai-ops/dataset-governance/dataset-governance-lib';
 import { useAuthStore } from '@/store/useAuthStore';
 import { canTriageFeedback, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import { defaultTabForRole } from '@/lib/ai-ops-role-view';
@@ -600,7 +612,15 @@ const EVIDENCE_CHECK_LABELS: Record<string, string> = {
 };
 
 export function EvalPanel() {
-  const [name, setName] = useState('');
+  const [showCreateWizard, setShowCreateWizard] = useState(false);
+  const [caseForm, setCaseForm] = useState<{
+    mode: 'create' | 'copy' | 'edit';
+    caseId?: string;
+    version?: number;
+    value: Record<string, any>;
+    reason: string;
+  } | null>(null);
+  const [caseFormSaving, setCaseFormSaving] = useState(false);
   const [selectedId, setSelectedId] = useState('');
   const [casesJson, setCasesJson] = useState('[]');
   const [expectEdit, setExpectEdit] = useState<{
@@ -638,6 +658,8 @@ export function EvalPanel() {
   const [showEvidence, setShowEvidence] = useState(false);
   const [casesPage, setCasesPage] = useState(1);
   const [resultsPage, setResultsPage] = useState(1);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deletingDataset, setDeletingDataset] = useState(false);
   // 单条结果的时间线是按需加载的，不做全量预取。
   const [historyCaseId, setHistoryCaseId] = useState<string | null>(null);
   const [history, setHistory] = useState<{
@@ -660,9 +682,11 @@ export function EvalPanel() {
       ? 'AI 评测未启用，仅可查看历史结果'
       : '只读角色仅可查看结果';
 
-  const { data: datasets, refresh: refreshDatasets } = useRequest(
-    aiQualityApi.listDatasets,
-  );
+  const {
+    data: datasets,
+    error: datasetsError,
+    refresh: refreshDatasets,
+  } = useRequest(aiQualityApi.listDatasets);
   const { data: dataset, refresh: refreshDataset } = useRequest(
     () =>
       selectedId
@@ -801,7 +825,7 @@ export function EvalPanel() {
         }
         setMessage('校准数据集已有运行中的判分，请等待完成');
       } else {
-        setMessage(err?.message ?? '启动校准判分失败');
+        setMessage(errorMessage(err, '启动校准判分失败'));
       }
     } finally {
       setSampleStarting(false);
@@ -871,16 +895,11 @@ export function EvalPanel() {
     setShowEvidence(false);
   }, [runId]);
 
-  const create = async () => {
-    if (!name.trim()) return;
-    try {
-      const created = await aiQualityApi.createDataset({ name: name.trim() });
-      setName('');
-      await refreshDatasets();
-      setSelectedId(created.id);
-    } catch (err: any) {
-      setMessage(err?.message ?? '创建失败');
-    }
+  const handleDatasetCreated = async (created: EvalDataset) => {
+    setShowCreateWizard(false);
+    await refreshDatasets();
+    selectDataset(created.id);
+    setMessage('数据集已创建，可继续添加用例或导入');
   };
 
   const addCases = async () => {
@@ -899,7 +918,7 @@ export function EvalPanel() {
       await refreshDataset();
       await refreshDatasets();
     } catch (err: any) {
-      setMessage(err?.message ?? '导入失败');
+      setMessage(errorMessage(err, '导入失败'));
     }
   };
 
@@ -942,7 +961,7 @@ export function EvalPanel() {
       setExpectEdit(null);
       setMessage('用例已更新');
     } catch (err: any) {
-      setMessage(err?.message ?? '更新失败');
+      setMessage(errorMessage(err, '更新失败'));
     }
   };
 
@@ -1012,7 +1031,7 @@ export function EvalPanel() {
       setMessage('用例已更新，已生成新版本');
     } catch (err: any) {
       // 题干重复 / 版本冲突等后端拒绝原因直接展示，失败不产生新版本。
-      setMessage(err?.message ?? '更新失败');
+      setMessage(errorMessage(err, '更新失败'));
     }
   };
 
@@ -1039,9 +1058,96 @@ export function EvalPanel() {
       const data = await aiQualityApi.listCaseVersions(selectedId, item.id);
       setCaseVersions({ caseId: item.id, data });
     } catch (err: any) {
-      setCaseVersionsError(err?.message ?? '版本历史加载失败');
+      setCaseVersionsError(errorMessage(err, '版本历史加载失败'));
     } finally {
       setCaseVersionsLoading(false);
+    }
+  };
+
+  const caseFormValueFrom = (item: any, forCopy: boolean) => {
+    const value: Record<string, any> = {
+      question: item.question ?? '',
+      answer: item.answer ?? '',
+    };
+    if (item.expectedAnswer != null) value.expectedAnswer = item.expectedAnswer;
+    if (item.expect !== undefined) value.expect = item.expect;
+    if (item.expected !== undefined && item.expected !== null)
+      value.expected = item.expected;
+    if (item.metadata !== undefined && item.metadata !== null)
+      value.metadata = item.metadata;
+    if (Array.isArray(item.tags)) value.tags = item.tags;
+    if (!forCopy && item.externalKey) value.externalKey = item.externalKey;
+    return value;
+  };
+
+  const saveCaseForm = async (value: Record<string, any>) => {
+    if (!selectedId || !caseForm) return;
+    if (!value.question || !String(value.question).trim()) {
+      setMessage('题干不能为空');
+      return;
+    }
+    setCaseFormSaving(true);
+    try {
+      if (caseForm.mode === 'edit' && caseForm.caseId) {
+        await aiQualityApi.updateCase(selectedId, caseForm.caseId, {
+          question: String(value.question).trim(),
+          answer: typeof value.answer === 'string' ? value.answer : '',
+          expectedAnswer:
+            typeof value.expectedAnswer === 'string'
+              ? value.expectedAnswer
+              : undefined,
+          expect:
+            value.expect && typeof value.expect === 'object'
+              ? value.expect
+              : undefined,
+          expected: value.expected,
+          metadata:
+            value.metadata && typeof value.metadata === 'object'
+              ? value.metadata
+              : undefined,
+          tags: Array.isArray(value.tags) ? value.tags : undefined,
+          expectedCaseVersion: caseForm.version,
+          reason: caseForm.reason || undefined,
+        });
+        await refreshDataset();
+        await refreshCaseVersionsIfOpen(caseForm.caseId);
+        setCaseForm(null);
+        setMessage('用例已更新，已生成新版本');
+      } else {
+        const payload: Record<string, any> = {
+          question: String(value.question).trim(),
+          answer: typeof value.answer === 'string' ? value.answer : '',
+          source: caseForm.mode === 'copy' ? 'clone' : 'manual',
+        };
+        if (value.externalKey) payload.externalKey = value.externalKey;
+        if (typeof value.expectedAnswer === 'string' && value.expectedAnswer)
+          payload.expectedAnswer = value.expectedAnswer;
+        if (value.expect && typeof value.expect === 'object')
+          payload.expect = value.expect;
+        if (value.expected !== undefined) payload.expected = value.expected;
+        if (value.metadata && typeof value.metadata === 'object')
+          payload.metadata = value.metadata;
+        if (Array.isArray(value.tags)) payload.tags = value.tags;
+        const result = await aiQualityApi.addCases(selectedId, {
+          cases: [payload as any],
+        });
+        const created = result?.created ?? 0;
+        const skipped = result?.skipped?.length ?? 0;
+        await refreshDataset();
+        setCaseForm(null);
+        setMessage(
+          created === 0 && skipped > 0
+            ? '用例与现有题目重复，已跳过；请修改题干后重试'
+            : caseForm.mode === 'copy'
+              ? '已复制用例'
+              : '用例已添加',
+        );
+      }
+    } catch (err: any) {
+      // 保存失败保留表单内容，避免用户重填。
+      setMessage(errorMessage(err, '保存失败'));
+    } finally {
+      setCaseFormSaving(false);
     }
   };
 
@@ -1053,7 +1159,7 @@ export function EvalPanel() {
       await refreshCaseVersionsIfOpen(item.id);
       setMessage('用例已恢复');
     } catch (err: any) {
-      setMessage(err?.message ?? '恢复失败');
+      setMessage(errorMessage(err, '恢复失败'));
     }
   };
 
@@ -1072,7 +1178,7 @@ export function EvalPanel() {
       await refreshCaseVersionsIfOpen(item.id);
       setMessage('用例已删除，可恢复');
     } catch (err: any) {
-      setMessage(err?.message ?? '删除失败');
+      setMessage(errorMessage(err, '删除失败'));
     }
   };
 
@@ -1102,7 +1208,7 @@ export function EvalPanel() {
         if (existingId) setRunId(existingId);
         setMessage('该评测集已有运行中的评测，请等待完成或先取消');
       } else {
-        setMessage(err?.message ?? '启动失败');
+        setMessage(errorMessage(err, '启动失败'));
       }
     } finally {
       setStarting(false);
@@ -1124,7 +1230,7 @@ export function EvalPanel() {
       // 若服务端状态还没翻到 CANCELLED，这里先补一次；状态变更效果按 runId+状态去重。
       refreshRunDependents('CANCELLED');
     } catch (err: any) {
-      setMessage(err?.message ?? '取消失败');
+      setMessage(errorMessage(err, '取消失败'));
     } finally {
       setCancelling(false);
     }
@@ -1136,8 +1242,65 @@ export function EvalPanel() {
   const runData = run as EvalRun | null;
   const runEvidence = evidence as RunEvidence | null | undefined;
   const list = Array.isArray(datasets) ? (datasets as EvalDataset[]) : [];
+  const selectDataset = (id: string) => {
+    setSelectedId(id);
+    setBaselineRunId('');
+    setRunId('');
+    setMessage('');
+    setAdvanced(false);
+    setCaseForm(null);
+    setDeleteConfirmOpen(false);
+  };
   const selectedMeta = list.find((item) => item.id === selectedId);
   const harnessDataset = isHarnessDataset(ds) || isHarnessDataset(selectedMeta);
+  const frozenDataset =
+    (ds ? datasetCategoryOf(ds as EvalDataset) === 'frozen' : false) ||
+    (selectedMeta ? datasetCategoryOf(selectedMeta) === 'frozen' : false);
+  const datasetReadOnly = harnessDataset || frozenDataset;
+  const readOnlyReason = harnessDataset
+    ? 'harness 数据集只读，无法修改用例'
+    : frozenDataset
+      ? '数据集已冻结（只读），请克隆为新数据集后再修改'
+      : undefined;
+  const selectedCategory = selectedMeta
+    ? datasetCategoryOf(selectedMeta)
+    : ds
+      ? datasetCategoryOf(ds as EvalDataset)
+      : null;
+  const protectedDeleteReason = harnessDataset
+    ? '系统数据集受保护，不能删除'
+    : frozenDataset
+      ? '数据集已冻结（只读），不能删除；请先克隆为新数据集'
+      : selectedCategory === 'canonical'
+        ? '规范主评测集受保护，不能删除'
+        : selectedCategory === 'system'
+          ? '系统数据集受保护，不能删除'
+          : null;
+  const selectedCaseCount =
+    ds?.casesTotal ??
+    ds?._count?.cases ??
+    selectedMeta?._count?.cases ??
+    ds?.cases?.length ??
+    0;
+  const deleteTargetName = selectedMeta?.name ?? ds?.name ?? '评测集';
+  const handleDeleteDataset = async () => {
+    if (!selectedId || deletingDataset) return;
+    setDeletingDataset(true);
+    try {
+      await aiQualityApi.deleteDataset(selectedId);
+      setDeleteConfirmOpen(false);
+      setSelectedId('');
+      setCaseForm(null);
+      setAdvanced(false);
+      setMessage('数据集已删除');
+      await refreshDatasets();
+    } catch (err) {
+      setDeleteConfirmOpen(false);
+      setMessage(errorMessage(err, '删除失败'));
+    } finally {
+      setDeletingDataset(false);
+    }
+  };
   const lastRun = ds?.runs?.[0];
   const completedRuns = (ds?.runs ?? []).filter(
     (item) => item.status === 'COMPLETED',
@@ -1155,467 +1318,725 @@ export function EvalPanel() {
       {featuresReady && evalEnabled && !canWriteEval ? (
         <div className="text-xs text-gray-500">{writeDisabledReason}</div>
       ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        {canWriteEval ? (
-          <>
-            <input
-              className="rounded-lg border px-3 py-2 text-sm dark:border-white/10 dark:bg-gray-800"
-              placeholder="评测集名称"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-            <Button onClick={create}>创建评测集</Button>
-          </>
-        ) : null}
-        <select
-          aria-label="选择评测集"
-          className="rounded-lg border px-3 py-2 text-sm dark:border-white/10 dark:bg-gray-800"
-          value={selectedId}
-          onChange={(e) => {
-            setSelectedId(e.target.value);
-            setBaselineRunId('');
-            setRunId('');
-          }}
-        >
-          <option value="">选择评测集</option>
-          {list.map((d) => (
-            <option key={d.id} value={d.id}>
-              {d.name}（{d._count?.cases ?? '未知'} 条用例）
-            </option>
-          ))}
-        </select>
-        {harnessDataset || !canWriteEval ? null : (
-          <Button
-            size="sm"
-            variant="outline"
-            aria-expanded={advanced}
-            onClick={() => setAdvanced((v) => !v)}
-          >
-            {advanced ? '收起高级模式' : '高级模式'}
+      {canWriteEval ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button onClick={() => setShowCreateWizard((v) => !v)}>
+            创建评测集
           </Button>
-        )}
-      </div>
-      {message ? (
+        </div>
+      ) : null}
+      {message && !selectedId ? (
         <div className="text-sm text-gray-600 dark:text-gray-300">
           {message}
         </div>
       ) : null}
 
+      {showCreateWizard && canWriteEval ? (
+        <DatasetCreateWizard
+          existingDatasets={list}
+          onCancel={() => setShowCreateWizard(false)}
+          onCreated={(created) => void handleDatasetCreated(created)}
+        />
+      ) : null}
+
+      {datasetsError ? (
+        <AiErrorBanner
+          message="数据集列表加载失败，请重试"
+          onRetry={() => void refreshDatasets()}
+        />
+      ) : list.length > 0 ? (
+        <DatasetListPanel
+          datasets={list}
+          selectedId={selectedId}
+          onSelect={selectDataset}
+        />
+      ) : null}
+
       {selectedId ? (
-        <div className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
-          <h3 className="text-sm font-semibold">
-            {selectedMeta?.name ?? ds?.name ?? '评测集'}
-            {harnessDataset ? (
-              <span className="ml-2 rounded border border-gray-200 px-1.5 py-0.5 text-xs font-normal text-gray-500 dark:border-white/10">
-                harness 数据集 · 只读
-              </span>
-            ) : null}
-          </h3>
-          <div className="mt-2 flex flex-wrap gap-6 text-sm">
-            <div>
-              <div className="text-xs text-gray-500">用例数</div>
-              <div className="font-medium">
-                {ds?.casesTotal ??
-                  ds?._count?.cases ??
-                  selectedMeta?._count?.cases ??
-                  ds?.cases?.length ??
-                  0}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs text-gray-500">运行次数</div>
-              <div className="font-medium">
-                {ds?._count?.runs ??
-                  ds?.runs?.length ??
-                  selectedMeta?._count?.runs ??
-                  0}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs text-gray-500">
-                {lastRun
-                  ? `最近一次${evalHeadline(lastRun).label}`
-                  : '最近一次通过率'}
-              </div>
-              <div className="font-medium">
-                {lastRun
-                  ? `${evalRateText(lastRun)}（${
-                      labelOf(RUN_STATUS_LABELS, lastRun.status) || '-'
-                    }）`
-                  : '-'}
-              </div>
-            </div>
-          </div>
-          {(ds?.runs ?? []).length > 0 ? (
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-500">
-              <span>最近运行</span>
-              {(ds?.runs ?? []).slice(0, 5).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={
-                    runId === item.id
-                      ? 'rounded border border-primary-500 px-1.5 py-0.5 text-primary-600 dark:border-primary-400 dark:text-primary-300'
-                      : 'rounded border px-1.5 py-0.5 hover:border-primary-400 dark:border-white/10'
-                  }
-                  onClick={() => {
-                    setRunId(item.id);
-                    setPollRun(false);
-                  }}
-                >
-                  <span className="font-mono">{item.id.slice(0, 8)}</span> ·{' '}
-                  {labelOf(RUN_STATUS_LABELS, item.status) || item.status} ·{' '}
-                  {evalRateText(item)}
-                </button>
-              ))}
-            </div>
-          ) : null}
-          {harnessDataset ? (
-            <div className="mt-3 rounded-lg border border-gray-100 bg-gray-50 p-3 text-xs text-gray-600 dark:border-white/10 dark:bg-gray-800 dark:text-gray-300">
-              该数据集由 harness
-              生成，只读。回归验证请在仓库根目录执行子集命令，或走 CI。
-            </div>
-          ) : (
-            <div
-              id="eval-start-controls"
-              className="mt-3 flex flex-wrap items-end gap-2"
-            >
-              <label className="flex flex-col gap-1 text-xs text-gray-500">
-                评测模式
-                <select
-                  aria-label="评测模式"
-                  className="rounded-lg border px-3 py-2 text-sm text-gray-900 dark:border-white/10 dark:bg-gray-800 dark:text-gray-100"
-                  value={mode}
-                  onChange={(e) =>
-                    setMode(e.target.value === 'LIVE' ? 'LIVE' : 'STORED')
-                  }
-                >
-                  <option value="STORED">历史回答</option>
-                  <option value="LIVE">实时跑 AI</option>
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-xs text-gray-500">
-                对比基线（可选）
-                <select
-                  aria-label="对比基线"
-                  className="rounded-lg border px-3 py-2 text-sm text-gray-900 dark:border-white/10 dark:bg-gray-800 dark:text-gray-100"
-                  value={baselineRunId}
-                  onChange={(e) => setBaselineRunId(e.target.value)}
-                >
-                  <option value="">不对比基线</option>
-                  {completedRuns.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {/* 时间·模式·用例数·指标 + 当前基线标记：运营无需认 runId。 */}
-                      {evalRunOptionLabel(item)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {canWriteEval ? (
-                <Button size="sm" onClick={start} disabled={starting}>
-                  {starting ? '启动中…' : '启动批量评测'}
-                </Button>
+        <DatasetDetailDrawer
+          open
+          title={selectedMeta?.name ?? ds?.name ?? '评测集'}
+          badge={
+            <>
+              {harnessDataset ? (
+                <span className="rounded border border-gray-200 px-1.5 py-0.5 text-xs font-normal text-gray-500 dark:border-white/10">
+                  harness 数据集 · 只读
+                </span>
+              ) : frozenDataset ? (
+                <span className="rounded border border-amber-200 px-1.5 py-0.5 text-xs font-normal text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
+                  冻结集 · 只读
+                </span>
               ) : null}
-            </div>
-          )}
-        </div>
-      ) : null}
-
-      {selectedId && advanced && !harnessDataset && canWriteEval ? (
-        <div className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
-          <h3 className="mb-2 text-sm font-semibold">
-            高级模式：导入用例（JSON 数组）
-          </h3>
-          <textarea
-            aria-label="评测用例 JSON"
-            className="h-40 w-full rounded-lg border p-2 font-mono text-xs dark:border-white/10 dark:bg-gray-800"
-            value={casesJson}
-            onChange={(e) => setCasesJson(e.target.value)}
-          />
-          <div className="mt-2 flex gap-2">
-            <Button size="sm" onClick={addCases}>
-              导入用例
-            </Button>
-          </div>
-          <p className="mt-2 text-xs text-gray-500">
-            每条格式：
-            {`{"question":"...","answer":"...","expect":{"mustMention":["..."]}}`}
-          </p>
-        </div>
-      ) : null}
-
-      {selectedId && ds ? (
-        <div className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold">
-              用例（{knownCasesTotal(ds) ?? '未知'}）
-            </h3>
-            {canWriteEval && !harnessDataset ? (
-              <label className="flex items-center gap-1 text-xs text-gray-500">
-                <input
-                  type="checkbox"
-                  checked={showDeleted}
-                  onChange={(e) => setShowDeleted(e.target.checked)}
-                />
-                显示已删除
-              </label>
-            ) : null}
-          </div>
-          <div className="max-h-52 space-y-2 overflow-y-auto text-xs">
-            {knownCasesTotal(ds) === 0 ? (
-              <div className="text-gray-400">
-                暂无用例，可在高级模式中导入。
+            </>
+          }
+          banner={
+            message ? (
+              <div className="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2 text-sm text-gray-600 dark:border-white/10 dark:bg-gray-800 dark:text-gray-300">
+                {message}
               </div>
-            ) : (
-              (ds.cases ?? []).map((c: any) => (
-                <div
-                  key={c.id}
-                  className="rounded-lg border p-2 dark:border-white/10"
-                >
-                  <div className="font-medium">
-                    {c.question}
-                    {c.isDeleted ? (
-                      <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[11px] text-red-700 dark:bg-red-500/10 dark:text-red-300">
-                        已删除
-                      </span>
-                    ) : null}
-                    {typeof c.version === 'number' ? (
-                      <span className="ml-2 text-[11px] text-gray-400">
-                        v{c.version}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="text-gray-500">{c.answer}</div>
-                  {c.expectedAnswer ? (
-                    <div className="mt-1 text-gray-500">
-                      预期答案：{c.expectedAnswer}
+            ) : null
+          }
+          onClose={() => {
+            setSelectedId('');
+            setCaseForm(null);
+            setAdvanced(false);
+            setDeleteConfirmOpen(false);
+          }}
+          tabs={[
+            {
+              key: 'overview',
+              label: '概览',
+              content: (
+                <div className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
+                  {frozenDataset ? (
+                    <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                      数据集已冻结（只读），请克隆为新数据集后再修改。
                     </div>
                   ) : null}
-                  {Array.isArray(c.tags) && c.tags.length > 0 ? (
-                    <div className="mt-1 text-gray-400">
-                      标签：{c.tags.join('、')}
-                    </div>
-                  ) : null}
-                  <div className="mt-1 text-gray-500">
-                    判分条件（expect）：
-                    {expectationText(c) || '未填写'}
-                    {c.source === 'feedback' ? ' · 来源：反馈' : ''}
-                  </div>
-                  {expectationConditions(c).length > 0 ? (
-                    <div className="mt-1 text-gray-500">
-                      {expectationConditions(c).join(' · ')}
-                    </div>
-                  ) : null}
-                  {c.expected != null ? (
-                    <div className="mt-1 text-gray-400">
-                      兼容字段 expected（只读）：{expectedText(c)}
-                    </div>
-                  ) : null}
-                  {expectEdit && expectEdit.caseId === c.id ? (
-                    <div className="mt-2 space-y-1">
-                      <textarea
-                        aria-label="必含关键词"
-                        className="h-24 w-full rounded-lg border p-2 text-xs dark:border-white/10 dark:bg-gray-800"
-                        maxLength={
-                          EVAL_INPUT_LIMITS.mustMention *
-                          (EVAL_INPUT_LIMITS.mustMentionLength + 1)
-                        }
-                        value={expectEdit.text}
-                        onChange={(e) =>
-                          setExpectEdit({
-                            caseId: c.id,
-                            text: e.target.value,
-                          })
-                        }
-                      />
-                      <div className="text-gray-500">
-                        每行一条，最多 {EVAL_INPUT_LIMITS.mustMention} 条、每条{' '}
-                        {EVAL_INPUT_LIMITS.mustMentionLength} 字符
-                      </div>
-                      <div className="flex gap-2">
-                        <Button size="sm" onClick={() => void saveExpect(c)}>
-                          保存判分条件
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setExpectEdit(null)}
-                        >
-                          取消
-                        </Button>
-                      </div>
-                    </div>
-                  ) : null}
-                  {caseEdit && caseEdit.caseId === c.id ? (
-                    <div className="mt-2 space-y-2 rounded-lg border border-blue-200 p-2 dark:border-blue-500/30">
-                      <label className="block text-gray-600 dark:text-gray-300">
-                        题干
-                        <input
-                          aria-label="用例题干"
-                          className="mt-1 w-full rounded border px-2 py-1 dark:bg-gray-800"
-                          value={caseEdit.question}
-                          onChange={(e) =>
-                            setCaseEdit((prev) =>
-                              prev
-                                ? { ...prev, question: e.target.value }
-                                : prev,
-                            )
-                          }
-                        />
-                      </label>
-                      <label className="block text-gray-600 dark:text-gray-300">
-                        预期答案
-                        <textarea
-                          aria-label="预期答案"
-                          className="mt-1 h-20 w-full rounded border p-2 dark:bg-gray-800"
-                          maxLength={4000}
-                          value={caseEdit.expectedAnswer}
-                          onChange={(e) =>
-                            setCaseEdit((prev) =>
-                              prev
-                                ? { ...prev, expectedAnswer: e.target.value }
-                                : prev,
-                            )
-                          }
-                        />
-                      </label>
-                      <label className="block text-gray-600 dark:text-gray-300">
-                        标签（逗号或换行分隔）
-                        <input
-                          aria-label="用例标签"
-                          className="mt-1 w-full rounded border px-2 py-1 dark:bg-gray-800"
-                          value={caseEdit.tags}
-                          onChange={(e) =>
-                            setCaseEdit((prev) =>
-                              prev ? { ...prev, tags: e.target.value } : prev,
-                            )
-                          }
-                        />
-                      </label>
-                      <label className="block text-gray-600 dark:text-gray-300">
-                        判分条件（每行一条必含关键词）
-                        <textarea
-                          aria-label="用例必含关键词"
-                          className="mt-1 h-20 w-full rounded border p-2 dark:bg-gray-800"
-                          value={caseEdit.mustMention}
-                          onChange={(e) =>
-                            setCaseEdit((prev) =>
-                              prev
-                                ? { ...prev, mustMention: e.target.value }
-                                : prev,
-                            )
-                          }
-                        />
-                      </label>
-                      <label className="block text-gray-600 dark:text-gray-300">
-                        变更原因（写入审计）
-                        <input
-                          aria-label="用例变更原因"
-                          className="mt-1 w-full rounded border px-2 py-1 dark:bg-gray-800"
-                          value={caseEdit.reason}
-                          onChange={(e) =>
-                            setCaseEdit((prev) =>
-                              prev ? { ...prev, reason: e.target.value } : prev,
-                            )
-                          }
-                        />
-                      </label>
-                      <div className="flex gap-2">
-                        <Button size="sm" onClick={() => void saveCase()}>
-                          保存用例
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setCaseEdit(null)}
-                        >
-                          取消
-                        </Button>
-                      </div>
-                    </div>
-                  ) : null}
-                  {caseVersions?.caseId === c.id ? (
-                    <div className="mt-2 space-y-1 rounded-lg border p-2 dark:border-white/10">
+                  <div className="mt-2 flex flex-wrap gap-6 text-sm">
+                    <div>
+                      <div className="text-xs text-gray-500">用例数</div>
                       <div className="font-medium">
-                        版本历史（当前 v{caseVersions!.data.currentVersion}）
+                        {ds?.casesTotal ??
+                          ds?._count?.cases ??
+                          selectedMeta?._count?.cases ??
+                          ds?.cases?.length ??
+                          0}
                       </div>
-                      {caseVersions!.data.versions.map((version) => (
-                        <div key={version.id} className="text-gray-500">
-                          v{version.version} · {version.question}
-                          <span className="ml-2 text-gray-400">
-                            {new Date(version.validFrom).toLocaleString()} –{' '}
-                            {version.validTo
-                              ? new Date(version.validTo).toLocaleString()
-                              : '至今'}
-                          </span>
-                        </div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-gray-500">运行次数</div>
+                      <div className="font-medium">
+                        {ds?._count?.runs ??
+                          ds?.runs?.length ??
+                          selectedMeta?._count?.runs ??
+                          0}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-xs text-gray-500">
+                        {lastRun
+                          ? `最近一次${evalHeadline(lastRun).label}`
+                          : '最近一次通过率'}
+                      </div>
+                      <div className="font-medium">
+                        {lastRun
+                          ? `${evalRateText(lastRun)}（${
+                              labelOf(RUN_STATUS_LABELS, lastRun.status) || '-'
+                            }）`
+                          : '-'}
+                      </div>
+                    </div>
+                  </div>
+                  {canWriteEval ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={protectedDeleteReason !== null}
+                        onClick={() => setDeleteConfirmOpen(true)}
+                      >
+                        删除数据集
+                      </Button>
+                      {protectedDeleteReason ? (
+                        <span className="text-xs text-gray-500">
+                          {protectedDeleteReason}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {(ds?.runs ?? []).length > 0 ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-500">
+                      <span>最近运行</span>
+                      {(ds?.runs ?? []).slice(0, 5).map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={
+                            runId === item.id
+                              ? 'rounded border border-primary-500 px-1.5 py-0.5 text-primary-600 dark:border-primary-400 dark:text-primary-300'
+                              : 'rounded border px-1.5 py-0.5 hover:border-primary-400 dark:border-white/10'
+                          }
+                          onClick={() => {
+                            setRunId(item.id);
+                            setPollRun(false);
+                          }}
+                        >
+                          <span className="font-mono">
+                            {item.id.slice(0, 8)}
+                          </span>{' '}
+                          ·{' '}
+                          {labelOf(RUN_STATUS_LABELS, item.status) ||
+                            item.status}{' '}
+                          · {evalRateText(item)}
+                        </button>
                       ))}
                     </div>
-                  ) : null}{' '}
-                  {caseVersionsLoading && !caseVersions ? (
-                    <div className="mt-1 text-gray-400">版本历史加载中…</div>
                   ) : null}
-                  {caseVersionsError ? (
-                    <div className="mt-1 text-red-600 dark:text-red-300">
-                      {caseVersionsError}
+                  {harnessDataset ? (
+                    <div className="mt-3 rounded-lg border border-gray-100 bg-gray-50 p-3 text-xs text-gray-600 dark:border-white/10 dark:bg-gray-800 dark:text-gray-300">
+                      该数据集由 harness
+                      生成，只读。回归验证请在仓库根目录执行子集命令，或走 CI。
+                    </div>
+                  ) : (
+                    <div
+                      id="eval-start-controls"
+                      className="mt-3 flex flex-wrap items-end gap-2"
+                    >
+                      <label className="flex flex-col gap-1 text-xs text-gray-500">
+                        评测模式
+                        <select
+                          aria-label="评测模式"
+                          className="rounded-lg border px-3 py-2 text-sm text-gray-900 dark:border-white/10 dark:bg-gray-800 dark:text-gray-100"
+                          value={mode}
+                          onChange={(e) =>
+                            setMode(
+                              e.target.value === 'LIVE' ? 'LIVE' : 'STORED',
+                            )
+                          }
+                        >
+                          <option value="STORED">历史回答</option>
+                          <option value="LIVE">实时跑 AI</option>
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1 text-xs text-gray-500">
+                        对比基线（可选）
+                        <select
+                          aria-label="对比基线"
+                          className="rounded-lg border px-3 py-2 text-sm text-gray-900 dark:border-white/10 dark:bg-gray-800 dark:text-gray-100"
+                          value={baselineRunId}
+                          onChange={(e) => setBaselineRunId(e.target.value)}
+                        >
+                          <option value="">不对比基线</option>
+                          {completedRuns.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {/* 时间·模式·用例数·指标 + 当前基线标记：运营无需认 runId。 */}
+                              {evalRunOptionLabel(item)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {canWriteEval ? (
+                        <Button size="sm" onClick={start} disabled={starting}>
+                          {starting ? '启动中…' : '启动批量评测'}
+                        </Button>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              ),
+            },
+            {
+              key: 'cases',
+              label: '用例',
+              content: (
+                <div className="space-y-4">
+                  {ds && caseForm && canWriteEval && !datasetReadOnly ? (
+                    <div className="rounded-xl border border-blue-200 bg-white p-4 dark:border-blue-500/30 dark:bg-gray-900">
+                      <h3 className="mb-2 text-sm font-semibold">
+                        {caseForm.mode === 'edit'
+                          ? '编辑用例（Schema 表单）'
+                          : caseForm.mode === 'copy'
+                            ? '复制用例'
+                            : '新增用例'}
+                      </h3>
+                      <SchemaCaseForm
+                        schema={
+                          ds.inputSchema ?? selectedMeta?.inputSchema ?? null
+                        }
+                        value={caseForm.value}
+                        onChange={(next) =>
+                          setCaseForm((prev) =>
+                            prev ? { ...prev, value: next } : prev,
+                          )
+                        }
+                        onSubmit={(next) => void saveCaseForm(next)}
+                        submitLabel="保存用例"
+                        submitting={caseFormSaving}
+                        onCancel={() => setCaseForm(null)}
+                      />
+                      {caseForm.mode === 'edit' ? (
+                        <label className="mt-2 block text-xs text-gray-600 dark:text-gray-300">
+                          变更原因（写入审计）
+                          <input
+                            aria-label="结构化编辑变更原因"
+                            className="mt-1 w-full rounded-lg border px-2 py-1 text-sm dark:border-white/10 dark:bg-gray-800"
+                            value={caseForm.reason}
+                            onChange={(e) =>
+                              setCaseForm((prev) =>
+                                prev
+                                  ? { ...prev, reason: e.target.value }
+                                  : prev,
+                              )
+                            }
+                          />
+                        </label>
+                      ) : null}
                     </div>
                   ) : null}
-                  <div className="mt-1 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      className="text-primary-600 hover:underline"
-                      onClick={() => void toggleCaseVersions(c)}
-                    >
-                      {caseVersions?.caseId === c.id ? '收起版本' : '版本历史'}
-                    </button>
-                    {canWriteEval && !harnessDataset ? (
-                      c.isDeleted ? (
-                        <button
-                          type="button"
-                          className="text-primary-600 hover:underline"
-                          onClick={() => void restoreCase(c)}
-                        >
-                          恢复
-                        </button>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className="text-primary-600 hover:underline"
-                            onClick={() => openCaseEditor(c)}
-                          >
-                            编辑用例
-                          </button>
-                          <button
-                            type="button"
-                            className="text-primary-600 hover:underline"
-                            onClick={() => openExpectEditor(c)}
-                          >
-                            编辑期望
-                          </button>
-                          <button
-                            type="button"
-                            className="text-red-600 hover:underline"
-                            onClick={() => void removeCase(c)}
-                          >
-                            删除
-                          </button>
-                        </>
-                      )
-                    ) : null}
-                  </div>
+                  {ds ? (
+                    <div className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-semibold">
+                          用例（{knownCasesTotal(ds) ?? '未知'}）
+                        </h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {canWriteEval && !datasetReadOnly ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                setCaseForm({
+                                  mode: 'create',
+                                  value: {},
+                                  reason: '',
+                                })
+                              }
+                            >
+                              新增用例
+                            </Button>
+                          ) : null}
+                          {canWriteEval && !datasetReadOnly ? (
+                            <label className="flex items-center gap-1 text-xs text-gray-500">
+                              <input
+                                type="checkbox"
+                                checked={showDeleted}
+                                onChange={(e) =>
+                                  setShowDeleted(e.target.checked)
+                                }
+                              />
+                              显示已删除
+                            </label>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="space-y-2 text-xs">
+                        {knownCasesTotal(ds) === 0 ? (
+                          <div className="text-gray-400">
+                            暂无用例，可在高级模式中导入。
+                          </div>
+                        ) : (
+                          (ds.cases ?? []).map((c: any) => (
+                            <div
+                              key={c.id}
+                              className="rounded-lg border p-2 dark:border-white/10"
+                            >
+                              <div className="font-medium">
+                                {c.question}
+                                {c.isDeleted ? (
+                                  <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[11px] text-red-700 dark:bg-red-500/10 dark:text-red-300">
+                                    已删除
+                                  </span>
+                                ) : null}
+                                {typeof c.version === 'number' ? (
+                                  <span className="ml-2 text-[11px] text-gray-400">
+                                    v{c.version}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="text-gray-500">{c.answer}</div>
+                              {c.expectedAnswer ? (
+                                <div className="mt-1 text-gray-500">
+                                  预期答案：{c.expectedAnswer}
+                                </div>
+                              ) : null}
+                              {Array.isArray(c.tags) && c.tags.length > 0 ? (
+                                <div className="mt-1 text-gray-400">
+                                  标签：{c.tags.join('、')}
+                                </div>
+                              ) : null}
+                              <div className="mt-1 text-gray-500">
+                                判分条件（expect）：
+                                {expectationText(c) || '未填写'}
+                                {` · 来源：${caseSourceLabel(c.source)}`}
+                                {c.externalKey
+                                  ? ` · 外部键：${c.externalKey}`
+                                  : ''}
+                              </div>
+                              {expectationConditions(c).length > 0 ? (
+                                <div className="mt-1 text-gray-500">
+                                  {expectationConditions(c).join(' · ')}
+                                </div>
+                              ) : null}
+                              {c.expected != null ? (
+                                <div className="mt-1 text-gray-400">
+                                  兼容字段 expected（只读）：{expectedText(c)}
+                                </div>
+                              ) : null}
+                              {expectEdit && expectEdit.caseId === c.id ? (
+                                <div className="mt-2 space-y-1">
+                                  <textarea
+                                    aria-label="必含关键词"
+                                    className="h-24 w-full rounded-lg border p-2 text-xs dark:border-white/10 dark:bg-gray-800"
+                                    maxLength={
+                                      EVAL_INPUT_LIMITS.mustMention *
+                                      (EVAL_INPUT_LIMITS.mustMentionLength + 1)
+                                    }
+                                    value={expectEdit.text}
+                                    onChange={(e) =>
+                                      setExpectEdit({
+                                        caseId: c.id,
+                                        text: e.target.value,
+                                      })
+                                    }
+                                  />
+                                  <div className="text-gray-500">
+                                    每行一条，最多{' '}
+                                    {EVAL_INPUT_LIMITS.mustMention} 条、每条{' '}
+                                    {EVAL_INPUT_LIMITS.mustMentionLength} 字符
+                                  </div>
+                                  <div className="flex gap-2">
+                                    <Button
+                                      size="sm"
+                                      onClick={() => void saveExpect(c)}
+                                    >
+                                      保存判分条件
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => setExpectEdit(null)}
+                                    >
+                                      取消
+                                    </Button>
+                                  </div>
+                                </div>
+                              ) : null}
+                              {caseEdit && caseEdit.caseId === c.id ? (
+                                <div className="mt-2 space-y-2 rounded-lg border border-blue-200 p-2 dark:border-blue-500/30">
+                                  <label className="block text-gray-600 dark:text-gray-300">
+                                    题干
+                                    <input
+                                      aria-label="用例题干"
+                                      className="mt-1 w-full rounded border px-2 py-1 dark:bg-gray-800"
+                                      value={caseEdit.question}
+                                      onChange={(e) =>
+                                        setCaseEdit((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                question: e.target.value,
+                                              }
+                                            : prev,
+                                        )
+                                      }
+                                    />
+                                  </label>
+                                  <label className="block text-gray-600 dark:text-gray-300">
+                                    预期答案
+                                    <textarea
+                                      aria-label="预期答案"
+                                      className="mt-1 h-20 w-full rounded border p-2 dark:bg-gray-800"
+                                      maxLength={4000}
+                                      value={caseEdit.expectedAnswer}
+                                      onChange={(e) =>
+                                        setCaseEdit((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                expectedAnswer: e.target.value,
+                                              }
+                                            : prev,
+                                        )
+                                      }
+                                    />
+                                  </label>
+                                  <label className="block text-gray-600 dark:text-gray-300">
+                                    标签（逗号或换行分隔）
+                                    <input
+                                      aria-label="用例标签"
+                                      className="mt-1 w-full rounded border px-2 py-1 dark:bg-gray-800"
+                                      value={caseEdit.tags}
+                                      onChange={(e) =>
+                                        setCaseEdit((prev) =>
+                                          prev
+                                            ? { ...prev, tags: e.target.value }
+                                            : prev,
+                                        )
+                                      }
+                                    />
+                                  </label>
+                                  <label className="block text-gray-600 dark:text-gray-300">
+                                    判分条件（每行一条必含关键词）
+                                    <textarea
+                                      aria-label="用例必含关键词"
+                                      className="mt-1 h-20 w-full rounded border p-2 dark:bg-gray-800"
+                                      value={caseEdit.mustMention}
+                                      onChange={(e) =>
+                                        setCaseEdit((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                mustMention: e.target.value,
+                                              }
+                                            : prev,
+                                        )
+                                      }
+                                    />
+                                  </label>
+                                  <label className="block text-gray-600 dark:text-gray-300">
+                                    变更原因（写入审计）
+                                    <input
+                                      aria-label="用例变更原因"
+                                      className="mt-1 w-full rounded border px-2 py-1 dark:bg-gray-800"
+                                      value={caseEdit.reason}
+                                      onChange={(e) =>
+                                        setCaseEdit((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                reason: e.target.value,
+                                              }
+                                            : prev,
+                                        )
+                                      }
+                                    />
+                                  </label>
+                                  <div className="flex gap-2">
+                                    <Button
+                                      size="sm"
+                                      onClick={() => void saveCase()}
+                                    >
+                                      保存用例
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => setCaseEdit(null)}
+                                    >
+                                      取消
+                                    </Button>
+                                  </div>
+                                </div>
+                              ) : null}
+                              {caseVersions?.caseId === c.id ? (
+                                <div className="mt-2 space-y-1 rounded-lg border p-2 dark:border-white/10">
+                                  <div className="font-medium">
+                                    版本历史（当前 v
+                                    {caseVersions!.data.currentVersion}）
+                                  </div>
+                                  {caseVersions!.data.versions.map(
+                                    (version) => (
+                                      <div
+                                        key={version.id}
+                                        className="text-gray-500"
+                                      >
+                                        v{version.version} · {version.question}
+                                        <span className="ml-2 text-gray-400">
+                                          {new Date(
+                                            version.validFrom,
+                                          ).toLocaleString()}{' '}
+                                          –{' '}
+                                          {version.validTo
+                                            ? new Date(
+                                                version.validTo,
+                                              ).toLocaleString()
+                                            : '至今'}
+                                        </span>
+                                      </div>
+                                    ),
+                                  )}
+                                </div>
+                              ) : null}{' '}
+                              {caseVersionsLoading && !caseVersions ? (
+                                <div className="mt-1 text-gray-400">
+                                  版本历史加载中…
+                                </div>
+                              ) : null}
+                              {caseVersionsError ? (
+                                <div className="mt-1 text-red-600 dark:text-red-300">
+                                  {caseVersionsError}
+                                </div>
+                              ) : null}
+                              <div className="mt-1 flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  className="text-primary-600 hover:underline"
+                                  onClick={() => void toggleCaseVersions(c)}
+                                >
+                                  {caseVersions?.caseId === c.id
+                                    ? '收起版本'
+                                    : '版本历史'}
+                                </button>
+                                {canWriteEval && !datasetReadOnly ? (
+                                  c.isDeleted ? (
+                                    <button
+                                      type="button"
+                                      className="text-primary-600 hover:underline"
+                                      onClick={() => void restoreCase(c)}
+                                    >
+                                      恢复
+                                    </button>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="text-primary-600 hover:underline"
+                                        onClick={() => openCaseEditor(c)}
+                                      >
+                                        编辑用例
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="text-primary-600 hover:underline"
+                                        onClick={() =>
+                                          setCaseForm({
+                                            mode: 'copy',
+                                            value: caseFormValueFrom(c, true),
+                                            reason: '',
+                                          })
+                                        }
+                                      >
+                                        复制用例
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="text-primary-600 hover:underline"
+                                        onClick={() =>
+                                          setCaseForm({
+                                            mode: 'edit',
+                                            caseId: c.id,
+                                            version:
+                                              typeof c.version === 'number'
+                                                ? c.version
+                                                : 1,
+                                            value: caseFormValueFrom(c, false),
+                                            reason: '',
+                                          })
+                                        }
+                                      >
+                                        结构化编辑
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="text-primary-600 hover:underline"
+                                        onClick={() => openExpectEditor(c)}
+                                      >
+                                        编辑期望
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="text-red-600 hover:underline"
+                                        onClick={() => void removeCase(c)}
+                                      >
+                                        删除
+                                      </button>
+                                    </>
+                                  )
+                                ) : null}
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                      <ResultPager
+                        page={casesPage}
+                        total={knownCasesTotal(ds)}
+                        onChange={setCasesPage}
+                      />
+                    </div>
+                  ) : null}
                 </div>
-              ))
-            )}
-          </div>
-          <ResultPager
-            page={casesPage}
-            total={knownCasesTotal(ds)}
-            onChange={setCasesPage}
-          />
-        </div>
+              ),
+            },
+            {
+              key: 'import',
+              label: '导入',
+              content: (
+                <div className="space-y-3">
+                  {canWriteEval && !datasetReadOnly ? (
+                    <div className="flex justify-end">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        aria-expanded={advanced}
+                        onClick={() => setAdvanced((v) => !v)}
+                      >
+                        {advanced ? '收起高级模式' : '高级模式'}
+                      </Button>
+                    </div>
+                  ) : null}
+                  {ds ? (
+                    <DatasetImportPanel
+                      datasetId={selectedId}
+                      schema={
+                        ds.inputSchema ?? selectedMeta?.inputSchema ?? null
+                      }
+                      activeVersionId={
+                        ds.activeVersionId ??
+                        selectedMeta?.activeVersionId ??
+                        null
+                      }
+                      canWrite={canWriteEval}
+                      readOnly={datasetReadOnly}
+                      readOnlyReason={
+                        harnessDataset
+                          ? 'harness 数据集只读，无法导入用例'
+                          : readOnlyReason
+                      }
+                      onImported={() => {
+                        void refreshDataset();
+                        setMessage('用例已导入');
+                      }}
+                    />
+                  ) : null}
+                  {advanced && !datasetReadOnly && canWriteEval ? (
+                    <div className="rounded-xl border border-gray-100 bg-white p-4 dark:border-white/10 dark:bg-gray-900">
+                      <h3 className="mb-2 text-sm font-semibold">
+                        高级模式：导入用例（JSON 数组）
+                      </h3>
+                      <textarea
+                        aria-label="评测用例 JSON"
+                        className="h-40 w-full rounded-lg border p-2 font-mono text-xs dark:border-white/10 dark:bg-gray-800"
+                        value={casesJson}
+                        onChange={(e) => setCasesJson(e.target.value)}
+                      />
+                      <div className="mt-2 flex gap-2">
+                        <Button size="sm" onClick={addCases}>
+                          导入用例
+                        </Button>
+                      </div>
+                      <p className="mt-2 text-xs text-gray-500">
+                        每条格式：
+                        {`{"question":"...","answer":"...","expect":{"mustMention":["..."]}}`}
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
+              ),
+            },
+            {
+              key: 'publish',
+              label: '发布与版本',
+              content: (
+                <>
+                  {ds || selectedMeta ? (
+                    <DatasetPublishPanel
+                      datasetId={selectedId}
+                      activeVersionId={
+                        ds?.activeVersionId ??
+                        selectedMeta?.activeVersionId ??
+                        null
+                      }
+                      canWrite={canWriteEval}
+                      readOnly={datasetReadOnly}
+                      readOnlyReason={
+                        harnessDataset
+                          ? 'harness 数据集只读，无法发布或回滚版本'
+                          : readOnlyReason
+                      }
+                      onChanged={() => {
+                        void refreshDataset();
+                        void refreshDatasets();
+                      }}
+                    />
+                  ) : null}
+                </>
+              ),
+            },
+          ]}
+        />
       ) : null}
-
       {sampleCalibrationCard ? (
         <div
           data-testid="sample-calibration"
@@ -1824,21 +2245,9 @@ export function EvalPanel() {
           </div>
 
           {sampleCalibrationCard.disagreements.length > 0 ? (
-            <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs text-gray-600 dark:text-gray-300">
-              {sampleCalibrationCard.disagreements.map((item) => (
-                <li
-                  key={`${item.conversationId ?? item.caseId}-${item.labelerId}`}
-                >
-                  会话{' '}
-                  <span className="font-mono">
-                    {item.conversationId ?? item.caseId}
-                  </span>
-                  ：判官 {item.judgeVerdict} / 人工 {item.humanCorrectness}
-                  {item.judgeReason ? ` · 判官理由：${item.judgeReason}` : ''}
-                  {item.humanComment ? ` · 人工备注：${item.humanComment}` : ''}
-                </li>
-              ))}
-            </ul>
+            <CalibrationDisagreementList
+              disagreements={sampleCalibrationCard.disagreements}
+            />
           ) : null}
           <div className="mt-1 text-xs text-gray-400">
             {sampleCalibrationCard.note}
@@ -2216,25 +2625,9 @@ export function EvalPanel() {
                 ) : null}
               </div>
               {calibrationCard.disagreements.length > 0 ? (
-                <ul className="mt-2 space-y-1 text-xs text-gray-600 dark:text-gray-300">
-                  {calibrationCard.disagreements.map((item) => (
-                    <li key={`${item.caseId}-${item.labelerId}`}>
-                      用例 <span className="font-mono">{item.caseId}</span>
-                      ：判官{' '}
-                      {RESULT_VERDICT_LABELS[item.judgeVerdict] ??
-                        item.judgeVerdict}{' '}
-                      / 人工{' '}
-                      {RESULT_VERDICT_LABELS[item.humanCorrectness] ??
-                        item.humanCorrectness}
-                      {item.judgeReason
-                        ? ` · 判官理由：${item.judgeReason}`
-                        : ''}
-                      {item.humanComment
-                        ? ` · 人工备注：${item.humanComment}`
-                        : ''}
-                    </li>
-                  ))}
-                </ul>
+                <CalibrationDisagreementList
+                  disagreements={calibrationCard.disagreements}
+                />
               ) : null}
               <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-gray-400">
                 <span>判官结论来源：本次运行结果</span>
@@ -2519,6 +2912,45 @@ export function EvalPanel() {
               {JSON.stringify(runData, null, 2)}
             </pre>
           </details>
+        </div>
+      ) : null}
+
+      {deleteConfirmOpen && selectedId ? (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4"
+          onClick={() => {
+            if (!deletingDataset) setDeleteConfirmOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="确认删除数据集"
+            className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl dark:bg-gray-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-semibold">确认删除数据集</h3>
+            <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
+              确定删除数据集「{deleteTargetName}」吗？该数据集共有{' '}
+              {selectedCaseCount}{' '}
+              条用例，删除后列表不再显示，历史运行与版本仍可查看。
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <Button
+                variant="outline"
+                disabled={deletingDataset}
+                onClick={() => setDeleteConfirmOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                disabled={deletingDataset}
+                onClick={() => void handleDeleteDataset()}
+              >
+                {deletingDataset ? '删除中…' : '确认删除'}
+              </Button>
+            </div>
+          </div>
         </div>
       ) : null}
     </section>

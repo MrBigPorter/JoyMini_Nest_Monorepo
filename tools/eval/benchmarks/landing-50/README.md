@@ -2,7 +2,7 @@
 
 冻结于 2026-12-11，代码 commit `c7488fc7`；知识库语料固定见 `corpus.json`。
 
-- 语料：`tools/eval/rag/golden.jsonl`（sha256 `df81faed…5d26d`）+ `tools/eval/rag/golden.realistic.jsonl`（sha256 `e13a7ce0…46f1ad`）
+- 语料来源：已发布数据集 `golden-kb`（首版由 `tools/eval/rag/golden.jsonl`（sha256 `df81faed…5d26d`）+ `golden.realistic.jsonl`（sha256 `e13a7ce0…46f1ad`）导入；运行只读已发布版本）
 - 组成：40 知识题（zh 16 / en 9 / mixed 15，覆盖 8 个域）+ 10 负样本（zh 5 / en 1 / mixed 4）
 - `ids.txt` 是唯一的题目清单；改题集 = 换一把尺子，前后数字不可比。
 - 前一轮人工核验过的 20 题全部保留在集合内，用于和 12/16 = 75% 的旧结果直接对照。
@@ -15,6 +15,9 @@ node tools/eval/e2e/benchmark.mjs --dry-run
 
 # 实质运行：账号/限流/报告目录沿用 run.mjs
 node tools/eval/e2e/benchmark.mjs
+
+# 钉住数据集版本 / 离线读缓存（默认数据集 golden-kb，经共享缓存读取）
+node tools/eval/e2e/benchmark.mjs --dataset golden-kb --version-id <versionId> --offline
 ```
 
 脚本会把「语料全集 − ids.txt」算成 `E2E_SKIP`，并固定 `E2E_KINDS=knowledge`（该值同时放行 kind=negative）、忽略外部 `E2E_LIMIT`。报告照常写到 `tools/eval/e2e/reports/<timestamp>/`。
@@ -64,6 +67,7 @@ console.log(JSON.stringify({ pinnedAt: fp.generatedAt,
 
 ```bash
 node tools/eval/benchmarks/landing-50/score.mjs
+node tools/eval/benchmarks/landing-50/score.mjs --dataset golden-kb --version-id <versionId> --offline
 ```
 
 输出主指标（知识题完全正确率、负样本通过率、Wilson 95% CI）、按语言/域分组和达标线。

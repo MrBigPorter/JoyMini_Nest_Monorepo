@@ -42,7 +42,10 @@ import urllib.request
 from pathlib import Path
 
 EVAL_DIR = Path(__file__).resolve().parent
-GOLDEN = EVAL_DIR / "golden" / "intent.jsonl"
+sys.path.insert(0, str(EVAL_DIR))
+import dataset_client  # noqa: E402
+
+DEFAULT_DATASET = "intent-golden"
 DEFAULT_BASE_URL = "http://localhost/api/v1"
 REQUEST_TIMEOUT_SEC = 30
 
@@ -50,20 +53,6 @@ REQUEST_TIMEOUT_SEC = 30
 def normalize(text: str) -> str:
     """去掉标点/空白并转小写，只保留可用于比较的字符。"""
     return "".join(ch for ch in text.lower() if ch.isalnum())
-
-
-def load_golden(path: Path) -> list[dict]:
-    cases = []
-    with path.open(encoding="utf-8") as f:
-        for lineno, raw in enumerate(f, 1):
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            try:
-                cases.append(json.loads(line))
-            except json.JSONDecodeError as e:
-                sys.exit(f"❌ {path}:{lineno} 不是合法 JSON：{e}")
-    return cases
 
 
 def load_remote_examples(base_url: str, token: str) -> list[dict]:
@@ -154,15 +143,27 @@ def find_issues(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--golden", type=Path, default=GOLDEN)
+    parser = dataset_client.make_dataset_parser(
+        "评测集查重（ai-quality-loop 1.3 / 1.4）",
+        DEFAULT_DATASET,
+        legacy_flags=("--golden",),
+    )
     parser.add_argument("--base-url", default=os.getenv("EVAL_BASE_URL", DEFAULT_BASE_URL))
     parser.add_argument("--against-api", action="store_true")
     parser.add_argument("--max-similarity", type=float, default=0.9)
     args = parser.parse_args()
 
-    cases = load_golden(args.golden)
-    print(f"题集：{args.golden}（{len(cases)} 条）")
+    try:
+        adapted = dataset_client.load_dataset_for_cli(
+            args, "intent", DEFAULT_DATASET
+        )
+    except dataset_client.DatasetClientError as error:
+        print(f"❌ 数据集加载失败：{error}")
+        return 1
+    cases = adapted.cases
+    dataset_name = adapted.provenance.get("datasetName") or adapted.dataset
+    print(f"题集：{dataset_name}（{len(cases)} 条）")
+    print(dataset_client.provenance_line(adapted.provenance))
 
     other: list[dict] = []
     if args.against_api:

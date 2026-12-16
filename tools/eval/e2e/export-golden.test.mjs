@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { parseGoldenLines } from "./cases.mjs";
@@ -39,6 +42,8 @@ function dbRows(items = GOLDENS) {
     id: `case-${index}`,
     externalKey: `knowledge:${item.id}`,
     question: item.query,
+    answer: "",
+    expect: {},
     expected: item.expectedDocIds,
     expectedAnswer: item.expectedAnswer,
     metadata: {
@@ -55,9 +60,26 @@ function fakeAdmin(rows) {
   return {
     async request(route) {
       if (route === "/v1/admin/ai-eval/datasets") {
-        return [{ id: "ds-1", name: "golden-kb" }];
+        return [
+          {
+            id: "ds-1",
+            name: "golden-kb",
+            activeVersionId: "dsv-1",
+          },
+        ];
       }
-      return { cases: rows, casesTotal: rows.length };
+      if (route === "/v1/admin/ai-eval/config/datasets/ds-1/versions/active") {
+        return {
+          id: "dsv-1",
+          datasetId: "ds-1",
+          version: 1,
+          contentHash: "hash-v1",
+        };
+      }
+      if (route.startsWith("/v1/admin/ai-eval/config/datasets/ds-1/versions/dsv-1/cases?")) {
+        return { items: rows, total: rows.length, page: 1, pageSize: 200 };
+      }
+      throw new Error(`unexpected route ${route}`);
     },
   };
 }
@@ -87,11 +109,18 @@ test("buildGoldenExportText：按 id 排序，同一输入字节稳定", () => {
 });
 
 test("exportGolden：导出的 JSONL 可被重新解析并再次导入且不重复", async () => {
-  const result = await exportGolden({
-    admin: fakeAdmin(dbRows()),
-    datasetName: "golden-kb",
-    logger: { log() {} },
-  });
+  const cacheRoot = fs.mkdtempSync(path.join(os.tmpdir(), "eval-export-golden-"));
+  let result;
+  try {
+    result = await exportGolden({
+      admin: fakeAdmin(dbRows()),
+      datasetName: "golden-kb",
+      cacheRoot,
+      logger: { log() {} },
+    });
+  } finally {
+    fs.rmSync(cacheRoot, { recursive: true, force: true });
+  }
   assert.equal(result.rows, 2);
 
   const parsed = parseGoldenLines(result.text, { file: "export" });

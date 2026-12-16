@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { isDatasetFrozen } from '@api/common/ai/eval-dataset-governance';
 import { AuditLogService } from '@api/common/audit/audit-log.service';
 import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import {
@@ -848,7 +849,7 @@ export class AiFeedbackService {
 
       const dataset = await tx.aiEvalDataset.findUnique({
         where: { id: input.datasetId },
-        select: { id: true, name: true },
+        select: { id: true, name: true, metadata: true },
       });
       if (!dataset) {
         throw new NotFoundException('Eval dataset not found');
@@ -859,6 +860,11 @@ export class AiFeedbackService {
       ) {
         throw new BadRequestException(
           'External harness datasets are read-only; cannot add regression case',
+        );
+      }
+      if (isDatasetFrozen((dataset as { metadata?: unknown }).metadata)) {
+        throw new BadRequestException(
+          '数据集已冻结（只读），请克隆为新数据集后再添加回归用例',
         );
       }
 

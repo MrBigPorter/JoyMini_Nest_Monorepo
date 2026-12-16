@@ -5,8 +5,11 @@
  *   ../../node_modules/.bin/tsx --env-file=.env scripts/eval-conversation.ts \
  *     --selection ../../tools/eval/conversation/selection-2026-11-21.jsonl
  *
+ * 会话数据集通过共享缓存客户端读取（--dataset 默认 conversation-golden，
+ * 支持 --version-id / --offline）；selection 属于临时采样输入。
  * 不调用 LLM、不写业务表；只读 ChatMessage / AiTrace，输出 JSON + Markdown 报告。
  */
+import { execFileSync } from 'node:child_process';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PrismaClient } from '@prisma/client';
@@ -21,6 +24,11 @@ import {
   EvalFeedback,
   DEFAULT_MAX_LATENCY_MS,
 } from '../src/admin/ai-eval/evaluators/types';
+import {
+  buildConversationProvenance,
+  resolveConversationEvalArgs,
+  type ConversationDatasetProvenance,
+} from '../src/admin/ai-eval/conversation-eval-dataset';
 
 const prisma = new PrismaClient();
 
@@ -45,6 +53,13 @@ interface SelectionRow {
   intent: string;
   tags?: string[];
   note?: string;
+}
+
+interface DatasetCacheCliOutput {
+  path: string;
+  casesCount: number;
+  offline: boolean;
+  provenance: ConversationDatasetProvenance;
 }
 
 interface ConversationResult {
@@ -180,11 +195,13 @@ function buildMarkdown(
   slices: Record<string, SliceCounts>,
   datasetVersion: string,
   runId: string,
+  datasetProvenanceLine: string,
 ): string {
   const lines: string[] = [];
   lines.push(`# 多轮确定性评测 — ${runId}`);
   lines.push('');
   lines.push(`- datasetVersion: \`${datasetVersion}\``);
+  lines.push(`- ${datasetProvenanceLine}`);
   lines.push(`- 会话数: ${results.length}`);
   lines.push(
     `- drill 会话（不计入聚合）: ${results.filter((r) => r.drill).length}`,
@@ -257,6 +274,36 @@ function buildMarkdown(
   return lines.join('\n');
 }
 
+function loadConversationDataset(
+  root: string,
+  args: ReturnType<typeof resolveConversationEvalArgs>,
+): DatasetCacheCliOutput {
+  const cli = resolve(root, 'tools/eval/dataset-cache.mjs');
+  const cliArgs = [cli, '--dataset', args.datasetName];
+  if (args.versionId) cliArgs.push('--version-id', args.versionId);
+  if (args.offline) cliArgs.push('--offline');
+  try {
+    const stdout = execFileSync(process.execPath, cliArgs, {
+      cwd: root,
+      env: process.env,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const line = stdout.trim().split('\n').filter(Boolean).pop();
+    if (!line) throw new Error('dataset-cache 未输出结果');
+    return JSON.parse(line) as DatasetCacheCliOutput;
+  } catch (error) {
+    const stderr =
+      typeof (error as { stderr?: unknown }).stderr === 'string'
+        ? (error as { stderr: string }).stderr.trim()
+        : '';
+    throw new Error(
+      stderr ||
+        (error instanceof Error ? error.message : String(error)),
+    );
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const root = resolve(__dirname, '../../..');
@@ -272,10 +319,25 @@ async function main() {
     return resolve(root, value ?? fallback);
   };
 
-  const datasetArg = argValue('dataset');
-  const finalSelectionPath = datasetArg
-    ? resolve(root, datasetArg)
-    : pathArg('selection', 'tools/eval/conversation/selection-2026-11-21.jsonl');
+  const resolvedArgs = resolveConversationEvalArgs(args, {
+    env: process.env,
+    cwd: root,
+  });
+  if (resolvedArgs.legacySelection) {
+    console.warn(
+      `[eval] --dataset ${resolvedArgs.selectionPath} 按旧 selection 临时输入处理；` +
+        '新用法请改用 --selection <path>，--dataset 选择已发布数据集',
+    );
+  }
+  const datasetInfo = loadConversationDataset(root, resolvedArgs);
+  const provenance = datasetInfo.provenance;
+  console.log(
+    `[eval] 数据集 ${provenance.datasetName} v${provenance.version}` +
+      `（${provenance.versionId}，hash ${String(provenance.contentHash).slice(0, 12)}，` +
+      `${provenance.offline ? 'offline' : 'online'}，${datasetInfo.casesCount} 条）`,
+  );
+
+  const finalSelectionPath = resolve(root, resolvedArgs.selectionPath);
   const outDir = pathArg('out-dir', 'tools/eval/conversation/reports');
   const maxLatencyMs = Number(
     argValue('max-latency-ms') ?? DEFAULT_MAX_LATENCY_MS,
@@ -416,13 +478,20 @@ async function main() {
     throw new Error(`invalid --mode: ${mode}`);
   }
 
+  const selectionVersion = [...datasetVersions][0];
+  const provenanceFields = buildConversationProvenance(
+    provenance,
+    selectionVersion,
+  );
   const report = {
     runId,
-    datasetVersion: [...datasetVersions][0],
+    datasetVersion: selectionVersion,
+    ...provenanceFields,
     generatedAt: finishedAt,
     manifest: {
       runId,
-      datasetVersion: [...datasetVersions][0],
+      datasetVersion: selectionVersion,
+      ...provenanceFields,
       caseCount: results.length,
       repetitions: 1,
       model: 'stored-replay',
@@ -457,8 +526,9 @@ async function main() {
       gates,
       fairness,
       slices,
-      [...datasetVersions][0],
+      selectionVersion,
       runId,
+      `数据集 ${provenance.datasetName} v${provenance.version}（${provenance.versionId}，hash ${String(provenance.contentHash).slice(0, 12)}，${provenance.offline ? 'offline' : 'online'}）`,
     ),
     'utf8',
   );

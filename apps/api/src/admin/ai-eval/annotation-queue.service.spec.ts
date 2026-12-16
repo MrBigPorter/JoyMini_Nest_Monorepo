@@ -890,6 +890,22 @@ describe('AnnotationQueueService · 提升为校准样本', () => {
     });
   });
 
+  it('校准数据集冻结时拒绝提升且不写用例', async () => {
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'dataset-calibration',
+      metadata: { status: 'frozen' },
+    });
+
+    await expect(
+      service.promoteConversationTurn('admin-1', {
+        conversationId: 'conv-1',
+        turn: 1,
+        expect: '订单已发货',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.aiEvalCase.create).not.toHaveBeenCalled();
+  });
+
   it('首次提升冻结当轮问答并记录来源与审计', async () => {
     const result = await service.promoteConversationTurn('admin-1', {
       conversationId: 'conv-1',

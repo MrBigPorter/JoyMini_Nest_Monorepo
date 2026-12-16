@@ -14,7 +14,6 @@ RAG 检索离线评测（只依赖标准库）
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import statistics
@@ -27,34 +26,14 @@ from datetime import datetime
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-DEFAULT_GOLDEN = SCRIPT_DIR / "golden.jsonl"
+sys.path.insert(0, str(SCRIPT_DIR.parent))
+import dataset_client  # noqa: E402
+
+DEFAULT_DATASET = "golden-kb"
 REPORT_DIR = SCRIPT_DIR / "reports"
 DEFAULT_BASE_URL = "http://localhost/api/v1"
 # 全局限流 60 次/分钟；每题 2 次请求，1.1s 间隔可稳定落在限流以下。
 DEFAULT_DELAY = 1.1
-
-
-def load_golden(path: Path) -> list[dict]:
-    items: list[dict] = []
-    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        line = line.strip()
-        if not line:
-            continue
-        item = json.loads(line)
-        source_type = item.get("sourceType", "typical")
-        if source_type not in {"typical", "paraphrase", "boundary", "negative"}:
-            raise SystemExit(f"golden.jsonl line {lineno}: invalid sourceType")
-        if item.get("lang") and item["lang"] not in {"zh", "en", "mixed"}:
-            raise SystemExit(f"golden.jsonl line {lineno}: invalid lang")
-        if "expectedLayers" in item and not isinstance(item["expectedLayers"], list):
-            raise SystemExit(f"golden.jsonl line {lineno}: expectedLayers must be a list")
-        # 负样本允许 expectedDocIds 为空；正样本仍必须给出期望文档
-        if not item.get("id") or not item.get("query"):
-            raise SystemExit(f"golden.jsonl line {lineno} is invalid")
-        if source_type != "negative" and not item.get("expectedDocIds"):
-            raise SystemExit(f"golden.jsonl line {lineno}: expectedDocIds required")
-        items.append(item)
-    return items
 
 
 def search(
@@ -162,7 +141,7 @@ def pct(value: float) -> str:
     return f"{value * 100:.1f}%"
 
 
-def version_snapshot(golden_path: Path) -> dict:
+def version_snapshot(provenance: dict) -> dict:
     """记录可追溯信息；拿不到的字段写 None，不猜。"""
     try:
         git_sha = subprocess.run(
@@ -202,7 +181,11 @@ def version_snapshot(golden_path: Path) -> dict:
 
     return {
         "git_sha": git_sha,
-        "golden_sha256": hashlib.sha256(golden_path.read_bytes()).hexdigest(),
+        "dataset": provenance.get("datasetName"),
+        "dataset_version_id": provenance.get("versionId"),
+        "dataset_version": provenance.get("version"),
+        "dataset_content_hash": provenance.get("contentHash"),
+        "dataset_offline": bool(provenance.get("offline")),
         "knowledge_documents": counts["documents"],
         "document_chunks": counts["chunks"],
         # 标签只是「本次运行时预期使用的模型」，脚本无法从 API 反查。
@@ -218,9 +201,12 @@ def version_snapshot(golden_path: Path) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="RAG retrieval offline evaluation")
+    parser = dataset_client.make_dataset_parser(
+        "RAG retrieval offline evaluation",
+        DEFAULT_DATASET,
+        legacy_flags=("--golden",),
+    )
     parser.add_argument("--base-url", default=os.environ.get("EVAL_BASE_URL", DEFAULT_BASE_URL))
-    parser.add_argument("--golden", default=str(DEFAULT_GOLDEN))
     parser.add_argument("--topk", type=int, default=5)
     parser.add_argument("--delay", type=float, default=DEFAULT_DELAY)
     parser.add_argument("--limit", type=int, default=None)
@@ -241,11 +227,18 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    items = load_golden(Path(args.golden))
+    try:
+        adapted = dataset_client.load_dataset_for_cli(args, "rag", DEFAULT_DATASET)
+    except dataset_client.DatasetClientError as error:
+        print(f"❌ 数据集加载失败：{error}", file=sys.stderr)
+        return 2
+    items = adapted.cases
+    provenance = adapted.provenance
     if args.limit:
         items = items[: args.limit]
 
     if args.dry_run:
+        print(dataset_client.provenance_line(provenance))
         langs = {}
         types = {}
         for item in items:
@@ -279,11 +272,8 @@ def main() -> int:
         print("❌ 缺少 EVAL_TOKEN。推荐用 tools/eval/rag/run-replay.sh", file=sys.stderr)
         return 2
 
-    items = load_golden(Path(args.golden))
-    if args.limit:
-        items = items[: args.limit]
-
     print(f"▶ RAG 回放 {len(items)} 题 → {args.base_url} (topK={args.topk})")
+    print(dataset_client.provenance_line(provenance))
     rows: list[dict] = []
 
     for index, item in enumerate(items, 1):
@@ -453,7 +443,8 @@ def main() -> int:
     report = {
         "run_at": datetime.now().isoformat(timespec="seconds"),
         "base_url": args.base_url,
-        "golden_file": str(args.golden),
+        "dataset": adapted.dataset,
+        **dataset_client.provenance_fields(provenance),
         "topk": args.topk,
         "total": len(rows),
         # 报告自证有效性；valid=false 的运行不得作为发布证据
@@ -461,7 +452,7 @@ def main() -> int:
         "validReason": valid_reason,
         "validCount": valid_count,
         "failedCount": failed_count,
-        "versions": version_snapshot(Path(args.golden)),
+        "versions": version_snapshot(provenance),
         "global": global_metrics,
         "domain_filtered": domain_metrics,
         "no_rerank": no_rerank_metrics,

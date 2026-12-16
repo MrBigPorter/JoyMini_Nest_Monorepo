@@ -133,3 +133,16 @@ input:-webkit-autofill:active {
   -webkit-text-fill-color: #ffffff !important;
   caret-color: #ffffff;
 }
+
+/* ── 数据集详情抽屉：右侧滑入（200ms） ───────────────────────────── */
+@keyframes dataset-drawer-slide-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+.dataset-drawer-panel {
+  animation: dataset-drawer-slide-in 200ms ease-out;
+}

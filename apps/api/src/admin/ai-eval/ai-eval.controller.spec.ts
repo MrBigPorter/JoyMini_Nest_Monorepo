@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/unbound-method -- 测试里把原型方法当值传给 Reflect.getMetadata，不存在 this 绑定风险 */
 import { ForbiddenException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
+import { RolesGuard } from '../auth/roles.guard';
 import { ROLES_KEY } from '../auth/roles.decorator';
 import { AUDIT_METADATA_KEY } from '@api/common/audit/audit.decorator';
 import { AiEvalController } from './ai-eval.controller';
@@ -135,7 +137,35 @@ function createController() {
       skipped: [],
       failed: [],
     }),
+    addCases: jest.fn().mockResolvedValue({ id: 'dataset-1', created: 0 }),
     restoreCase: jest.fn().mockResolvedValue({ id: 'dataset-1', cases: [] }),
+    updateDatasetMetadata: jest.fn().mockResolvedValue({
+      id: 'dataset-1',
+      metadata: { status: 'active', frozen: false },
+    }),
+    cloneDataset: jest.fn().mockResolvedValue({
+      id: 'dataset-copy',
+      name: 'qa_dataset_copy',
+      copiedCases: 1,
+    }),
+    deleteDataset: jest.fn().mockResolvedValue({
+      id: 'dataset-1',
+      deleted: true,
+    }),
+    precheckImport: jest.fn().mockResolvedValue({
+      total: 1,
+      validCount: 1,
+      errors: [],
+      warnings: [],
+      summary: { willCreate: 1, willUpdate: 0, willSkip: 0 },
+    }),
+    getDatasetDraftDiff: jest.fn().mockResolvedValue({
+      datasetId: 'dataset-1',
+      unpublishedCount: 0,
+      added: [],
+      modified: [],
+      removed: [],
+    }),
     listCaseVersions: jest.fn().mockResolvedValue({
       caseId: 'case-1',
       versions: [
@@ -1017,10 +1047,185 @@ describe('AiEvalController 幂等导入', () => {
 
     const result = await controller.importCases('dataset-1', dto);
 
-    expect(datasetService.importCases).toHaveBeenCalledWith(
-      'dataset-1',
-      dto,
-    );
+    expect(datasetService.importCases).toHaveBeenCalledWith('dataset-1', dto);
     expect(result).toMatchObject({ created: 1, failed: [] });
+  });
+});
+
+describe('AiEvalController 治理、预校验与差异权限审计', () => {
+  const originalEvalFlag = process.env.AI_EVAL_ENABLED;
+
+  beforeAll(() => {
+    process.env.AI_EVAL_ENABLED = 'true';
+  });
+
+  afterAll(() => {
+    if (originalEvalFlag === undefined) delete process.env.AI_EVAL_ENABLED;
+    else process.env.AI_EVAL_ENABLED = originalEvalFlag;
+  });
+
+  it('写接口仅 ADMIN/SUPER_ADMIN：克隆、元数据、预校验', () => {
+    for (const handler of [
+      'cloneDataset',
+      'updateDatasetMetadata',
+      'precheckImport',
+    ] as const) {
+      const roles = Reflect.getMetadata(
+        ROLES_KEY,
+        AiEvalController.prototype[handler],
+      ) as Role[];
+      expect(roles).toEqual(
+        expect.arrayContaining([Role.SUPER_ADMIN, Role.ADMIN]),
+      );
+      expect(roles).not.toContain(Role.VIEWER);
+      expect(roles).not.toContain(Role.EDITOR);
+    }
+  });
+
+  it('预校验与草稿差异不写审计；克隆与元数据更新写审计并带原因', () => {
+    expect(
+      Reflect.getMetadata(
+        AUDIT_METADATA_KEY,
+        AiEvalController.prototype.precheckImport,
+      ),
+    ).toBeUndefined();
+    expect(
+      Reflect.getMetadata(
+        AUDIT_METADATA_KEY,
+        AiEvalController.prototype.getDatasetDraftDiff,
+      ),
+    ).toBeUndefined();
+
+    expect(
+      Reflect.getMetadata(
+        AUDIT_METADATA_KEY,
+        AiEvalController.prototype.cloneDataset,
+      ),
+    ).toMatchObject({
+      module: AUDIT_MODULE.EVAL,
+      action: AUDIT_ACTION.EVAL_DATASET_CREATE,
+      targetParam: 'id',
+    });
+    expect(
+      Reflect.getMetadata(
+        AUDIT_METADATA_KEY,
+        AiEvalController.prototype.updateDatasetMetadata,
+      ),
+    ).toMatchObject({
+      module: AUDIT_MODULE.EVAL,
+      action: AUDIT_ACTION.EVAL_DATASET_UPDATE,
+      targetParam: 'id',
+      reasonParam: 'reason',
+    });
+  });
+
+  it('草稿差异允许 VIEWER 读取', () => {
+    const roles = Reflect.getMetadata(
+      ROLES_KEY,
+      AiEvalController.prototype.getDatasetDraftDiff,
+    ) as Role[];
+    expect(roles).toContain(Role.VIEWER);
+  });
+
+  it('删除数据集仅 ADMIN/SUPER_ADMIN，VIEWER 无入口且不写装饰器审计', () => {
+    const roles = Reflect.getMetadata(
+      ROLES_KEY,
+      AiEvalController.prototype.deleteDataset,
+    ) as Role[];
+    expect(roles).toEqual(
+      expect.arrayContaining([Role.SUPER_ADMIN, Role.ADMIN]),
+    );
+    expect(roles).not.toContain(Role.VIEWER);
+    expect(roles).not.toContain(Role.EDITOR);
+    // 审计由服务在条件更新成功时写入，避免重复/并发删除重复留痕。
+    expect(
+      Reflect.getMetadata(
+        AUDIT_METADATA_KEY,
+        AiEvalController.prototype.deleteDataset,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('只读角色调用删除接口被 RolesGuard 拒绝（403）且不触发服务', () => {
+    const { datasetService } = createController();
+    const context = {
+      getHandler: () => AiEvalController.prototype.deleteDataset,
+      getClass: () => AiEvalController,
+      switchToHttp: () => ({
+        getRequest: () => ({ user: { role: Role.VIEWER } }),
+      }),
+    } as any;
+
+    expect(() => new RolesGuard(new Reflector()).canActivate(context)).toThrow(
+      ForbiddenException,
+    );
+    expect(datasetService.deleteDataset).not.toHaveBeenCalled();
+  });
+
+  it('删除数据集转发 id、原因与操作者', async () => {
+    const { controller, datasetService } = createController();
+
+    const result = await controller.deleteDataset(
+      'dataset-1',
+      { reason: '清理废数据' },
+      'admin-1',
+    );
+
+    expect(datasetService.deleteDataset).toHaveBeenCalledWith(
+      'dataset-1',
+      'admin-1',
+      '清理废数据',
+    );
+    expect(result).toMatchObject({ deleted: true });
+  });
+
+  it('预校验透传行与选项，且不调用任何写服务', async () => {
+    const { controller, datasetService } = createController();
+    const dto = {
+      rows: [{ question: '怎么退款', metadata: { turns: [{ role: 'user' }] } }],
+      sourceFormat: 'csv' as const,
+      allowHoldoutLeak: true,
+    };
+
+    const result = await controller.precheckImport('dataset-1', dto);
+
+    expect(datasetService.precheckImport).toHaveBeenCalledWith(
+      'dataset-1',
+      dto.rows,
+      { sourceFormat: 'csv', allowHoldoutLeak: true },
+    );
+    expect(datasetService.importCases).not.toHaveBeenCalled();
+    expect(datasetService.addCases).not.toHaveBeenCalled();
+    expect(result.summary.willCreate).toBe(1);
+  });
+
+  it('草稿差异与克隆/元数据更新原样转发参数与操作者', async () => {
+    const { controller, datasetService } = createController();
+
+    await controller.getDatasetDraftDiff('dataset-1');
+    expect(datasetService.getDatasetDraftDiff).toHaveBeenCalledWith(
+      'dataset-1',
+    );
+
+    await controller.cloneDataset(
+      'dataset-1',
+      { name: 'qa_dataset_copy' },
+      'admin-1',
+    );
+    expect(datasetService.cloneDataset).toHaveBeenCalledWith('dataset-1', {
+      name: 'qa_dataset_copy',
+      createdBy: 'admin-1',
+    });
+
+    await controller.updateDatasetMetadata(
+      'dataset-1',
+      { status: 'frozen', reason: '定稿' },
+      'admin-1',
+    );
+    expect(datasetService.updateDatasetMetadata).toHaveBeenCalledWith(
+      'dataset-1',
+      { status: 'frozen', reason: '定稿' },
+      'admin-1',
+    );
   });
 });

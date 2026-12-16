@@ -3,6 +3,7 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
+  IsNotEmpty,
   IsNumber,
   IsObject,
   IsOptional,
@@ -280,4 +281,13 @@ export class CreateVariableMappingDto {
 export class CreateVariableMappingVersionDto {
   @IsObject()
   mapping!: Record<string, unknown>;
+}
+
+
+/** POST /datasets/:datasetId/versions/publish：发布必须填写原因。 */
+export class PublishDatasetVersionDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(500)
+  reason!: string;
 }

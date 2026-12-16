@@ -9,6 +9,7 @@ import { PageHeader } from '@/components/scaffold/PageHeader';
 import { FlowStepBar } from '@/components/ai-ops/flow-step-bar';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { TargetHistoryDrawer } from '@/components/ai-ops/TargetHistoryDrawer';
+import { CalibrationDisagreementList } from '@/components/ai-ops/CalibrationDisagreementList';
 import { canAnnotate, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import type {
   AiAnnotationLabels,
@@ -361,26 +362,9 @@ function AiAnnotationsContent() {
                     ) : null}
                   </div>
                   {group.disagreements.length > 0 ? (
-                    <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs text-gray-600 dark:text-gray-300">
-                      {group.disagreements.map((item) => (
-                        <li
-                          key={`${item.conversationId ?? item.caseId}-${item.labelerId}`}
-                        >
-                          会话{' '}
-                          <span className="font-mono">
-                            {item.conversationId ?? item.caseId}
-                          </span>
-                          ：判官 {item.judgeVerdict} / 人工{' '}
-                          {item.humanCorrectness}
-                          {item.judgeReason
-                            ? ` · 判官理由：${item.judgeReason}`
-                            : ''}
-                          {item.humanComment
-                            ? ` · 人工备注：${item.humanComment}`
-                            : ''}
-                        </li>
-                      ))}
-                    </ul>
+                    <CalibrationDisagreementList
+                      disagreements={group.disagreements}
+                    />
                   ) : null}
                   <div className="mt-1 text-xs text-gray-400">{group.note}</div>
                 </div>

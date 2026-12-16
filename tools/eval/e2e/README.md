@@ -109,8 +109,10 @@ node tools/eval/e2e/rejudge.mjs tools/eval/e2e/reports/<run>/detail.json --with-
 | `E2E_ADMIN_TOKEN` | — | 管理员 access token；默认 12h 过期，长跑/CI 优先用下面两个 |
 | `E2E_ADMIN_TEST_USERNAME` / `E2E_ADMIN_TEST_CODE` | — | 测试账号凭据；设置了就每次运行现调 test-login 换 token |
 | `E2E_OTP_CODE` | 后端固定码 | 建号用固定 OTP；未设置时读容器 `OTP_FIXED_CODE` / `OTP_DEV_CODE`，再退回 `999999` |
-| `EVAL_DATASET_SOURCE` | `db` | 数据集主源：`db`（管理端数据集）或 `jsonl`（回切开关，仅导入导出/演练） |
-| `EVAL_GOLDEN_DATASET` | `golden-kb` | DB 数据集名；导入、导出、双读比对与 run 共用 |
+| `EVAL_GOLDEN_DATASET` | `golden-kb` | DB 数据集名；导入、导出、双读比对与 run 共用（CLI `--dataset` 优先） |
+| `EVAL_DATASET_VERSION_ID` | — | 钉住已发布版本 id（CLI `--version-id` 优先；`EVAL_VERSION_ID` 亦可兜底） |
+| `EVAL_OFFLINE` | — | `1` = 仅读本地合法缓存，不访问后端（CLI `--offline` 等价） |
+| `EVAL_DATASET_CACHE_DIR` | `tools/eval/.runtime/datasets` | 共享缓存根目录（可覆盖，见根 README 缓存说明） |
 
 测试默认不做 harness 侧节流（`E2E_HTTP_PER_MINUTE=0`），client、admin、judge
 三类请求共用同一节流器。后端全局限流（生产默认 60 次/分/IP，本地 dev 由
@@ -280,10 +282,24 @@ v1/v2/v3 的准确率不可混比——换口径必须同时换 `judgeSpecVersio
 旧实现让长文档后半段的事实永远判「无依据」；v2 由端点按相关度挑 chunk 填满预算，
 `goldenSources()` 已移除。
 
-## 数据集主源、版本与回切
+## 数据集主源、版本与缓存
 
 题集以 **DB 为准**：`golden.jsonl` + `golden.realistic.jsonl` 只用来说明来源、
-导入初始数据与导出备份，harness 默认不再直接读它们。
+导入初始数据与导出备份；harness 运行只读管理端**已发布数据集版本**，经共享缓存
+`tools/eval/dataset-cache.mjs` 物化，不再直接读仓库 JSONL。
+
+```bash
+node tools/eval/e2e/run.mjs
+node tools/eval/e2e/run.mjs --dataset golden-kb --version-id <versionId> --offline
+```
+
+统一参数语义：`--dataset <name|id>` 默认 `golden-kb`；`--version-id` 钉住已发布版本
+（默认 active）；`--offline` / `EVAL_OFFLINE=1` 只读本地合法缓存。在线读取失败
+（后端不可用、数据集/版本不存在、无 active 版本）会**明确报错退出**，不回退 JSONL，
+也不静默使用旧缓存；报告记录 `datasetProvenance`（datasetId / datasetName / versionId /
+version / contentHash / offline）与平铺字段 `datasetVersionId` / `datasetVersion` /
+`datasetContentHash` / `datasetOffline`。缓存位于
+`tools/eval/.runtime/datasets/<datasetId>/<versionId>/`，可直接删除后按需重建。
 
 ### 版本：发布 / 激活 / 回滚
 
@@ -325,8 +341,9 @@ curl -s -X POST \
   -H "$H" -H 'Content-Type: application/json' -d '{}'
 ```
 
-`run.mjs` 开跑时自动解析两个版本 id：数据集没有激活版本就先发布（幂等），
-映射没有激活版本就激活最新版本；解析失败只跳过外部运行登记，JSON 报告照常生成。
+`run.mjs` 开跑时使用已钉住的数据集版本 provenance；没有 active 版本会直接报错
+（需先在管理端发布版本或显式 `--version-id`）。变量映射没有激活版本时激活最新版本；
+离线缓存运行不登记外部评测运行/基线，解析失败也只跳过外部运行登记，JSON 报告照常生成。
 
 ### 导入 / 导出 / 双读比对
 
@@ -337,31 +354,22 @@ node tools/eval/e2e/import-golden.mjs
 # 导出 DB 数据集为规范 JSONL（按 id 排序、字段顺序固定、可再导入）
 node tools/eval/e2e/export-golden.mjs --out /tmp/golden-export.jsonl
 
-# 双读比对：DB vs 仓库 JSONL，逐条比 judgeInputHash
-# 一致退出 0；有差异逐条列出 id 并以非零退出
+# 迁移校验专用：已发布 DB 版本 vs 迁移前仓库 JSONL，逐条比 judgeInputHash
+# 一致退出 0；有差异逐条列出 id 并以非零退出（不是运行期数据源）
 node tools/eval/e2e/dataset-compare.mjs --dataset golden-kb
 ```
 
 比对用固定假答案 `answer-<id>` 计算 hash，只证明两侧数据集内容一致，不是某次
-真实运行的 hash。切默认主源前必须先跑通 195/195 一致。
+真实运行的 hash；仅用于存量迁移的规范化逐行验证。
 
-### 回切与降级
+### 失败语义与离线缓存
 
-```bash
-# 显式回切 JSONL（不改 DB 数据，也不写入 DB）
-EVAL_DATASET_SOURCE=jsonl node tools/eval/e2e/run.mjs
-
-# 再切回 DB：什么都不用做，默认就是 db
-node tools/eval/e2e/run.mjs
-```
-
-`db` 读取失败（API 不可用、数据集缺失）时会自动回退 JSONL，报告 meta 记
-`datasetSource: "jsonl"` + `datasetDegraded: true` 与原因；这类运行**不登记
-外部评测运行**（服务端同样拒绝），也不能 promote 为基线。主源故障时用它保证
-报告还能产出，但结果不能当发布证据。
-
-单测里固化了一次回切演练：显式 jsonl 读 195 条 → 切回 db 逐条一致 → 再切回
-jsonl 仍一致，且全程没有写请求。
+- JSONL 运行入口已移除：`EVAL_DATASET_SOURCE=jsonl` 会直接报错（JSONL 仅用于导入/导出/迁移比对）。
+- 在线读取失败（API 不可用、数据集缺失、无 active 版本、版本不存在）明确报错退出，不自动回退 JSONL 或旧缓存。
+- 显式 `--offline` / `EVAL_OFFLINE=1` 且目标版本缓存完整合法时才允许运行，报告标记 `offline=true`；
+  离线缓存运行不登记外部评测运行与基线，不能当作当前服务端已发布的发布证据。
+- 缓存损坏或缺失时离线模式直接报错；去掉 `--offline` 在线重跑会校验/重下并原子重建缓存。
+- 缓存目录可由 `EVAL_DATASET_CACHE_DIR` 覆盖；清理时直接删除对应数据集/版本目录即可。
 
 ## 多判官、分数类型与规则
 

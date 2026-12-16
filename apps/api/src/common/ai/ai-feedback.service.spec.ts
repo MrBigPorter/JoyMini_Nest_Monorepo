@@ -890,6 +890,24 @@ describe('AiFeedbackService · 加入回归（quality-console-trust 3.1）', () 
     expect(prisma.aiEvalCase.create).toHaveBeenCalled();
   });
 
+  it('拒绝往冻结数据集写回归用例', async () => {
+    const { service, prisma } = arrange();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      name: 'holder',
+      metadata: { frozen: true },
+    });
+
+    await expect(
+      service.createRegressionCase(
+        'fb-1',
+        { datasetId: 'ds-1', expected: '退款券 24 小时内发出' },
+        'admin-1',
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.aiEvalCase.create).not.toHaveBeenCalled();
+  });
+
   it('拒绝往 e2e: 只读数据集写用例', async () => {
     const { service, prisma } = arrange();
     prisma.aiEvalDataset.findUnique.mockResolvedValue({

@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@api/common/prisma/prisma.service';
+import { isDatasetFrozen } from '@api/common/ai/eval-dataset-governance';
 import {
   isPrismaNotFoundError,
   isPrismaUniqueConstraintError,
@@ -1031,9 +1032,16 @@ export class AnnotationQueueService {
   private async ensureCalibrationDataset(createdBy: string): Promise<string> {
     const existing = await this.prisma.aiEvalDataset.findUnique({
       where: { name: CALIBRATION_DATASET_NAME },
-      select: { id: true },
+      select: { id: true, metadata: true },
     });
-    if (existing) return existing.id;
+    if (existing) {
+      if (isDatasetFrozen((existing as { metadata?: unknown }).metadata)) {
+        throw new BadRequestException(
+          '校准数据集已冻结（只读），不能提升会话样本',
+        );
+      }
+      return existing.id;
+    }
 
     try {
       const created = await this.prisma.aiEvalDataset.create({

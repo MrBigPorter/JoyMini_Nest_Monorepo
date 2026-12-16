@@ -13,49 +13,71 @@
  * - factualUngrounded=true 的题强制记 0（grounding=none 却给事实断言）
  * - 主指标：知识题「完全正确」占比；负样本通过率。报告 Wilson 95% CI。
  *
+ * 语料来自 DB 已发布数据集（默认 golden-kb），经共享缓存物化。
+ *
  * 用法：
  *   node tools/eval/benchmarks/landing-50/score.mjs
  *   node tools/eval/benchmarks/landing-50/score.mjs --run tools/eval/e2e/reports/<ts>/detail.json
+ *   node tools/eval/benchmarks/landing-50/score.mjs --dataset golden-kb --version-id <id> --offline
  */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  loadDataset,
+  parseDatasetArgs,
+} from "../../e2e/dataset-source.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../../../..");
 const IDS_PATH = path.join(HERE, "ids.txt");
 const DEFAULT_VERDICTS = path.join(HERE, "verdicts.json");
+const DEFAULT_DATASET = "golden-kb";
 
 function parseArgs(argv) {
-  const out = { verdicts: DEFAULT_VERDICTS, run: null };
+  const out = {
+    verdicts: DEFAULT_VERDICTS,
+    run: null,
+    ...parseDatasetArgs(argv),
+  };
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--verdicts") out.verdicts = path.resolve(argv[++i]);
-    else if (argv[i] === "--run") out.run = path.resolve(argv[++i]);
-    else if (argv[i] === "--help" || argv[i] === "-h") {
-      console.log("用法: node score.mjs [--verdicts <verdicts.json>] [--run <detail.json>]");
+    const arg = String(argv[i] ?? "");
+    if (arg === "--verdicts") out.verdicts = path.resolve(argv[++i]);
+    else if (arg === "--run") out.run = path.resolve(argv[++i]);
+    else if (arg === "--help" || arg === "-h") {
+      console.log(
+        "用法: node score.mjs [--verdicts <verdicts.json>] [--run <detail.json>] " +
+          "[--dataset <name|id>] [--version-id <id>] [--offline]",
+      );
       process.exit(0);
+    } else if (
+      arg === "--dataset" ||
+      arg.startsWith("--dataset=") ||
+      arg === "--version-id" ||
+      arg.startsWith("--version-id=") ||
+      arg === "--offline" ||
+      arg.startsWith("--offline=")
+    ) {
+      const eq = arg.indexOf("=");
+      if (eq < 0 && (arg === "--dataset" || arg === "--version-id")) i += 1;
     } else {
-      throw new Error(`未知参数: ${argv[i]}`);
+      throw new Error(`未知参数: ${arg}`);
     }
   }
   return out;
 }
 
-function readJsonl(file) {
-  return fs
-    .readFileSync(file, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
-}
-
-function loadCorpus() {
-  const files = [
-    path.join(ROOT, "tools/eval/rag/golden.jsonl"),
-    path.join(ROOT, "tools/eval/rag/golden.realistic.jsonl"),
-  ];
-  const rows = files.flatMap(readJsonl);
-  return new Map(rows.map((row) => [row.id, row]));
+async function loadCorpus(args) {
+  const dataset = await loadDataset({
+    datasetName: args.dataset || DEFAULT_DATASET,
+    versionId: args.versionId,
+    offline: Boolean(args.offline),
+    env: process.env,
+  });
+  return {
+    corpus: new Map(dataset.items.map((row) => [row.id, row])),
+    dataset,
+  };
 }
 
 function wilson(k, n, z = 1.96) {
@@ -83,7 +105,7 @@ function group(rows, key) {
   return [...map.entries()].sort(([a], [b]) => String(a).localeCompare(String(b)));
 }
 
-function main() {
+async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!fs.existsSync(IDS_PATH)) throw new Error(`缺少 ${IDS_PATH}`);
   if (!fs.existsSync(args.verdicts)) {
@@ -94,7 +116,13 @@ function main() {
   }
 
   const ids = fs.readFileSync(IDS_PATH, "utf8").split("\n").map((s) => s.trim()).filter(Boolean);
-  const corpus = loadCorpus();
+  const { corpus, dataset } = await loadCorpus(args);
+  const prov = dataset.provenance;
+  console.log(
+    `数据集：${prov.datasetName} v${prov.version} (${prov.versionId}, ` +
+      `hash ${String(prov.contentHash ?? "").slice(0, 12)}, ` +
+      `${prov.offline ? "offline" : "online"})`,
+  );
   const verdicts = JSON.parse(fs.readFileSync(args.verdicts, "utf8"));
   const scored = verdicts.cases ?? {};
   // verdicts.json 里可以写 "run": "tools/eval/e2e/reports/<ts>/detail.json"，省掉 --run。
@@ -217,4 +245,7 @@ function main() {
 
 }
 
-main();
+main().catch((error) => {
+  console.error(`❌ score 失败：${error.message}`);
+  process.exit(1);
+});

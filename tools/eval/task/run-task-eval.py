@@ -33,7 +33,10 @@ from datetime import datetime
 from pathlib import Path
 
 EVAL_DIR = Path(__file__).resolve().parent
-DEFAULT_GOLDEN = EVAL_DIR / "golden.jsonl"
+sys.path.insert(0, str(EVAL_DIR.parent))
+import dataset_client  # noqa: E402
+
+DEFAULT_DATASET = "task-golden"
 DEFAULT_MANUAL = EVAL_DIR / "manual-labels.jsonl"
 REPORT_DIR = EVAL_DIR / "reports"
 DEFAULT_BASE_URL = "http://localhost/api/v1"
@@ -42,21 +45,14 @@ MAX_429_RETRIES = 4
 DEFAULT_DELAY_SEC = 0.3
 
 
-def load_golden(path: Path) -> list[dict]:
-    cases = []
-    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        try:
-            case = json.loads(line)
-        except json.JSONDecodeError as e:
-            sys.exit(f"❌ {path}:{lineno} 不是合法 JSON：{e}")
+def validate_cases(cases: list[dict], source: str) -> list[dict]:
+    checked = []
+    for lineno, case in enumerate(cases, 1):
         for key in ("id", "input", "expect", "expectTask"):
             if key not in case:
-                sys.exit(f"❌ {path}:{lineno} 缺少字段 {key}")
-        cases.append(case)
-    return cases
+                sys.exit(f"❌ {source}:{lineno} 缺少字段 {key}")
+        checked.append(case)
+    return checked
 
 
 def post_json(base_url: str, token: str, path: str, payload: dict) -> dict:
@@ -114,9 +110,10 @@ def load_manual(path: Path) -> dict[str, str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="任务成功率评测")
+    parser = dataset_client.make_dataset_parser(
+        "任务成功率评测", DEFAULT_DATASET, legacy_flags=("--golden",)
+    )
     parser.add_argument("--base-url", default=os.environ.get("EVAL_BASE_URL", DEFAULT_BASE_URL))
-    parser.add_argument("--golden", default=str(DEFAULT_GOLDEN))
     parser.add_argument("--manual-labels", default=str(DEFAULT_MANUAL))
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--delay", type=float, default=DEFAULT_DELAY_SEC)
@@ -133,13 +130,22 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    cases = load_golden(Path(args.golden))
+    try:
+        adapted = dataset_client.load_dataset_for_cli(
+            args, "task", DEFAULT_DATASET
+        )
+    except dataset_client.DatasetClientError as error:
+        sys.exit(f"❌ 数据集加载失败：{error}")
+    dataset_name = adapted.provenance.get("datasetName") or adapted.dataset
+    cases = validate_cases(adapted.cases, dataset_name)
     if args.limit:
         cases = cases[: args.limit]
     if not cases:
         sys.exit("❌ 没有可跑的题")
+    provenance_fields = dataset_client.provenance_fields(adapted.provenance)
     if args.dry_run:
-        print(f"✓ 任务题集可读：{len(cases)} 条，文件 {args.golden}")
+        print(f"✓ 任务题集可读：{len(cases)} 条")
+        print(dataset_client.provenance_line(adapted.provenance))
         return 0
 
     client_token = os.environ.get("EVAL_CLIENT_TOKEN", "").strip()
@@ -194,6 +200,7 @@ def main() -> int:
                 time.sleep(args.delay)
     else:
         print(f"▶ 任务评测 {len(cases)} 题 → {args.base_url}")
+        print(dataset_client.provenance_line(adapted.provenance))
         for i, case in enumerate(cases, 1):
             session_id = f"task-eval-{uuid.uuid4()}"
             try:
@@ -250,7 +257,15 @@ def main() -> int:
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             out = REPORT_DIR / f"{stamp}-transcripts.json"
             out.write_text(
-                json.dumps({"golden": args.golden, "records": records}, ensure_ascii=False, indent=2),
+                json.dumps(
+                    {
+                        "dataset": dataset_name,
+                        **provenance_fields,
+                        "records": records,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
                 encoding="utf-8",
             )
             print(f"\n✓ 回答已收集：{out}\n  下一步：人工标注后运行 --transcripts {out}")
@@ -273,7 +288,8 @@ def main() -> int:
     now = datetime.now()
     report = {
         "generatedAt": now.isoformat(timespec="seconds"),
-        "golden": args.golden,
+        "dataset": dataset_name,
+        **provenance_fields,
         "total": len(records),
         "valid": total,
         "errors": len(records) - total,
@@ -293,7 +309,11 @@ def main() -> int:
     lines = [
         f"# 任务成功率评测（{now.strftime('%Y-%m-%d %H:%M')}）",
         "",
-        f"- 题集：`{args.golden}`",
+        f"- 题集：`{dataset_name}`（{adapted.provenance.get('datasetName')} "
+        f"v{adapted.provenance.get('version')} / "
+        f"{adapted.provenance.get('versionId')} / "
+        f"hash {adapted.provenance.get('contentHash')} / "
+        f"{'offline' if adapted.provenance.get('offline') else 'online'}）",
         f"- 样本：{total} 有效 / {len(records)} 总数",
         f"- solved：{counts['solved']}，partial：{counts['partial']}，"
         f"unsolved：{counts['unsolved']}，error：{report['errors']}",

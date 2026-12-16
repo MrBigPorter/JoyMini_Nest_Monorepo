@@ -4,6 +4,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { Role, AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
 import { createHash } from 'crypto';
 import { JudgeFailureError } from './ai-eval-judge.service';
 import { setAiConfigRuntime } from '@api/admin/ai-config/ai-config.runtime';
@@ -71,8 +72,10 @@ function makeService() {
     aiScore: { create: jest.fn().mockResolvedValue({ id: 'score-1' }) },
     aiEvalDataset: {
       findUnique: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     aiEvalRun: {
       create: jest.fn(),
@@ -177,6 +180,7 @@ function makeService() {
   };
   const datasetVersions = {
     publish: jest.fn().mockResolvedValue({ version: { id: 'dv-test' } }),
+    readPinnedCases: jest.fn().mockResolvedValue([]),
   };
   const service = new AiEvalDatasetService(
     prisma as any,
@@ -3176,7 +3180,13 @@ describe('AiEvalDatasetService', () => {
         id: string;
         mode: string;
         summary: { metricFamily: string };
-      }> = [{ id: 'run-conv', mode: 'STORED', summary: { metricFamily: 'verdict3' } }],
+      }> = [
+        {
+          id: 'run-conv',
+          mode: 'STORED',
+          summary: { metricFamily: 'verdict3' },
+        },
+      ],
     ) {
       prisma.aiEvalRun.findMany.mockResolvedValueOnce(runs);
     }
@@ -3399,9 +3409,10 @@ describe('AiEvalDatasetService', () => {
       const calibration = await service.getConversationCalibration();
 
       expect(calibration.groups).toHaveLength(2);
-      expect(
-        calibration.groups.map((group) => group.metricFamily),
-      ).toEqual(['answer_accuracy-v3', 'verdict3']);
+      expect(calibration.groups.map((group) => group.metricFamily)).toEqual([
+        'answer_accuracy-v3',
+        'verdict3',
+      ]);
       for (const group of calibration.groups) {
         expect(group.n).toBe(1);
         expect(group.status).toBe('insufficientSample');
@@ -3418,9 +3429,9 @@ describe('AiEvalDatasetService', () => {
         new Error('connect ECONNREFUSED 127.0.0.1:5432'),
       );
 
-      await expect(
-        service.getConversationCalibration(),
-      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+      await expect(service.getConversationCalibration()).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
     });
   });
 
@@ -3490,9 +3501,7 @@ describe('AiEvalDatasetService', () => {
       prisma: ReturnType<typeof makeService>['prisma'],
       id: string | null = 'ds-cal',
     ) {
-      prisma.aiEvalDataset.findUnique.mockResolvedValueOnce(
-        id ? { id } : null,
-      );
+      prisma.aiEvalDataset.findUnique.mockResolvedValueOnce(id ? { id } : null);
     }
 
     it('尚未创建校准数据集：返回 noDataset，不查运行', async () => {
@@ -3539,7 +3548,10 @@ describe('AiEvalDatasetService', () => {
       const { service, prisma } = makeService();
       const ids = Array.from({ length: 22 }, (_, i) => `conv-${i}`);
       stubDataset(prisma);
-      stubSampleRun(prisma, ids.map((id) => sampleResult(id, 1, 'solved')));
+      stubSampleRun(
+        prisma,
+        ids.map((id) => sampleResult(id, 1, 'solved')),
+      );
       prisma.aiEvalCase.findMany.mockResolvedValueOnce(
         ids.map((id) => ({ sourceConversationId: id, sourceTurn: 1 })),
       );
@@ -3566,7 +3578,10 @@ describe('AiEvalDatasetService', () => {
         humanPassRate: 77.3,
         judgePassRate: 100,
       });
-      expect(calibration).toMatchObject({ agreements: 17, agreementRate: 77.3 });
+      expect(calibration).toMatchObject({
+        agreements: 17,
+        agreementRate: 77.3,
+      });
       expect(calibration.categoryAgreement).toMatchObject({
         status: 'ok',
         labels: ['solved', 'partial', 'unsolved'],
@@ -3741,7 +3756,14 @@ describe('AiEvalDatasetService', () => {
         // 未提升为样本的会话标注：不得静默计入。
         sampleAnnotation('conv-unpromoted', 1, 'solved'),
         // 预标注：不计入。
-        sampleAnnotation('conv-prelabel', 1, 'solved', undefined, 'prelabel', 'prelabel'),
+        sampleAnnotation(
+          'conv-prelabel',
+          1,
+          'solved',
+          undefined,
+          'prelabel',
+          'prelabel',
+        ),
       ]);
 
       const calibration = await service.getSampleCalibration();
@@ -4800,8 +4822,9 @@ describe('getRunEvidence 版本清单接线', () => {
     await (service as any).executeRun('run-1');
 
     expect(assignments.run).toHaveBeenCalledTimes(2);
-    expect(assignments.run.mock.calls.map((call: any) => call[0].assignmentId))
-      .toEqual(['asg-a', 'asg-b']);
+    expect(
+      assignments.run.mock.calls.map((call: any) => call[0].assignmentId),
+    ).toEqual(['asg-a', 'asg-b']);
     // 判官输入按内置 v5 映射装配：问题与回答都来自用例。
     expect(assignments.run.mock.calls[0][0].input).toContain('怎么退款');
     // 既有主判官结论照常写 AiEvalResult。
@@ -4956,5 +4979,1171 @@ describe('AiEvalDatasetService · LIVE 评测用户来源', () => {
       service.startRun('ds-1', 'admin-1', { mode: 'LIVE' }),
     ).rejects.toThrow(/eval\.liveUserId/);
     expect(prisma.aiEvalRun.create).not.toHaveBeenCalled();
+  });
+
+  describe('公共契约 externalKey 与结构化校验', () => {
+    it('addCases 缺省生成 manual:<uuid> 并写入历史行', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findUnique
+        .mockResolvedValueOnce({ id: 'ds-1', name: 'qa', inputSchema: null })
+        .mockResolvedValueOnce({
+          id: 'ds-1',
+          cases: [],
+          runs: [],
+          _count: { cases: 1, runs: 0 },
+        });
+      prisma.aiEvalCase.findMany.mockResolvedValue([]);
+
+      await service.addCases('ds-1', {
+        cases: [{ question: '怎么退款', answer: '订单页申请' }],
+      });
+
+      const data = prisma.aiEvalCase.createMany.mock.calls[0][0].data[0];
+      expect(data.externalKey).toMatch(/^manual:[0-9a-f-]{36}$/);
+    });
+
+    it('updateCase 不改变已有 externalKey', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findUnique.mockImplementation((args: any) =>
+        Promise.resolve(
+          args?.select
+            ? { id: 'ds-1', name: 'qa', inputSchema: null }
+            : {
+                id: 'ds-1',
+                cases: [],
+                runs: [],
+                _count: { cases: 1, runs: 0 },
+              },
+        ),
+      );
+      prisma.aiEvalCase.findUnique.mockResolvedValue({
+        id: 'case-1',
+        datasetId: 'ds-1',
+        externalKey: 'manual:keep-me',
+        question: '怎么退款',
+        answer: '旧答案',
+        expect: {},
+        expected: null,
+        expectedAnswer: null,
+        metadata: null,
+        tags: [],
+        version: 1,
+      });
+
+      await service.updateCase('ds-1', 'case-1', { answer: '新答案' });
+
+      const data = prisma.aiEvalCase.update.mock.calls[0][0].data;
+      expect(data).not.toHaveProperty('externalKey');
+    });
+
+    it('importCases 缺省 externalKey 按规范化题干生成 auto hash，重复导入幂等', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findUnique.mockResolvedValue({
+        id: 'ds-1',
+        name: 'golden',
+        inputSchema: {
+          fields: { question: { type: 'string', required: true } },
+        },
+      });
+      prisma.aiEvalCase.findUnique.mockResolvedValue(null);
+      prisma.aiEvalCase.create.mockImplementation(({ data }: any) =>
+        Promise.resolve({
+          id: 'case-new',
+          version: 1,
+          createdAt: new Date('2026-12-12T00:00:00Z'),
+          ...data,
+        }),
+      );
+
+      await service.importCases('ds-1', {
+        cases: [{ question: '  REFUND Policy ' }],
+      });
+
+      const key =
+        prisma.aiEvalCase.findUnique.mock.calls[0][0].where
+          .datasetId_externalKey.externalKey;
+      expect(key).toMatch(/^auto:[0-9a-f]{16}$/);
+      expect(prisma.aiEvalCase.create.mock.calls[0][0].data.externalKey).toBe(
+        key,
+      );
+
+      await service.importCases('ds-1', {
+        cases: [{ question: 'refund   policy' }],
+      });
+      const secondKey =
+        prisma.aiEvalCase.findUnique.mock.calls[1][0].where
+          .datasetId_externalKey.externalKey;
+      expect(secondKey).toBe(key);
+    });
+
+    it('addCases 同批重复显式 externalKey 被跳过', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findUnique
+        .mockResolvedValueOnce({ id: 'ds-1', name: 'qa', inputSchema: null })
+        .mockResolvedValueOnce({
+          id: 'ds-1',
+          cases: [],
+          runs: [],
+          _count: { cases: 1, runs: 0 },
+        });
+      prisma.aiEvalCase.findMany.mockResolvedValue([]);
+
+      const result = await service.addCases('ds-1', {
+        cases: [
+          { externalKey: 'k-1', question: '问题一', answer: 'a' },
+          { externalKey: 'k-1', question: '问题二', answer: 'b' },
+        ],
+      });
+
+      expect(prisma.aiEvalCase.createMany.mock.calls[0][0].data).toHaveLength(
+        1,
+      );
+      expect(result.skipped).toEqual([
+        { question: '问题二', reason: 'DUPLICATE_EXTERNAL_KEY' },
+      ]);
+    });
+
+    it('addCases 校验 metadata 嵌套字段并给出路径与错误码', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findUnique.mockResolvedValue({
+        id: 'ds-1',
+        name: 'qa',
+        inputSchema: {
+          fields: {
+            question: { type: 'string', required: true },
+            metadata: {
+              type: 'object',
+              properties: {
+                turns: {
+                  type: 'array',
+                  maxItems: 1,
+                  items: {
+                    type: 'object',
+                    properties: { role: { type: 'string', required: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      let error: any;
+      try {
+        await service.addCases('ds-1', {
+          cases: [
+            {
+              question: 'q',
+              answer: 'a',
+              metadata: { turns: [{ role: 'user' }, { role: 'assistant' }] },
+            },
+          ],
+        });
+      } catch (e) {
+        error = e;
+      }
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(error.getResponse().issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: 'metadata.turns',
+            code: 'max_items',
+          }),
+        ]),
+      );
+      expect(prisma.aiEvalCase.createMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('治理元数据与冻结保护', () => {
+    const frozen = { frozen: true };
+
+    it('冻结集拒绝 schema/描述修改且不写库', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findUnique.mockResolvedValue({
+        id: 'ds-1',
+        name: 'docs',
+        metadata: frozen,
+      });
+
+      await expect(
+        service.updateDataset('ds-1', { description: 'x' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.aiEvalDataset.update).not.toHaveBeenCalled();
+    });
+
+    it('冻结集拒绝新增用例且不写库', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findUnique.mockResolvedValue({
+        id: 'ds-1',
+        name: 'docs',
+        inputSchema: null,
+        metadata: frozen,
+      });
+
+      await expect(
+        service.addCases('ds-1', { cases: [{ question: 'q', answer: 'a' }] }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.aiEvalCase.createMany).not.toHaveBeenCalled();
+    });
+
+    it('冻结集拒绝导入用例且不写库', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findUnique.mockResolvedValue({
+        id: 'ds-1',
+        name: 'docs',
+        inputSchema: null,
+        metadata: { status: 'frozen' },
+      });
+
+      await expect(
+        service.importCases('ds-1', { cases: [{ question: 'q' }] }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.aiEvalCase.create).not.toHaveBeenCalled();
+    });
+
+    it('冻结集拒绝编辑用例且不写库', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findUnique.mockResolvedValue({
+        name: 'docs',
+        inputSchema: null,
+        metadata: frozen,
+      });
+
+      await expect(
+        service.updateCase('ds-1', 'case-1', { answer: 'new' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.aiEvalCase.findUnique).not.toHaveBeenCalled();
+      expect(prisma.aiEvalCase.update).not.toHaveBeenCalled();
+    });
+
+    it('冻结集拒绝软删用例且不写库', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalCase.findUnique.mockResolvedValue({
+        id: 'case-1',
+        datasetId: 'ds-1',
+        isDeleted: false,
+        version: 1,
+      });
+      prisma.aiEvalDataset.findUnique.mockResolvedValue({
+        name: 'docs',
+        metadata: frozen,
+      });
+
+      await expect(service.deleteCase('ds-1', 'case-1')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(prisma.aiEvalCase.update).not.toHaveBeenCalled();
+    });
+
+    it('冻结集拒绝恢复用例且不写库', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalCase.findUnique.mockResolvedValue({
+        id: 'case-1',
+        datasetId: 'ds-1',
+        isDeleted: true,
+        version: 1,
+      });
+      prisma.aiEvalDataset.findUnique.mockResolvedValue({
+        name: 'docs',
+        metadata: { frozen: true, status: 'active' },
+      });
+
+      await expect(
+        service.restoreCase('ds-1', 'case-1'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma.aiEvalCase.update).not.toHaveBeenCalled();
+    });
+
+    it('列表输出治理分组与 e2e 系统集标识', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findMany.mockResolvedValue([
+        {
+          id: 'ds-1',
+          name: 'golden-kb',
+          metadata: { canonicalFor: 'rag-e2e', purpose: 'rag' },
+          _count: { cases: 195, runs: 3 },
+        },
+        {
+          id: 'ds-2',
+          name: 'intent-holdout',
+          metadata: { frozen: true },
+          _count: { cases: 50, runs: 1 },
+        },
+        {
+          id: 'ds-3',
+          name: 'e2e:abc',
+          metadata: null,
+          _count: { cases: 1, runs: 0 },
+        },
+      ]);
+
+      const rows = await service.listDatasets();
+      expect(rows.map((r: any) => r.governance.category)).toEqual([
+        'canonical',
+        'frozen',
+        'system',
+      ]);
+      expect(rows[2].metadata.system).toBe(true);
+      expect(rows[0].governance.canonicalFor).toBe('rag-e2e');
+    });
+
+    it('更新治理元数据保留未知键并写状态审计', async () => {
+      const { service, prisma, audit } = makeService();
+      prisma.aiEvalDataset.findUnique.mockResolvedValue({
+        id: 'ds-1',
+        name: 'intent-holdout',
+        metadata: { custom: 'keep', owner: 'qa' },
+      });
+      prisma.aiEvalDataset.update.mockImplementation(({ data }: any) =>
+        Promise.resolve({ id: 'ds-1', name: 'intent-holdout', ...data }),
+      );
+
+      const updated = await service.updateDatasetMetadata(
+        'ds-1',
+        { status: 'frozen', reason: '冻结留出集' },
+        'admin-1',
+      );
+
+      expect(updated.metadata).toMatchObject({
+        custom: 'keep',
+        owner: 'qa',
+        status: 'frozen',
+        frozen: true,
+      });
+      expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          target: 'ds-1',
+          to: 'frozen',
+          reason: '冻结留出集',
+        }),
+      );
+    });
+  });
+
+  describe('克隆数据集', () => {
+    function source(metadata: unknown = null) {
+      return {
+        id: 'src-1',
+        name: 'golden-kb',
+        description: '源描述',
+        inputSchema: {
+          fields: { question: { type: 'string', required: true } },
+        },
+        expectedOutputSchema: { fields: { answer: { type: 'string' } } },
+        metadata,
+        activeVersionId: 'dv-1',
+      };
+    }
+
+    function wireClone(
+      prisma: any,
+      datasetVersions: any,
+      meta: unknown = null,
+    ) {
+      prisma.aiEvalDataset.findUnique
+        .mockResolvedValueOnce(source(meta))
+        .mockResolvedValueOnce(null);
+      datasetVersions.readPinnedCases.mockResolvedValue([
+        {
+          caseId: 'case-1',
+          caseVersion: 2,
+          question: '怎么退款',
+          answer: '订单页申请',
+          expect: { mustMention: ['退款'] },
+          tags: ['rag'],
+          expected: ['refund-policy'],
+          expectedAnswer: '7 天无理由退款',
+          metadata: { domain: 'refund', extra: 'kept' },
+        },
+      ]);
+      prisma.aiEvalCase.findMany.mockResolvedValue([
+        { id: 'case-1', externalKey: 'k-1', source: 'import' },
+      ]);
+      prisma.aiEvalDataset.create.mockImplementation(({ data }: any) =>
+        Promise.resolve({ id: 'new-1', ...data, createdAt: new Date() }),
+      );
+      prisma.aiEvalCase.create.mockImplementation(({ data }: any) =>
+        Promise.resolve({
+          id: 'new-case-1',
+          version: 1,
+          createdAt: new Date('2026-12-16T00:00:00Z'),
+          ...data,
+        }),
+      );
+    }
+
+    it('复制 schema 与激活版本用例到新的可写数据集，不改源集', async () => {
+      const { service, prisma, datasetVersions } = makeService();
+      wireClone(prisma, datasetVersions);
+
+      const result = await service.cloneDataset('src-1', {
+        name: 'golden-kb-copy',
+        purpose: 'rag',
+        owner: 'qa',
+        createdBy: 'admin-1',
+      });
+
+      expect(result).toMatchObject({
+        id: 'new-1',
+        name: 'golden-kb-copy',
+        copiedCases: 1,
+      });
+      const createdData = prisma.aiEvalDataset.create.mock.calls[0][0].data;
+      expect(createdData.inputSchema).toEqual(source().inputSchema);
+      expect(createdData.metadata).toMatchObject({
+        purpose: 'rag',
+        owner: 'qa',
+        status: 'active',
+        frozen: false,
+        system: false,
+      });
+      expect(prisma.aiEvalCase.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          datasetId: 'new-1',
+          externalKey: 'k-1',
+          question: '怎么退款',
+          answer: '订单页申请',
+          expect: { mustMention: ['退款'] },
+          tags: ['rag'],
+          expected: ['refund-policy'],
+          expectedAnswer: '7 天无理由退款',
+          metadata: { domain: 'refund', extra: 'kept' },
+        }),
+      });
+      expect(prisma.aiEvalCaseVersion.create).toHaveBeenCalled();
+      expect(prisma.aiEvalDataset.update).not.toHaveBeenCalled();
+    });
+
+    it('冻结源集可克隆，新数据集为可写且不带冻结/主集标识', async () => {
+      const { service, prisma, datasetVersions } = makeService();
+      wireClone(prisma, datasetVersions, {
+        frozen: true,
+        status: 'frozen',
+        canonicalFor: 'rag-e2e',
+      });
+
+      const result = await service.cloneDataset('src-1', {
+        name: 'holder-copy',
+        owner: 'qa',
+      });
+
+      expect(result.metadata).toMatchObject({
+        status: 'active',
+        frozen: false,
+      });
+      expect((result.metadata as any).canonicalFor).toBeUndefined();
+    });
+
+    it('目标名称已存在返回 409 且不创建', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findUnique
+        .mockResolvedValueOnce(source())
+        .mockResolvedValueOnce({ id: 'other' });
+
+      await expect(
+        service.cloneDataset('src-1', { name: 'golden-kb' }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(prisma.aiEvalDataset.create).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('AiEvalDatasetService · 预校验与草稿差异', () => {
+  const schema = {
+    fields: {
+      question: { type: 'string', required: true },
+      expectedAnswer: { type: 'string', maxLength: 10 },
+      metadata: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { domain: { type: 'string' } },
+      },
+    },
+  };
+
+  function wirePrecheck(
+    prisma: any,
+    options: {
+      existingCases?: any[];
+      otherCases?: any[];
+      otherDatasets?: any[];
+      metadata?: unknown;
+      name?: string;
+    } = {},
+  ) {
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      name: options.name ?? 'golden',
+      metadata: options.metadata ?? null,
+      inputSchema: schema,
+    });
+    prisma.aiEvalCase.findMany
+      .mockResolvedValueOnce(options.existingCases ?? [])
+      .mockResolvedValueOnce(options.otherCases ?? []);
+    prisma.aiEvalDataset.findMany.mockResolvedValue(
+      options.otherDatasets ?? [],
+    );
+  }
+
+  it('预校验返回行号/路径/错误码/中文原因、新增/更新/跳过预估与重复警告', async () => {
+    const { service, prisma, audit } = makeService();
+    wirePrecheck(prisma, {
+      existingCases: [
+        {
+          id: 'case-1',
+          externalKey: 'k-1',
+          question: '怎么退款',
+          answer: '',
+          expect: {},
+          expected: null,
+          expectedAnswer: '7 天无理由退款',
+          metadata: null,
+          tags: [],
+          isDeleted: false,
+        },
+        {
+          id: 'case-upd',
+          externalKey: 'k-upd',
+          question: '旧题',
+          answer: '',
+          expect: {},
+          expected: null,
+          expectedAnswer: '旧答案',
+          metadata: null,
+          tags: [],
+          isDeleted: false,
+        },
+      ],
+      otherCases: [
+        { question: '停机时间', datasetId: 'holdout-1' },
+        { question: '其他集题目', datasetId: 'other-1' },
+      ],
+      otherDatasets: [
+        {
+          id: 'holdout-1',
+          name: 'intent-holdout',
+          metadata: { status: 'frozen' },
+        },
+        { id: 'other-1', name: 'intent-golden', metadata: null },
+      ],
+    });
+
+    const result = await service.precheckImport('ds-1', [
+      {
+        externalKey: 'k-1',
+        question: '怎么退款',
+        expectedAnswer: '7 天无理由退款',
+      },
+      { externalKey: 'k-new', question: '怎么退货', expectedAnswer: 'ok' },
+      { externalKey: 'k-hold', question: ' 停机时间 ' },
+      { externalKey: 'k-cross', question: '其他集题目' },
+      { externalKey: 'k-dup-q', question: '怎么退款 ' },
+      {
+        externalKey: 'k-upd',
+        question: '旧题',
+        expectedAnswer: '新答案',
+      },
+      { externalKey: 'k-2', question: '怎么退货', expectedAnswer: 'x' },
+      { question: '', expectedAnswer: 'x' },
+      {
+        externalKey: 'k-bad-meta',
+        question: '题',
+        metadata: { unknownKey: 1 },
+      },
+    ]);
+
+    expect(result.total).toBe(9);
+    expect(result.validCount).toBe(7);
+    expect(result.summary).toEqual({
+      willCreate: 5,
+      willUpdate: 1,
+      willSkip: 1,
+    });
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          row: 8,
+          path: 'question',
+          code: 'required',
+          message: expect.any(String),
+        }),
+        expect.objectContaining({
+          row: 9,
+          path: 'metadata.unknownKey',
+          code: 'unknown_field',
+        }),
+      ]),
+    );
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          row: 3,
+          code: 'HOLDOUT_LEAK',
+          severity: 'blocking',
+          datasetName: 'intent-holdout',
+        }),
+        expect.objectContaining({
+          row: 4,
+          code: 'CROSS_DATASET_DUPLICATE',
+          severity: 'warning',
+        }),
+        expect.objectContaining({
+          row: 5,
+          code: 'DUPLICATE_IN_DATASET_QUESTION',
+        }),
+        expect.objectContaining({
+          row: 7,
+          code: 'DUPLICATE_IN_BATCH_QUESTION',
+        }),
+      ]),
+    );
+    // 只读：不写业务数据、不写审计。
+    expect(prisma.aiEvalCase.create).not.toHaveBeenCalled();
+    expect(prisma.aiEvalCase.createMany).not.toHaveBeenCalled();
+    expect(prisma.aiEvalCase.update).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('留出集命中的阻断级警告经显式放行降级为 warning', async () => {
+    const { service, prisma } = makeService();
+    wirePrecheck(prisma, {
+      otherCases: [{ question: '停机时间', datasetId: 'holdout-1' }],
+      otherDatasets: [
+        { id: 'holdout-1', name: 'intent-holdout', metadata: { frozen: true } },
+      ],
+    });
+
+    const result = await service.precheckImport(
+      'ds-1',
+      [{ externalKey: 'k-1', question: '停机时间' }],
+      { sourceFormat: 'csv', allowHoldoutLeak: true },
+    );
+
+    expect(result.sourceFormat).toBe('csv');
+    expect(result.warnings[0]).toMatchObject({
+      code: 'HOLDOUT_LEAK',
+      severity: 'warning',
+    });
+  });
+
+  it('同批重复 externalKey 标记跳过，不重复创建', async () => {
+    const { service, prisma } = makeService();
+    wirePrecheck(prisma);
+
+    const result = await service.precheckImport('ds-1', [
+      { externalKey: 'k-1', question: '题一' },
+      { externalKey: 'k-1', question: '题二' },
+    ]);
+
+    expect(result.summary).toEqual({
+      willCreate: 1,
+      willUpdate: 0,
+      willSkip: 1,
+    });
+    expect(result.warnings).toEqual([
+      expect.objectContaining({
+        row: 2,
+        code: 'DUPLICATE_EXTERNAL_KEY',
+      }),
+    ]);
+  });
+
+  it('预校验与提交管线对同一批行给出一致的错误与新增预估', async () => {
+    const rows = [
+      { externalKey: 'k-ok', question: '有效题', expectedAnswer: 'ok' },
+      { externalKey: 'k-bad', question: '', expectedAnswer: 'too-long-value' },
+    ];
+    const pre = makeService();
+    wirePrecheck(pre.prisma);
+    const preview = await pre.service.precheckImport('ds-1', rows);
+
+    const commit = makeService();
+    wirePrecheck(commit.prisma);
+    commit.prisma.aiEvalCase.findUnique.mockResolvedValue(null);
+    commit.prisma.aiEvalCase.create.mockImplementation(({ data }: any) =>
+      Promise.resolve({
+        id: 'case-new',
+        version: 1,
+        createdAt: new Date(),
+        ...data,
+      }),
+    );
+    commit.prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      name: 'golden',
+      metadata: null,
+      inputSchema: schema,
+    });
+    commit.prisma.aiEvalCase.findMany.mockResolvedValue([]);
+    commit.prisma.aiEvalDataset.update.mockResolvedValue({
+      id: 'ds-1',
+      name: 'golden',
+      metadata: null,
+      cases: [],
+      runs: [],
+      _count: { cases: 0, runs: 0 },
+    });
+
+    const submitted = await commit.service.importCases('ds-1', { cases: rows });
+    // 预校验报错的行集合与提交失败的行号/路径应一致。
+    expect(submitted.created).toBe(preview.summary.willCreate);
+    expect(submitted.failed.map((item: any) => item.index)).toEqual([
+      ...new Set(preview.errors.map((item: any) => item.row - 1)),
+    ]);
+    expect((submitted.failed[0] as any).issues[0]).toMatchObject({
+      path: preview.errors[0].path,
+      code: preview.errors[0].code,
+    });
+  });
+
+  it('部分失败后重试幂等：修正后只补建失败行，不重复创建已成功行', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      name: 'golden',
+      metadata: null,
+      inputSchema: schema,
+    });
+    const createdRows: any[] = [];
+    prisma.aiEvalCase.findUnique.mockImplementation(({ where }: any) => {
+      const key = where.datasetId_externalKey.externalKey;
+      return Promise.resolve(
+        createdRows.find((row) => row.externalKey === key) ?? null,
+      );
+    });
+    prisma.aiEvalCase.create.mockImplementation(({ data }: any) => {
+      const row = {
+        id: `case-${createdRows.length + 1}`,
+        version: 1,
+        createdAt: new Date(),
+        ...data,
+      };
+      createdRows.push(row);
+      return Promise.resolve(row);
+    });
+    prisma.aiEvalDataset.update.mockResolvedValue({
+      id: 'ds-1',
+      name: 'golden',
+      metadata: null,
+      cases: [],
+      runs: [],
+      _count: { cases: 0, runs: 0 },
+    });
+
+    const first = await service.importCases('ds-1', {
+      cases: [
+        { externalKey: 'k-1', question: '题一', expectedAnswer: 'ok' },
+        { externalKey: 'k-2', question: '', expectedAnswer: 'bad' },
+      ],
+    });
+    expect(first).toMatchObject({ created: 1, updated: 0 });
+    expect(first.failed).toHaveLength(1);
+
+    const retry = await service.importCases('ds-1', {
+      cases: [
+        { externalKey: 'k-1', question: '题一', expectedAnswer: 'ok' },
+        { externalKey: 'k-2', question: '修正后题二', expectedAnswer: 'ok' },
+      ],
+    });
+    expect(retry).toMatchObject({ created: 1, updated: 0 });
+    expect(retry.skipped).toEqual([
+      { externalKey: 'k-1', reason: 'UNCHANGED' },
+    ]);
+    expect(retry.failed).toEqual([]);
+    expect(createdRows).toHaveLength(2);
+  });
+
+  it('草稿差异：空草稿无未发布变化', async () => {
+    const { service, prisma, datasetVersions } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      activeVersionId: 'dv-1',
+    });
+    datasetVersions.readPinnedCases.mockResolvedValue([]);
+    prisma.aiEvalCase.findMany.mockResolvedValue([]);
+
+    const result = await service.getDatasetDraftDiff('ds-1');
+
+    expect(result).toMatchObject({
+      activeVersionId: 'dv-1',
+      hasUnpublishedChanges: false,
+      unpublishedCount: 0,
+      added: [],
+      modified: [],
+      removed: [],
+      unchanged: 0,
+    });
+  });
+
+  it('草稿差异：相对激活版本给出新增/修改/删除与字段级变化', async () => {
+    const { service, prisma, datasetVersions } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      activeVersionId: 'dv-2',
+    });
+    datasetVersions.readPinnedCases.mockResolvedValue([
+      {
+        caseId: 'a',
+        caseVersion: 1,
+        question: 'A',
+        answer: 'a',
+        expect: {},
+        tags: [],
+        expected: null,
+        expectedAnswer: null,
+        metadata: null,
+      },
+      {
+        caseId: 'b',
+        caseVersion: 1,
+        question: 'B',
+        answer: 'b',
+        expect: {},
+        tags: [],
+        expected: null,
+        expectedAnswer: null,
+        metadata: null,
+      },
+      {
+        caseId: 'c',
+        caseVersion: 1,
+        question: 'C',
+        answer: 'c',
+        expect: {},
+        tags: [],
+        expected: null,
+        expectedAnswer: null,
+        metadata: null,
+      },
+    ]);
+    prisma.aiEvalCase.findMany.mockResolvedValue([
+      {
+        id: 'a',
+        externalKey: 'ka',
+        isDeleted: false,
+        version: 1,
+        question: 'A',
+        answer: 'a',
+        expect: {},
+        tags: [],
+        expected: null,
+        expectedAnswer: null,
+        metadata: null,
+      },
+      {
+        id: 'b',
+        externalKey: 'kb',
+        isDeleted: false,
+        version: 2,
+        question: 'B',
+        answer: 'b2',
+        expect: {},
+        tags: [],
+        expected: null,
+        expectedAnswer: null,
+        metadata: { note: 'changed' },
+      },
+      {
+        id: 'c',
+        externalKey: 'kc',
+        isDeleted: true,
+        version: 2,
+        question: 'C',
+        answer: 'c',
+        expect: {},
+        tags: [],
+        expected: null,
+        expectedAnswer: null,
+        metadata: null,
+      },
+      {
+        id: 'd',
+        externalKey: 'kd',
+        isDeleted: false,
+        version: 1,
+        question: 'D',
+        answer: 'd',
+        expect: {},
+        tags: [],
+        expected: null,
+        expectedAnswer: null,
+        metadata: null,
+      },
+    ]);
+
+    const result = await service.getDatasetDraftDiff('ds-1');
+
+    expect(result.hasUnpublishedChanges).toBe(true);
+    expect(result.unpublishedCount).toBe(3);
+    expect(result.added).toEqual([
+      expect.objectContaining({ caseId: 'd', externalKey: 'kd', toVersion: 1 }),
+    ]);
+    expect(result.modified).toEqual([
+      expect.objectContaining({
+        caseId: 'b',
+        externalKey: 'kb',
+        fromVersion: 1,
+        toVersion: 2,
+        changedFields: ['answer', 'metadata'],
+      }),
+    ]);
+    expect(result.removed).toEqual([
+      expect.objectContaining({
+        caseId: 'c',
+        externalKey: 'kc',
+        fromVersion: 1,
+      }),
+    ]);
+    expect(result.summary).toEqual({
+      added: 1,
+      modified: 1,
+      removed: 1,
+      unchanged: 1,
+    });
+  });
+
+  it('回滚到旧激活版本后，草稿差异以旧版本快照为基线', async () => {
+    const { service, prisma, datasetVersions } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      activeVersionId: 'dv-1',
+    });
+    datasetVersions.readPinnedCases.mockResolvedValue([
+      {
+        caseId: 'a',
+        caseVersion: 1,
+        question: '旧版本题',
+        answer: '旧答案',
+        expect: {},
+        tags: [],
+        expected: null,
+        expectedAnswer: null,
+        metadata: null,
+      },
+    ]);
+    prisma.aiEvalCase.findMany.mockResolvedValue([
+      {
+        id: 'a',
+        externalKey: 'ka',
+        isDeleted: false,
+        version: 2,
+        question: '新版本题',
+        answer: '新答案',
+        expect: {},
+        tags: [],
+        expected: null,
+        expectedAnswer: null,
+        metadata: null,
+      },
+    ]);
+
+    const result = await service.getDatasetDraftDiff('ds-1');
+
+    expect(datasetVersions.readPinnedCases).toHaveBeenCalledWith(
+      'ds-1',
+      'dv-1',
+    );
+    expect(result.modified).toEqual([
+      expect.objectContaining({
+        caseId: 'a',
+        changedFields: ['question', 'answer'],
+        fromVersion: 1,
+        toVersion: 2,
+      }),
+    ]);
+  });
+});
+
+describe('AiEvalDatasetService · 数据集软删除与保护', () => {
+  const deletedAt = new Date('2026-12-17T00:00:00.000Z');
+
+  it('普通数据集软删除：标记 deletedAt/deletedBy 并写一次删除审计', async () => {
+    const { service, prisma, audit } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      name: 'qa-custom',
+      metadata: null,
+      deletedAt: null,
+    });
+    prisma.aiEvalDataset.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await service.deleteDataset('ds-1', 'admin-1', '清理废数据');
+
+    expect(result).toMatchObject({ deleted: true });
+    expect(prisma.aiEvalDataset.updateMany).toHaveBeenCalledWith({
+      where: { id: 'ds-1', deletedAt: null },
+      data: expect.objectContaining({
+        deletedAt: expect.any(Date),
+        deletedBy: 'admin-1',
+      }),
+    });
+    expect(audit.recordTx).toHaveBeenCalledTimes(1);
+    expect(audit.recordTx).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({
+        module: AUDIT_MODULE.EVAL,
+        action: AUDIT_ACTION.EVAL_DATASET_DELETE,
+        target: 'ds-1',
+        actorId: 'admin-1',
+        reason: '清理废数据',
+      }),
+    );
+  });
+
+  it('已删除数据集重复删除幂等成功且不重复写审计', async () => {
+    const { service, prisma, audit } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      name: 'qa-custom',
+      metadata: null,
+      deletedAt,
+    });
+
+    const result = await service.deleteDataset('ds-1', 'admin-1');
+
+    expect(result).toMatchObject({ deleted: false, alreadyDeleted: true });
+    expect(prisma.aiEvalDataset.updateMany).not.toHaveBeenCalled();
+    expect(audit.recordTx).not.toHaveBeenCalled();
+  });
+
+  it('并发删除时条件更新影响 0 行：返回成功且不重复审计', async () => {
+    const { service, prisma, audit } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      name: 'qa-custom',
+      metadata: null,
+      deletedAt: null,
+    });
+    prisma.aiEvalDataset.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await service.deleteDataset('ds-1', 'admin-1');
+
+    expect(result).toMatchObject({ deleted: false, alreadyDeleted: true });
+    expect(audit.recordTx).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      '冻结集',
+      { name: 'intent-holdout', metadata: { frozen: true, status: 'frozen' } },
+    ],
+    [
+      '规范主评测集',
+      { name: 'golden-kb', metadata: { canonicalFor: 'rag-e2e' } },
+    ],
+    ['系统标记数据集', { name: 'internal-set', metadata: { system: true } }],
+    ['e2e 前缀数据集', { name: 'e2e:abc123', metadata: null }],
+  ])('受保护数据集（%s）拒绝删除且不写库不写审计', async (_label, dataset) => {
+    const { service, prisma, audit } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      ...dataset,
+      deletedAt: null,
+    });
+
+    await expect(
+      service.deleteDataset('ds-1', 'admin-1'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.aiEvalDataset.updateMany).not.toHaveBeenCalled();
+    expect(audit.recordTx).not.toHaveBeenCalled();
+  });
+
+  it('删除写入数据库失败时返回错误且不写审计', async () => {
+    const { service, prisma, audit } = makeService();
+    prisma.aiEvalDataset.findUnique.mockResolvedValue({
+      id: 'ds-1',
+      name: 'qa-custom',
+      metadata: null,
+      deletedAt: null,
+    });
+    prisma.aiEvalDataset.updateMany.mockRejectedValue(new Error('db down'));
+
+    await expect(service.deleteDataset('ds-1', 'admin-1')).rejects.toThrow(
+      'db down',
+    );
+    expect(audit.recordTx).not.toHaveBeenCalled();
+    expect(prisma.aiEvalDataset.update).not.toHaveBeenCalled();
+  });
+
+  it('数据集列表查询排除已删除数据集', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalDataset.findMany.mockResolvedValue([]);
+
+    await service.listDatasets();
+
+    expect(prisma.aiEvalDataset.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { deletedAt: null } }),
+    );
+  });
+
+  it('已删除数据集拒绝编辑、元数据更新、克隆、发布与各写用例入口', async () => {
+    const { service, prisma } = makeService();
+    const deleted = {
+      id: 'ds-1',
+      name: 'qa-custom',
+      metadata: null,
+      inputSchema: null,
+      activeVersionId: null,
+      deletedAt,
+    };
+
+    // 编辑数据集与元数据
+    prisma.aiEvalDataset.findUnique.mockResolvedValueOnce(deleted);
+    await expect(
+      service.updateDataset('ds-1', { description: 'x' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    prisma.aiEvalDataset.findUnique.mockResolvedValueOnce(deleted);
+    await expect(
+      service.updateDatasetMetadata('ds-1', { owner: 'qa' }, 'admin-1'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // 克隆源
+    prisma.aiEvalDataset.findUnique.mockResolvedValueOnce(deleted);
+    await expect(
+      service.cloneDataset('ds-1', { name: 'copy-1' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // 新增/导入/编辑/删除/恢复用例
+    prisma.aiEvalDataset.findUnique.mockResolvedValue(deleted);
+    await expect(
+      service.addCases('ds-1', {
+        cases: [{ question: '怎么退款' } as any],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.importCases('ds-1', {
+        cases: [{ question: '怎么退款' } as any],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateCase('ds-1', 'case-1', { answer: 'x' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    prisma.aiEvalCase.findUnique.mockResolvedValue({
+      id: 'case-1',
+      datasetId: 'ds-1',
+      isDeleted: false,
+      version: 1,
+    });
+    await expect(service.deleteCase('ds-1', 'case-1')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    prisma.aiEvalCase.findUnique.mockResolvedValue({
+      id: 'case-1',
+      datasetId: 'ds-1',
+      isDeleted: true,
+      version: 1,
+    });
+    await expect(service.restoreCase('ds-1', 'case-1')).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+
+    expect(prisma.aiEvalDataset.update).not.toHaveBeenCalled();
+    expect(prisma.aiEvalDataset.create).not.toHaveBeenCalled();
+    expect(prisma.aiEvalCase.update).not.toHaveBeenCalled();
+    expect(prisma.aiEvalCase.create).not.toHaveBeenCalled();
   });
 });

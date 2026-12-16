@@ -17,10 +17,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createAdminApi } from "./admin.mjs";
+import { loadGoldens } from "./cases.mjs";
 import { REPO_ROOT, loadConfig } from "./config.mjs";
 import {
   fetchDatasetCases,
-  loadGoldensFromJsonl,
   mapDbCaseToGoldenItem,
 } from "./dataset-source.mjs";
 import { DEFAULT_DATASET_NAME } from "./import-golden.mjs";
@@ -111,16 +111,30 @@ export function compareDatasets(dbItems, jsonlItems) {
   };
 }
 
-/** 从 API 与本地 JSONL 取两侧数据并比对。 */
+/**
+ * 从已发布数据集版本与本地迁移源 JSONL 取两侧数据并比对。
+ * 仅用于存量迁移的规范化逐行验证，不是运行期数据源。
+ */
 export async function compareDatasetSources({
   admin,
   datasetName = DEFAULT_DATASET_NAME,
   root = REPO_ROOT,
+  versionId,
+  cacheRoot,
+  offline = false,
 } = {}) {
-  const dbItems = (await fetchDatasetCases(admin, { datasetName })).map(
-    mapDbCaseToGoldenItem,
-  );
-  const jsonlItems = loadGoldensFromJsonl(root);
+  const dbItems = (
+    await fetchDatasetCases(admin, {
+      datasetName,
+      versionId,
+      cacheRoot,
+      offline,
+    })
+  ).map(mapDbCaseToGoldenItem);
+  const jsonlItems = loadGoldens(root);
+  if (!Array.isArray(jsonlItems) || jsonlItems.length === 0) {
+    throw new Error("JSONL migration source is empty");
+  }
   return { ...compareDatasets(dbItems, jsonlItems), dbCount: dbItems.length, jsonlCount: jsonlItems.length };
 }
 

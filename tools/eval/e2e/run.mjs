@@ -44,15 +44,20 @@ import {
   buildKnowledgeCases,
   buildReadCases,
   filterCasesToSubset,
-  loadGoldens,
   pairMultiTurn,
   selectSubsetFromFullRun,
 } from "./cases.mjs";
 import {
+  applyDatasetArgsToEnv,
+  assertDatasetSourceEnv,
+  buildDatasetReportFields,
   buildGoldenFingerprintParts,
   loadDataset,
+  parseDatasetArgs,
+  resolveCacheRoot,
   resolveDatasetName,
-  resolveDatasetSource,
+  resolveDatasetVersionId,
+  resolveOfflineMode,
   resolveRunVersionIds,
 } from "./dataset-source.mjs";
 import { prepareFixtures } from "./fixtures.mjs";
@@ -681,7 +686,10 @@ function assignCases(build, sets) {
   return out;
 }
 
-function buildCases(config, fixtureSets = [], allGoldens = loadGoldens()) {
+function buildCases(config, fixtureSets = [], allGoldens = []) {
+  if (!Array.isArray(allGoldens) || allGoldens.length === 0) {
+    throw new Error("buildCases 需要已发布数据集用例（不得回退仓库 JSONL）");
+  }
   const withDocs = allGoldens.filter((item) => item.expectedDocIds.length > 0);
   const sets = fixtureSets.length > 0 ? fixtureSets : [{ slots: {} }];
 
@@ -788,18 +796,23 @@ export async function main(env = process.env) {
 
   const runtime = { config, logger, transport, admin, stats, pool: null, fixtureSets: [] };
 
-  // ── 数据集来源：DB（默认）或显式 JSONL；DB 失败回退 JSONL 并标 degraded ──
-  const datasetSelection = resolveDatasetSource(env);
+  // ── 数据集来源：只读 DB 已发布版本（默认 active；支持版本钉住与显式离线缓存）──
+  assertDatasetSourceEnv(env);
   const datasetName = resolveDatasetName(env);
   const dataset = await loadDataset({
-    ...datasetSelection,
-    api: admin,
+    request: (route, options) => admin.request(route, options),
     datasetName,
+    versionId: resolveDatasetVersionId(env),
+    offline: resolveOfflineMode(env),
+    cacheRoot: resolveCacheRoot(env),
+    env,
     logger,
   });
   logger.log(
-    `数据集来源：${dataset.source}（${dataset.items.length} 条）` +
-      (dataset.degraded ? `｜降级：${dataset.reason}` : ""),
+    `数据集：${dataset.provenance.datasetName} v${dataset.provenance.version}` +
+      `（${dataset.provenance.versionId}，${dataset.items.length} 条，` +
+      `${dataset.offline ? "离线缓存" : "DB 已发布版本"}，` +
+      `contentHash=${dataset.provenance.contentHash}）`,
   );
 
   // 冻结题集先校验语料指纹：在任何建号/前置数据之前失败，避免跑一半才发现漂移。
@@ -838,7 +851,6 @@ export async function main(env = process.env) {
   logger.log(`目标：${config.apiBaseUrl}（${config.businessId} / ${config.trafficSource}）`);
 
   const fingerprintParts = buildGoldenFingerprintParts({
-    source: dataset.source,
     items: dataset.items,
   });
 
@@ -1046,16 +1058,19 @@ export async function main(env = process.env) {
     logger.log("E2E_DISABLE_EXTERNAL_SYNC=1：跳过外部评测运行写入");
   } else if (syncCases.length === 0) {
     logger.warn("没有可登记的用例，跳过外部评测运行");
-  } else if (dataset.degraded) {
-    // 服务端也会拒（createExternalRun 的降级守卫）；harness 先在本地拦住，
-    // 避免一次注定 400 的请求，同时明确告诉使用者为什么没有运行记录。
+  } else if (dataset.offline) {
+    // 离线缓存运行不能确认为当前服务端已发布基线，不登记外部运行/基线。
     logger.warn(
-      `数据集处于降级状态（${dataset.reason ?? "jsonl fallback"}），跳过外部评测运行登记；JSON 报告仍会生成`,
+      "离线缓存运行（offline=true）不登记外部评测运行与基线；JSON 报告仍会生成并记录 provenance",
     );
   } else {
     try {
       // 运行必须钉住数据集版本与映射版本；解析失败就不登记运行（JSON 报告照常）。
-      runVersions = await resolveRunVersionIds(admin, { datasetName, logger });
+      runVersions = await resolveRunVersionIds(admin, {
+        datasetName,
+        pinnedVersion: dataset.provenance,
+        logger,
+      });
       logger.log(
         `运行钉版本：数据集 v${runVersions.datasetVersion ?? "?"}` +
           `（${runVersions.datasetVersionId}），映射 v${runVersions.variableMappingVersion ?? "?"}` +
@@ -1065,8 +1080,7 @@ export async function main(env = process.env) {
         ...buildRunVersionFields(runVersions),
         datasetFingerprint: snapshot.datasetFingerprint,
         cases: snapshot.cases,
-        datasetSource: dataset.source,
-        datasetDegraded: dataset.degraded,
+        datasetSource: "db",
         ...runMetadata,
         ...buildKnowledgeCreateFields({
           scope: config.scope,
@@ -1290,11 +1304,7 @@ export async function main(env = process.env) {
     // 指纹必须覆盖「本次登记的用例集」，否则同一 golden 文件下按 kind 过滤运行
     // 会撞上上次物化的数据集，行数校验直接失败。
     datasetFingerprint: snapshot.datasetFingerprint,
-    datasetSource: dataset.source,
-    datasetDegraded: dataset.degraded,
-    datasetDegradedReason: dataset.reason,
-    datasetVersionId: runVersions?.datasetVersionId ?? null,
-    datasetVersion: runVersions?.datasetVersion ?? null,
+    ...buildDatasetReportFields({ dataset, runVersions }),
     variableMappingVersionId: runVersions?.variableMappingVersionId ?? null,
     variableMappingVersion: runVersions?.variableMappingVersion ?? null,
     ...runMetadata,
@@ -1331,7 +1341,11 @@ const invokedDirectly =
   process.argv[1] &&
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
-  main().catch((error) => {
+  const env = applyDatasetArgsToEnv(
+    process.env,
+    parseDatasetArgs(process.argv.slice(2)),
+  );
+  main(env).catch((error) => {
     console.error(`[e2e] 运行失败：${error?.stack ?? error}`);
     process.exitCode = 1;
   });

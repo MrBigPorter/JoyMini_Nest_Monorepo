@@ -29,20 +29,14 @@ from datetime import datetime
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-DEFAULT_GOLDEN = SCRIPT_DIR / "golden.jsonl"
+sys.path.insert(0, str(SCRIPT_DIR.parent))
+import dataset_client  # noqa: E402
+
+DEFAULT_DATASET = "golden-kb"
 REPORT_DIR = SCRIPT_DIR / "reports"
 DEFAULT_BASE_URL = "http://localhost/api/v1"
 
 NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
-
-
-def load_golden(path: Path) -> list[dict]:
-    items = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line:
-            items.append(json.loads(line))
-    return items
 
 
 def ask(base_url: str, token: str, query: str, timeout: int = 60) -> dict:
@@ -124,9 +118,12 @@ def pct(value: float) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="RAG faithfulness proxy eval")
+    parser = dataset_client.make_dataset_parser(
+        "RAG faithfulness proxy eval",
+        DEFAULT_DATASET,
+        legacy_flags=("--golden",),
+    )
     parser.add_argument("--base-url", default=os.environ.get("EVAL_BASE_URL", DEFAULT_BASE_URL))
-    parser.add_argument("--golden", default=str(DEFAULT_GOLDEN))
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--delay", type=float, default=0.5)
     args = parser.parse_args()
@@ -136,15 +133,21 @@ def main() -> int:
         print("❌ 缺少 EVAL_TOKEN。推荐用 tools/eval/rag/faithfulness.sh", file=sys.stderr)
         return 2
 
-    items = load_golden(Path(args.golden))[: args.limit]
+    try:
+        adapted = dataset_client.load_dataset_for_cli(args, "rag", DEFAULT_DATASET)
+    except dataset_client.DatasetClientError as error:
+        print(f"❌ 数据集加载失败：{error}", file=sys.stderr)
+        return 2
+    items = adapted.cases[: args.limit]
     print(f"▶ faithfulness proxy: {len(items)} 题 → {args.base_url}")
+    print(dataset_client.provenance_line(adapted.provenance))
     rows: list[dict] = []
 
     for item in items:
         row = {
             "id": item["id"],
             "query": item["query"],
-            "expectedDocIds": item["expectedDocIds"],
+            "expectedDocIds": item.get("expectedDocIds") or [],
             "intent": "",
             "answer": "",
             "sources": [],
@@ -214,7 +217,8 @@ def main() -> int:
     report = {
         "run_at": datetime.now().isoformat(timespec="seconds"),
         "base_url": args.base_url,
-        "golden_file": str(args.golden),
+        "dataset": adapted.dataset,
+        **dataset_client.provenance_fields(adapted.provenance),
         "limit": args.limit,
         "summary": summary,
         "rows": rows,

@@ -28,6 +28,6 @@ if [[ "${DAILY_GATE:-0}" == "1" ]]; then
 fi
 
 tools/eval/conversation/run.sh \
-  --dataset "$SELECTION" \
+  --selection "$SELECTION" \
   --out-dir "$OUT_DIR" \
   --mode="$MODE"

@@ -19,6 +19,10 @@ import { loadConfig } from "./config.mjs";
 import {
   fetchDatasetCases,
   mapDbCaseToGoldenItem,
+  parseDatasetArgs,
+  resolveCacheRoot,
+  resolveDatasetVersionId,
+  resolveOfflineMode,
 } from "./dataset-source.mjs";
 import { DEFAULT_DATASET_NAME } from "./import-golden.mjs";
 
@@ -51,9 +55,19 @@ export function buildGoldenExportText(items) {
 export async function exportGolden({
   admin,
   datasetName = DEFAULT_DATASET_NAME,
+  versionId,
+  offline = false,
+  cacheRoot,
+  pageSize,
   logger = console,
 } = {}) {
-  const dbRows = await fetchDatasetCases(admin, { datasetName });
+  const dbRows = await fetchDatasetCases(admin, {
+    datasetName,
+    versionId,
+    offline,
+    cacheRoot,
+    pageSize,
+  });
   const items = dbRows.map(mapDbCaseToGoldenItem);
   const text = buildGoldenExportText(items);
   logger.log?.(
@@ -72,10 +86,18 @@ export function parseExportArgs(argv = []) {
 
 export async function main(env = process.env, argv = process.argv.slice(2)) {
   const args = parseExportArgs(argv);
+  const datasetArgs = parseDatasetArgs(argv);
   const config = loadConfig(env);
-  const datasetName = env.EVAL_GOLDEN_DATASET?.trim() || DEFAULT_DATASET_NAME;
+  const datasetName =
+    datasetArgs.dataset ?? env.EVAL_GOLDEN_DATASET?.trim() ?? DEFAULT_DATASET_NAME;
   const admin = createAdminApi(config, { logger: console });
-  const result = await exportGolden({ admin, datasetName });
+  const result = await exportGolden({
+    admin,
+    datasetName,
+    versionId: datasetArgs.versionId ?? resolveDatasetVersionId(env),
+    offline: datasetArgs.offline || resolveOfflineMode(env),
+    cacheRoot: resolveCacheRoot(env),
+  });
   if (args.out) {
     fs.mkdirSync(path.dirname(path.resolve(args.out)), { recursive: true });
     fs.writeFileSync(args.out, result.text);

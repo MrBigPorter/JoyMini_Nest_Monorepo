@@ -6,23 +6,38 @@
 
 | 文件 | 说明 |
 |---|---|
-| `golden.jsonl` | 10 条从 `task/golden.jsonl` 迁移的单轮用例，`datasetVersion=2026-11-21.1` |
-| `selection-2026-11-21.jsonl` | 20 条已落库会话的选择清单（Phase 1） |
-| `run.sh` | 对选择清单跑确定性 evaluator，只读 `ChatMessage/AiTrace` |
-| `reports/` | 每次运行的 JSON/Markdown/feedback JSONL |
+| `golden.jsonl` | 存量 10 条会话契约用例迁移源；运行不再直接读取（已发布数据集 `conversation-golden` 为唯一配置源） |
+| `selection-2026-11-21.jsonl` | 20 条已落库会话的选择清单（临时采样输入，Phase 1） |
+| `run.sh` | 读取已发布 `conversation-golden` 数据集并记录 provenance，对 selection 跑确定性 evaluator，只读 `ChatMessage/AiTrace` |
+| `reports/` | 每次运行的 JSON/Markdown/feedback JSONL（含数据集 provenance） |
 
-旧的 `tools/eval/task/golden.jsonl` 保留给现有单轮 runner，不删除、不改写；新用例统一进本目录。
+会话题库在管理端维护并发布；`selection-*.jsonl`、`holdout-*.jsonl` 等属于采样/人工证据，
+仍作为临时输入参数使用，不迁入题集。
 
 ## 跑 Phase 1
 
 ```bash
 tools/eval/conversation/run.sh \
-  --dataset tools/eval/conversation/selection-2026-11-21.jsonl
+  --selection tools/eval/conversation/selection-2026-11-21.jsonl
+
+# 钉住数据集版本 / 离线读缓存（--dataset 是已发布数据集，默认 conversation-golden）
+tools/eval/conversation/run.sh \
+  --selection tools/eval/conversation/selection-2026-11-21.jsonl \
+  --dataset conversation-golden --version-id <versionId> --offline
 ```
+
+> 兼容说明：旧用法 `run.sh --dataset tools/eval/conversation/selection-2026-11-21.jsonl`
+> 检测到 JSON/JSONL 路径或本地存在的文件时，仍按临时 selection 处理并打印提示；
+> 新用法请用 `--selection <path>`，`--dataset` 留给已发布数据集名。
+
+数据集参数（`--dataset` 默认 `conversation-golden`、`--version-id`、`--offline`）、
+环境变量兜底与缓存目录见 [`tools/eval/README.md`](../README.md#数据集统一读取所有评测入口共用)。
+缓存位于 `tools/eval/.runtime/datasets/<datasetId>/<versionId>/`，运行前解析一次版本并全程钉住。
 
 输出：
 
-- `reports/<runId>.json`：完整结果 + manifest；
+- `reports/<runId>.json`：完整结果 + manifest（含 selection 版本与数据集 provenance：
+  datasetId / datasetName / versionId / version / contentHash / offline）；
 - `reports/<runId>.md`：总体、切片、失败明细；
 - `reports/<runId>.feedback.jsonl`：key 级 feedback，可被 `validate.py` 校验。
 
@@ -58,9 +73,9 @@ trace ≥99%、sensitive 失败数 = 0、action ≥95%。
 模式：
 
 ```bash
-run.sh --dataset ... --mode=shadow     # 只报告，永不非零退出
-run.sh --dataset ... --mode=advisory   # 报告，退出码 0（默认）
-run.sh --dataset ... --mode=blocking   # 不达标退出码 1
+run.sh --selection <selection.jsonl> --mode=shadow     # 只报告，永不非零退出
+run.sh --selection <selection.jsonl> --mode=advisory   # 报告，退出码 0（默认）
+run.sh --selection <selection.jsonl> --mode=blocking   # 不达标退出码 1
 ```
 
 报告同时输出 `fairness`：按 language/intent/source 切片，每层 n≥30 才比较；
@@ -176,7 +191,9 @@ kappa 0.633；与业务运营一致率 75.5%、kappa 0.519。
 ## 校验
 
 ```bash
-python3 tools/eval/validate.py --dataset tools/eval/conversation/golden.jsonl
+python3 tools/eval/validate.py --dataset conversation-golden
+python3 tools/eval/validate.py --dataset conversation-golden --version-id <versionId> --offline
+python3 tools/eval/validate.py --selection tools/eval/conversation/selection-2026-11-21.jsonl
 python3 tools/eval/test_validate.py
 ```
 

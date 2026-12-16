@@ -6,14 +6,25 @@
  * E2E_SKIP，固定 E2E_KINDS=knowledge（该值同时放行 kind=negative），再原样
  * 调用 run.mjs。账号、限流、报告目录等全部沿用 run.mjs 现有配置。
  *
+ * 语料来自 DB 已发布数据集（默认 golden-kb），经共享缓存物化。
+ *
  * 用法：
  *   node tools/eval/e2e/benchmark.mjs
  *   node tools/eval/e2e/benchmark.mjs --dry-run   # 只打印题数与 skip 大小
+ *   node tools/eval/e2e/benchmark.mjs --dataset golden-kb --version-id <id> --offline
  */
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import {
+  CACHE_DIR_ENV,
+  DATASET_NAME_ENV,
+  DATASET_VERSION_ENV,
+  OFFLINE_ENV,
+  loadDataset,
+  parseDatasetArgs,
+} from "./dataset-source.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../../..");
@@ -23,16 +34,7 @@ const CORPUS_PIN_PATH = path.join(
   "tools/eval/benchmarks/landing-50/corpus.json",
 );
 const RUN_PATH = path.join(HERE, "run.mjs");
-const CORPUS_FILES = [
-  path.join(ROOT, "tools/eval/rag/golden.jsonl"),
-  path.join(ROOT, "tools/eval/rag/golden.realistic.jsonl"),
-];
-
-function corpusIds() {
-  return CORPUS_FILES.flatMap((file) =>
-    fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line).id),
-  );
-}
+const DEFAULT_DATASET = "golden-kb";
 
 function loadCorpusPin() {
   let pin;
@@ -53,11 +55,26 @@ function loadCorpusPin() {
   return pin;
 }
 
-function main() {
-  const dryRun = process.argv.includes("--dry-run");
+async function main() {
+  const argv = process.argv.slice(2);
+  const dryRun = argv.includes("--dry-run");
+  const datasetArgs = parseDatasetArgs(argv);
+  const datasetName = datasetArgs.dataset || DEFAULT_DATASET;
+  const dataset = await loadDataset({
+    datasetName,
+    versionId: datasetArgs.versionId,
+    offline: datasetArgs.offline,
+    env: process.env,
+  });
   const frozen = fs.readFileSync(IDS_PATH, "utf8").split("\n").map((s) => s.trim()).filter(Boolean);
-  const all = corpusIds();
+  const all = dataset.items.map((item) => item.id);
   const pin = loadCorpusPin();
+  const prov = dataset.provenance;
+  console.log(
+    `数据集：${prov.datasetName} v${prov.version} (${prov.versionId}, ` +
+      `hash ${String(prov.contentHash ?? "").slice(0, 12)}, ` +
+      `${prov.offline ? "offline" : "online"})`,
+  );
 
   const unknown = frozen.filter((id) => !all.includes(id));
   if (unknown.length) {
@@ -86,6 +103,10 @@ function main() {
 
   const env = {
     ...process.env,
+    [DATASET_NAME_ENV]: datasetName,
+    [DATASET_VERSION_ENV]: prov.versionId,
+    [OFFLINE_ENV]: prov.offline ? "1" : process.env[OFFLINE_ENV] ?? "",
+    ...(process.env[CACHE_DIR_ENV] ? { [CACHE_DIR_ENV]: process.env[CACHE_DIR_ENV] } : {}),
     E2E_SKIP: skip.join(","),
     // 冻结集同时含 knowledge 与 negative；run.mjs 里 E2E_KINDS=knowledge 会放行两者。
     E2E_KINDS: "knowledge",
@@ -106,4 +127,7 @@ function main() {
   });
 }
 
-main();
+main().catch((error) => {
+  console.error(`❌ benchmark 失败：${error.message}`);
+  process.exit(1);
+});

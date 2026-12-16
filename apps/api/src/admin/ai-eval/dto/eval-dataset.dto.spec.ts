@@ -3,15 +3,18 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import {
   AddEvalCasesDto,
+  CloneEvalDatasetDto,
   CreateEvalDatasetDto,
   EvalCaseDto,
   UpdateEvalCaseDto,
+  UpdateEvalDatasetMetadataDto,
 } from './eval-dataset.dto';
 import {
   CreateExternalRunDto,
   IngestExternalResultsDto,
 } from './external-eval.dto';
-import { ImportEvalCasesDto } from './eval-import.dto';
+import { ImportEvalCasesDto, PrecheckEvalDatasetDto } from './eval-import.dto';
+import { PublishDatasetVersionDto } from './eval-config.dto';
 
 const baseCase = {
   question: '怎么退款',
@@ -226,7 +229,7 @@ describe('评测用例 DTO 输入上限', () => {
     ).toContain('arrayMaxSize');
   });
 
-  it('导入批次 100 条通过、101 条拒绝；缺 externalKey 拒绝', async () => {
+  it('导入批次 100 条通过、101 条拒绝；externalKey 可省略由服务端生成', async () => {
     expect(
       await errorsOf(ImportEvalCasesDto, {
         cases: Array.from({ length: 100 }, (_, i) => ({
@@ -248,12 +251,10 @@ describe('评测用例 DTO 输入上限', () => {
     ).toContain('arrayMaxSize');
 
     expect(
-      flatten(
-        await errorsOf(ImportEvalCasesDto, {
-          cases: [{ question: '怎么退款' }],
-        }),
-      ),
-    ).toContain('isString');
+      await errorsOf(ImportEvalCasesDto, {
+        cases: [{ question: '怎么退款' }],
+      }),
+    ).toEqual([]);
   });
 
   it('外部运行用例 500 条通过、501 条拒绝；结果同样 500 上限', async () => {
@@ -305,5 +306,77 @@ describe('评测用例 DTO 输入上限', () => {
         }),
       ),
     ).toContain('arrayMaxSize');
+  });
+});
+
+
+describe('数据集治理与预校验 DTO', () => {
+  it('预校验接收多格式行、复杂 metadata 与格式/放行开关', async () => {
+    expect(
+      await errorsOf(PrecheckEvalDatasetDto, {
+        rows: [
+          {
+            question: '多轮会话题',
+            metadata: { turns: [{ role: 'user', text: '你好' }] },
+          },
+        ],
+        sourceFormat: 'csv',
+        allowHoldoutLeak: true,
+      }),
+    ).toEqual([]);
+
+    expect(
+      flatten(
+        await errorsOf(PrecheckEvalDatasetDto, {
+          rows: [{ question: '题' }],
+          sourceFormat: 'xml',
+        }),
+      ),
+    ).toContain('isIn');
+  });
+
+  it('发布版本必须填写原因且长度受限', async () => {
+    expect(
+      await errorsOf(PublishDatasetVersionDto, { reason: '补充回归题' }),
+    ).toEqual([]);
+    expect(
+      flatten(await errorsOf(PublishDatasetVersionDto, { reason: '' })),
+    ).toContain('isNotEmpty');
+    expect(
+      flatten(
+        await errorsOf(PublishDatasetVersionDto, { reason: 'x'.repeat(501) }),
+      ),
+    ).toContain('maxLength');
+  });
+
+  it('治理元数据校验 status 枚举与原因长度', async () => {
+    expect(
+      await errorsOf(UpdateEvalDatasetMetadataDto, {
+        status: 'frozen',
+        reason: '定稿冻结',
+      }),
+    ).toEqual([]);
+    expect(
+      flatten(
+        await errorsOf(UpdateEvalDatasetMetadataDto, { status: 'deleted' }),
+      ),
+    ).toContain('isIn');
+    expect(
+      flatten(
+        await errorsOf(UpdateEvalDatasetMetadataDto, {
+          frozen: 'yes',
+          reason: 'x'.repeat(501),
+        }),
+      ),
+    ).toEqual(expect.arrayContaining(['isBoolean', 'maxLength']));
+  });
+
+  it('克隆数据集名称必填，其余字段可选', async () => {
+    expect(
+      await errorsOf(CloneEvalDatasetDto, { name: 'golden-kb-copy' }),
+    ).toEqual([]);
+    expect(flatten(await errorsOf(CloneEvalDatasetDto, { name: '' }))).toContain(
+      'isNotEmpty',
+    );
   });
 });

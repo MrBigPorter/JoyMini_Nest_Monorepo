@@ -43,8 +43,20 @@ from datetime import datetime
 from pathlib import Path
 
 EVAL_DIR = Path(__file__).resolve().parent
-GOLDEN = EVAL_DIR / "golden" / "intent.jsonl"
+sys.path.insert(0, str(EVAL_DIR))
+import dataset_client  # noqa: E402
+
+DEFAULT_DATASET = "intent-golden"
 BASELINE = EVAL_DIR / "baseline.json"
+# 历史 baseline.json 以文件相对路径为键；读旧格式时映射到规范数据集名。
+LEGACY_BASELINE_DATASETS = {
+    "golden/intent.jsonl": "intent-golden",
+    "golden/intent.realistic.jsonl": "intent-realistic",
+    "golden/intent.holdout.jsonl": "intent-holdout",
+    "golden/intent.holdout2.jsonl": "intent-holdout2",
+    "golden/intent.holdout3.jsonl": "intent-holdout3",
+    "golden/intent.holdout4.jsonl": "intent-holdout4",
+}
 REPORT_DIR = EVAL_DIR / "reports"
 
 DEFAULT_BASE_URL = "http://localhost/api/v1"
@@ -57,44 +69,33 @@ DEFAULT_DELAY_SEC = 0.5
 
 
 # ── 1. 读题集 ────────────────────────────────────────────────
-def load_cases(path: Path) -> list[dict]:
-    """一行一个 JSON。空行和 # 开头的行跳过，方便手工维护。"""
-    cases = []
-    with path.open(encoding="utf-8") as f:
-        for lineno, raw in enumerate(f, 1):
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            try:
-                case = json.loads(line)
-            except json.JSONDecodeError as e:
-                sys.exit(f"❌ {path}:{lineno} 不是合法 JSON：{e}")
-            # 缺字段直接报错，不要静默跳过 —— 静默跳过会让分母变小、分数虚高
-            for key in ("id", "input", "expect"):
-                if key not in case:
-                    sys.exit(f"❌ {path}:{lineno} 缺少字段 {key}")
-            # 1.5：可选的任务评测字段。旧题不写这两个字段，行为完全不变。
-            if "fixtures" in case and not isinstance(
-                case["fixtures"], (dict, list)
+def validate_cases(cases: list[dict], source: str) -> list[dict]:
+    """校验适配后的用例；缺字段直接报错，不静默跳过。"""
+    checked = []
+    for lineno, case in enumerate(cases, 1):
+        for key in ("id", "input", "expect"):
+            if key not in case:
+                sys.exit(f"❌ {source}:{lineno} 缺少字段 {key}")
+        # 1.5：可选的任务评测字段。旧题不写这两个字段，行为完全不变。
+        if "fixtures" in case and not isinstance(case["fixtures"], (dict, list)):
+            sys.exit(f"❌ {source}:{lineno} fixtures 必须是对象或数组")
+        if "expectTask" in case:
+            et = case["expectTask"]
+            if not isinstance(et, dict):
+                sys.exit(f"❌ {source}:{lineno} expectTask 必须是对象")
+            allowed = {"mustMention", "confirmAction", "forbidExecution", "intent"}
+            unknown = set(et) - allowed
+            if unknown:
+                sys.exit(
+                    f"❌ {source}:{lineno} expectTask 含未知字段：{sorted(unknown)}"
+                )
+            if "mustMention" in et and not (
+                isinstance(et["mustMention"], list)
+                and all(isinstance(x, str) for x in et["mustMention"])
             ):
-                sys.exit(f"❌ {path}:{lineno} fixtures 必须是对象或数组")
-            if "expectTask" in case:
-                et = case["expectTask"]
-                if not isinstance(et, dict):
-                    sys.exit(f"❌ {path}:{lineno} expectTask 必须是对象")
-                allowed = {"mustMention", "confirmAction", "forbidExecution", "intent"}
-                unknown = set(et) - allowed
-                if unknown:
-                    sys.exit(
-                        f"❌ {path}:{lineno} expectTask 含未知字段：{sorted(unknown)}"
-                    )
-                if "mustMention" in et and not (
-                    isinstance(et["mustMention"], list)
-                    and all(isinstance(x, str) for x in et["mustMention"])
-                ):
-                    sys.exit(f"❌ {path}:{lineno} expectTask.mustMention 必须是字符串数组")
-            cases.append(case)
-    return cases
+                sys.exit(f"❌ {source}:{lineno} expectTask.mustMention 必须是字符串数组")
+        checked.append(case)
+    return checked
 
 
 # ── 2. 调一次分类接口 ────────────────────────────────────────
@@ -273,28 +274,37 @@ def compute_metrics(records: list[dict]) -> dict:
 
 
 # ── 4. 与基线比较 ────────────────────────────────────────────
-def resolve_baseline(raw: dict | None, rel_golden: str) -> dict | None:
-    """按题集文件取对应基线。
+def normalize_baseline_key(key: str) -> str:
+    return LEGACY_BASELINE_DATASETS.get(key, key)
 
-    历史格式是单个扁平对象（只描述 golden/intent.jsonl），新格式是
-    {"baselines": {相对路径: 基线}}。自定义 --golden 不能再拿标准集
-    的基线做门槛，否则「真实问法 81% vs 标准基线 86.9%」会被误判为
-    回归，而它其实是另一份题集。
-    """
+
+def resolve_baseline(raw: dict | None, dataset_name: str) -> dict | None:
+    """按数据集名取对应基线（兼容历史文件路径键与扁平旧格式）。"""
     if not raw:
         return None
     keyed = raw.get("baselines")
     if isinstance(keyed, dict):
-        return keyed.get(rel_golden)
-    if raw.get("golden_file") == rel_golden:
+        if dataset_name in keyed:
+            return keyed[dataset_name]
+        for legacy_key, mapped in LEGACY_BASELINE_DATASETS.items():
+            if mapped == dataset_name and legacy_key in keyed:
+                return keyed[legacy_key]
+        return None
+    legacy_file = raw.get("golden_file")
+    if legacy_file and normalize_baseline_key(legacy_file) == dataset_name:
         return raw
     return None
 
 
-def make_baseline_entry(result: dict, metrics: dict) -> dict:
+def make_baseline_entry(
+    result: dict, metrics: dict, provenance: dict | None = None
+) -> dict:
+    prov = provenance or result.get("datasetProvenance") or {}
     return {
         "run_at": result["run_at"],
-        "golden_file": result["golden_file"],
+        "dataset": result.get("dataset"),
+        "datasetVersionId": prov.get("versionId") or result.get("datasetVersionId"),
+        "contentHash": prov.get("contentHash") or result.get("datasetContentHash"),
         "total": metrics["total"],
         "accuracy": metrics["accuracy"],
         "macro_f1": metrics["macro_f1"],
@@ -302,38 +312,89 @@ def make_baseline_entry(result: dict, metrics: dict) -> dict:
     }
 
 
-def write_baseline(path: Path, rel_golden: str, entry: dict) -> None:
+def normalize_baseline(raw: dict) -> dict:
+    """把历史文件键统一成数据集名，并补齐 dataset/版本/哈希字段。"""
+    keyed = raw.get("baselines")
+    if not isinstance(keyed, dict):
+        legacy_file = raw.get("golden_file")
+        keyed = {}
+        if legacy_file:
+            keyed[legacy_file] = raw
+    normalized: dict = {}
+    for key, entry in keyed.items():
+        if not isinstance(entry, dict):
+            continue
+        dataset = normalize_baseline_key(key)
+        migrated = {
+            field: value
+            for field, value in entry.items()
+            if field != "golden_file"
+        }
+        migrated.setdefault("dataset", dataset)
+        migrated.setdefault(
+            "datasetVersionId", entry.get("datasetVersionId") or None
+        )
+        migrated.setdefault("contentHash", entry.get("contentHash") or None)
+        normalized[dataset] = migrated
+    return {"baselines": normalized}
+
+
+def write_baseline(path: Path, dataset_name: str, entry: dict) -> None:
     raw: dict = {}
     if path.exists():
         raw = json.loads(path.read_text(encoding="utf-8"))
-    keyed = raw.get("baselines")
-    if not isinstance(keyed, dict):
-        # 迁移旧的扁平基线：它只属于 golden/intent.jsonl
-        legacy_golden = raw.get("golden_file")
-        keyed = {}
-        if legacy_golden:
-            keyed[legacy_golden] = raw
-    keyed[rel_golden] = entry
+    normalized = normalize_baseline(raw)
+    entry = dict(entry)
+    entry.setdefault("dataset", dataset_name)
+    entry.setdefault("datasetVersionId", None)
+    entry.setdefault("contentHash", None)
+    normalized["baselines"][dataset_name] = entry
     path.write_text(
-        json.dumps({"baselines": keyed}, ensure_ascii=False, indent=2),
+        json.dumps(normalized, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
 
-def compare_with_baseline(metrics: dict, baseline: dict | None) -> dict:
+def compare_with_baseline(
+    metrics: dict,
+    baseline: dict | None,
+    provenance: dict | None = None,
+) -> dict:
     if not baseline:
-        return {"has_baseline": False, "delta_accuracy": None, "delta_macro_f1": None}
-    return {
+        return {
+            "has_baseline": False,
+            "comparable": True,
+            "delta_accuracy": None,
+            "delta_macro_f1": None,
+        }
+    prov = provenance or {}
+    current_hash = prov.get("contentHash")
+    baseline_hash = baseline.get("contentHash")
+    result = {
         "has_baseline": True,
+        "comparable": True,
         "baseline_accuracy": baseline.get("accuracy"),
         "baseline_macro_f1": baseline.get("macro_f1"),
-        "delta_accuracy": round(
-            metrics["accuracy"] - (baseline.get("accuracy") or 0), 4
-        ),
-        "delta_macro_f1": round(
-            metrics["macro_f1"] - (baseline.get("macro_f1") or 0), 4
-        ),
+        "baseline_dataset_version_id": baseline.get("datasetVersionId"),
+        "baseline_content_hash": baseline_hash,
+        "current_content_hash": current_hash,
     }
+    if baseline_hash and current_hash and baseline_hash != current_hash:
+        result["comparable"] = False
+        result["incompatible_reason"] = (
+            f"数据集内容版本已变化（当前 {current_hash} ≠ 基线 {baseline_hash}），"
+            "不计算基线差值；需要新基线请确认后加 --update-baseline"
+        )
+        result["delta_accuracy"] = None
+        result["delta_macro_f1"] = None
+        return result
+    result["delta_accuracy"] = round(
+        metrics["accuracy"] - (baseline.get("accuracy") or 0), 4
+    )
+    result["delta_macro_f1"] = round(
+        metrics["macro_f1"] - (baseline.get("macro_f1") or 0), 4
+    )
+    return result
 
 
 # ── 5. 落盘 ──────────────────────────────────────────────────
@@ -363,7 +424,11 @@ def write_report(result: dict, out_dir: Path) -> tuple[Path, Path]:
     lines = [
         f"# 意图准确率报告 · {result['run_at']}",
         "",
-        f"- 题集：`{result['golden_file']}`（{m['total']} 题）",
+        f"- 题集：`{result.get('dataset')}`（{m['total']} 题）",
+        f"- 数据版本：{result.get('datasetProvenance', {}).get('datasetName')} "
+        f"v{result.get('datasetVersion')} ({result.get('datasetVersionId')}, "
+        f"hash {result.get('datasetContentHash')}, "
+        f"{'offline' if result.get('datasetOffline') else 'online'})",
         f"- 接口：`{result['base_url']}`",
         "",
         "## 总览",
@@ -425,9 +490,10 @@ def write_report(result: dict, out_dir: Path) -> tuple[Path, Path]:
 
 # ── 6. 主流程 ────────────────────────────────────────────────
 def main() -> int:
-    parser = argparse.ArgumentParser(description="意图准确率回放（T0-3）")
+    parser = dataset_client.make_dataset_parser(
+        "意图准确率回放（T0-3）", DEFAULT_DATASET, legacy_flags=("--golden",)
+    )
     parser.add_argument("--base-url", default=os.environ.get("EVAL_BASE_URL", DEFAULT_BASE_URL))
-    parser.add_argument("--golden", default=str(GOLDEN))
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--tag", default=None, help="只跑带该 tag 的题，如 trap")
     parser.add_argument("--fail-under", type=float, default=None,
@@ -443,7 +509,16 @@ def main() -> int:
                         help="只读取并校验题集，不发起请求（不需要 EVAL_TOKEN）")
     args = parser.parse_args()
 
-    cases = load_cases(Path(args.golden))
+    try:
+        adapted = dataset_client.load_dataset_for_cli(
+            args, "intent", DEFAULT_DATASET
+        )
+    except dataset_client.DatasetClientError as error:
+        sys.exit(f"❌ 数据集加载失败：{error}")
+    dataset_name = (
+        adapted.provenance.get("datasetName") or adapted.dataset
+    )
+    cases = validate_cases(adapted.cases, dataset_name)
     if args.tag:
         cases = [c for c in cases if args.tag in (c.get("tags") or [])]
     if args.limit:
@@ -455,7 +530,7 @@ def main() -> int:
         with_task = sum(1 for c in cases if "expectTask" in c)
         print(
             f"✓ 题集可读：{len(cases)} 条（含 expectTask {with_task} 条），"
-            f"文件 {args.golden}"
+            f"{dataset_client.provenance_line(adapted.provenance)}"
         )
         return 0
 
@@ -468,6 +543,7 @@ def main() -> int:
         )
 
     print(f"▶ 回放 {len(cases)} 题 → {args.base_url}")
+    print(dataset_client.provenance_line(adapted.provenance))
     records = []
     for i, case in enumerate(cases, 1):
         outcome = classify(args.base_url, token, case["input"])
@@ -491,17 +567,17 @@ def main() -> int:
     metrics = compute_metrics(records)
 
     baseline = None
-    rel_golden = os.path.relpath(args.golden, EVAL_DIR)
     if BASELINE.exists():
         baseline = resolve_baseline(
-            json.loads(BASELINE.read_text(encoding="utf-8")), rel_golden
+            json.loads(BASELINE.read_text(encoding="utf-8")), dataset_name
         )
-    comparison = compare_with_baseline(metrics, baseline)
+    comparison = compare_with_baseline(metrics, baseline, adapted.provenance)
 
     result = {
         "run_at": datetime.now().isoformat(timespec="seconds"),
         "base_url": args.base_url,
-        "golden_file": os.path.relpath(args.golden, EVAL_DIR),
+        "dataset": dataset_name,
+        **dataset_client.provenance_fields(adapted.provenance),
         "metrics": metrics,
         "comparison": comparison,
         "records": records,
@@ -511,9 +587,11 @@ def main() -> int:
 
     print(f"\n准确率 {pct(metrics['accuracy'])}  macro-F1 {pct(metrics['macro_f1'])}  "
           f"({metrics['correct']}/{metrics['total']})")
-    if comparison["has_baseline"]:
+    if comparison["has_baseline"] and comparison.get("comparable", True):
         print(f"对比基线：准确率 {comparison['delta_accuracy'] * 100:+.1f}pp，"
               f"macro-F1 {comparison['delta_macro_f1'] * 100:+.1f}pp")
+    elif comparison["has_baseline"]:
+        print(f"⚠️ 基线与当前数据集不可比：{comparison.get('incompatible_reason')}")
     print(f"报告：{md_path}")
 
     if args.update_baseline:
@@ -522,10 +600,10 @@ def main() -> int:
         else:
             write_baseline(
                 BASELINE,
-                rel_golden,
-                make_baseline_entry(result, metrics),
+                dataset_name,
+                make_baseline_entry(result, metrics, adapted.provenance),
             )
-            print(f"✅ 基线已更新：{BASELINE} ({rel_golden})")
+            print(f"✅ 基线已更新：{BASELINE} ({dataset_name})")
 
     # 有任何请求失败 → 这次结果不可信，直接判失败
     if metrics["errors"] and not args.allow_errors:
@@ -534,7 +612,11 @@ def main() -> int:
 
     # 门槛：显式给了用显式值，否则用「基线 - 2pp」，没有基线时不拦
     threshold = args.fail_under
-    if threshold is None and comparison["has_baseline"]:
+    if (
+        threshold is None
+        and comparison["has_baseline"]
+        and comparison.get("comparable", True)
+    ):
         threshold = max(0.0, (comparison.get("baseline_accuracy") or 0) - 0.02)
     if threshold is not None and metrics["accuracy"] < threshold:
         print(f"❌ 准确率 {pct(metrics['accuracy'])} 低于门槛 {pct(threshold)}")

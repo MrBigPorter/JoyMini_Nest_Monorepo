@@ -34,8 +34,10 @@ import {
   EvalScoreQueryDto,
   EvaluatorActiveMutationDto,
   MutationReasonQueryDto,
+  PublishDatasetVersionDto,
   WriteEvalScoreDto,
 } from './dto/eval-config.dto';
+import { EvalPageQueryDto } from './dto/eval-run.dto';
 
 /**
  * 评测配置面：判官、规则、分数。
@@ -204,13 +206,15 @@ export class EvalConfigController {
     module: AUDIT_MODULE.EVAL,
     action: AUDIT_ACTION.EVAL_DATASET_VERSION_PUBLISH,
     targetParam: 'datasetId',
+    reasonParam: 'reason',
   })
   @ApiOperation({ summary: '发布不可变数据集版本并激活（同内容幂等）' })
   publishDatasetVersion(
     @Param('datasetId') datasetId: string,
+    @Body() dto: PublishDatasetVersionDto,
     @CurrentUserId() actorId: string,
   ) {
-    return this.datasetVersionService.publish(datasetId, actorId);
+    return this.datasetVersionService.publish(datasetId, actorId, dto.reason);
   }
 
   @Post('datasets/:datasetId/versions/:versionId/activate')
@@ -231,11 +235,25 @@ export class EvalConfigController {
   @Get('datasets/:datasetId/versions/:versionId/cases')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
   @ApiOperation({ summary: '按钉住版本还原用例内容' })
-  readPinnedCases(
+  async readPinnedCases(
     @Param('datasetId') datasetId: string,
     @Param('versionId') versionId: string,
+    @Query() query: EvalPageQueryDto = {},
   ) {
-    return this.datasetVersionService.readPinnedCases(datasetId, versionId);
+    const cases = await this.datasetVersionService.readPinnedCases(
+      datasetId,
+      versionId,
+    );
+    if (query.page === undefined && query.pageSize === undefined) return cases;
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 200;
+    const start = (page - 1) * pageSize;
+    return {
+      items: cases.slice(start, start + pageSize),
+      total: cases.length,
+      page,
+      pageSize,
+    };
   }
 
   @Get('variable-mappings')

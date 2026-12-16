@@ -537,6 +537,14 @@ export function renderSummary(result) {
   push(`- 提交：\`${meta.gitSha}\`（分支 \`${meta.branch}\`）`);
   push(`- 账号：${meta.accountCount} 个真实注册账号（OTP），并发 ${meta.concurrency}`);
   push(`- 数据集指纹：\`${meta.datasetFingerprint}\``);
+  if (meta.datasetProvenance) {
+    const provenance = meta.datasetProvenance;
+    push(
+      `- 数据集版本：${provenance.datasetName ?? "—"} v${provenance.version ?? "—"}` +
+        `（${provenance.versionId ?? "—"}，contentHash \`${provenance.contentHash ?? "—"}\`` +
+        `${provenance.offline ? "，离线缓存" : ""}）`,
+    );
+  }
   if (meta.externalRun?.id) {
     push(
       `- 评测记录：\`${meta.externalRun.id}\`（${meta.externalRun.status}；指标版本 \`${meta.metricSpecVersion ?? "—"}\`，判官版本 \`${meta.judgeSpecVersion ?? "—"}\`，门禁 \`${meta.gateMode ?? "—"}\`）`,

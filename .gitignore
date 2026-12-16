@@ -101,6 +101,9 @@ tools/eval/task/reports/
 # Synthetic AI traffic simulator runtime (accounts.json contains tokens)
 tools/simulator/.runtime/
 
+# Shared eval dataset cache (derived, rebuildable) + end-to-end runtime artifacts
+tools/eval/.runtime/
+
 # End-to-end acceptance runtime (accounts.json tokens) + generated reports
 tools/eval/e2e/.runtime/
 tools/eval/e2e/reports/

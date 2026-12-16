@@ -2,8 +2,10 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
+  IsNotEmpty,
   IsObject,
   IsOptional,
   IsString,
@@ -11,6 +13,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { EVAL_DATASET_STATUSES } from '@api/common/ai/eval-dataset-governance';
 import { EVAL_CASE_LIMITS, IsEvalExpectation } from './eval-input.validators';
 import { EvalPageQueryDto } from './eval-run.dto';
 
@@ -40,6 +43,11 @@ export class CreateEvalDatasetDto {
   @IsOptional()
   @IsObject()
   expectedOutputSchema?: Record<string, any>;
+
+  /** 可选治理元数据（purpose/status/owner/frozen/system/canonicalFor）。 */
+  @IsOptional()
+  @IsObject()
+  metadata?: Record<string, any>;
 }
 
 /** schema 变更只影响后续写入；不改写历史运行。 */
@@ -59,6 +67,12 @@ export class UpdateEvalDatasetDto {
 }
 
 export class EvalCaseDto {
+  /** 稳定业务标识；缺省时后端生成 manual:<uuid>，编辑不改变。 */
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  externalKey?: string;
+
   @IsString()
   @MaxLength(EVAL_CASE_LIMITS.question)
   question!: string;
@@ -182,4 +196,78 @@ export class StartEvalRunDto {
   @IsString()
   @MaxLength(32)
   baselineRunId?: string | null;
+}
+
+
+/** PATCH /datasets/:id/metadata：治理元数据。 */
+export class UpdateEvalDatasetMetadataDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  purpose?: string;
+
+  @IsOptional()
+  @IsIn(EVAL_DATASET_STATUSES)
+  status?: 'active' | 'frozen' | 'archived';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  owner?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  frozen?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  system?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  canonicalFor?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+/** POST /datasets/:id/clone：克隆为新的可写数据集。 */
+export class CloneEvalDatasetDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  name!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  purpose?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  owner?: string;
+
+  @IsOptional()
+  @IsObject()
+  metadata?: Record<string, any>;
+}
+
+
+/** GET /datasets/:id/draft-diff 字段级变化条目。 */
+export interface DatasetDraftDiffEntry {
+  caseId: string;
+  externalKey: string | null;
+  question: string;
+  changedFields?: string[];
+  fromVersion?: number;
+  toVersion?: number;
 }

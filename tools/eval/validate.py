@@ -2,7 +2,9 @@
 """AI 客服评测契约校验器（Phase 0）。
 
 用法：
-  python3 tools/eval/validate.py --dataset tools/eval/conversation/golden.jsonl
+  python3 tools/eval/validate.py --dataset conversation-golden
+  python3 tools/eval/validate.py --dataset conversation-golden --version-id <id> --offline
+  python3 tools/eval/validate.py --selection <selection.jsonl>   # 临时采样输入
   python3 tools/eval/validate.py --feedback <file.jsonl>
   python3 tools/eval/validate.py --manifest <manifest.json>
 
@@ -19,7 +21,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
+EVAL_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(EVAL_DIR))
+import dataset_client  # noqa: E402
+
+DEFAULT_DATASET = "conversation-golden"
+SCHEMA_DIR = EVAL_DIR / "schema"
 CASE_SCHEMA = SCHEMA_DIR / "case.schema.json"
 SELECTION_SCHEMA = SCHEMA_DIR / "selection.schema.json"
 FEEDBACK_SCHEMA = SCHEMA_DIR / "feedback.schema.json"
@@ -132,15 +139,14 @@ def load_jsonl(path: Path) -> list[tuple[int, dict]]:
     return rows
 
 
-def validate_dataset(path: Path) -> list[str]:
+def validate_case_rows(rows: list[dict[str, Any]], source: str) -> list[str]:
     schema = load_json(CASE_SCHEMA)
     errors: list[str] = []
     seen_ids: set[str] = set()
     versions: set[str] = set()
-    rows = load_jsonl(path)
 
-    for lineno, case in rows:
-        prefix = f"{path}:{lineno}"
+    for lineno, case in enumerate(rows, 1):
+        prefix = f"{source}:{lineno}"
         node_errors = validate_node(case, schema, prefix)
         errors.extend(node_errors)
         if node_errors:
@@ -160,9 +166,33 @@ def validate_dataset(path: Path) -> list[str]:
                 )
 
     if len(versions) > 1:
-        errors.append(f"{path}: mixed datasetVersion values: {sorted(versions)}")
+        errors.append(f"{source}: mixed datasetVersion values: {sorted(versions)}")
 
     return errors
+
+
+def validate_dataset_file(path: Path) -> list[str]:
+    """校验本地临时 conversation JSONL 文件（测试/离线调试用）。"""
+    rows = [row for _, row in load_jsonl(path)]
+    return validate_case_rows(rows, str(path))
+
+
+def validate_dataset(
+    dataset: str = DEFAULT_DATASET,
+    *,
+    version_id: str | None = None,
+    offline: bool = False,
+    env: dict[str, str] | None = None,
+) -> tuple[list[str], dataset_client.AdaptedDataset]:
+    """从共享数据集缓存读取并适配 conversation 用例后校验。"""
+    adapted = dataset_client.load_dataset_for_cli(
+        argparse.Namespace(dataset=dataset, version_id=version_id, offline=offline),
+        "conversation",
+        DEFAULT_DATASET,
+        env=env,
+    )
+    label = adapted.provenance.get("datasetName") or adapted.dataset
+    return validate_case_rows(adapted.cases, label), adapted
 
 
 def validate_selection(path: Path) -> list[str]:
@@ -242,8 +272,10 @@ def validate_manifest(path: Path) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate eval contracts")
-    parser.add_argument("--dataset", type=Path, help="case JSONL to validate")
-    parser.add_argument("--selection", type=Path, help="selection JSONL to validate")
+    dataset_client.add_dataset_arguments(parser, DEFAULT_DATASET)
+    parser.add_argument(
+        "--selection", type=Path, help="selection JSONL to validate（临时采样输入）"
+    )
     parser.add_argument("--feedback", type=Path, help="feedback JSONL to validate")
     parser.add_argument("--manifest", type=Path, help="manifest JSON to validate")
     args = parser.parse_args(argv)
@@ -253,8 +285,21 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     all_errors: list[str] = []
+    adapted: dataset_client.AdaptedDataset | None = None
     if args.dataset:
-        all_errors.extend(validate_dataset(args.dataset))
+        dataset, version_id, offline = dataset_client.resolve_dataset_args(
+            args, DEFAULT_DATASET
+        )
+        try:
+            dataset_errors, adapted = validate_dataset(
+                dataset,
+                version_id=version_id,
+                offline=offline,
+            )
+        except dataset_client.DatasetClientError as exc:
+            print(f"ERROR 数据集加载失败：{exc}", file=sys.stderr)
+            return 1
+        all_errors.extend(dataset_errors)
     if args.selection:
         all_errors.extend(validate_selection(args.selection))
     if args.feedback:
@@ -268,10 +313,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAILED: {len(all_errors)} error(s)", file=sys.stderr)
         return 1
 
-    if args.dataset:
-        rows = load_jsonl(args.dataset)
-        versions = sorted({row["datasetVersion"] for _, row in rows})
-        print(f"OK dataset: {len(rows)} case(s), datasetVersion={versions[0]}")
+    if adapted is not None:
+        versions = sorted({case["datasetVersion"] for case in adapted.cases})
+        print(
+            f"OK dataset: {len(adapted.cases)} case(s), "
+            f"datasetVersion={versions[0] if versions else 'none'} | "
+            + dataset_client.provenance_line(adapted.provenance)
+        )
     if args.selection:
         rows = load_jsonl(args.selection)
         versions = sorted({row["datasetVersion"] for _, row in rows})

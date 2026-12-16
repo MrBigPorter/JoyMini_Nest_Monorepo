@@ -2163,10 +2163,56 @@ export const aiQualityApi = {
     http.get<import('@/type/types').EvalDataset[]>(
       '/v1/admin/ai-eval/datasets',
     ),
-  createDataset: (data: { name: string; description?: string }) =>
+  createDataset: (data: {
+    name: string;
+    description?: string;
+    inputSchema?: Record<string, any>;
+    expectedOutputSchema?: Record<string, any>;
+    metadata?: import('@/type/types').EvalDatasetMetadata;
+  }) =>
     http.post<import('@/type/types').EvalDataset>(
       '/v1/admin/ai-eval/datasets',
       data,
+    ),
+  updateDataset: (
+    id: string,
+    data: {
+      description?: string;
+      inputSchema?: Record<string, any>;
+      expectedOutputSchema?: Record<string, any>;
+      metadata?: import('@/type/types').EvalDatasetMetadata;
+    },
+  ) =>
+    http.patch<import('@/type/types').EvalDataset>(
+      `/v1/admin/ai-eval/datasets/${id}`,
+      data,
+    ),
+  updateDatasetMetadata: (
+    id: string,
+    data: import('@/type/types').EvalDatasetMetadata & { reason?: string },
+  ) =>
+    http.patch<import('@/type/types').EvalDataset>(
+      `/v1/admin/ai-eval/datasets/${id}/metadata`,
+      data,
+    ),
+  cloneDataset: (
+    id: string,
+    data: {
+      name: string;
+      description?: string;
+      purpose?: string;
+      owner?: string;
+      metadata?: import('@/type/types').EvalDatasetMetadata;
+    },
+  ) =>
+    http.post<import('@/type/types').EvalDataset>(
+      `/v1/admin/ai-eval/datasets/${id}/clone`,
+      data,
+    ),
+  deleteDataset: (id: string, params?: { reason?: string }) =>
+    http.delete<import('@/type/types').EvalDataset>(
+      `/v1/admin/ai-eval/datasets/${id}`,
+      { params },
     ),
   getDataset: (
     id: string,
@@ -2185,22 +2231,78 @@ export const aiQualityApi = {
   addCases: (
     id: string,
     data: {
-      cases: Array<{
-        question: string;
-        answer: string;
-        expect?: Record<string, any>;
-        expected?: string | Record<string, any>;
-        metadata?: Record<string, any>;
-        sourceFeedbackId?: string;
-        source?: string;
-        tags?: string[];
-      }>;
+      cases: Array<
+        Omit<import('@/type/types').EvalCaseInput, 'answer'> & {
+          answer: string;
+        }
+      >;
     },
   ) =>
     http.post<{
       created?: number;
       skipped?: Array<{ question: string; reason: string }>;
     }>(`/v1/admin/ai-eval/datasets/${id}/cases`, data),
+  importDatasetCases: (
+    id: string,
+    data: {
+      cases: import('@/type/types').EvalCaseInput[];
+    },
+  ) =>
+    http.post<import('@/type/types').EvalImportResult>(
+      `/v1/admin/ai-eval/datasets/${id}/import`,
+      data,
+    ),
+  precheckDatasetImport: (
+    id: string,
+    data: {
+      rows: import('@/type/types').EvalCaseInput[];
+      sourceFormat?: 'csv' | 'jsonl' | 'json' | 'paste';
+      allowHoldoutLeak?: boolean;
+    },
+  ) =>
+    http.post<import('@/type/types').EvalPrecheckResponse>(
+      `/v1/admin/ai-eval/datasets/${id}/precheck`,
+      data,
+    ),
+  getDatasetDraftDiff: (id: string) =>
+    http.get<import('@/type/types').EvalDatasetDraftDiff>(
+      `/v1/admin/ai-eval/datasets/${id}/draft-diff`,
+    ),
+  listDatasetVersions: (datasetId: string) =>
+    http.get<import('@/type/types').EvalDatasetVersion[]>(
+      `/v1/admin/ai-eval/config/datasets/${datasetId}/versions`,
+    ),
+  getActiveDatasetVersion: (datasetId: string) =>
+    http.get<import('@/type/types').EvalDatasetVersion>(
+      `/v1/admin/ai-eval/config/datasets/${datasetId}/versions/active`,
+    ),
+  publishDatasetVersion: (datasetId: string, data: { reason: string }) =>
+    http.post<import('@/type/types').EvalDatasetPublishResult>(
+      `/v1/admin/ai-eval/config/datasets/${datasetId}/versions/publish`,
+      data,
+    ),
+  activateDatasetVersion: (datasetId: string, versionId: string) =>
+    http.post<import('@/type/types').EvalDataset>(
+      `/v1/admin/ai-eval/config/datasets/${datasetId}/versions/${versionId}/activate`,
+      {},
+    ),
+  readDatasetVersionCases: (
+    datasetId: string,
+    versionId: string,
+    params?: { page?: number; pageSize?: number },
+  ) =>
+    http.get<
+      | Array<Record<string, any>>
+      | {
+          cases: Array<Record<string, any>>;
+          total?: number;
+          page?: number;
+          pageSize?: number;
+        }
+    >(
+      `/v1/admin/ai-eval/config/datasets/${datasetId}/versions/${versionId}/cases`,
+      params,
+    ),
   updateCase: (
     id: string,
     caseId: string,

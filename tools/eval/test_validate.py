@@ -5,9 +5,6 @@ from pathlib import Path
 
 import validate
 
-HERE = Path(__file__).resolve().parent
-GOOD_DATASET = HERE / "conversation" / "golden.jsonl"
-
 
 def write_jsonl(rows):
     tmp = tempfile.NamedTemporaryFile(
@@ -44,37 +41,67 @@ def base_case(**overrides):
     return case
 
 
+def conversation_envelope(**overrides):
+    case = base_case()
+    meta = {
+        "datasetVersion": case["datasetVersion"],
+        "source": case["source"],
+        "language": case["language"],
+        "intent": case["intent"],
+        "turns": case["turns"],
+        "conversationExpect": case["conversationExpect"],
+    }
+    row = {
+        "externalKey": case["id"],
+        "question": "帮我查订单",
+        "answer": "",
+        "expect": {},
+        "expected": None,
+        "expectedAnswer": None,
+        "metadata": meta,
+        "tags": [],
+    }
+    row.update(overrides)
+    return row
+
+
 class DatasetValidationTest(unittest.TestCase):
-    def test_migrated_golden_passes(self):
-        self.assertEqual(validate.validate_dataset(GOOD_DATASET), [])
+    def test_valid_case_rows_pass(self):
+        self.assertEqual(validate.validate_case_rows([base_case()], "inline"), [])
+
+    def test_cached_envelope_adapter_passes(self):
+        adapted = validate.dataset_client.adapt_conversation_case(
+            conversation_envelope()
+        )
+        self.assertEqual(validate.validate_case_rows([adapted], "dataset"), [])
 
     def test_duplicate_id_rejected(self):
-        path = write_jsonl([base_case(), base_case()])
-        errors = validate.validate_dataset(path)
+        errors = validate.validate_case_rows([base_case(), base_case()], "inline")
         self.assertTrue(any("duplicate case id" in e for e in errors), errors)
 
     def test_invalid_enum_rejected(self):
-        path = write_jsonl([base_case(source="bogus")])
-        errors = validate.validate_dataset(path)
+        errors = validate.validate_case_rows(
+            [base_case(source="bogus")], "inline"
+        )
         self.assertTrue(any("not in" in e for e in errors), errors)
 
     def test_turn_sequence_rejected(self):
         case = base_case()
         case["turns"][0]["turn"] = 2
-        path = write_jsonl([case])
-        errors = validate.validate_dataset(path)
+        errors = validate.validate_case_rows([case], "inline")
         self.assertTrue(any("expected 1" in e for e in errors), errors)
 
     def test_mixed_dataset_versions_rejected(self):
-        path = write_jsonl(
-            [base_case(), base_case(id="task-order-shipping", datasetVersion="2026-11-22.1")]
+        errors = validate.validate_case_rows(
+            [base_case(), base_case(id="task-order-shipping", datasetVersion="2026-11-22.1")],
+            "inline",
         )
-        errors = validate.validate_dataset(path)
         self.assertTrue(any("mixed datasetVersion" in e for e in errors), errors)
 
     def test_deterministic(self):
-        first = validate.validate_dataset(GOOD_DATASET)
-        second = validate.validate_dataset(GOOD_DATASET)
+        rows = [base_case()]
+        first = validate.validate_case_rows(rows, "inline")
+        second = validate.validate_case_rows(rows, "inline")
         self.assertEqual(first, second)
 
 

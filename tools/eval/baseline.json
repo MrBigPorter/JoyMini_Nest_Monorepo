@@ -1,8 +1,7 @@
 {
   "baselines": {
-    "golden/intent.jsonl": {
+    "intent-golden": {
       "run_at": "2026-11-23T13:14:22",
-      "golden_file": "golden/intent.jsonl",
       "total": 153,
       "accuracy": 0.9935,
       "macro_f1": 0.9938,
@@ -80,11 +79,13 @@
           "f1": 1.0
         }
       },
-      "note": "E-17 修复后基线：Taglish/英文真实问法例句 + 操作/规则边界重划；首次盲测数值见 2026-11-23-ai-eval-matrix-and-findings.md"
+      "note": "E-17 修复后基线：Taglish/英文真实问法例句 + 操作/规则边界重划；首次盲测数值见 2026-11-23-ai-eval-matrix-and-findings.md",
+      "dataset": "intent-golden",
+      "datasetVersionId": null,
+      "contentHash": null
     },
-    "golden/intent.realistic.jsonl": {
+    "intent-realistic": {
       "run_at": "2026-11-23T13:16:06",
-      "golden_file": "golden/intent.realistic.jsonl",
       "total": 43,
       "accuracy": 0.9767,
       "macro_f1": 0.9791,
@@ -162,11 +163,13 @@
           "f1": 1.0
         }
       },
-      "note": "E-17 修复后基线：Taglish/英文真实问法例句 + 操作/规则边界重划；首次盲测数值见 2026-11-23-ai-eval-matrix-and-findings.md"
+      "note": "E-17 修复后基线：Taglish/英文真实问法例句 + 操作/规则边界重划；首次盲测数值见 2026-11-23-ai-eval-matrix-and-findings.md",
+      "dataset": "intent-realistic",
+      "datasetVersionId": null,
+      "contentHash": null
     },
-    "golden/intent.holdout.jsonl": {
+    "intent-holdout": {
       "run_at": "2026-11-23T13:17:53",
-      "golden_file": "golden/intent.holdout.jsonl",
       "total": 45,
       "accuracy": 0.9333,
       "macro_f1": 0.939,
@@ -244,11 +247,13 @@
           "f1": 1.0
         }
       },
-      "note": "E-17 修复后基线：Taglish/英文真实问法例句 + 操作/规则边界重划；首次盲测数值见 2026-11-23-ai-eval-matrix-and-findings.md"
+      "note": "E-17 修复后基线：Taglish/英文真实问法例句 + 操作/规则边界重划；首次盲测数值见 2026-11-23-ai-eval-matrix-and-findings.md",
+      "dataset": "intent-holdout",
+      "datasetVersionId": null,
+      "contentHash": null
     },
-    "golden/intent.holdout2.jsonl": {
+    "intent-holdout2": {
       "run_at": "2026-11-23T13:18:27",
-      "golden_file": "golden/intent.holdout2.jsonl",
       "total": 34,
       "accuracy": 0.9706,
       "macro_f1": 0.9682,
@@ -326,11 +331,13 @@
           "f1": 0.8571
         }
       },
-      "note": "E-17 修复后基线：Taglish/英文真实问法例句 + 操作/规则边界重划；首次盲测数值见 2026-11-23-ai-eval-matrix-and-findings.md"
+      "note": "E-17 修复后基线：Taglish/英文真实问法例句 + 操作/规则边界重划；首次盲测数值见 2026-11-23-ai-eval-matrix-and-findings.md",
+      "dataset": "intent-holdout2",
+      "datasetVersionId": null,
+      "contentHash": null
     },
-    "golden/intent.holdout3.jsonl": {
+    "intent-holdout3": {
       "run_at": "2026-11-23T13:20:00",
-      "golden_file": "golden/intent.holdout3.jsonl",
       "total": 32,
       "accuracy": 1.0,
       "macro_f1": 1.0,
@@ -408,11 +415,13 @@
           "f1": 1.0
         }
       },
-      "note": "E-17 修复后基线：Taglish/英文真实问法例句 + 操作/规则边界重划；首次盲测数值见 2026-11-23-ai-eval-matrix-and-findings.md"
+      "note": "E-17 修复后基线：Taglish/英文真实问法例句 + 操作/规则边界重划；首次盲测数值见 2026-11-23-ai-eval-matrix-and-findings.md",
+      "dataset": "intent-holdout3",
+      "datasetVersionId": null,
+      "contentHash": null
     },
-    "golden/intent.holdout4.jsonl": {
+    "intent-holdout4": {
       "run_at": "2026-11-23T13:20:27",
-      "golden_file": "golden/intent.holdout4.jsonl",
       "total": 27,
       "accuracy": 0.963,
       "macro_f1": 0.9677,
@@ -490,7 +499,10 @@
           "f1": 1.0
         }
       },
-      "note": "E-17 修复后基线：Taglish/英文真实问法例句 + 操作/规则边界重划；首次盲测数值见 2026-11-23-ai-eval-matrix-and-findings.md"
+      "note": "E-17 修复后基线：Taglish/英文真实问法例句 + 操作/规则边界重划；首次盲测数值见 2026-11-23-ai-eval-matrix-and-findings.md",
+      "dataset": "intent-holdout4",
+      "datasetVersionId": null,
+      "contentHash": null
     }
   }
 }

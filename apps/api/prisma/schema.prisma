@@ -2652,6 +2652,11 @@ model AiEvalDataset {
   inputSchema          Json?    @map("input_schema")
   /// 期望输出 schema：字段、类型、上限；导入与写入按它校验
   expectedOutputSchema Json?    @map("expected_output_schema")
+  /// 治理元数据：{ purpose, status, owner, frozen, system, canonicalFor }；可空，旧数据无影响
+  metadata             Json?
+  /// 软删除标记：非空表示已删除，列表过滤；历史运行/版本按 id 仍可读
+  deletedAt            DateTime? @map("deleted_at")
+  deletedBy            String?   @map("deleted_by") @db.VarChar(32)
   /// 当前激活的数据集版本；新运行读它，回滚只切指针
   activeVersionId      String?  @unique @map("active_version_id") @db.VarChar(32)
   createdBy            String?  @map("created_by") @db.VarChar(32)
