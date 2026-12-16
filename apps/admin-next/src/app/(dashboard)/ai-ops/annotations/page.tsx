@@ -106,6 +106,37 @@ function parseExpectLines(text: string): string[] {
     .filter(Boolean);
 }
 
+/** 已提升样本冻结的 mustMention；没有填写或格式不符时返回空数组。 */
+function sampleMustMention(expect: Record<string, unknown> | null | undefined) {
+  const value = expect?.mustMention;
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+/**
+ * 保存后按最新队列挑下一条：
+ * - 当前行仍在列表（已完成/全部）：选中它后面一条，已是最后一条则留在原地；
+ * - 当前行被筛掉（待标注）：选中原位置的下一条，末尾则回到新的第一条，空队列返回 null。
+ */
+function selectionAfterSave(
+  freshRows: AiAnnotationRow[],
+  savedKey: string,
+  previousIndex: number,
+): string | null {
+  const savedIndex = freshRows.findIndex((row) => keyOf(row) === savedKey);
+  if (savedIndex >= 0) {
+    const next = freshRows[savedIndex + 1] ?? freshRows[savedIndex];
+    return keyOf(next);
+  }
+  if (freshRows.length === 0) return null;
+  const nextIndex =
+    previousIndex >= 0 && previousIndex < freshRows.length ? previousIndex : 0;
+  return keyOf(freshRows[nextIndex]);
+}
+
 function AiAnnotationsContent() {
   const searchParams = useSearchParams();
   const runId = searchParams.get('runId')?.trim() || null;
@@ -117,12 +148,13 @@ function AiAnnotationsContent() {
   const [form, setForm] = useState<AiAnnotationLabels>(EMPTY_LABELS);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [refreshWarning, setRefreshWarning] = useState<string | null>(null);
   const [expectText, setExpectText] = useState('');
   const [promoting, setPromoting] = useState(false);
   const [promoteError, setPromoteError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
 
-  const { data, loading, error, refresh } = useRequest(
+  const { data, loading, error, refresh, refreshAsync } = useRequest(
     () =>
       aiOpsApi.getAnnotationQueue(
         filter,
@@ -142,6 +174,13 @@ function AiAnnotationsContent() {
     () => rows.find((row) => keyOf(row) === selectedKey) ?? null,
     [rows, selectedKey],
   );
+  const selectedIndex = selected
+    ? rows.findIndex((row) => keyOf(row) === selectedKey)
+    : -1;
+  const frozenExpectations = useMemo(
+    () => (selected?.sample ? sampleMustMention(selected.sample.expect) : []),
+    [selected],
+  );
 
   useEffect(() => {
     if (!selected) {
@@ -151,28 +190,49 @@ function AiAnnotationsContent() {
     }
     setForm({ ...selected.labels });
     setSaveError(null);
+    setRefreshWarning(null);
     setExpectText('');
     setPromoteError(null);
   }, [selectedKey, selected]);
 
+  function selectAt(index: number) {
+    const target = rows[index];
+    if (!target) return;
+    setSelectedKey(keyOf(target));
+  }
+
   function selectNext() {
+    if (rows.length === 0) {
+      setSelectedKey(null);
+      return;
+    }
     const currentIndex = rows.findIndex((row) => keyOf(row) === selectedKey);
-    const next =
-      rows.slice(currentIndex + 1).find((row) => row.status === 'pending') ??
-      rows.find((row) => row.status === 'pending');
-    setSelectedKey(next ? keyOf(next) : null);
+    const nextIndex =
+      currentIndex < 0 ? 0 : Math.min(currentIndex + 1, rows.length - 1);
+    selectAt(nextIndex);
   }
 
   async function save() {
     if (!selected || !form.correctness) return;
+    const savedKey = keyOf(selected);
+    const previousIndex = rows.findIndex((row) => keyOf(row) === savedKey);
     setSaving(true);
     setSaveError(null);
+    setRefreshWarning(null);
     try {
       await aiOpsApi.saveAnnotation(selected.caseId, selected.turn, form);
-      await refresh();
-      selectNext();
     } catch (err: any) {
       setSaveError(saveErrorMessage(err));
+      setSaving(false);
+      return;
+    }
+    try {
+      // 等最新队列回来再选下一条，避免按旧顺序/旧筛选推进。
+      const fresh = await refreshAsync();
+      const freshRows = fresh?.rows ?? rows;
+      setSelectedKey(selectionAfterSave(freshRows, savedKey, previousIndex));
+    } catch {
+      setRefreshWarning('已保存，但刷新队列失败，请手动刷新。');
     } finally {
       setSaving(false);
     }
@@ -187,16 +247,24 @@ function AiAnnotationsContent() {
     }
     setPromoting(true);
     setPromoteError(null);
+    setRefreshWarning(null);
     try {
       await aiOpsApi.promoteAnnotation({
         conversationId: selected.conversationId,
         turn: selected.turn,
         expect: { mustMention },
       });
-      await refresh();
-      setExpectText('');
     } catch (err: any) {
       setPromoteError(promoteErrorMessage(err));
+      setPromoting(false);
+      return;
+    }
+    try {
+      await refreshAsync();
+      setExpectText('');
+    } catch {
+      setRefreshWarning('提升成功，但刷新队列失败，请手动刷新。');
+      setExpectText('');
     } finally {
       setPromoting(false);
     }
@@ -469,22 +537,60 @@ function AiAnnotationsContent() {
             ) : (
               <div className="space-y-4">
                 <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <h2 className="text-sm font-semibold">样本</h2>
-                    <button
-                      type="button"
-                      onClick={() => setHistoryOpen(true)}
-                      className="rounded-lg border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:text-gray-300 dark:hover:bg-white/5"
-                    >
-                      变更历史
-                    </button>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-sm font-semibold">样本</h2>
+                        {selectedIndex >= 0 ? (
+                          <span
+                            data-testid="sample-position"
+                            className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] text-gray-600 dark:bg-white/10 dark:text-gray-300"
+                          >
+                            第 {selectedIndex + 1} / {rows.length} 条
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="mt-1 font-mono text-xs text-gray-500">
+                        <span>
+                          {selected.caseId}#{selected.turn} · {selected.intent}
+                          {selected.guidelineVersion
+                            ? ` · 指南 ${selected.guidelineVersion}`
+                            : ''}
+                        </span>
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        data-testid="prev-sample"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => selectAt(selectedIndex - 1)}
+                        disabled={saving || selectedIndex <= 0}
+                      >
+                        上一条
+                      </Button>
+                      <Button
+                        data-testid="next-sample"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => selectAt(selectedIndex + 1)}
+                        disabled={
+                          saving ||
+                          selectedIndex < 0 ||
+                          selectedIndex >= rows.length - 1
+                        }
+                      >
+                        下一条
+                      </Button>
+                      <button
+                        type="button"
+                        onClick={() => setHistoryOpen(true)}
+                        className="rounded-lg border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:text-gray-300 dark:hover:bg-white/5"
+                      >
+                        变更历史
+                      </button>
+                    </div>
                   </div>
-                  <p className="mt-1 font-mono text-xs text-gray-500">
-                    {selected.caseId}#{selected.turn} · {selected.intent}
-                    {selected.guidelineVersion
-                      ? ` · 指南 ${selected.guidelineVersion}`
-                      : ''}
-                  </p>
                 </div>
 
                 <div className="rounded-lg bg-gray-50 p-3 text-sm dark:bg-white/5">
@@ -540,6 +646,21 @@ function AiAnnotationsContent() {
                     把这一轮问答冻结成带期望的样本，判分后与人工标签配对。
                     重复提升同期望返回原样本；不同期望会冲突且不覆盖。
                   </p>
+                  {frozenExpectations.length > 0 ? (
+                    <div
+                      data-testid="sample-expectation"
+                      className="mt-2 rounded-md border border-teal-200/70 bg-white/60 px-3 py-2 text-xs dark:border-teal-500/30 dark:bg-gray-800/60"
+                    >
+                      <div className="font-medium text-teal-900 dark:text-teal-200">
+                        已冻结的期望要点
+                      </div>
+                      <ul className="mt-1 list-disc space-y-1 pl-4 text-teal-900/90 dark:text-teal-100/90">
+                        {frozenExpectations.map((item, index) => (
+                          <li key={`${index}-${item}`}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
                   {selected.conversationId ? (
                     <div className="mt-2 space-y-2">
                       <textarea
@@ -626,6 +747,15 @@ function AiAnnotationsContent() {
                     className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
                   >
                     {saveError}
+                  </p>
+                ) : null}
+
+                {refreshWarning ? (
+                  <p
+                    role="status"
+                    className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+                  >
+                    {refreshWarning}
                   </p>
                 ) : null}
 

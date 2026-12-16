@@ -351,9 +351,9 @@ describe('AnnotationQueueService · 按运行取数', () => {
         orderBy: [{ evalCaseId: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
       }),
     );
-    expect(prisma.conversation.findMany.mock.calls[0][0].where).not.toHaveProperty(
-      'AND',
-    );
+    expect(
+      prisma.conversation.findMany.mock.calls[0][0].where,
+    ).not.toHaveProperty('AND');
     // 首问重复不被去重，稳定按关联会话返回。
     expect(result.rows.map((row) => row.caseId)).toEqual([
       'conv-a',
@@ -1069,7 +1069,8 @@ describe('AnnotationQueueService · 提升为校准样本', () => {
     expect(prisma.aiEvalRun.findUnique).not.toHaveBeenCalled();
   });
 
-  it('标注队列一次性附带样本锚点，未提升的轮次显式为 null', async () => {    prisma.conversation.findMany.mockResolvedValue([
+  it('标注队列一次性附带样本锚点，未提升的轮次显式为 null', async () => {
+    prisma.conversation.findMany.mockResolvedValue([
       productionConversation('conv-1'),
       productionConversation('conv-2'),
     ]);
@@ -1083,6 +1084,7 @@ describe('AnnotationQueueService · 提升为校准样本', () => {
         externalKey: 'conv:conv-1:turn:1',
         isDeleted: false,
         version: 3,
+        expect: { mustMention: ['订单已发货'] },
       },
     ]);
 
@@ -1107,6 +1109,7 @@ describe('AnnotationQueueService · 提升为校准样本', () => {
       caseId: 'case-1',
       version: 3,
       isDeleted: false,
+      expect: { mustMention: ['订单已发货'] },
     });
     expect(byId.get('conv-2')?.sample).toBeNull();
   });

@@ -82,12 +82,13 @@ export interface AnnotationRow {
   updatedAt: string | null;
 }
 
-/** 标注行对应的校准样本锚点；只暴露识别与状态，不带期望正文。 */
+/** 标注行对应的校准样本锚点；已提升时附带冻结的期望要点。 */
 export interface AnnotationSampleLink {
   caseId: string;
   externalKey: string;
   isDeleted: boolean;
   version: number;
+  expect: Record<string, unknown>;
 }
 
 /** 提升成功后的稳定返回；重复提升返回同一样本并标记 created=false。 */
@@ -349,8 +350,7 @@ export class AnnotationQueueService {
           aiMetadata: conversation.aiMetadata,
           messageCount:
             context.messageCountByConversation.get(conversation.id) ?? 0,
-          firstUser:
-            context.firstUserByConversation.get(conversation.id) ?? '',
+          firstUser: context.firstUserByConversation.get(conversation.id) ?? '',
         })),
         drillConversationIds: context.drillConversationIds,
         feedbackCounts: context.feedbackCounts,
@@ -430,11 +430,7 @@ export class AnnotationQueueService {
 
       const conversations = await this.prisma.conversation.findMany({
         where: { evalRunId: runId },
-        orderBy: [
-          { evalCaseId: 'asc' },
-          { createdAt: 'asc' },
-          { id: 'asc' },
-        ],
+        orderBy: [{ evalCaseId: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
         select: {
           id: true,
           handlerId: true,
@@ -616,9 +612,7 @@ export class AnnotationQueueService {
             },
             orderBy: [{ conversationId: 'asc' }, { turn: 'asc' }],
           });
-    return this.attachSampleLinks(
-      mergeAnnotationRows(samples, saved, adminId),
-    );
+    return this.attachSampleLinks(mergeAnnotationRows(samples, saved, adminId));
   }
 
   /**
@@ -654,6 +648,7 @@ export class AnnotationQueueService {
         externalKey: true,
         isDeleted: true,
         version: true,
+        expect: true,
       },
     });
     const byKey = new Map(
@@ -664,6 +659,7 @@ export class AnnotationQueueService {
           externalKey: sample.externalKey as string,
           isDeleted: sample.isDeleted,
           version: sample.version,
+          expect: (sample.expect ?? {}) as Record<string, unknown>,
         },
       ]),
     );
@@ -671,9 +667,8 @@ export class AnnotationQueueService {
     return rows.map((row) => ({
       ...row,
       sample: row.conversationId
-        ? (byKey.get(
-            calibrationExternalKey(row.conversationId, row.turn),
-          ) ?? null)
+        ? (byKey.get(calibrationExternalKey(row.conversationId, row.turn)) ??
+          null)
         : null,
     }));
   }
@@ -769,12 +764,7 @@ export class AnnotationQueueService {
 
     const saved = await this.writeAnnotationRow(
       where,
-      this.createOf(
-        params.target,
-        params.turn,
-        params.labelerId,
-        params.data,
-      ),
+      this.createOf(params.target, params.turn, params.labelerId, params.data),
       params.data,
     );
 
@@ -902,7 +892,7 @@ export class AnnotationQueueService {
           { target, turn, labelerId: adminId, data },
           { actorId: adminId },
         )
-      : (await this.revokeAnnotation(target, turn, adminId, {
+      : ((await this.revokeAnnotation(target, turn, adminId, {
           actorId: adminId,
         })) ?? {
           correctness: null,
@@ -910,7 +900,7 @@ export class AnnotationQueueService {
           confidence: null,
           guidelineVersion: data.guidelineVersion,
           updatedAt: new Date(),
-        };
+        });
 
     return this.rowFromSave(adminId, sample, saved);
   }
@@ -938,9 +928,7 @@ export class AnnotationQueueService {
 
     const expect = normalizePromotionExpectation(input.expect);
     if (!expect) {
-      throw new BadRequestException(
-        '提升为校准样本需要至少一条期望要点',
-      );
+      throw new BadRequestException('提升为校准样本需要至少一条期望要点');
     }
 
     const datasetId = await this.ensureCalibrationDataset(adminId);
@@ -1053,7 +1041,8 @@ export class AnnotationQueueService {
           name: CALIBRATION_DATASET_NAME,
           description:
             '从生产会话提升的校准样本；只用于评估判官口径，不进入质量指标。',
-          inputSchema: DEFAULT_EVAL_INPUT_SCHEMA as unknown as Prisma.InputJsonValue,
+          inputSchema:
+            DEFAULT_EVAL_INPUT_SCHEMA as unknown as Prisma.InputJsonValue,
           expectedOutputSchema:
             DEFAULT_EVAL_EXPECTED_OUTPUT_SCHEMA as unknown as Prisma.InputJsonValue,
           createdBy,
@@ -1107,8 +1096,7 @@ export class AnnotationQueueService {
       datasetId: existing.datasetId,
       caseId: existing.id,
       externalKey,
-      sourceConversationId:
-        existing.sourceConversationId ?? '',
+      sourceConversationId: existing.sourceConversationId ?? '',
       sourceTurn: existing.sourceTurn ?? 0,
       expect,
       version: existing.version,

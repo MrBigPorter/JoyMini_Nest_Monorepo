@@ -3524,6 +3524,7 @@ export interface AiAnnotationRow {
     externalKey: string;
     isDeleted: boolean;
     version: number;
+    expect?: Record<string, unknown> | null;
   } | null;
   source?: string;
   language?: string;

@@ -36,9 +36,8 @@ priority: P0
 
 ## Prize Information
 
-- **Prize type**: Physical item, digital code, or wallet credit.
-- **Delivery**: Physical items shipped within **5 business days**.
-- **Digital prizes**: Delivered instantly via in-app notification.
+- **Prize types**: Coupon, coins, or cash.
+- **Delivery**: Coupons are issued to your account coupons, coins are credited to your in-app coin balance, and cash is credited to your wallet balance after the draw.
 - **Tax**: Winners are responsible for any applicable taxes.
 
 ## Refunds for Non-Winners

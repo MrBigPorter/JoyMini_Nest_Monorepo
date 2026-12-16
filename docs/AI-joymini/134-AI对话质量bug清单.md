@@ -565,3 +565,8 @@
   - 已达标：知识题 Wilson 下界三轮均 ≥ 85%（中位 90.1%）；负样本 0 泄露、0 `citedUnsupported`；判官失败 0、一致性 ≥ 98.4%；三轮完整 246/246、同 commit/指纹；p95 未劣化超 10%；离线变异 PASS。
   - 未关闭/未完成：人工抽检 ≥ 20% 尚未盲标签字；AIQ-001 假货处罚仍待业务拍板（`r40`/`r43`/`r77` flaky）；AIQ-002、AIQ-014、3.3 预算等业务口径仍待定；实时变异未执行；动作/读类 flaky 仍需观察。
   - **正式结论：指标侧达到 131 §6.4.5 放行线，但按完整发布证据仍暂不放行（条件通过）——人工盲标完成且无重大分歧、AIQ-001 口径拍板后放行。**
+
+### 13.8 抽奖奖品口径与 trace 缺口（2026-12-16）
+
+- **抽奖奖品知识库冲突（已改文档）**：`lucky-draw-rules.en.md` 旧文案写 `Physical item, digital code, or wallet credit`，与生产 `lucky_draw_prizes` 枚举（1=coupon / 2=coins / 3=cash / 4=no-win，发放逻辑见 `lucky-draw.service.ts:292-319`）及 lucky prompt v4、`lucky-tools.ts` 工具描述矛盾；问答把两套奖品类型拼在一起输出。已把文档 `Prize Information` 改为 Coupon / Coins / Cash 并说明发放去向；RAG 索引已重新导入（`active_version=8`、`indexed`）。`tools/eval/rag/golden.jsonl` 的 `r13`、`r53` expectedAnswer 已同步改为「优惠券、金币或现金，分别发放到账户优惠券、应用内金币余额和钱包余额」。
+- **trace 缺口（抽奖样例 trace `cmxp24j1000gurr3zqrvsis18`，conversation `cmxp24b6z00c0rr3zrbpkn3k2`）**：`ai_spans` 有 4 段：`intent-router`、`rag-retrieval`（3 条 sources）、`tool/listResults`（status OK、7ms、`argsSummary: {page:1,pageSize:10}`，但 **`output=null`**，工具返回值未落盘）、`llm-response`（仅最终回答 snippet，**`input=null`**，最终 system prompt/工具描述快照未落盘）；`ChatMessage.meta` 仅存 RAG sources。`ai_traces.metadata` 有 `toolCallCount:1`、`grounding:tool`、`promptBindings: lucky-draw v4`、`ragSourceCount:3`。R1 run `cmxp243g80078rr3zp1dwpyoj` 的 246 条 `ai_eval_results.trace_id` 全为 NULL，评测结果无法反查 trace。**缺口归结**：①工具 span 不落返回 payload；②LLM span 不落输入 prompt/上下文；③评测结果不写 `trace_id`。

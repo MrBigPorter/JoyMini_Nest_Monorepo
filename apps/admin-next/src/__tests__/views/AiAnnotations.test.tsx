@@ -83,8 +83,20 @@ function wireQueue(
     meta?: Record<string, unknown>;
   } = { rows: [row], total: 1, done: 0 },
   calibration: unknown = null,
+  refreshedData?: {
+    rows: AiAnnotationRow[];
+    total: number;
+    done: number;
+    meta?: Record<string, unknown>;
+  },
 ) {
-  const queue = makeUseRequest(data, false);
+  const queue = makeUseRequest(data, false) as ReturnType<
+    typeof makeUseRequest
+  > & { refreshAsync: ReturnType<typeof vi.fn> };
+  queue.refreshAsync = vi.fn(async () => {
+    if (refreshedData) queue.data = refreshedData;
+    return refreshedData ?? data;
+  });
   const calibrationState = makeUseRequest(calibration, false);
   mockUseRequest.mockReturnValue(queue);
   // 模拟 ahooks 自动执行 service，才能断言默认筛选参数。
@@ -164,6 +176,128 @@ describe('AiAnnotationsPage', () => {
     expect(screen.getByRole('alert')).toBeTruthy();
     // 冲突后不能跳到下一条，否则运营会以为已保存。
     expect(screen.getByText('case-1#1 · order · 指南 v1')).toBeTruthy();
+  });
+
+  it('待标注保存后等刷新完成再选中下一条', async () => {
+    mockSave.mockResolvedValue(undefined);
+    const second: AiAnnotationRow = {
+      ...row,
+      caseId: 'case-2',
+      conversationId: 'conv-2',
+      question: '我的退款到哪了？',
+    };
+    const queue = wireQueue({ rows: [row, second], total: 2, done: 0 }, null, {
+      rows: [second],
+      total: 2,
+      done: 1,
+    });
+    render(<AiAnnotationsPage />);
+
+    fireEvent.click(screen.getByText('case-1#1'));
+    fireEvent.change(screen.getAllByRole('combobox')[1], {
+      target: { value: 'solved' },
+    });
+    fireEvent.click(screen.getByText('保存并下一条'));
+
+    await waitFor(() => {
+      expect(queue.refreshAsync).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(screen.getByText('case-2#1 · order · 指南 v1')).toBeTruthy();
+    });
+    expect(screen.queryByText('case-1#1 · order · 指南 v1')).toBeNull();
+    expect(screen.getByTestId('sample-position')).toHaveTextContent(
+      '第 1 / 1 条',
+    );
+  });
+
+  it('已完成列表保存后选中下一条，最后一条保存后不丢选中', async () => {
+    mockSave.mockResolvedValue(undefined);
+    const done1: AiAnnotationRow = {
+      ...row,
+      status: 'done',
+      labels: { correctness: 'solved', comment: '已复核' },
+      labelSource: 'human',
+    };
+    const done2: AiAnnotationRow = {
+      ...done1,
+      caseId: 'case-2',
+      conversationId: 'conv-2',
+      question: '第二个问题',
+    };
+    const queue = wireQueue({ rows: [done1, done2], total: 2, done: 2 });
+    render(<AiAnnotationsPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '已完成' }));
+    fireEvent.click(screen.getByText('case-1#1'));
+    expect(screen.getByTestId('sample-position')).toHaveTextContent(
+      '第 1 / 2 条',
+    );
+    fireEvent.click(screen.getByText('保存并下一条'));
+
+    await waitFor(() => {
+      expect(screen.getByText('case-2#1 · order · 指南 v1')).toBeTruthy();
+    });
+    expect(screen.getByTestId('sample-position')).toHaveTextContent(
+      '第 2 / 2 条',
+    );
+
+    fireEvent.click(screen.getByText('保存并下一条'));
+    await waitFor(() => {
+      expect(queue.refreshAsync).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByText('case-2#1 · order · 指南 v1')).toBeTruthy();
+    expect(screen.queryByText('从左侧选择一条样本开始标注。')).toBeNull();
+  });
+
+  it('保存成功但刷新队列失败时保留当前样本并提示', async () => {
+    mockSave.mockResolvedValue(undefined);
+    const queue = wireQueue();
+    queue.refreshAsync.mockRejectedValueOnce(new Error('network'));
+    render(<AiAnnotationsPage />);
+
+    fireEvent.click(screen.getByText('case-1#1'));
+    fireEvent.change(screen.getAllByRole('combobox')[1], {
+      target: { value: 'solved' },
+    });
+    fireEvent.click(screen.getByText('保存并下一条'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('已保存，但刷新队列失败，请手动刷新。'),
+      ).toBeTruthy();
+    });
+    expect(screen.getByText('case-1#1 · order · 指南 v1')).toBeTruthy();
+  });
+
+  it('显示当前位置并可用上一条/下一条切换', () => {
+    const second: AiAnnotationRow = {
+      ...row,
+      caseId: 'case-2',
+      conversationId: 'conv-2',
+      question: '第二个问题',
+    };
+    wireQueue({ rows: [row, second], total: 2, done: 0 });
+    render(<AiAnnotationsPage />);
+
+    fireEvent.click(screen.getByText('case-1#1'));
+    expect(screen.getByTestId('sample-position')).toHaveTextContent(
+      '第 1 / 2 条',
+    );
+    expect(
+      (screen.getByRole('button', { name: '上一条' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: '下一条' }));
+    expect(screen.getByTestId('sample-position')).toHaveTextContent(
+      '第 2 / 2 条',
+    );
+    expect(
+      (screen.getByRole('button', { name: '下一条' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(screen.getByText('case-2#1 · order · 指南 v1')).toBeTruthy();
   });
 
   it('展示会话集校准：按指标族分组给出样本量、通过率与一致率', () => {
@@ -328,6 +462,28 @@ describe('AiAnnotationsPage', () => {
     fireEvent.click(screen.getByText('case-1#1'));
     expect(screen.queryByText('未提升')).toBeNull();
     expect(screen.getAllByText(/已提升 v2/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByTestId('sample-expectation')).toBeNull();
+  });
+
+  it('已提升且填写了期望时显示冻结的期望要点', () => {
+    const promoted = {
+      ...row,
+      sample: {
+        caseId: 'cal-case-1',
+        externalKey: 'conv:conv-1:turn:1',
+        isDeleted: false,
+        version: 1,
+        expect: { mustMention: ['退款时效 3-5 个工作日', '订单号必须出现'] },
+      },
+    };
+    wireQueue({ rows: [promoted], total: 1, done: 0 });
+    render(<AiAnnotationsPage />);
+
+    fireEvent.click(screen.getByText('case-1#1'));
+    const block = screen.getByTestId('sample-expectation');
+    expect(within(block).getByText('已冻结的期望要点')).toBeTruthy();
+    expect(within(block).getByText('退款时效 3-5 个工作日')).toBeTruthy();
+    expect(within(block).getByText('订单号必须出现')).toBeTruthy();
   });
 
   it('不同期望提升返回 409 时提示未覆盖原样本', async () => {
