@@ -29,6 +29,15 @@ interface WizardField {
   node: EvalSchemaNode;
 }
 
+const PURPOSE_OPTIONS = [
+  { value: '', label: '不指定' },
+  { value: 'rag', label: 'rag' },
+  { value: 'intent', label: 'intent' },
+  { value: 'task', label: 'task' },
+  { value: 'conversation', label: 'conversation' },
+  { value: 'other', label: 'other' },
+] as const;
+
 const ALLOWED_TYPES = new Set([
   'string',
   'number',
@@ -428,13 +437,18 @@ export function DatasetCreateWizard({
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block text-xs text-gray-600 dark:text-gray-300">
               数据集用途
-              <input
+              <select
                 aria-label="数据集用途"
                 className="mt-1 w-full rounded-lg border px-3 py-2 text-sm dark:border-white/10 dark:bg-gray-800"
-                placeholder="例如：rag / intent / task / conversation"
                 value={purpose}
                 onChange={(e) => setPurpose(e.target.value)}
-              />
+              >
+                {PURPOSE_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="block text-xs text-gray-600 dark:text-gray-300">
               数据集负责人
@@ -567,9 +581,7 @@ export function DatasetCreateWizard({
 
       {step === 'schema' ? (
         <div className="space-y-3">
-          <div className="text-xs text-gray-500">
-            数据集名称：{name}
-          </div>
+          <div className="text-xs text-gray-500">数据集名称：{name}</div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-sm font-medium">字段预览</h4>
             <Button size="sm" variant="outline" onClick={toggleAdvanced}>

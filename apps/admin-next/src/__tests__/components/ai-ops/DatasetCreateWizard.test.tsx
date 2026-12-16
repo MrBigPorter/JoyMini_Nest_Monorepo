@@ -102,6 +102,27 @@ describe('DatasetCreateWizard', () => {
     },
   );
 
+  it('数据集用途是固定下拉选项且默认不指定', () => {
+    render(
+      <DatasetCreateWizard
+        onCancel={() => {}}
+        onCreated={() => {}}
+        existingDatasets={[]}
+      />,
+    );
+    const select = screen.getByLabelText('数据集用途') as HTMLSelectElement;
+    expect(select.tagName).toBe('SELECT');
+    expect(select.value).toBe('');
+    expect(Array.from(select.options).map((option) => option.value)).toEqual([
+      '',
+      'rag',
+      'intent',
+      'task',
+      'conversation',
+      'other',
+    ]);
+  });
+
   it('基本信息必填校验拦截空名称', () => {
     render(
       <DatasetCreateWizard
