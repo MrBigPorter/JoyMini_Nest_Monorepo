@@ -67,7 +67,10 @@ describe('OtpService · 固定验证码模式', () => {
       },
     };
     const sms = { send: jest.fn().mockResolvedValue(undefined) };
-    const service = new OtpService(prisma, sms as any);
+    const config = {
+      get: jest.fn((key: string) => process.env[key]),
+    };
+    const service = new OtpService(prisma, config as any, sms as any);
 
     const result = await service.request({ phone: '13800138000' });
 

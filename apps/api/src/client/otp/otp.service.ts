@@ -4,6 +4,7 @@ import {
   Inject,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { gen6Code } from '../../common/crypto.util';
 import { addSeconds, isBefore } from 'date-fns';
@@ -13,18 +14,37 @@ import { otpHash, verifyOtpHash } from '@api/common/otp.util';
 import { CODE_TYPE, SEND_STATUS, VERIFY_STATUS } from '@lucky/shared';
 import { isFixedOtpMode, SmsProvider } from './sms.provider';
 
-const OTP_PEPPER = process.env.OTP_PEPPER || '';
-const OTP_TTL_SECONDS = Number(process.env.OTP_TTL_SECONDS) || 300;
-const OTP_MAX_ATTEMPTS = Number(process.env.OTP_MAX_ATTEMPTS) || 5;
-const OTP_INTERVAL_SECONDS = Number(process.env.OTP_INTERVAL_SECONDS) || 60;
-const isDev = process.env.NODE_ENV === 'development';
-
 @Injectable()
 export class OtpService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly config: ConfigService,
     @Inject('SMS_PROVIDER') private readonly sms: SmsProvider,
   ) {}
+
+  /** 统一在调用时读取，避免 .env 加载顺序导致 pepper 为空（#96 N-19） */
+  private get pepper(): string {
+    return this.config.get<string>('OTP_PEPPER') ?? '';
+  }
+
+  private get ttlSeconds(): number {
+    return Number(this.config.get<string>('OTP_TTL_SECONDS')) || 300;
+  }
+
+  private get maxAttempts(): number {
+    return Number(this.config.get<string>('OTP_MAX_ATTEMPTS')) || 5;
+  }
+
+  private get intervalSeconds(): number {
+    return Number(this.config.get<string>('OTP_INTERVAL_SECONDS')) || 60;
+  }
+
+  private get isDev(): boolean {
+    return (
+      (this.config.get<string>('NODE_ENV') ?? process.env.NODE_ENV) ===
+      'development'
+    );
+  }
 
   // 1) 请求验证码
   async request({
@@ -44,7 +64,7 @@ export class OtpService {
       where: {
         phone: p,
         codeType: codeType,
-        createdAt: { gte: new Date(Date.now() - OTP_INTERVAL_SECONDS * 1000) },
+        createdAt: { gte: new Date(Date.now() - this.intervalSeconds * 1000) },
       },
       select: { id: true },
     });
@@ -56,12 +76,12 @@ export class OtpService {
     // 固定验证码模式（local/dev 默认；生产需显式开启）：
     // 不生成随机码，请求直接返回 devCode，省掉短信供应商也能跑通全流程。
     const fixedMode = isFixedOtpMode(process.env);
-    const useFixedCode = fixedMode || isDev;
+    const useFixedCode = fixedMode || this.isDev;
     const fixedCode =
       process.env.OTP_FIXED_CODE ?? process.env.OTP_DEV_CODE ?? '999999';
     const code = useFixedCode ? fixedCode : gen6Code();
-    const codeHash = otpHash(p, code, OTP_PEPPER);
-    const expiresAt = addSeconds(new Date(), OTP_TTL_SECONDS);
+    const codeHash = otpHash(p, code, this.pepper);
+    const expiresAt = addSeconds(new Date(), this.ttlSeconds);
 
     // 重发即作废旧码：否则 verify 会落到更早的 PENDING 记录，
     // 5 次上限被放大成 5N 次（每个旧记录一套预算）。
@@ -83,7 +103,7 @@ export class OtpService {
         sendStatus: SEND_STATUS.PENDING,
         verifyStatus: VERIFY_STATUS.PENDING,
         verifyTimes: 0,
-        maxVerifyTimes: OTP_MAX_ATTEMPTS,
+        maxVerifyTimes: this.maxAttempts,
         expiresAt,
         requestIp: requestIp || null,
       },
@@ -146,7 +166,7 @@ export class OtpService {
       });
       throwBiz(ERROR_KEYS.OTP_EXPIRED);
     }
-    if (req.verifyTimes >= OTP_MAX_ATTEMPTS) {
+    if (req.verifyTimes >= this.maxAttempts) {
       await this.prisma.smsVerificationCode.update({
         where: { id: req.id, verifyStatus: VERIFY_STATUS.PENDING },
         data: { verifyStatus: VERIFY_STATUS.LOCKED },
@@ -155,7 +175,7 @@ export class OtpService {
     }
 
     //比对验证码
-    const isMatch = verifyOtpHash(p, c, req.codeHash, OTP_PEPPER);
+    const isMatch = verifyOtpHash(p, c, req.codeHash, this.pepper);
 
     // 原子更新：仍为 PENDING 且未达上限才+1；成功则置 VERIFIED 并写 verifiedAt
     const updated = await this.prisma.smsVerificationCode.updateMany({
@@ -181,7 +201,7 @@ export class OtpService {
     }
 
     if (!isMatch) {
-      if (req.verifyTimes + 1 >= OTP_MAX_ATTEMPTS) {
+      if (req.verifyTimes + 1 >= this.maxAttempts) {
         await this.prisma.smsVerificationCode.updateMany({
           where: {
             id: req.id,
