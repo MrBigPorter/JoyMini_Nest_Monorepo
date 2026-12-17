@@ -1,6 +1,6 @@
 # Current Task — 两周补齐计划（生产化 + 岗位就绪）
 
-> 更新: 2026-12-17（核对遗留：当前 `main` 为 `d1411837`，工作区干净、无活跃 change；PR #84/#86/#90/#92/#93 已合并；N-19、N-20、本地 dev `human_support` 残留等仍未闭环，见下方「未完成」）
+> 更新: 2026-12-18（当前分支 `feat/evidence-aware-correctness-judge` 已完成 `kb-authority-eval-contract` 并提交 `5bbf5fb8`/`7fa614fe`/`7bbc4a1d`，待推送合并与归档；`main` 仍为 `d1411837`；N-19、N-20、本地 dev `human_support` 残留等仍未闭环，见下方「未完成」）
 > 依据: [#85 生产化差距审计](./AI-joymini/85-生产化差距审计与企业上线清单.md)、[#86 岗位匹配度与路线图](./AI-joymini/86-岗位匹配度评估与两周补齐路线图.md)
 > 当前得分: **≈79 / 100**（2026-11-20 按 #86 §10 逐维重评）
 
@@ -13,10 +13,16 @@
 
 ---
 
-## 当前进度（2026-12-17）：无活跃 change；PR #84/#86/#90/#92/#93 已合并
+## 当前进度（2026-12-18）：分支完成 `kb-authority-eval-contract`，待合并归档；PR #84/#86/#90/#92/#93 已合并
 
 > 状态源：`openspec list` + `openspec/changes/archive/`。本节只记「现在还剩什么、卡在哪」。
-> 当前 `main` = `d1411837`，工作区干净，无 open PR。MVP-3/4/5 所在的 `feat/ai-ops-operations-loop` 提交 `594ccac9`/`3acb54ab` 已随 PR #90（`b40310fd`）合入 `main`；PR #84（`e11a10cc`）已合并。最近一次成功的 Deploy Backend 为 PR #93（`96be76f1`，2026-12-13）；推送 `d1411837` 触发的 run `49868359290` 核对时为 in_progress。
+> 当前 `main` = `d1411837`，`main` 工作区干净，无 open PR。当前开发分支 `feat/evidence-aware-correctness-judge`（相对 `main` 有 3 个本地提交，未推送）完成 `kb-authority-eval-contract` 及判官归一补齐；MVP-3/4/5 所在的 `feat/ai-ops-operations-loop` 提交 `594ccac9`/`3acb54ab` 已随 PR #90（`b40310fd`）合入 `main`；PR #84（`e11a10cc`）已合并。最近一次成功的 Deploy Backend 为 PR #93（`96be76f1`，2026-12-13）；推送 `d1411837` 触发的 run `49868359290` 核对时为 in_progress。
+
+### 当前分支已完成（2026-12-18，待合并/归档）
+
+| change | 提交 | 结果 |
+|---|---|---|
+| `kb-authority-eval-contract`（KB 唯一权威评测契约，分支 `feat/evidence-aware-correctness-judge`） | `5bbf5fb8` / `7fa614fe` / `7bbc4a1d` | tasks.md 14/14。判官输入 v7 + `correctness-v3`：KB 为唯一权威、`expectedAnswer` 降级为目标事实参考，四分类 `complete / incomplete / incorrect / reference_gap`；指标规范 6 / `answer_accuracy-v4`（`answerCompleteness`、`groundedCorrectRate`、`kbGapCount`/`referenceGapRate`，排除 `reference_gap`/`missing_reference`/`judge_error`）；新增 golden 溯源审计脚本（163 条：kb_grounded 156 / kb_gap 7 / audit_error 0）；离线重判 128 条：`r82`/`rz54 → incomplete`、`rz06 → reference_gap`，新口径 `groundedCorrectRate` 92.9%、`answerCompleteness` 95.4%。2026-12-18 补齐 doc 136 §4 的 7 个归一化残余点：后端 `correctness-verdict.ts` + harness `judge-normalization.mjs` 统一 verdict 归一与未知值留痕、列表字段统一 trim/去空/去重/截断 10、promptKind 单一映射源、`answerAccuracy` 修正废弃、前端标签/类型/低分/校准补齐、seed 漂移改为 `SeedReport.driftedVersions` 且不覆盖旧版本。验证：API 受影响 jest 1399、harness node 253、admin-next vitest 821、双端 `tsc --noEmit`、`openspec validate --strict` 全绿。文档 [#136](./AI-joymini/136-评测归一化经验总结.md)。**待办**：推送分支开 PR，合并后 `openspec archive kb-authority-eval-contract`；新口径正式基线待下次全量 run 登记 |
 
 ### 已完成（已归档，可签字）
 
