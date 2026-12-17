@@ -26,6 +26,14 @@ export class JudgeSourceDto {
   @IsString()
   docId?: string;
 
+  @ApiPropertyOptional({
+    description: '来源 chunkId（v6 角色证据去重与追溯）',
+    example: 'chunk-123',
+  })
+  @IsOptional()
+  @IsString()
+  chunkId?: string;
+
   @ApiProperty({ description: '来源片段内容' })
   @IsString()
   content!: string;
@@ -45,7 +53,7 @@ export class JudgeRagDto {
 
   @ApiPropertyOptional({
     description:
-      '检索来源。传了就按传入的 sources 判（兼容旧调用方）；不传则按 expectedDocIds/citedDocIds 由服务端取 chunk。',
+      '检索来源。传了就按传入的 sources 判（兼容旧调用方）；v6 有 expectedAnswer 时 sources 作为 cited 证据，不传则按 expectedDocIds/citedDocIds/citedChunkIds 由服务端装配角色证据。',
     type: [JudgeSourceDto],
   })
   @IsOptional()
@@ -55,7 +63,8 @@ export class JudgeRagDto {
   sources?: JudgeSourceDto[];
 
   @ApiPropertyOptional({
-    description: 'golden 文档 docId；未传 sources 时由服务端按 docId 取 chunk',
+    description:
+      'golden 参照文档 docId；v6 由服务端整篇解析为 REFERENCE_SOURCES，有值但解析不到时返回 judge_error/evidence_unavailable',
     type: [String],
   })
   @IsOptional()
@@ -64,7 +73,8 @@ export class JudgeRagDto {
   expectedDocIds?: string[];
 
   @ApiPropertyOptional({
-    description: '回答实际引用的文档 docId；未传 sources 时作为补充来源',
+    description:
+      '回答实际引用的文档 docId；v6 作为 CITED_SOURCES 补充证据，缺失只计数不中断',
     type: [String],
   })
   @IsOptional()
@@ -74,7 +84,7 @@ export class JudgeRagDto {
 
   @ApiPropertyOptional({
     description:
-      '回答实际引用的 chunkId（v4）。chunk 模式精确取该条；`doc:<documentId>` 回退整篇。与 citedDocIds 同时传时 v4 优先用本字段。',
+      '回答实际引用的 chunkId（v4/v6）。精确取该条；`doc:<documentId>` 回退整篇；与 golden 重复的引用不重复进入 cited 角色。最多 20 条。',
     type: [String],
   })
   @IsOptional()
@@ -85,7 +95,7 @@ export class JudgeRagDto {
 
   @ApiPropertyOptional({
     description:
-      '预期答案（correctness 参照物，v5）。传了就只按 QUESTION/ANSWER/EXPECTED_ANSWER 判，不再取文档正文；不传且无 sources/docId 时返回 missing_reference。',
+      '预期答案（correctness 唯一参照物，v5/v6）。v6 会额外装配 golden/cited 角色证据，但证据不能推翻预期答案；不传且无 sources/docId 时返回 missing_reference。',
   })
   @IsOptional()
   @IsString()

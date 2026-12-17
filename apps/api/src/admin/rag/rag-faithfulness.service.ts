@@ -28,6 +28,7 @@ import {
   resolveJudgeDocIds,
   resolveJudgeSpecVersion,
 } from './judge-input-spec';
+import { resolveJudgeEvidence } from './judge-evidence';
 
 export type { JudgeSource };
 
@@ -60,6 +61,10 @@ export interface FaithfulnessResult {
   judgePromptVersion: string;
   /** v5：本次判定的参照物类型；来源口径不填。 */
   referenceKind?: JudgeReferenceKind;
+  /** v6：实际进入判官输入的 golden / cited 证据条数。 */
+  evidenceRoles?: { golden: number; cited: number };
+  /** v6：回答引用证据中解析失败/缺失的条数（不中断判定）。 */
+  missingCitedSources?: number;
   /** 实际送审判官的来源条数（服务端解析后）。 */
   sourceCount: number;
   /** 判官输入预算截断情况；只标注测量限制，不改变判决。 */
@@ -112,7 +117,7 @@ export interface FaithfulnessJudgeParams {
 }
 
 /** 判定口径：A 忠实度看来源，B 正确性看预期答案。 */
-export type JudgePromptKind = 'faithfulness' | 'correctness';
+export type JudgePromptKind = 'faithfulness' | 'correctness' | 'correctness-v1' | 'correctness-v2';
 
 /** 响应里的参照物类型；来源口径（旧调用方）不填。 */
 export type JudgeReferenceKind = 'expected_answer' | 'missing';
@@ -138,16 +143,22 @@ const DEFAULT_JUDGE_REPEATS = 3;
  */
 export {
   CORRECTNESS_PROMPT_VERSION,
+  CORRECTNESS_V1_PROMPT_VERSION,
+  CORRECTNESS_V1_SYSTEM_PROMPT,
   CORRECTNESS_SYSTEM_PROMPT,
   JUDGE_PROMPT_VERSION,
   JUDGE_SYSTEM_PROMPT,
+  correctnessPromptForSpecVersion,
 } from './judge-prompts';
 
 import {
   CORRECTNESS_PROMPT_VERSION,
   CORRECTNESS_SYSTEM_PROMPT,
+  CORRECTNESS_V1_PROMPT_VERSION,
+  CORRECTNESS_V1_SYSTEM_PROMPT,
   JUDGE_PROMPT_VERSION,
   JUDGE_SYSTEM_PROMPT,
+  correctnessPromptForSpecVersion,
 } from './judge-prompts';
 
 type ParsedFaithfulness = Pick<
@@ -226,9 +237,11 @@ export class RagFaithfulnessService {
   private readonly logger = new Logger(RagFaithfulnessService.name);
   private readonly chain;
   private readonly correctnessChain;
+  private readonly correctnessV1Chain;
   private readonly structuredEnabled: boolean;
   private readonly structuredChain?: StructuredJudgeChain;
   private readonly structuredCorrectnessChain?: StructuredJudgeChain;
+  private readonly structuredCorrectnessV1Chain?: StructuredJudgeChain;
 
   constructor(
     private readonly configService: ConfigService,
@@ -241,6 +254,10 @@ export class RagFaithfulnessService {
     const model = createLLM(llmConfig, { temperature: 0 });
     this.chain = this.buildChain(model, JUDGE_SYSTEM_PROMPT);
     this.correctnessChain = this.buildChain(model, CORRECTNESS_SYSTEM_PROMPT);
+    this.correctnessV1Chain = this.buildChain(
+      model,
+      CORRECTNESS_V1_SYSTEM_PROMPT,
+    );
 
     // 必须显式 jsonMode：@langchain/openai 对非 gpt 模型默认用 jsonSchema，
     // 而 DeepSeek 实测对 jsonSchema 返回 400。
@@ -255,6 +272,10 @@ export class RagFaithfulnessService {
       this.structuredCorrectnessChain = this.buildStructuredChain(
         model,
         CORRECTNESS_SYSTEM_PROMPT,
+      );
+      this.structuredCorrectnessV1Chain = this.buildStructuredChain(
+        model,
+        CORRECTNESS_V1_SYSTEM_PROMPT,
       );
     }
   }
@@ -304,15 +325,21 @@ export class RagFaithfulnessService {
       (params.citedDocIds?.length ?? 0) > 0 ||
       (params.citedChunkIds?.length ?? 0) > 0;
 
-    // v5 correctness：有预期答案就只拿预期答案当参照；sources 一律不参与。
-    if (specVersion === 'v5' && expectedAnswer) {
+    // v5/v6 correctness：有预期答案即走正确性口径；v6 额外装配角色证据。
+    if (
+      (specVersion === 'v5' || specVersion === 'v6') &&
+      expectedAnswer
+    ) {
       return this.judgeCorrectness(params, expectedAnswer, specVersion);
     }
 
-    // v5 下按 docId/chunkId 发起、却没有预期答案：用例缺参照物，
+    // v5/v6 下按 docId/chunkId 发起、却没有预期答案：用例缺参照物，
     // 既不是判官失败也不是回答错误，直接标 missing_reference。
-    // 仍传 sources 的旧调用方与空调用保持既有行为（见 design 决策 6）。
-    if (specVersion === 'v5' && !hasSources && hasReferenceInputs) {
+    if (
+      (specVersion === 'v5' || specVersion === 'v6') &&
+      !hasSources &&
+      hasReferenceInputs
+    ) {
       return this.missingReferenceResult(specVersion);
     }
 
@@ -361,23 +388,60 @@ export class RagFaithfulnessService {
     });
   }
 
-  /** v5 correctness：输入只有问题、回答、预期答案，不含任何文档正文。 */
+  /**
+   * v5/v6 正确性判定。
+   *
+   * v5：输入只有问题、回答、预期答案（仅对照，不拼文档）。
+   * v6：先装配 golden/cited 角色证据；golden 请求了却解析不到时显式
+   * `evidence_unavailable`，不调用模型、不静默降级；cited 缺失只计数。
+   */
   private async judgeCorrectness(
     params: FaithfulnessJudgeParams,
     expectedAnswer: string,
     specVersion: JudgeSpecVersion,
   ): Promise<FaithfulnessResult> {
-    const judgeInput = buildJudgeInput({
-      question: params.question,
-      answer: params.answer,
-      expectedAnswer,
-      specVersion,
-    });
+    const prompt = correctnessPromptForSpecVersion(specVersion);
+    const promptTarget: JudgePromptKind =
+      prompt.version === CORRECTNESS_V1_PROMPT_VERSION
+        ? 'correctness-v1'
+        : 'correctness-v2';
+    let judgeInput: ReturnType<typeof buildJudgeInput>;
+    let evidenceRoles: { golden: number; cited: number } | undefined;
+    let missingCitedSources: number | undefined;
+
+    if (specVersion === 'v6') {
+      const evidence = await resolveJudgeEvidence(this.ragService, params);
+      if (evidence.goldenRequested && evidence.golden.length === 0) {
+        return this.evidenceUnavailableResult(specVersion);
+      }
+      judgeInput = buildJudgeInput({
+        question: params.question,
+        answer: params.answer,
+        expectedAnswer,
+        referenceSources: evidence.golden,
+        citedSources: evidence.cited,
+        specVersion,
+      });
+      judgeInput.truncation.missingCitedSources = evidence.missingCitedSources;
+      missingCitedSources = evidence.missingCitedSources;
+      evidenceRoles = {
+        golden: judgeInput.truncation.goldenSources ?? 0,
+        cited: judgeInput.truncation.citedSources ?? 0,
+      };
+    } else {
+      judgeInput = buildJudgeInput({
+        question: params.question,
+        answer: params.answer,
+        expectedAnswer,
+        specVersion,
+      });
+    }
+
     const repeats = this.resolveJudgeRepeats(params.repeats);
     const usage = new LlmUsageCollector('judge');
     const attempts = await Promise.all(
       Array.from({ length: repeats }, () =>
-        this.runJudgeAttempt(judgeInput.input, usage, 'correctness'),
+        this.runJudgeAttempt(judgeInput.input, usage, promptTarget),
       ),
     );
 
@@ -385,12 +449,41 @@ export class RagFaithfulnessService {
       repeats,
       judgeInputHash: judgeInput.judgeInputHash,
       judgeSpecVersion: specVersion,
-      judgePromptVersion: CORRECTNESS_PROMPT_VERSION,
+      judgePromptVersion: prompt.version,
       referenceKind: 'expected_answer',
       sourceCount: judgeInput.sourceCount,
       judgeInputTruncation: judgeInput.truncation,
+      evidenceRoles,
+      missingCitedSources,
       usage: usage.snapshot(),
     });
+  }
+
+  /** v6：golden 证据不可用，零模型调用显式失败，不计入准确率分母。 */
+  private evidenceUnavailableResult(
+    specVersion: JudgeSpecVersion,
+  ): FaithfulnessResult {
+    return {
+      faithful: null,
+      score: null,
+      unsupportedClaims: [],
+      reason: 'judge_error',
+      error: 'golden_evidence_unavailable',
+      errorKind: 'evidence_unavailable',
+      judgeSpecVersion: specVersion,
+      judgePromptVersion: correctnessPromptForSpecVersion(specVersion).version,
+      referenceKind: 'expected_answer',
+      evidenceRoles: { golden: 0, cited: 0 },
+      sourceCount: 0,
+      judgeInputTruncation: {
+        truncatedSources: 0,
+        droppedSources: 0,
+        answerTruncated: false,
+        expectedAnswerTruncated: false,
+        goldenSources: 0,
+        citedSources: 0,
+      },
+    };
   }
 
   /** 缺参照物：零模型调用，不计入准确率分母。 */
@@ -404,7 +497,7 @@ export class RagFaithfulnessService {
       reason: 'missing_reference',
       errorKind: 'not_applicable',
       judgeSpecVersion: specVersion,
-      judgePromptVersion: CORRECTNESS_PROMPT_VERSION,
+      judgePromptVersion: correctnessPromptForSpecVersion(specVersion).version,
       referenceKind: 'missing',
       sourceCount: 0,
     };
@@ -486,11 +579,17 @@ export class RagFaithfulnessService {
   ): Promise<{ raw: string; parsed: ParsedFaithfulness | null }> {
     const callbacks = [usage];
     const structuredChain =
-      promptKind === 'correctness'
+      promptKind === 'correctness' || promptKind === 'correctness-v2'
         ? this.structuredCorrectnessChain
-        : this.structuredChain;
+        : promptKind === 'correctness-v1'
+          ? this.structuredCorrectnessV1Chain
+          : this.structuredChain;
     const textChain =
-      promptKind === 'correctness' ? this.correctnessChain : this.chain;
+      promptKind === 'correctness' || promptKind === 'correctness-v2'
+        ? this.correctnessChain
+        : promptKind === 'correctness-v1'
+          ? this.correctnessV1Chain
+          : this.chain;
     if (this.structuredEnabled && structuredChain) {
       try {
         const result = await structuredChain.invoke({ input }, { callbacks });
@@ -533,6 +632,8 @@ export class RagFaithfulnessService {
       referenceKind?: JudgeReferenceKind;
       sourceCount: number;
       judgeInputTruncation: JudgeInputTruncation;
+      evidenceRoles?: { golden: number; cited: number };
+      missingCitedSources?: number;
       usage: LlmUsageSnapshot;
     },
   ): FaithfulnessResult {
@@ -559,6 +660,10 @@ export class RagFaithfulnessService {
       referenceKind: base.referenceKind,
       sourceCount: base.sourceCount,
       judgeInputTruncation: base.judgeInputTruncation,
+      ...(base.evidenceRoles ? { evidenceRoles: base.evidenceRoles } : {}),
+      ...(base.missingCitedSources !== undefined
+        ? { missingCitedSources: base.missingCitedSources }
+        : {}),
       judgeRepeats: base.repeats,
       judgeAttempts: attempts,
       judgeSuccessfulAttempts: successes.length,
@@ -676,7 +781,10 @@ export class RagFaithfulnessService {
 
     // 已被精确 chunk 覆盖的文档不再整篇展开，否则 v4 会退化成 v3。
     const coveredDocIdSet = new Set<string>();
-    if (specVersion === 'v4' && preciseChunkIds.length > 0) {
+    if (
+      (specVersion === 'v4' || specVersion === 'v6') &&
+      preciseChunkIds.length > 0
+    ) {
       const chunks = await this.ragService
         .getChunksByIds(preciseChunkIds)
         .catch(() => []);

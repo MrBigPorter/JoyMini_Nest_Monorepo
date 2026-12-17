@@ -1,4 +1,4 @@
-# 评测指标规范（METRIC_SPEC_VERSION = 4）
+# 评测指标规范（METRIC_SPEC_VERSION = 5）
 
 > 本文件是评测口径的唯一文本来源。任何指标含义、分母或排除项的变化，都必须同时提升 `METRIC_SPEC_VERSION`，否则历史结果不得与新结果直接比较。
 >
@@ -28,25 +28,36 @@
 > `order-troubleshooting` ↔ `order-management`。只收录确证给出同一结论的文档；
 > 组外文档仍视为未命中/无关引用。属于数据集注解口径，不改变指标定义。
 
-### 1.1 `kbAccuracy` 的判官输入与参照（v4）
+### 1.1 `kbAccuracy` 的判官输入与参照（v5：证据感知正确性）
 
-判官可见输入只包含三块：**问题、回答、该用例的预期答案**。不传 golden 文档正文，
-也不传回答引用的其他文档：
+`expectedAnswer` 是唯一 ground truth；判官输入在其之上增加分角色证据，避免把文档中真实存在、
+但预期答案未逐字列出的补充事实误判成幻觉：
 
-- harness 传 `expectedAnswer`（上限 `JUDGE_MAX_EXPECTED_ANSWER_CHARS = 4000`，超出截断并在
-  `judgeInputTruncation.expectedAnswerTruncated` 标记）；服务端生成
-  `QUESTION / ANSWER / EXPECTED_ANSWER` 输入，输入规范版本 `judgeSpecVersion = v5`。
-- B 使用独立提示词 `correctness-v1`（A/忠实度仍用 `strict-v2`），要求区分
-  「与预期答案矛盾」与「预期答案未提及」；响应回传实际使用的 `judgePromptVersion`
-  与 `referenceKind`。
+- 输入顺序固定为 `QUESTION / ANSWER / EXPECTED_ANSWER / REFERENCE_SOURCES / CITED_SOURCES`，
+  输入规范版本 `judgeSpecVersion = v6`。证据块按角色区分：`REFERENCE_SOURCES` 来自
+  `expectedDocIds`（golden 文档整篇解析，每源上限 `JUDGE_MAX_SOURCE_CHARS = 2000`，总预算
+  `JUDGE_MAX_TOTAL_SOURCE_CHARS = 8000`，golden 优先占用预算）；`CITED_SOURCES` 来自回答
+  实际引用的 `citedChunkIds`（精确 chunk，`doc:` 前缀可回退到文档）与 `citedDocIds`，
+  golden 文档下已出现的引用不重复进入 cited。截断/丢弃/缺失按角色分别统计。
+- B 使用独立提示词 `correctness-v2`（A/忠实度仍用 `strict-v2`）。规则：
+  矛盾优先；缺问题必需的预期事实判负；问题之外的补充信息省略不算错；额外事实有
+  golden/cited 证据支持不扣分、无证据支持判负；文档与预期答案冲突时以预期答案为准。
+  提示词按输入版本配对（v6→`correctness-v2`，显式 v5→legacy `correctness-v1`）；
+  响应回传 `judgePromptVersion`、`referenceKind`、`evidenceRoles` 与 `missingCitedSources`。
+- golden 证据不可用：请求了 `expectedDocIds` 但一个 golden chunk 都解析不到时，
+  端点不发起模型调用，返回 `faithful: null`、`reason: golden_evidence_unavailable`、
+  `errorKind: evidence_unavailable`。它属于判官失败，计入 `judgeErrorRate` 分子，
+  **不进准确率分母**；不静默降级为纯预期答案判定。
+- cited 证据缺失（`missingCitedSources`）只记录计数，不中断判定。
 - 用例没有 `expectedAnswer` 时，端点不发起模型调用，返回 `faithful: null`、
   `reason: missing_reference`、`referenceKind: missing`、`errorKind: not_applicable`。
   这类用例**不进准确率分母**、报告单列计数；既不是判官失败，也不是回答错误。
-- 错误归属仍然判负：回答把规则、路径或政策写成与预期答案矛盾的内容，判 `incorrect`。
 - A（忠实度）不受本节影响：仍沿用 A 的 v4 口径，只看回答本轮实际引用的 chunk，
   与 `kbAccuracy` 是两个维度。
-- 旧口径（v3：golden 文档 ∪ 回答实际引用文档）可用 `EVAL_JUDGE_SPEC=v4` 回切做对照；
-  `judgeSpecVersion` 或 `judgePromptVersion` 不同的运行不得直接比较 `kbAccuracy`。
+- 旧口径可显式回切做对照：v4 口径（只用预期答案）设 `EVAL_JUDGE_SPEC=v5`，
+  v3 口径（golden 文档 ∪ 回答实际引用文档）设 `EVAL_JUDGE_SPEC=v4`。
+  `judgeSpecVersion`、`judgePromptVersion` 或 `metricSpecVersion` 不同的运行
+  （含 metric 4 旧基线）不得直接比较 `kbAccuracy`，需要先离线重判。
 - 数据集指纹包含每条用例的 `expectedAnswer`：预期答案变化即视为不同数据集，
   不可跨快照直接比较。
 - **严格 golden-only 口径只作离线诊断**（`rejudge --with-strict`，写入
@@ -56,8 +67,8 @@
 
 内部 run（控制台启动、服务端判官，不走 harness）用另一族指标，族名 `verdict3`，
 版本 `verdict3-1`，写在 summary 的 `metricFamily` / `metricSpecVersion` 上。
-本节只做跨族对照；外部 `answer_accuracy-v3`（指标族名沿用，当前规范版本为 4，
-即第 1 节 `METRIC_SPEC_VERSION = 4`）的口径与版本见第 1 节。
+本节只做跨族对照；外部 `answer_accuracy-v3`（指标族名沿用，当前规范版本为 5，
+即第 1 节 `METRIC_SPEC_VERSION = 5`）的口径与版本见第 1 节。
 
 | 指标 | 分子 | 分母 | 说明 |
 | --- | --- | --- | --- |
@@ -84,8 +95,9 @@ summary 显式声明了异族基线时，服务端跳过对比（不产出 delta
 
 - `correct`：回答与用例的预期答案（`expectedAnswer`）一致；预期答案允许的省略不影响判定。
 - `incorrect`：回答与预期答案矛盾，或包含预期答案不支持的实质性事实断言。
-- `judge_error`：判官未给出有效判定（超时、鉴权、限流、输出格式错误、内容策略拦截，
-  以及重复判定平票/成功次数不足的 `judge_disagreement`）。
+- `judge_error`：判官未给出有效判定（超时、网络、鉴权、限流、输出格式错误、内容策略拦截、
+  正确性判官 golden 证据不可用 `evidence_unavailable`，以及重复判定平票/成功次数不足的
+  `judge_disagreement`）。
 
 `judge_error` 不是回答质量信号，**不得进入任何准确率分母**。
 `missing_reference` 也不是一种判定：用例没有 `expectedAnswer` 时判官未被调用
@@ -160,6 +172,7 @@ summary 显式声明了异族基线时，服务端跳过对比（不产出 delta
 | v3 | 判官输入扩为 golden ∪ 回答实际引用文档；每题重复 3 次按多数聚合；新增 `judgeAgreement` 与基线稳定性门槛；严格 golden-only 降为离线诊断。v2 与 v3 的 `kbAccuracy` 不可直接比较。 |
 | v4 | `kbAccuracy` 参照物改为每条用例的 `expectedAnswer`：判官输入只含问题、回答、预期答案（`judgeSpecVersion = v5`、提示词 `correctness-v1`）；新增 `missing_reference`（不进分母、单列、不算判官失败）；数据集指纹纳入 `expectedAnswer`。v3 与 v4 的 `kbAccuracy` 不可直接比较。 |
 | v4（服务端对齐） | 服务端 `CURRENT_METRIC_SPEC_VERSION` 由 3 补齐为 4，与 `metrics-spec.mjs` 同源；本次未改任何指标口径，只修版本漂移。 |
+| v5 | 正确性判官改为证据感知：判官输入升级为 `judgeSpecVersion = v6`（`QUESTION / ANSWER / EXPECTED_ANSWER / REFERENCE_SOURCES / CITED_SOURCES`，golden 优先占预算、cited 精确 chunk 补充），提示词 `correctness-v2`；`expectedAnswer` 仍是唯一 ground truth，证据不能推翻预期答案；新增判官失败分类 `evidence_unavailable`（golden 请求但证据不可用，零模型调用）与 `network`；`REJUDGE_VERSION` 升为 `v5`。v4 及更早的 `kbAccuracy` 基线（含 metric 4 生产基线）与新口径**不可直接比较**，需用 `rejudge.mjs` 离线重判后再对照。 |
 
 ## 6. 版本一致性检查
 

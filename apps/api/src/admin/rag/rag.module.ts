@@ -47,6 +47,7 @@ import { KnowledgeDomainService } from './knowledge-domain.service';
     KnowledgeDomainService,
   ],
   exports: [
+    RagService,
     RagChunkService,
     RagEmbeddingService,
     RagQualityService,

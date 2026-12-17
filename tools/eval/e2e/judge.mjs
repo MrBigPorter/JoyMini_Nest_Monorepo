@@ -172,6 +172,9 @@ export function sourcesForJudge(sources) {
     .map((item) => ({
       title: item?.title ?? undefined,
       docId: item?.docId ?? undefined,
+      ...(typeof item?.chunkId === "string" && item.chunkId.length > 0
+        ? { chunkId: item.chunkId }
+        : {}),
       content: String(item?.content ?? ""),
     }))
     .filter((item) => item.content.length > 0);
@@ -236,14 +239,40 @@ export function faithfulnessJudgeInput({ question, answer, sources }) {
 }
 
 /**
+ * 判官失败原因 → 五类错误之一（另含 network / evidence_unavailable）。
+ *
+ * 端点已返回结构化 errorKind 时调用方直接采用；这里只给自由文本 reason
+ * 兜底归类（例如 harness 侧网络/超时异常）。分不出来的落 output_format。
+ */
+export function classifyJudgeError(reason) {
+  const text = String(reason ?? "").toLowerCase();
+  if (/evidence.?unavailable|golden_evidence_unavailable/.test(text)) {
+    return "evidence_unavailable";
+  }
+  if (/rate.?limit|429|too many requests|quota/.test(text)) return "rate_limit";
+  if (/timeout|timed out|etimedout|aborted|abort/.test(text)) return "timeout";
+  if (/auth|401|403|unauthori|forbidden|invalid token/.test(text)) return "auth";
+  if (/policy|content.?filter|safety|blocked/.test(text)) return "policy";
+  if (
+    /network|econn|socket|fetch failed|service unavailable|bad gateway|gateway timeout|5\d{2}\b/.test(
+      text,
+    )
+  ) {
+    return "network";
+  }
+  return "output_format";
+}
+
+/**
  * golden 一致性判定（B）。
  *
- * v5 起参照物是用例登记的 `expectedAnswer`：判官只拿问题、回答、预期答案，
- * 文档正文不再进入准确率判定。缺预期答案时不发请求，直接标
- * `missing_reference`——既不是判官失败，也不是回答错误，指标侧排除出分母。
+ * v5 起参照物是用例登记的 `expectedAnswer`；v6 起同时传带角色的
+ * golden/cited 证据标识，由服务端装配证据后判「回答是否与预期答案一致」。
+ * 缺预期答案时不发请求，直接标 `missing_reference`——既不是判官失败，
+ * 也不是回答错误，指标侧排除出分母。
  *
- * `expectedDocIds`/`citedDocIds` 仍一并传递，便于 `EVAL_JUDGE_SPEC=v4`
- * 切回旧口径做对照；v5 服务端会忽略它们。
+ * 正确性判定始终传全 `expectedDocIds / citedDocIds / citedChunkIds`，
+ * 旧口径（`EVAL_JUDGE_SPEC=v4`）与 v6 端点共用同一请求形状。
  */
 export async function judgeGoldenAgreement({
   admin,
@@ -276,7 +305,13 @@ export async function judgeGoldenAgreement({
       citedChunkIds,
     });
     const sourceChunks = Number(verdict?.sourceCount ?? 0);
-    const sourceBased = verdict?.referenceKind !== "expected_answer";
+    // v5/v6 的 referenceKind = expected_answer 表示按预期答案判定；
+    // v6 响应即使缺 referenceKind 也按正确性口径记账，不能误判为来源判定。
+    const sourceBased =
+      verdict?.errorKind !== "evidence_unavailable" &&
+      (typeof verdict?.referenceKind === "string"
+        ? verdict.referenceKind !== "expected_answer"
+        : verdict?.judgeSpecVersion !== "v6");
     return {
       applicable: true,
       sourceDocIds: unionDocIds(expectedDocIds, citedDocIds),
@@ -288,11 +323,13 @@ export async function judgeGoldenAgreement({
         : {}),
     };
   } catch (error) {
+    const reason = `judge_error: ${error?.message ?? error}`;
     return {
       applicable: true,
       faithful: null,
       score: null,
-      reason: `judge_error: ${error?.message ?? error}`,
+      reason,
+      errorKind: classifyJudgeError(reason),
       sourceChunks: 0,
     };
   }

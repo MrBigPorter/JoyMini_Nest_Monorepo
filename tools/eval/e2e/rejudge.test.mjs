@@ -47,14 +47,29 @@ test("judgeRejudgeCase：有 expectedAnswer 时按新口径重判并回传版本
         faithful: true,
         score: 1,
         reason: "matches",
-        judgeSpecVersion: "v5",
-        judgePromptVersion: "correctness-v1",
+        judgeSpecVersion: "v6",
+        judgePromptVersion: "correctness-v2",
         referenceKind: "expected_answer",
-        sourceCount: 0,
+        evidenceRoles: { goldenSources: 1, citedSources: 0 },
+        missingCitedSources: 0,
+        sourceCount: 1,
       };
     },
   };
-  const withAnswer = item({ expectedAnswer: "3–5 个工作日到账" });
+  const withAnswer = item({
+    expectedAnswer: "3–5 个工作日到账",
+    rounds: [
+      {
+        question: "退款多久到账？",
+        reply: {
+          content: "3–5 个工作日",
+          sources: [
+            { type: "chunk", id: "refund-policy", chunkId: "chunk-1" },
+          ],
+        },
+      },
+    ],
+  });
 
   const result = await judgeRejudgeCase({
     admin,
@@ -62,8 +77,13 @@ test("judgeRejudgeCase：有 expectedAnswer 时按新口径重判并回传版本
     last: withAnswer.rounds[0],
   });
 
+  assert.equal(REJUDGE_VERSION, "v5");
   assert.equal(payload.expectedAnswer, "3–5 个工作日到账");
+  assert.deepEqual(payload.expectedDocIds, ["refund-policy"]);
+  assert.deepEqual(payload.citedDocIds, []);
+  assert.deepEqual(payload.citedChunkIds, ["chunk-1"]);
   assert.equal(result.goldenAgreement.faithful, true);
   assert.equal(result.goldenAgreement.referenceKind, "expected_answer");
+  assert.equal(result.goldenAgreement.judgePromptVersion, "correctness-v2");
   assert.equal(result.judgeRepeats, null);
 });

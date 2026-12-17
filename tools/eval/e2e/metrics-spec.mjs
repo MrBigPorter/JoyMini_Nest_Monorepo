@@ -1,5 +1,5 @@
 /**
- * 指标规范的唯一实现（METRIC_SPEC_VERSION = 4）。
+ * 指标规范的唯一实现（METRIC_SPEC_VERSION = 5）。
  *
  * 任何指标含义、分母或排除项的变化都必须提升版本号；文本定义见
  * `METRICS.md`，报告只负责排版，不再内联公式。
@@ -11,19 +11,26 @@
  *   - v3：判官输入为 golden ∪ 回答引用文档；每题重复判定，稳定性单列。
  *   - v4：正确性参照物改为 `expectedAnswer`；缺参照的 `missing_reference`
  *     不进准确率分母并单列计数，参照变化时数据集指纹随之变化。
+ *   - v5：正确性判官升级为证据感知（`judgeSpecVersion = v6`、提示词
+ *     `correctness-v2`）：判定前装配分角色的 golden/cited 证据；`expectedAnswer`
+ *     仍是唯一 ground truth；golden 请求但证据不可用返回
+ *     `evidence_unavailable`（算判官失败，不进准确率分母）；`network` 纳入判官
+ *     失败类型。v4 与 v5 的 `kbAccuracy` 不可直接比较。
  */
 
 import { cannedReplyCheck } from "./judge.mjs";
 
-export const METRIC_SPEC_VERSION = 4;
+export const METRIC_SPEC_VERSION = 5;
 
 /** 判官失败类型：只有这些进入 judgeErrorRate 分子。 */
 export const JUDGE_FAILURE_KINDS = [
   "auth",
   "rate_limit",
   "timeout",
+  "network",
   "output_format",
   "policy",
+  "evidence_unavailable",
 ];
 
 export function wilson(successes, total, z = 1.96) {

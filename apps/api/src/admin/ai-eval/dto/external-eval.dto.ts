@@ -32,6 +32,10 @@ export const JUDGE_ERROR_KINDS = [
   'output_format',
   'policy',
   /**
+   * v6：正确性判官需要的 golden 证据无法解析；算判官失败，不计准确率分母。
+   */
+  'evidence_unavailable',
+  /**
    * 以下两类不是「判官失败」，而是「这条用例不参与答案准确性」：
    * - harness：harness 自己没跑完（断线/超时/配额）
    * - not_applicable：该用例判的是任务完成度或安全断言，不是答案准确性
@@ -52,6 +56,7 @@ export const JUDGE_FAILURE_KINDS = [
   'network',
   'output_format',
   'policy',
+  'evidence_unavailable',
 ] as const;
 
 /** 判官尝试的三种结局：拿到判定 / 有输出但解析不出 / 调用本身失败。 */

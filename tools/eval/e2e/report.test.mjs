@@ -366,6 +366,118 @@ test("renderSummary：缺预期答案单列，不算判官错误也不进准确�
   assert.match(text, /判官失败率（分子为失败数，不进准确率分母） \| 0\/1 = 0\.0%/);
 });
 
+test("renderSummary：v6 证据感知口径展示版本链、证据角色与分角色截断", () => {
+  const meta = {
+    startedAt: "2026-12-17T10:00:00Z",
+    finishedAt: "2026-12-17T10:30:00Z",
+    apiBaseUrl: "http://localhost:3000/api",
+    businessId: "simulation_support_v1",
+    trafficSource: "e2e_acceptance_v1",
+    gitSha: "abc1234",
+    branch: "feat/x",
+    accountCount: 12,
+    concurrency: 4,
+    datasetFingerprint: "deadbeef1234",
+    chatModel: "deepseek-chat",
+    judgeModel: "deepseek-chat",
+    judgeSpecVersion: "v6",
+    judgePromptVersion: "correctness-v2",
+  };
+  const v6Case = knowledgeCase({
+    id: "knowledge:r82",
+    judge: {
+      answered: true,
+      faithfulness: { faithful: true, judgeSpecVersion: "v6" },
+      goldenAgreement: {
+        faithful: true,
+        referenceKind: "expected_answer",
+        judgeSpecVersion: "v6",
+        judgePromptVersion: "correctness-v2",
+        evidenceRoles: { golden: 2, cited: 1 },
+        missingCitedSources: 1,
+        sourceCount: 3,
+        judgeInputTruncation: {
+          truncatedSources: 1,
+          droppedSources: 2,
+          answerTruncated: false,
+          truncatedGoldenSources: 1,
+          droppedGoldenSources: 1,
+          truncatedCitedSources: 0,
+          droppedCitedSources: 1,
+        },
+      },
+      retrieval: { hitAt1: true, hitAt3: true, citedDocIds: ["d"] },
+      language: { pass: true, skipped: false },
+    },
+  });
+  const cases = [v6Case];
+  const summary = summarize(cases);
+
+  assert.deepEqual(summary.knowledge.judgeSpecVersions, ["v6"]);
+  assert.deepEqual(summary.knowledge.evidenceRoles, {
+    measured: 1,
+    goldenSources: 2,
+    citedSources: 1,
+    missingCitedSources: 1,
+  });
+
+  const text = renderSummary({
+    meta,
+    fixtures: { log: [], blockers: [] },
+    stats: { requests: 10, throttled: 0, retries: 0 },
+    cases,
+  });
+
+  assert.match(
+    text,
+    /正确性参照版本：`correctness-v2`（判官输入规范 `v6`）：证据感知口径/,
+  );
+  assert.match(
+    text,
+    /证据角色统计：1 条判定带角色证据（golden 源合计 2 条、cited 源合计 1 条）；缺失引用证据（missingCitedSources）1 条/,
+  );
+  assert.match(
+    text,
+    /分角色：golden 截短 1 \/ 丢弃 1，cited 截短 0 \/ 丢弃 1/,
+  );
+  assert.match(text, /判官口径：输入 `v6`，提示词 `correctness-v2`/);
+});
+
+test("renderSummary：离线重判报告的判官口径显示重判版本链", () => {
+  const meta = {
+    startedAt: "2026-12-17T10:00:00Z",
+    finishedAt: "2026-12-17T10:30:00Z",
+    apiBaseUrl: "http://localhost:3000/api",
+    businessId: "simulation_support_v1",
+    trafficSource: "e2e_acceptance_v1",
+    gitSha: "abc1234",
+    branch: "feat/x",
+    accountCount: 12,
+    concurrency: 4,
+    datasetFingerprint: "deadbeef1234",
+    chatModel: "deepseek-chat",
+    judgeModel: "deepseek-chat",
+    judgeSpecVersion: "v5",
+    rejudge: {
+      at: "2026-12-17T13:56:14.308Z",
+      input: "detail.json",
+      rejudgedCases: 1,
+      judgeSpecVersion: "v6",
+      judgePromptVersion: "correctness-v2",
+      metricSpecVersion: "5",
+    },
+  };
+  const text = renderSummary({
+    meta,
+    fixtures: { log: [], blockers: [] },
+    stats: { requests: 1, throttled: 0, retries: 0 },
+    cases: [knowledgeCase()],
+  });
+
+  assert.match(text, /判官口径：输入 `v6`，提示词 `correctness-v2`/);
+  assert.match(text, /\*\*离线重判\*\*.*判官版本 `v6`、提示词 `correctness-v2`、指标版本 `5`/);
+});
+
 test("renderSummary：模型间一致率按 measured / not_computable / 缺字段三种输入渲染", () => {
   const baseMeta = {
     startedAt: "2026-12-12T10:00:00Z",

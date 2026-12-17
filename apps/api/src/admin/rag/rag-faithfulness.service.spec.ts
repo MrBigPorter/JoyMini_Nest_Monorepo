@@ -1,5 +1,6 @@
 import {
   CORRECTNESS_PROMPT_VERSION,
+  CORRECTNESS_V1_PROMPT_VERSION,
   JUDGE_PROMPT_VERSION,
   RagFaithfulnessService,
   parseJudgeOutput,
@@ -105,9 +106,11 @@ describe('RagFaithfulnessService', () => {
       jest.fn(async () => '{"faithful": true, "score": 1, "reason": "ok"}');
     (service as any).chain = { invoke: chainInvoke };
     (service as any).correctnessChain = { invoke: chainInvoke };
+    (service as any).correctnessV1Chain = { invoke: chainInvoke };
     const structuredCalls = structuredInvoke ?? jest.fn();
     (service as any).structuredChain = { invoke: structuredCalls };
     (service as any).structuredCorrectnessChain = { invoke: structuredCalls };
+    (service as any).structuredCorrectnessV1Chain = { invoke: structuredCalls };
     return {
       service,
       rag,
@@ -297,7 +300,7 @@ describe('RagFaithfulnessService', () => {
     expect(result.faithful).toBeNull();
     expect(result.score).toBeNull();
     expect(result.errorKind).toBe('not_applicable');
-    expect(result.judgeSpecVersion).toBe('v5');
+    expect(result.judgeSpecVersion).toBe('v6');
     expect(result.judgeRepeats).toBeUndefined();
   });
 
@@ -591,9 +594,12 @@ describe('RagFaithfulnessService', () => {
     expect((service as any).structuredChain).toBeDefined();
   });
 
-  describe('v5 correctness（预期答案口径）', () => {
+  describe('v5 correctness（预期答案口径，legacy prompt）', () => {
     it('有预期答案：只送问题/回答/预期答案，不取任何文档', async () => {
-      const { service, rag, chainInvoke } = makeService({ repeatsEnv: 1 });
+      const { service, rag, chainInvoke } = makeService({
+        spec: 'v5',
+        repeatsEnv: 1,
+      });
 
       const result = await service.judge({
         question: '退款多久到账？',
@@ -611,7 +617,8 @@ describe('RagFaithfulnessService', () => {
       expect(input.input).not.toContain('SOURCES:');
       expect(result.faithful).toBe(true);
       expect(result.judgeSpecVersion).toBe('v5');
-      expect(result.judgePromptVersion).toBe(CORRECTNESS_PROMPT_VERSION);
+      expect(result.judgePromptVersion).toBe(CORRECTNESS_V1_PROMPT_VERSION);
+      expect(result.judgePromptVersion).toBe('correctness-v1');
       expect(result.referenceKind).toBe('expected_answer');
       expect(result.sourceCount).toBe(0);
       expect(result.judgeInputTruncation).toEqual({
@@ -623,7 +630,10 @@ describe('RagFaithfulnessService', () => {
     });
 
     it('缺预期答案（按 docId 调用）：missing_reference，零判官调用', async () => {
-      const { service, rag, chainInvoke } = makeService({ repeatsEnv: 1 });
+      const { service, rag, chainInvoke } = makeService({
+        spec: 'v5',
+        repeatsEnv: 1,
+      });
 
       const result = await service.judge({
         question: 'q',
@@ -640,7 +650,7 @@ describe('RagFaithfulnessService', () => {
       expect(result.reason).toBe('missing_reference');
       expect(result.errorKind).toBe('not_applicable');
       expect(result.referenceKind).toBe('missing');
-      expect(result.judgePromptVersion).toBe(CORRECTNESS_PROMPT_VERSION);
+      expect(result.judgePromptVersion).toBe(CORRECTNESS_V1_PROMPT_VERSION);
       expect(result.judgeSpecVersion).toBe('v5');
     });
 
@@ -663,6 +673,7 @@ describe('RagFaithfulnessService', () => {
 
     it('判官失败仍走 judge_error 分类，不记 missing_reference', async () => {
       const { service } = makeService({
+        spec: 'v6',
         repeatsEnv: 1,
         invoke: jest.fn(async () => {
           throw new Error('judge timed out after 30s');
@@ -682,7 +693,10 @@ describe('RagFaithfulnessService', () => {
     });
 
     it('预期答案超过 4000 字符时截断并留标记', async () => {
-      const { service, chainInvoke } = makeService({ repeatsEnv: 1 });
+      const { service, chainInvoke } = makeService({
+        spec: 'v5',
+        repeatsEnv: 1,
+      });
 
       const result = await service.judge({
         question: 'q',
@@ -693,6 +707,138 @@ describe('RagFaithfulnessService', () => {
       const input = chainInvoke.mock.calls[0][0] as { input: string };
       expect(input.input).not.toContain('x'.repeat(4001));
       expect(result.judgeInputTruncation?.expectedAnswerTruncated).toBe(true);
+    });
+  });
+
+  describe('v6 证据感知正确性（默认口径）', () => {
+    it('装配 golden/cited 角色证据并按 correctness-v2 调用', async () => {
+      const { service, rag, chainInvoke } = makeService({
+        repeatsEnv: 1,
+        chunks: {
+          golden: [chunk('golden', '黄金正文')],
+          cited: [chunk('cited', '引用正文')],
+        },
+      });
+
+      const result = await service.judge({
+        question: '退款多久到账？',
+        answer: '3–5 个工作日。',
+        expectedAnswer: '退款审核通过后 3–5 个工作日到账。',
+        expectedDocIds: ['golden'],
+        citedDocIds: ['cited'],
+      });
+
+      expect(rag.getChunksByDocId).toHaveBeenCalledWith('golden');
+      expect(rag.getChunksByDocId).toHaveBeenCalledWith('cited');
+      expect(chainInvoke).toHaveBeenCalledTimes(1);
+      const input = chainInvoke.mock.calls[0][0] as { input: string };
+      expect(input.input).toContain('REFERENCE_SOURCES:');
+      expect(input.input).toContain('[GOLDEN docId=golden]');
+      expect(input.input).toContain('CITED_SOURCES:');
+      expect(input.input).toContain('[CITED docId=cited]');
+      expect(result.judgeSpecVersion).toBe('v6');
+      expect(result.judgePromptVersion).toBe(CORRECTNESS_PROMPT_VERSION);
+      expect(result.judgePromptVersion).toBe('correctness-v2');
+      expect(result.evidenceRoles).toEqual({ golden: 1, cited: 1 });
+      expect(result.missingCitedSources).toBe(0);
+      expect(result.judgeInputTruncation).toMatchObject({
+        goldenSources: 1,
+        citedSources: 1,
+      });
+      expect(result.referenceKind).toBe('expected_answer');
+    });
+
+    it('citedChunkIds 精确取 chunk 并透传缺失计数', async () => {
+      const { service, chainInvoke } = makeService({
+        repeatsEnv: 1,
+        chunks: { golden: [chunk('golden', '黄金正文')] },
+        chunksById: {
+          c1: [{ docId: 'refund', chunkId: 'c1', content: '精确 chunk' }],
+        },
+      });
+
+      const result = await service.judge({
+        question: 'q',
+        answer: 'a',
+        expectedAnswer: 'expected',
+        expectedDocIds: ['golden'],
+        citedChunkIds: ['c1', 'c-missing'],
+      });
+
+      const input = chainInvoke.mock.calls[0][0] as { input: string };
+      expect(input.input).toContain('[CITED docId=refund chunkId=c1]');
+      expect(result.evidenceRoles).toEqual({ golden: 1, cited: 1 });
+      expect(result.missingCitedSources).toBe(1);
+      expect(result.judgeInputTruncation?.missingCitedSources).toBe(1);
+      expect(result.faithful).toBe(true);
+    });
+
+    it('golden 请求但解析为空：evidence_unavailable，零模型调用，不降级', async () => {
+      const { service, chainInvoke } = makeService({ repeatsEnv: 1 });
+
+      const result = await service.judge({
+        question: 'q',
+        answer: 'a',
+        expectedAnswer: 'expected',
+        expectedDocIds: ['missing-golden'],
+        citedDocIds: ['some-cited'],
+      });
+
+      expect(chainInvoke).not.toHaveBeenCalled();
+      expect(result.faithful).toBeNull();
+      expect(result.score).toBeNull();
+      expect(result.reason).toBe('judge_error');
+      expect(result.error).toBe('golden_evidence_unavailable');
+      expect(result.errorKind).toBe('evidence_unavailable');
+      expect(result.judgeSpecVersion).toBe('v6');
+      expect(result.judgePromptVersion).toBe(CORRECTNESS_PROMPT_VERSION);
+      expect(result.evidenceRoles).toEqual({ golden: 0, cited: 0 });
+      expect(result.usage).toBeUndefined();
+    });
+
+    it('无 golden 请求时只送 cited 证据；两者皆无仍可判定', async () => {
+      const { service, chainInvoke } = makeService({ repeatsEnv: 1 });
+
+      const result = await service.judge({
+        question: 'q',
+        answer: 'a',
+        expectedAnswer: 'expected',
+        citedDocIds: ['missing-cited'],
+      });
+
+      expect(chainInvoke).toHaveBeenCalledTimes(1);
+      const input = chainInvoke.mock.calls[0][0] as { input: string };
+      expect(input.input).not.toContain('REFERENCE_SOURCES:');
+      expect(input.input).not.toContain('CITED_SOURCES:');
+      expect(result.evidenceRoles).toEqual({ golden: 0, cited: 0 });
+      expect(result.missingCitedSources).toBe(1);
+    });
+
+    it('v5 与 v6 各自使用配对的 prompt 版本与链', async () => {
+      const v5 = makeService({ spec: 'v5', repeatsEnv: 1 });
+      const v6 = makeService({ spec: 'v6', repeatsEnv: 1 });
+      const v5Chain = jest.fn(async () => faithfulJson(true));
+      const v6Chain = jest.fn(async () => faithfulJson(true));
+      (v5.service as any).correctnessV1Chain = { invoke: v5Chain };
+      (v5.service as any).correctnessChain = { invoke: jest.fn() };
+      (v6.service as any).correctnessV1Chain = { invoke: jest.fn() };
+      (v6.service as any).correctnessChain = { invoke: v6Chain };
+
+      const v5Result = await v5.service.judge({
+        question: 'q',
+        answer: 'a',
+        expectedAnswer: 'expected',
+      });
+      const v6Result = await v6.service.judge({
+        question: 'q',
+        answer: 'a',
+        expectedAnswer: 'expected',
+      });
+
+      expect(v5Chain).toHaveBeenCalledTimes(1);
+      expect(v6Chain).toHaveBeenCalledTimes(1);
+      expect(v5Result.judgePromptVersion).toBe(CORRECTNESS_V1_PROMPT_VERSION);
+      expect(v6Result.judgePromptVersion).toBe(CORRECTNESS_PROMPT_VERSION);
     });
   });
 
@@ -896,7 +1042,10 @@ describe('RagFaithfulnessService', () => {
     });
 
     it('缺预期答案：直接 missing_reference，不调判官也不产生用量', async () => {
-      const { service, chainInvoke } = makeService({ repeatsEnv: 1 });
+      const { service, chainInvoke } = makeService({
+        spec: 'v5',
+        repeatsEnv: 1,
+      });
 
       const result = await service.judge({
         question: 'q',

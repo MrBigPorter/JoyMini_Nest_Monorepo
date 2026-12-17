@@ -80,7 +80,8 @@ export class RagController {
   // ==================== Retrieval Eval ====================
 
   /**
-   * LLM-as-Judge：判断回答是否被 sources 支持（faithfulness）。
+   * LLM-as-Judge：判断回答质量（v6 默认按预期答案 + 角色证据做正确性判定；
+   * 无 expectedAnswer 且无来源时返回 not_applicable/missing_reference）。
    */
   @Post('judge')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)

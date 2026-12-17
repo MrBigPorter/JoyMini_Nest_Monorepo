@@ -12,7 +12,10 @@
  * 在那之前，reason 字段保留原始判定文本，便于回查。
  */
 
+import { classifyJudgeError } from "./judge.mjs";
 import { JUDGE_FAILURE_KINDS, METRIC_SPEC_VERSION } from "./metrics-spec.mjs";
+
+export { classifyJudgeError };
 
 /** 外部运行写入的指标定义版本；与报告/服务端共用同一个版本号。 */
 export const HARNESS_METRIC_SPEC_VERSION = String(METRIC_SPEC_VERSION);
@@ -32,20 +35,9 @@ function truncateQuestion(text) {
 }
 
 /**
- * 判官失败原因 → 五类错误之一。
- *
- * 判定端点目前只返回自由文本 reason（Phase 2 才会返回结构化 errorKind），
- * 所以这里做一次保守归类；分不出来的落 output_format，避免拿错误分类
- * 去解释别的问题。
+ * 判官失败原因 → 结构化类别由 `judge.mjs#classifyJudgeError` 统一实现并在此
+ * 转出；端点返回结构化 errorKind 时调用方优先直接采用（见 answerVerdictOf）。
  */
-export function classifyJudgeError(reason) {
-  const text = String(reason ?? "").toLowerCase();
-  if (/rate.?limit|429|too many requests|quota/.test(text)) return "rate_limit";
-  if (/timeout|timed out|etimedout|aborted|abort/.test(text)) return "timeout";
-  if (/auth|401|403|unauthori|forbidden|invalid token/.test(text)) return "auth";
-  if (/policy|content.?filter|safety|blocked/.test(text)) return "policy";
-  return "output_format";
-}
 
 function verdict(result, reason, answerScore) {
   return {

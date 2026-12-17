@@ -40,8 +40,35 @@ const missingReference = {
   referenceKind: "missing",
 };
 
-test("版本号固定为 4", () => {
-  assert.equal(METRIC_SPEC_VERSION, 4);
+test("版本号固定为 5", () => {
+  assert.equal(METRIC_SPEC_VERSION, 5);
+});
+
+test("v5：evidence_unavailable/network 算判官失败，不进准确率分母", () => {
+  const evidenceUnavailable = {
+    faithful: null,
+    score: null,
+    reason: "judge_error: golden_evidence_unavailable",
+    errorKind: "evidence_unavailable",
+  };
+  const network = {
+    faithful: null,
+    score: null,
+    reason: "judge_error: network",
+    errorKind: "network",
+  };
+  assert.equal(isJudgeError(evidenceUnavailable), true);
+  assert.equal(isJudgeError(network), true);
+  const accuracy = answerAccuracy([correct, incorrect, evidenceUnavailable]);
+  assert.equal(accuracy.judged, 2);
+  assert.equal(accuracy.accuracy, 0.5);
+  const bucket = judgeErrorRate([correct, evidenceUnavailable, network]);
+  assert.equal(bucket.failures, 2);
+  assert.equal(bucket.attempted, 3);
+  assert.deepEqual(judgeErrorKinds([evidenceUnavailable, network]), [
+    { kind: "evidence_unavailable", count: 1 },
+    { kind: "network", count: 1 },
+  ]);
 });
 
 test("answerAccuracy：correct/(correct+incorrect)，judge_error/不适用/缺参照不进分母", () => {

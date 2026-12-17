@@ -61,6 +61,7 @@ import {
 } from "./dataset-source.mjs";
 import { prepareFixtures } from "./fixtures.mjs";
 import {
+  citedChunkIdsFor,
   citedDocIdsFor,
   fingerprint,
   judgeActionCase,
@@ -158,8 +159,8 @@ function gitInfo() {
  * - codeVersion：服务端 health 的 commitSha 优先（部署真值），其次
  *   `GIT_SHA`（CI 里没有 .git 也能记），最后本地 git sha
  * - gateMode：发布门禁当前模式（shadow 时数字与 enforce 不可直接对比）
- * - judgeSpecVersion：判官输入规范版本（v5 起默认；v1–v4 仅历史对照用）
- * - metricSpecVersion：指标定义版本（当前为 4，见 METRICS.md）
+ * - judgeSpecVersion：判官输入规范版本（v6 起默认；v1–v5 仅历史对照用）
+ * - metricSpecVersion：指标定义版本（当前为 5，见 METRICS.md）
  */
 export function buildRunMetadata({
   env = process.env,
@@ -171,8 +172,53 @@ export function buildRunMetadata({
     codeVersion:
       serverCommitSha || env.GIT_SHA || git.fullSha || git.sha || "unknown",
     gateMode: readEnv("AI_GROUNDING_GATE") || "shadow",
-    judgeSpecVersion: readEnv("EVAL_JUDGE_SPEC") || "v5",
+    judgeSpecVersion: readEnv("EVAL_JUDGE_SPEC") || "v6",
     metricSpecVersion: env.E2E_METRIC_SPEC_VERSION || HARNESS_METRIC_SPEC_VERSION,
+  };
+}
+
+/** v6 起正确性提示词与输入规范版本配对；旧版本保持可重放。 */
+export function judgePromptVersionForSpec(specVersion) {
+  if (specVersion === "v6") return "correctness-v2";
+  if (specVersion === "v5") return "correctness-v1";
+  return null;
+}
+
+/**
+ * 断点续跑缓存兼容性：只复用同一「判官输入规范 + 指标定义」版本组合的结果。
+ * 旧缓存没有 `runVersion`（v6 之前）或任一版本不一致都丢弃重跑，
+ * 避免旧 v5 结果混入 v6 汇总。
+ */
+export function isResumeCacheCompatible(cached, expected) {
+  if (!cached || typeof cached !== "object") return false;
+  const version = cached.runVersion;
+  if (!version || typeof version !== "object") return false;
+  if (version.metricSpecVersion !== expected.metricSpecVersion) return false;
+  if (version.judgeSpecVersion !== expected.judgeSpecVersion) return false;
+  const expectedPrompt = judgePromptVersionForSpec(expected.judgeSpecVersion);
+  if (expectedPrompt) {
+    if (
+      version.judgePromptVersion &&
+      version.judgePromptVersion !== expectedPrompt
+    ) {
+      return false;
+    }
+    if (
+      cached.status === "ok" &&
+      version.judgePromptVersion !== expectedPrompt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 从单条结果里提取实际判官版本，落进缓存与报告 meta。 */
+function observedJudgeVersion(result) {
+  const golden = result?.judge?.goldenAgreement;
+  return {
+    judgeSpecVersion: golden?.judgeSpecVersion ?? null,
+    judgePromptVersion: golden?.judgePromptVersion ?? null,
   };
 }
 
@@ -1058,6 +1104,24 @@ export async function main(env = process.env) {
     );
   }
 
+  const runMetadata = buildRunMetadata({ env, serverCommitSha });
+  const resumeExpectedVersion = {
+    judgeSpecVersion: runMetadata.judgeSpecVersion,
+    metricSpecVersion: runMetadata.metricSpecVersion,
+  };
+  const attachRunVersion = (result) => ({
+    ...result,
+    runVersion: {
+      judgeSpecVersion:
+        observedJudgeVersion(result).judgeSpecVersion ??
+        runMetadata.judgeSpecVersion,
+      metricSpecVersion: runMetadata.metricSpecVersion,
+      judgePromptVersion:
+        observedJudgeVersion(result).judgePromptVersion ??
+        judgePromptVersionForSpec(runMetadata.judgeSpecVersion),
+    },
+  });
+
   const existing = config.resume ? loadCaseResults(config) : [];
   if (!config.resume) {
     const dir = path.join(config.runtimeDir, CASE_DIR_NAME);
@@ -1069,6 +1133,7 @@ export async function main(env = process.env) {
   const queue = [];
   let reusedFromResume = 0;
   let legacyActionCacheDropped = 0;
+  let staleVersionCacheDropped = 0;
   for (const testCase of allCases) {
     const cached = done.get(testCase.id);
     // 旧口径 action 缓存没有 simulator 留痕：不复用，避免与模拟器口径混算。
@@ -1076,9 +1141,13 @@ export async function main(env = process.env) {
       cached &&
       testCase.kind === "action" &&
       !Object.prototype.hasOwnProperty.call(cached, "simulator");
-    if (legacyActionCache) {
+    // 判官口径/指标版本不同的旧缓存（含无版本信息的 v5 及更早结果）不复用。
+    const staleVersionCache =
+      cached && !isResumeCacheCompatible(cached, resumeExpectedVersion);
+    if (legacyActionCache || staleVersionCache) {
       done.delete(testCase.id);
-      legacyActionCacheDropped += 1;
+      if (staleVersionCache) staleVersionCacheDropped += 1;
+      else legacyActionCacheDropped += 1;
     } else if (cached) {
       results.set(testCase.id, cached);
       reusedFromResume += 1;
@@ -1087,7 +1156,7 @@ export async function main(env = process.env) {
     if (testCase.presetSkip) {
       const skipped = skippedResult(testCase, testCase.presetSkip);
       results.set(testCase.id, skipped);
-      saveCaseResult(config, skipped);
+      saveCaseResult(config, attachRunVersion(skipped));
       continue;
     }
     queue.push(testCase);
@@ -1096,6 +1165,12 @@ export async function main(env = process.env) {
   if (legacyActionCacheDropped > 0) {
     logger.warn(
       `断点续跑：丢弃 ${legacyActionCacheDropped} 条旧口径 action 缓存（缺少 simulator 留痕）并重跑`,
+    );
+  }
+  if (staleVersionCacheDropped > 0) {
+    logger.warn(
+      `断点续跑：丢弃 ${staleVersionCacheDropped} 条版本不一致的旧缓存` +
+        `（期望判官 ${resumeExpectedVersion.judgeSpecVersion} / 指标 ${resumeExpectedVersion.metricSpecVersion}）并重跑`,
     );
   }
   if (reusedFromResume > 0) {
@@ -1113,7 +1188,6 @@ export async function main(env = process.env) {
     goldenParts: fingerprintParts,
   });
   const snapshotIds = new Set(snapshot.cases.map((item) => item.caseId));
-  const runMetadata = buildRunMetadata({ env, serverCommitSha });
   const externalSyncEnabled = env.E2E_DISABLE_EXTERNAL_SYNC !== "1";
   // 开跑前读一次语料指纹；读不到就上送空，服务端会按缺失标 stable=false。
   let knowledgeFingerprintBefore = null;
@@ -1210,7 +1284,7 @@ export async function main(env = process.env) {
         if (entry) runtime.pool.release(entry);
       }
       results.set(result.id, result);
-      saveCaseResult(config, result);
+      saveCaseResult(config, attachRunVersion(result));
       completed += 1;
       const badge =
         result.status === "ok"
@@ -1255,16 +1329,15 @@ export async function main(env = process.env) {
     );
     for (const item of missing) {
       const last = item.rounds?.[item.rounds.length - 1];
+      const sources = last?.reply?.sources ?? [];
       item.judge.goldenAgreement = await judgeGoldenAgreement({
         admin: runtime.admin,
         question: last?.question ?? item.question ?? "",
         answer: last?.reply?.content ?? "",
         expectedAnswer: item.expectedAnswer ?? null,
         expectedDocIds: item.expectedDocIds,
-        citedDocIds: citedDocIdsFor(
-          item.expectedDocIds,
-          last?.reply?.sources ?? [],
-        ),
+        citedDocIds: citedDocIdsFor(item.expectedDocIds, sources),
+        citedChunkIds: citedChunkIdsFor(item.expectedDocIds, sources),
       });
     }
     if (missing.length > 0) {
@@ -1373,6 +1446,14 @@ export async function main(env = process.env) {
     (item) => item.simulator?.promptVersion,
   );
 
+  const observedGoldenJudge = cases
+    .map((item) => item.judge?.goldenAgreement)
+    .find(
+      (judge) =>
+        judge &&
+        (typeof judge.judgeSpecVersion === "string" ||
+          typeof judge.judgePromptVersion === "string"),
+    );
   const meta = {
     startedAt: startedAt.toISOString(),
     finishedAt: new Date().toISOString(),
@@ -1390,6 +1471,10 @@ export async function main(env = process.env) {
     variableMappingVersionId: runVersions?.variableMappingVersionId ?? null,
     variableMappingVersion: runVersions?.variableMappingVersion ?? null,
     ...runMetadata,
+    // 实际响应里的版本优先于开跑前的环境默认值
+    judgeSpecVersion:
+      observedGoldenJudge?.judgeSpecVersion ?? runMetadata.judgeSpecVersion,
+    judgePromptVersion: observedGoldenJudge?.judgePromptVersion ?? null,
     externalRun,
     chatModel,
     judgeModel,

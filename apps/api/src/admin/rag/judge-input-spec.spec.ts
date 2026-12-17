@@ -4,6 +4,7 @@ import {
   chunkRelevance,
   classifyJudgeError,
   JudgeMappingError,
+  isV6JudgeInputMapping,
   JUDGE_INPUT_SPEC_VERSION,
   JUDGE_MAX_SOURCE_CHARS,
   JUDGE_MAX_TOTAL_SOURCE_CHARS,
@@ -13,18 +14,22 @@ import {
   resolveJudgeSpecVersion,
   selectJudgeSources,
 } from './judge-input-spec';
-import { BUILTIN_JUDGE_INPUT_MAPPING } from './variable-mapping.definitions';
+import {
+  BUILTIN_JUDGE_INPUT_MAPPING,
+  BUILTIN_JUDGE_INPUT_MAPPING_V6,
+} from './variable-mapping.definitions';
 
 describe('judge-input-spec', () => {
-  it('版本号：默认 v5，非法值回落 v5，显式 v1–v4 保留', () => {
-    expect(JUDGE_INPUT_SPEC_VERSION).toBe('v5');
-    expect(resolveJudgeSpecVersion(undefined)).toBe('v5');
-    expect(resolveJudgeSpecVersion('garbage')).toBe('v5');
+  it('版本号：默认 v6，非法值回落 v6，显式 v1–v5 保留', () => {
+    expect(JUDGE_INPUT_SPEC_VERSION).toBe('v6');
+    expect(resolveJudgeSpecVersion(undefined)).toBe('v6');
+    expect(resolveJudgeSpecVersion('garbage')).toBe('v6');
     expect(resolveJudgeSpecVersion('v1')).toBe('v1');
     expect(resolveJudgeSpecVersion('v2')).toBe('v2');
     expect(resolveJudgeSpecVersion('v3')).toBe('v3');
     expect(resolveJudgeSpecVersion('v4')).toBe('v4');
     expect(resolveJudgeSpecVersion('v5')).toBe('v5');
+    expect(resolveJudgeSpecVersion('v6')).toBe('v6');
   });
 
   it('resolveJudgeChunkIds：去重、忽略空值、按上限截断', () => {
@@ -120,6 +125,7 @@ describe('judge-input-spec', () => {
       answer: '一般 3–5 个工作日。',
       expectedAnswer: '退款审核通过后 3–5 个工作日到账。',
       sources: [{ docId: 'refund', title: 'Refund', content: '文档正文不应出现' }],
+      specVersion: 'v5',
     });
 
     expect(judgeInput.specVersion).toBe('v5');
@@ -145,6 +151,7 @@ describe('judge-input-spec', () => {
       question: 'q',
       answer: 'a',
       expectedAnswer: 'x'.repeat(4001),
+      specVersion: 'v5',
     });
 
     expect(input).not.toContain('x'.repeat(4001));
@@ -173,6 +180,7 @@ describe('judge-input-spec', () => {
       answer: 'a',
       expectedAnswer: '   ',
       sources: [{ docId: 'd', content: '文档正文' }],
+      specVersion: 'v5',
     });
 
     expect(judgeInput.input).toContain('SOURCES:');
@@ -225,6 +233,122 @@ describe('judge-input-spec', () => {
     ).toEqual(['golden', 'shared', 'cited']);
     expect(resolveJudgeDocIds(['a', 'b', 'c'], [], 2)).toEqual(['a', 'b']);
     expect(resolveJudgeDocIds(undefined, undefined)).toEqual([]);
+  });
+
+  it('v6：有预期答案时输出角色分明的证据块，golden 优先且同 chunk 不重复', () => {
+    const judgeInput = buildJudgeInput({
+      question: '退款多久到账？',
+      answer: '3–5 个工作日，另见帮助中心。',
+      expectedAnswer: '退款审核通过后 3–5 个工作日到账。',
+      referenceSources: [
+        {
+          docId: 'refund-policy',
+          chunkId: 'g1',
+          title: 'Refund',
+          content: 'golden 正文',
+        },
+      ],
+      citedSources: [
+        {
+          docId: 'refund-policy',
+          chunkId: 'g1',
+          title: 'Refund',
+          content: 'golden 正文',
+        },
+        {
+          docId: 'help-center',
+          chunkId: 'c1',
+          title: 'Help',
+          content: '帮助中心正文',
+        },
+      ],
+      specVersion: 'v6',
+    });
+
+    expect(judgeInput.specVersion).toBe('v6');
+    expect(judgeInput.input).toContain(
+      'REFERENCE_SOURCES:\n[GOLDEN docId=refund-policy chunkId=g1]\ngolden 正文',
+    );
+    expect(judgeInput.input).toContain(
+      'CITED_SOURCES:\n[CITED docId=help-center chunkId=c1]\n帮助中心正文',
+    );
+    expect(judgeInput.input.match(/golden 正文/g)).toHaveLength(1);
+    expect(judgeInput.sourceCount).toBe(2);
+    expect(judgeInput.sourceDocIds).toEqual(['refund-policy', 'help-center']);
+    expect(judgeInput.truncation).toMatchObject({
+      goldenSources: 1,
+      citedSources: 1,
+      truncatedGoldenSources: 0,
+      droppedGoldenSources: 0,
+      truncatedCitedSources: 0,
+      droppedCitedSources: 0,
+    });
+  });
+
+  it('v6：golden 先占预算，cited 使用剩余预算并记录分角色截断/丢弃', () => {
+    const judgeInput = buildJudgeInput({
+      question: 'q',
+      answer: 'a',
+      expectedAnswer: 'expected',
+      referenceSources: [
+        { docId: 'g1', chunkId: 'g1', content: 'g'.repeat(6000) },
+        { docId: 'g2', chunkId: 'g2', content: 'h'.repeat(3000) },
+      ],
+      citedSources: [
+        { docId: 'c1', chunkId: 'c1', content: 'c'.repeat(3000) },
+        { docId: 'c2', chunkId: 'c2', content: 'e'.repeat(3000) },
+        { docId: 'c3', chunkId: 'c3', content: 'd'.repeat(100) },
+      ],
+      specVersion: 'v6',
+    });
+
+    expect(judgeInput.truncation).toMatchObject({
+      goldenSources: 2,
+      citedSources: 2,
+      truncatedGoldenSources: 2,
+      droppedGoldenSources: 0,
+      truncatedCitedSources: 2,
+      droppedCitedSources: 1,
+    });
+    expect(judgeInput.input).not.toContain('d'.repeat(100));
+  });
+
+  it('v6：golden 占满来源预算时 cited 全部丢弃并计数', () => {
+    const judgeInput = buildJudgeInput({
+      question: 'q',
+      answer: 'a',
+      expectedAnswer: 'expected',
+      referenceSources: Array.from({ length: 5 }, (_, i) => ({
+        docId: `g${i}`,
+        chunkId: `g${i}`,
+        content: String(i).repeat(2000),
+      })),
+      citedSources: [
+        { docId: 'c1', chunkId: 'c1', content: 'c'.repeat(100) },
+      ],
+      specVersion: 'v6',
+    });
+
+    expect(judgeInput.truncation).toMatchObject({
+      goldenSources: 4,
+      droppedGoldenSources: 1,
+      citedSources: 0,
+      droppedCitedSources: 1,
+    });
+    expect(judgeInput.input).not.toContain('CITED_SOURCES:');
+  });
+
+  it('v6：无证据时省略证据块但保留三段输入', () => {
+    const judgeInput = buildJudgeInput({
+      question: 'q',
+      answer: 'a',
+      expectedAnswer: 'expected',
+      specVersion: 'v6',
+    });
+
+    expect(judgeInput.input).not.toContain('REFERENCE_SOURCES:');
+    expect(judgeInput.input).not.toContain('CITED_SOURCES:');
+    expect(judgeInput.input).toContain('EXPECTED_ANSWER:\nexpected');
   });
 
   it('判官错误六类归档', () => {
@@ -384,5 +508,40 @@ describe('judge-input-spec 变量映射', () => {
     expect(before.judgeInputHash).toBe(
       buildJudgeInput({ question, answer, expectedAnswer }).judgeInputHash,
     );
+  });
+
+  it('内置 v6 映射装配角色证据，与 buildJudgeInput v6 逐字一致', () => {
+    const referenceSources = [
+      { docId: 'refund', chunkId: 'g1', title: 'Refund', content: 'golden' },
+    ];
+    const citedSources = [
+      { docId: 'help', chunkId: 'c1', title: 'Help', content: 'cited' },
+    ];
+    const mapped = buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V6, {
+      case: { question: 'q', expectedAnswer: 'expected' },
+      result: { answer: 'a', referenceSources, citedSources },
+    });
+    const direct = buildJudgeInput({
+      question: 'q',
+      answer: 'a',
+      expectedAnswer: 'expected',
+      referenceSources,
+      citedSources,
+      specVersion: 'v6',
+    });
+    expect(mapped.specVersion).toBe('v6');
+    expect(mapped.input).toBe(direct.input);
+    expect(mapped.judgeInputHash).toBe(direct.judgeInputHash);
+    expect(isV6JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V6)).toBe(true);
+    expect(isV6JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING)).toBe(false);
+  });
+
+  it('内置 v6 映射必填 EXPECTED_ANSWER 缺失抛出含变量名的 JudgeMappingError', () => {
+    expect(() =>
+      buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V6, {
+        case: { question: 'q', expectedAnswer: '' },
+        result: { answer: 'a' },
+      }),
+    ).toThrow(/EXPECTED_ANSWER/);
   });
 });

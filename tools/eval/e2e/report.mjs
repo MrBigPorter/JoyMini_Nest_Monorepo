@@ -220,6 +220,31 @@ export function summarize(cases) {
         .filter((version) => typeof version === "string" && version.length > 0),
     ),
   ].sort();
+  const judgeSpecVersions = [
+    ...new Set(
+      knowledge
+        .map(goldenJudgeOf)
+        .filter(Boolean)
+        .map((judge) => judge.judgeSpecVersion)
+        .filter((version) => typeof version === "string" && version.length > 0),
+    ),
+  ].sort();
+  const evidenceRoles = {
+    measured: 0,
+    goldenSources: 0,
+    citedSources: 0,
+    missingCitedSources: 0,
+  };
+  for (const judge of knowledge.map(goldenJudgeOf).filter(Boolean)) {
+    if (judge.evidenceRoles && typeof judge.evidenceRoles === "object") {
+      evidenceRoles.measured += 1;
+      evidenceRoles.goldenSources += Number(judge.evidenceRoles.golden ?? 0);
+      evidenceRoles.citedSources += Number(judge.evidenceRoles.cited ?? 0);
+    }
+    evidenceRoles.missingCitedSources += Number(
+      judge.missingCitedSources ?? 0,
+    );
+  }
   // 判 B 未通过的知识库用例，按「是谁的问题」粗分：
   //   仅联系方式不一致（脱敏相关）/ 内容与文档不符。
   // v3 判官已看到回答实际引用的文档，所以不再有「golden 文档集不全」这一类；
@@ -323,6 +348,10 @@ export function summarize(cases) {
       missingReference: missingReferenceTotal,
       /** 判 B 实际用过的提示词版本：用于提示参照口径（correctness-v1 = 预期答案）。 */
       referenceVersions,
+      /** 判官输入规范版本（v6 = 证据感知）。 */
+      judgeSpecVersions,
+      /** v6 证据角色与缺失引用统计。 */
+      evidenceRoles,
       /** 分型数据来源：trace 直接落库 vs 旧数据反推 */
       groundingSource,
       /** 门禁决定：shadow 阶段 used 来复核误降级 */
@@ -553,6 +582,18 @@ export function renderSummary(result) {
     push(`- 评测记录写入失败：${meta.externalRun.error ?? "unknown"}`);
   }
   push(`- 聊天模型：${meta.chatModel ?? "unknown"}；判定模型：${meta.judgeModel ?? "服务端默认"}`);
+  const effectiveJudgeSpecVersion =
+    meta.rejudge?.judgeSpecVersion ?? meta.judgeSpecVersion;
+  const effectiveJudgePromptVersion =
+    meta.rejudge?.judgePromptVersion ?? meta.judgePromptVersion;
+  if (
+    typeof effectiveJudgeSpecVersion === "string" ||
+    typeof effectiveJudgePromptVersion === "string"
+  ) {
+    push(
+      `- 判官口径：输入 \`${effectiveJudgeSpecVersion ?? "—"}\`，提示词 \`${effectiveJudgePromptVersion ?? "—"}\``,
+    );
+  }
   const simulator = meta.userSimulator ?? null;
   push(
     `- 用户模拟模型：${simulator?.model ?? "未调用"}` +
@@ -688,17 +729,31 @@ export function renderSummary(result) {
     push();
   }
   if (summary.knowledge.referenceVersions.length > 0) {
-    const usesExpectedAnswer =
-      summary.knowledge.referenceVersions.includes("correctness-v1");
+    const versions = summary.knowledge.referenceVersions;
+    const usesEvidenceAware = versions.includes("correctness-v2");
+    const usesExpectedAnswer = versions.includes("correctness-v1");
+    const specVersions = summary.knowledge.judgeSpecVersions ?? [];
     push(
-      `正确性参照版本：${summary.knowledge.referenceVersions
+      `正确性参照版本：${versions
         .map((version) => `\`${version}\``)
         .join("、")}${
-        usesExpectedAnswer
-          ? "（参照为每条用例的预期答案；判官输入只含问题、回答、预期答案，不含文档正文）"
-          : "（历史口径：参照为 golden 文档正文）"
+        specVersions.length > 0
+          ? `（判官输入规范 ${specVersions.map((v) => `\`${v}\``).join("、")}）`
+          : ""
+      }${
+        usesEvidenceAware
+          ? "：证据感知口径，预期答案为唯一 ground truth，golden/cited 证据分角色辅助核验额外事实"
+          : usesExpectedAnswer
+            ? "（参照为每条用例的预期答案；判官输入只含问题、回答、预期答案，不含文档正文）"
+            : "（历史口径：参照为 golden 文档正文）"
       }。`,
     );
+    const roles = summary.knowledge.evidenceRoles;
+    if (roles && roles.measured > 0) {
+      push(
+        `证据角色统计：${roles.measured} 条判定带角色证据（golden 源合计 ${roles.goldenSources} 条、cited 源合计 ${roles.citedSources} 条）；缺失引用证据（missingCitedSources）${roles.missingCitedSources} 条（只计数，不中断判定、不算判官失败）。`,
+      );
+    }
     push();
   }
   const truncation = (cases ?? []).reduce(
@@ -708,9 +763,21 @@ export function renderSummary(result) {
       if (t.truncatedSources > 0) acc.truncatedSources += 1;
       if (t.droppedSources > 0) acc.droppedSources += 1;
       if (t.answerTruncated) acc.answerTruncated += 1;
+      acc.truncatedGoldenSources += Number(t.truncatedGoldenSources ?? 0);
+      acc.droppedGoldenSources += Number(t.droppedGoldenSources ?? 0);
+      acc.truncatedCitedSources += Number(t.truncatedCitedSources ?? 0);
+      acc.droppedCitedSources += Number(t.droppedCitedSources ?? 0);
       return acc;
     },
-    { truncatedSources: 0, droppedSources: 0, answerTruncated: 0 },
+    {
+      truncatedSources: 0,
+      droppedSources: 0,
+      answerTruncated: 0,
+      truncatedGoldenSources: 0,
+      droppedGoldenSources: 0,
+      truncatedCitedSources: 0,
+      droppedCitedSources: 0,
+    },
   );
   if (
     truncation.truncatedSources > 0 ||
@@ -718,7 +785,9 @@ export function renderSummary(result) {
     truncation.answerTruncated > 0
   ) {
     push(
-      `判官输入截断：${truncation.truncatedSources} 条来源被单条预算截短、${truncation.droppedSources} 条来源因总量预算未进入判官输入、${truncation.answerTruncated} 条回答被截断。截断只说明判官可能没看到完整依据，不改变判决；归因这些失败时先按测量限制处理。`,
+      `判官输入截断：${truncation.truncatedSources} 条来源被单条预算截短、${truncation.droppedSources} 条来源因总量预算未进入判官输入、${truncation.answerTruncated} 条回答被截断` +
+        `（分角色：golden 截短 ${truncation.truncatedGoldenSources} / 丢弃 ${truncation.droppedGoldenSources}，cited 截短 ${truncation.truncatedCitedSources} / 丢弃 ${truncation.droppedCitedSources}）。` +
+        `截断只说明判官可能没看到完整依据，不改变判决；归因这些失败时先按测量限制处理。`,
     );
     push();
   }

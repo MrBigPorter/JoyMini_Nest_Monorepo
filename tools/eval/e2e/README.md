@@ -59,7 +59,8 @@ E2E_KINDS=knowledge,multi \
   node tools/eval/e2e/run.mjs
 
 # 离线重判（不重跑用例，只重判已有回答；输出到 <run>-rejudged/）
-# v3 主口径：判 B 时把 golden ∪ 回答实际引用的文档交给判官，每题默认判 3 次取多数。
+# v6 证据感知口径（指标 5）：预期答案为唯一 ground truth，golden/cited 证据分角色辅助核验；
+# 每题默认判 3 次取多数。旧 metric 4 基线不可与 v6 结果直接比较。
 node tools/eval/e2e/rejudge.mjs tools/eval/e2e/reports/<run>/detail.json
 
 # 引用核验诊断：判官按 docId 拉当前文档，核对回答与引用是否一致
@@ -217,7 +218,7 @@ harness 在开跑前与收尾前各取一次指纹，连同服务端两次采集
 | 名称 | 用什么 sources | 回答什么 |
 | --- | --- | --- |
 | **忠实度（A）** | 回答消息里真实下发的 `meta.sources` | 「回答是否被自己引用的内容支持」；回答没引用就**不判**，不进分母 |
-| **与 golden 一致（B）** | golden docId ∪ 回答本轮实际引用的 docId 交给判官端点取 chunk | 「答对了没有」，与 A 分开报；每题默认判 3 次取多数 |
+| **与 golden 一致（B）** | `expectedAnswer` 为唯一参照；golden 文档 chunk（REFERENCE_SOURCES）优先、回答实际引用 chunk（CITED_SOURCES）补充 | 「答对了没有」，与 A 分开报；每题默认判 3 次取多数；判官/golden 证据不可用时记 `evidence_unavailable`，不进准确率分母 |
 | **检索命中** | 回答 `meta.sources` 的 `docId` 顺序 vs `expectedDocIds` | Hit@1 / Hit@3 |
 | **业务动作** | 只断言确认卡片字段（动作名、标题、关键参数、OTP 标识），**不调 `confirm`** | 卡片是否正确生成；写操作一律不执行 |
 | **任务完成度** | `POST /admin/ai-eval/judge` | 读类问答的 solved / partial / unsolved |
@@ -265,23 +266,35 @@ A 不是正确率。报告里把两者分开写，避免「拿忠实度冒充正
 （`apps/api/src/admin/rag/judge-input-spec.ts`），harness 不再自行挑 sources：
 
 - 传 `sources`：按传入内容判（忠实度 A 用回答真实下发的 sources）。
-- 传 `expectedDocIds` / `citedDocIds`：服务端按 docId 取 chunk（`docId + locale`
-  定位文档），按问题/回答词面相关度挑 chunk；每篇文档先保一条覆盖，再填满预算。
-  v3 口径合并两者（golden 优先、去重），回答引用到 golden 之外的文档时判官也能看到。
+- 传 `expectedDocIds` / `citedDocIds` / `citedChunkIds`：服务端按 docId 或精确
+  chunkId 取证据；golden 文档整篇优先，回答引用的非 golden chunk 补充，
+  重复 chunk 去重。正确性（B）判定始终带三类证据标识。
+- 正确性判定（v6 / `correctness-v2`）：输入固定顺序 `QUESTION / ANSWER /
+  EXPECTED_ANSWER / REFERENCE_SOURCES / CITED_SOURCES`；`EXPECTED_ANSWER` 是唯一
+  ground truth，证据只用于核验回答中的额外事实，不能推翻预期答案。golden
+  `expectedDocIds` 有值但取不到任何 chunk 时零模型调用返回 `judge_error` +
+  `errorKind='evidence_unavailable'`（不进准确率分母）；cited 证据缺失只记
+  `missingCitedSources`，不中断判定。响应带 `evidenceRoles`、
+  `missingCitedSources` 与 `judgeInputTruncation` 分角色统计。
 - 重复判定：`repeats`（1/3/5，不传读 `EVAL_JUDGE_REPEATS`，默认 3）在服务端并行
   调用同一份 `judgeInput`，按多数聚合；平票或成功不足 2 次记 `judge_error` +
   `judge_disagreement`，单列为判官分歧，不计入回答错误。
-- 预算：单条 2000 字符、合计 8000 字符；同分按原始顺序，保证 `judgeInputHash` 稳定。
+- 预算：单条 2000 字符、合计 8000 字符，golden 先占预算；同分按原始顺序，
+  保证 `judgeInputHash` 稳定。
 - 脱敏：answer 与 sources 用同一个 `redactForJudge()`，同一邮箱在两处形态一致。
-- 响应带 `judgeInputHash`、`judgeSpecVersion`、`sourceCount`；run 元数据记录同一个版本。
+- 响应带 `judgeInputHash`、`judgeSpecVersion`、`judgePromptVersion`、`sourceCount`；
+  run 元数据与每例缓存记录同一组版本（`metricSpecVersion` / `judgeSpecVersion` /
+  `judgePromptVersion`）。
 
-版本：`EVAL_JUDGE_SPEC=v1` 保留旧口径（不脱敏、按传入顺序截断），
-`EVAL_JUDGE_SPEC=v2` 保留旧版来源解析，**默认 v3**：docId 指向的文档只取
-`activeVersion` 的 chunk，A 判定由 harness 传 `citedDocIds` 取全文。
-v1/v2/v3 的准确率不可混比——换口径必须同时换 `judgeSpecVersion`，历史结果按版本分组。
+版本：`EVAL_JUDGE_SPEC=v1` 保留旧口径（不脱敏、按传入顺序截断），`v2`/`v3`/`v4`
+保留历史来源解析，`v5` 为纯预期答案口径（`correctness-v1`），**默认 v6**
+（`correctness-v2`，证据感知）。v1–v6 的准确率不可混比——换口径必须同时换
+`judgeSpecVersion`，历史结果按版本分组；旧 metric 4 基线不可与当前 metric 5
+直接比较。
 
 旧实现让长文档后半段的事实永远判「无依据」；v2 由端点按相关度挑 chunk 填满预算，
-`goldenSources()` 已移除。
+`goldenSources()` 已移除。`E2E_RESUME=1` 只复用 `runVersion` 与当前
+`metricSpecVersion` / `judgeSpecVersion` / 提示词版本一致的缓存，旧口径缓存会被丢弃重跑。
 
 ## 数据集主源、版本与缓存
 
@@ -333,7 +346,8 @@ curl -s -X POST \
 curl -s "$API/v1/admin/ai-eval/config/datasets/<datasetId>/versions/<versionId>/cases" -H "$H" | jq 'length'
 ```
 
-变量映射同理，内置 `judge-input-v5` 启动时幂等种子：
+变量映射同理，内置 `judge-input-v5`（纯预期答案，历史对照）与
+`judge-input-v6`（证据感知，默认）启动时幂等种子：
 
 ```bash
 curl -s "$API/v1/admin/ai-eval/config/variable-mappings" -H "$H" | jq
@@ -390,7 +404,7 @@ curl -s -X POST "$API/v1/admin/ai-eval/config/evaluators" -H "$H" \
   -H 'Content-Type: application/json' -d '{
     "key": "kb-correctness-deepseek",
     "name": "知识正确性 · DeepSeek",
-    "promptTemplate": "<与内置 correctness-v1 等价的模板>",
+    "promptTemplate": "<与内置 rag-answer-correctness v2 / correctness-v2 等价的模板>",
     "model": "deepseek-chat",
     "vendor": "deepseek",
     "outputDefinition": { "type": "BOOLEAN" }
@@ -564,14 +578,18 @@ admin 余额调整、客户端单人下单（异步发抽奖券）、客户端�
   4 个 client 同一秒被掐断的情况，没有重连会让后面每一轮都白等 90 秒。
 - 账号日配额耗尽时，后端会回固定话术；脚本识别后把该用例标 **skipped（写明
   原因）**，并把该账号从池里摘掉，不算成答案质量问题。
-- 地址增改是「表单式」工具（AI 逐字段追问）。脚本像真实用户一样逐条回答
-  追问（`answers.mjs`：姓名/电话/省/市/barangay/详细地址），再回「确认」——
-  这是用真实对话把流程走到「确认卡片出现」为止，不提交卡片、
+- 地址增改是「表单式」工具（AI 逐字段追问）。初始 scripted turns 之后，后续
+  补答由受控 LLM 用户模拟器仅按用例 facts 生成（`POST /admin/ai-eval/user-simulator/next`，
+  见 `answers.mjs` 事实构造与 `run.mjs` 模拟器循环），直到出现确认卡片或
+  `###STOP###`/轮数上限；模拟器不可用时显式报错，不回退正则。不提交卡片、
   不调用 `/ai/customer/confirm`，因此不会落库。
 - 动作类用例的通过判据是卡片字段：动作名、标题、`verify` 声明的关键参数
   （金额/城市/地址标签/券名），以及 `needsOtp`。执行后的读接口核验已移除。
 
-## 最近一次全量结果（2026-11-23，本地 dev）
+## 历史全量结果（2026-11-23，本地 dev，旧口径存档）
+
+> 以下为旧 metric 口径的历史结果，仅作存档；与 v6 / metric 5 新基线不可直接比较，
+> 当前口径与版本历史见 [`METRICS.md`](METRICS.md)。
 
 12 个真实账号，240 例（完成 238 / 跳过 2 配额耗尽 / 异常 0），提交 `5712ab4f`。
 

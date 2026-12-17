@@ -119,4 +119,39 @@ describe('RagController judge expectedAnswer 透传', () => {
     );
     expect(result).toEqual({ faithful: true });
   });
+
+  it('v6 角色证据字段原样透传', async () => {
+    const judge = jest.fn().mockResolvedValue({ faithful: true });
+    const controller = new RagController(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { judge } as never,
+      {} as never,
+      {} as never,
+    );
+
+    await controller.judge({
+      question: 'q',
+      answer: 'a',
+      expectedAnswer: 'expected',
+      expectedDocIds: ['golden'],
+      citedDocIds: ['cited'],
+      citedChunkIds: ['c1'],
+      repeats: 1,
+    });
+
+    expect(judge).toHaveBeenCalledWith({
+      question: 'q',
+      answer: 'a',
+      sources: undefined,
+      expectedDocIds: ['golden'],
+      citedDocIds: ['cited'],
+      citedChunkIds: ['c1'],
+      expectedAnswer: 'expected',
+      repeats: 1,
+    });
+  });
 });

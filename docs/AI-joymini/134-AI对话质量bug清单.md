@@ -1,5 +1,7 @@
 # AI 对话质量 bug 清单
 
+> **归档说明**（2026-12-17）：本文为 2026-12-14 冻结验收清单（判官 v5 / metric v4），已完成归档，只读保留、不再更新；旧口径结果不与现行 metric 5 基线直接比较。现行唯一全局测试文档见 [131-AI测试标准.md](./131-AI测试标准.md)；经验复盘见 [133-AI对话链路badcase复盘.md](./133-AI对话链路badcase复盘.md)。
+
 > 建立：2026-12-14｜状态：冻结验收完成（结论：不放行；冻结 commit `c6f6baaf`，3 次 full 见 §十一；翻转题记 `flaky`，稳定失败与待决策项见 §十一）
 > 数据来源：本地全量 e2e 五轮（初检两轮 + 冻结三轮）
 > - 初检 knowledge/negative 195 条：报告 `tools/eval/e2e/reports/20261214-013405/summary.md`，run id `cmxm4i3cm01p0rr45dk1g51lc`

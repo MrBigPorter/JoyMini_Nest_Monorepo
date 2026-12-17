@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
@@ -46,7 +47,10 @@ import type {
 import {
   buildJudgeInputFromMapping,
   classifyJudgeError,
+  isV6JudgeInputMapping,
 } from '@api/admin/rag/judge-input-spec';
+import { resolveJudgeEvidence } from '@api/admin/rag/judge-evidence';
+import type { RagService } from '@api/admin/rag/rag.service';
 import { BUILTIN_JUDGE_INPUT_MAPPING } from '@api/admin/rag/variable-mapping.definitions';
 import { EvalAssignmentJudgeService } from './eval-assignment-judge.service';
 import { EvalRuleDispatchService } from './eval-rule-dispatch.service';
@@ -158,6 +162,7 @@ interface EvaluatorAttemptStats {
   attempts: number;
   success: number;
   failed: number;
+  failedKinds: Record<string, number>;
 }
 
 export interface EvaluatorStatSummary {
@@ -165,6 +170,8 @@ export interface EvaluatorStatSummary {
   attempts: number;
   success: number;
   failed: number;
+  /** 有失败时按判官错误分类计数（如 evidence_unavailable）。 */
+  failedKinds?: Record<string, number>;
   /** 本次运行有成功判分 → available；全部失败 → unavailable。 */
   status: 'available' | 'unavailable';
 }
@@ -513,12 +520,15 @@ export function resolveEvalCodeVersion(
 /** 注入令牌：避免评测服务直接依赖客服 graph 的庞大运行时依赖。 */
 export const AI_EVAL_LIVE_AI = 'AI_EVAL_LIVE_AI';
 
+/** v6 判官证据装配使用的 RAG 读取入口；测试可直接注入替身。 */
+export const EVAL_JUDGE_EVIDENCE_RAG = 'EVAL_JUDGE_EVIDENCE_RAG';
+
 /**
  * 指标定义版本。真源是 tools/eval/e2e/metrics-spec.mjs 的 METRIC_SPEC_VERSION
  * 与同目录 METRICS.md；本常量只是服务端镜像，新增 harness 测试锁死两者一致。
  * 只有同一版本下的运行才能登记为基线，否则数字不可直接比较。
  */
-export const CURRENT_METRIC_SPEC_VERSION = '4';
+export const CURRENT_METRIC_SPEC_VERSION = '5';
 
 /** 基线准入的判官失败率上限；可用 EVAL_MAX_JUDGE_ERROR_RATE 覆盖。 */
 export const DEFAULT_MAX_JUDGE_ERROR_RATE = 0.02;
@@ -715,6 +725,9 @@ export class AiEvalDatasetService {
     private readonly assignments: EvalAssignmentJudgeService,
     private readonly scores: EvalScoreService,
     private readonly datasetVersions: EvalDatasetVersionService,
+    @Optional()
+    @Inject(EVAL_JUDGE_EVIDENCE_RAG)
+    private readonly rag?: RagService,
   ) {}
 
   /** 审计 best-effort：写失败不能回滚已经提交的业务状态。 */
@@ -5368,6 +5381,7 @@ export class AiEvalDatasetService {
         // 检索证据只对 LIVE 有：STORED 复用的是历史回答，当时的检索现场已不可得。
         // undefined 表示不写该列（SQL NULL），保留历史行「未记录」的语义。
         let retrievalEvidence: Prisma.InputJsonValue | undefined;
+        let liveSources: RagCitation[] = [];
         let liveError: string | null = null;
 
         // 采集器按用例创建：本条实测值要作为下一条预算预测的样本。
@@ -5386,6 +5400,7 @@ export class AiEvalDatasetService {
             answer = live.answer;
             actualAnswer = live.answer;
             pendingConfirm = live.pendingConfirm;
+            liveSources = live.sources;
             retrievalEvidence = buildRetrievalEvidence(
               live.sources,
               live.retrievalMeta,
@@ -5459,6 +5474,7 @@ export class AiEvalDatasetService {
             caseId: item.id,
             answer,
             caseFields: this.dispatchCaseFields(item),
+            sources: liveSources,
             stats: evaluatorStats,
           });
         }
@@ -5767,6 +5783,7 @@ export class AiEvalDatasetService {
   private dispatchCaseFields(item: {
     question: string;
     expectedAnswer?: string | null;
+    expected?: unknown;
     tags?: unknown;
     metadata?: unknown;
     source?: string | null;
@@ -5777,10 +5794,19 @@ export class AiEvalDatasetService {
       !Array.isArray(item.metadata)
         ? (item.metadata as Record<string, unknown>)
         : {};
+    const expectedDocIds = Array.isArray(item.expected)
+      ? item.expected
+      : Array.isArray(metadata.expectedDocIds)
+        ? metadata.expectedDocIds
+        : [];
     return {
       ...metadata,
       question: item.question,
       expectedAnswer: item.expectedAnswer ?? null,
+      expectedDocIds: expectedDocIds.filter(
+        (docId): docId is string =>
+          typeof docId === 'string' && docId.trim().length > 0,
+      ),
       tags: item.tags ?? null,
       source: item.source ?? null,
     };
@@ -5797,6 +5823,8 @@ export class AiEvalDatasetService {
     caseId: string;
     answer: string;
     caseFields: Record<string, unknown>;
+    /** LIVE 回答实际引用的来源；STORED 没有检索现场。 */
+    sources?: RagCitation[];
     stats: Map<string, EvaluatorAttemptStats>;
   }): Promise<void> {
     let dispatches;
@@ -5823,19 +5851,70 @@ export class AiEvalDatasetService {
           attempts: 0,
           success: 0,
           failed: 0,
+          failedKinds: {},
         };
         stat.attempts += 1;
         input.stats.set(evaluatorVersionId, stat);
+
+        const rawMapping = assignment.evaluatorVersion.variableMapping;
+        const resultFields: Record<string, unknown> = { answer: input.answer };
+        if (isV6JudgeInputMapping(rawMapping)) {
+          const expectedDocIds = Array.isArray(input.caseFields.expectedDocIds)
+            ? (input.caseFields.expectedDocIds as unknown[]).filter(
+                (docId): docId is string =>
+                  typeof docId === 'string' && docId.trim().length > 0,
+              )
+            : [];
+          const sources = input.sources ?? [];
+          const citedChunkIds = sources
+            .map((source) => source.chunkId)
+            .filter(
+              (chunkId): chunkId is string =>
+                typeof chunkId === 'string' && chunkId.trim().length > 0,
+            );
+          const citedDocIds = sources
+            .map((source) => source.docId)
+            .filter(
+              (docId): docId is string =>
+                typeof docId === 'string' && docId.trim().length > 0,
+            );
+          const resolution = this.rag
+            ? await resolveJudgeEvidence(this.rag, {
+                expectedDocIds,
+                citedChunkIds,
+                citedDocIds,
+              })
+            : {
+                golden: [],
+                cited: [],
+                goldenRequested: expectedDocIds.length > 0,
+                missingCitedSources:
+                  citedChunkIds.length +
+                  (expectedDocIds.length === 0 ? citedDocIds.length : 0),
+              };
+          if (resolution.goldenRequested && resolution.golden.length === 0) {
+            stat.failed += 1;
+            stat.failedKinds.evidence_unavailable =
+              (stat.failedKinds.evidence_unavailable ?? 0) + 1;
+            this.logger.warn(
+              `[eval] golden evidence unavailable for case ${input.caseId} ` +
+                `assignment ${assignment.assignmentId}`,
+            );
+            continue;
+          }
+          resultFields.referenceSources = resolution.golden;
+          resultFields.citedSources = resolution.cited;
+          resultFields.missingCitedSources = resolution.missingCitedSources;
+        }
 
         let judgeInput: string;
         try {
           judgeInput = buildJudgeInputFromMapping(
             // 未显式声明映射的版本沿用内置 v5：与现有判官输入逐字节一致。
-            assignment.evaluatorVersion.variableMapping ??
-              BUILTIN_JUDGE_INPUT_MAPPING,
+            rawMapping ?? BUILTIN_JUDGE_INPUT_MAPPING,
             {
               case: input.caseFields,
-              result: { answer: input.answer },
+              result: resultFields,
             },
           ).input;
         } catch (err: any) {
@@ -5863,7 +5942,11 @@ export class AiEvalDatasetService {
           input: judgeInput,
         });
         if (outcome.status === 'scored') stat.success += 1;
-        else stat.failed += 1;
+        else {
+          stat.failed += 1;
+          stat.failedKinds[outcome.kind] =
+            (stat.failedKinds[outcome.kind] ?? 0) + 1;
+        }
       }
     }
   }
@@ -5879,6 +5962,9 @@ export class AiEvalDatasetService {
         attempts: stat.attempts,
         success: stat.success,
         failed: stat.failed,
+        ...(Object.keys(stat.failedKinds).length > 0
+          ? { failedKinds: { ...stat.failedKinds } }
+          : {}),
         status: stat.success > 0 ? 'available' : 'unavailable',
       }));
   }

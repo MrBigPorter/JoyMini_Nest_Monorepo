@@ -9,6 +9,8 @@ import {
 import {
   BUILTIN_JUDGE_INPUT_MAPPING,
   BUILTIN_JUDGE_INPUT_MAPPING_KEY,
+  BUILTIN_JUDGE_INPUT_MAPPING_V6,
+  BUILTIN_JUDGE_INPUT_MAPPING_V6_KEY,
 } from '@api/admin/rag/variable-mapping.definitions';
 import { EvalVariableMappingService } from './eval-variable-mapping.service';
 
@@ -53,15 +55,21 @@ export class EvalConfigSeedService implements OnApplicationBootstrap {
     }
   }
 
-  /** 幂等写入内置判官输入变量映射 `judge-input-v5`。 */
+  /** 幂等写入内置判官输入变量映射 `judge-input-v5` 与 `judge-input-v6`。 */
   async seedBuiltinVariableMapping(
     options: { activate?: boolean } = {},
   ): Promise<{ created: boolean }> {
-    return this.variableMappingService.ensureBuiltin(
+    const v5 = await this.variableMappingService.ensureBuiltin(
       BUILTIN_JUDGE_INPUT_MAPPING_KEY,
       BUILTIN_JUDGE_INPUT_MAPPING,
       options,
     );
+    const v6 = await this.variableMappingService.ensureBuiltin(
+      BUILTIN_JUDGE_INPUT_MAPPING_V6_KEY,
+      BUILTIN_JUDGE_INPUT_MAPPING_V6,
+      options,
+    );
+    return { created: v5.created || v6.created };
   }
 
   /** 幂等写入全部内置判官，返回本次实际新建的版本数。 */
@@ -70,33 +78,47 @@ export class EvalConfigSeedService implements OnApplicationBootstrap {
   ): Promise<SeedReport> {
     let createdVersions = 0;
     let reusedVersions = 0;
-
+    const groups = new Map<string, BuiltinEvaluatorDefinition[]>();
     for (const definition of BUILTIN_EVALUATORS) {
-      const { evaluator, created: createdEvaluator } =
-        await this.ensureEvaluator(definition);
-      const { version, created } = await this.ensureVersion(
-        evaluator.id,
-        definition,
-      );
-      createdVersions += created ? 1 : 0;
-      reusedVersions += created ? 0 : 1;
+      const list = groups.get(definition.key) ?? [];
+      list.push(definition);
+      groups.set(definition.key, list);
+    }
 
-      // 新建的判官必须激活（否则空库首次种子后没有可用版本）；
-      // 已存在但被停用的判官只在修复入口显式 activate 时恢复——
-      // 停用是运营动作，不能让每次重启把它悄悄改回来。
+    for (const definitions of groups.values()) {
+      // 同一 key 的多个内置版本必须成组处理：空库首次预置应激活最新版本，
+      // 但已有 evaluator 的库不能静默改写它当前的激活指针。
+      const { evaluator, created: createdEvaluator } =
+        await this.ensureEvaluator(definitions[0]);
+      let defaultVersionId: string | null = null;
+      let defaultVersion = -1;
+      for (const definition of definitions) {
+        const { version, created } = await this.ensureVersion(
+          evaluator.id,
+          definition,
+        );
+        createdVersions += created ? 1 : 0;
+        reusedVersions += created ? 0 : 1;
+        if (definition.version > defaultVersion) {
+          defaultVersion = definition.version;
+          defaultVersionId = version.id;
+        }
+      }
+
+      if (!defaultVersionId) continue;
       const shouldActivate =
-        evaluator.activeVersionId !== version.id &&
-        (createdEvaluator || options.activate === true);
-      if (shouldActivate) {
+        options.activate === true ||
+        (createdEvaluator && evaluator.activeVersionId === null);
+      if (shouldActivate && evaluator.activeVersionId !== defaultVersionId) {
         await this.prisma.evalEvaluator.update({
           where: { id: evaluator.id },
-          data: { activeVersionId: version.id },
+          data: { activeVersionId: defaultVersionId },
         });
       }
     }
 
     return {
-      evaluators: BUILTIN_EVALUATORS.length,
+      evaluators: groups.size,
       createdVersions,
       reusedVersions,
     };

@@ -6,7 +6,9 @@
  *     [--out reports/<run>-rejudged] [--concurrency 3] [--limit N] [--with-strict]
  *
  * v3 默认按「golden ∪ 回答本轮实际引用文档」判；v4 起 B 口径改为用例的
- * `expectedAnswer`（旧运行没有该字段时整批标 `missing_reference`，不请求判官）。
+ * `expectedAnswer`（旧运行没有该字段时整批标 `missing_reference`，不请求判官）；
+ * v5（metric spec 5）起默认使用证据感知判官（`judgeSpecVersion = v6`、
+ * `correctness-v2`），同时透传 golden/cited 两类证据标识。
  * 服务端每题重复判定（`EVAL_JUDGE_REPEATS`，默认 3）并按多数聚合。
  * `--with-strict` 额外再跑一遍只给 golden 的严格口径，存
  * `rejudge.strictAgreement`，仅作诊断，不参与基线验收。
@@ -45,7 +47,7 @@ import { applyGrounding, collectMessageIds, loadGrounding } from "./traces.mjs";
 
 const log = (message) => process.stderr.write(`[rejudge] ${message}\n`);
 
-export const REJUDGE_VERSION = "v4";
+export const REJUDGE_VERSION = "v5";
 
 /**
  * 单条重判记录：默认合并口径 + 可选严格诊断。
@@ -242,14 +244,19 @@ export async function main(env = process.env, argv = process.argv.slice(2)) {
 
   const detail = loadDetail(args.input);
   const config = loadConfig(env);
-  // 判官输入规范由后端环境决定（默认 v5：B 用 expectedAnswer）；
+  // 判官输入规范由后端环境决定（默认 v6：B 用 expectedAnswer + 分角色证据）；
   // 这里只做兜底记录，服务端每个判决都会回传实际的 judgeSpecVersion，以响应为准。
   const reportedSpec = readBackendEnv("EVAL_JUDGE_SPEC");
-  const fallbackJudgeSpecVersion = ["v1", "v2", "v3", "v4", "v5"].includes(
-    reportedSpec,
-  )
+  const fallbackJudgeSpecVersion = [
+    "v1",
+    "v2",
+    "v3",
+    "v4",
+    "v5",
+    "v6",
+  ].includes(reportedSpec)
     ? reportedSpec
-    : "v5";
+    : "v6";
   // 与实时运行共用同一套节流：后端全局限流是 60 次/分/IP
   const stats = { requests: 0, throttled: 0, retries: 0 };
   const admin = createAdminApi(config, {

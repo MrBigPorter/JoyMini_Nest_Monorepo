@@ -95,7 +95,7 @@ function promotableRun(overrides: Record<string, any> = {}) {
     },
     codeVersion: 'sha-abc',
     judgeSpecVersion: 'v2',
-    metricSpecVersion: '4',
+    metricSpecVersion: '5',
     datasetSnapshot: { hash: 'fp1234', cases: promotableCases() },
     knowledgeSnapshot: { stable: true, stableReason: 'stable' },
     datasetVersionId: 'dsv-1',
@@ -1487,10 +1487,10 @@ describe('AiEvalDatasetService promote baseline', () => {
     expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
   });
 
-  it('v4 外部运行通过版本校验并可登记基线', async () => {
+  it('v5 外部运行通过版本校验并可登记基线', async () => {
     const { service, prisma } = makeService();
     prisma.aiEvalRun.findUnique.mockResolvedValue(
-      promotableRun({ metricSpecVersion: '4' }),
+      promotableRun({ metricSpecVersion: '5' }),
     );
 
     await service.promoteRun('run-ext-1');
@@ -1503,14 +1503,14 @@ describe('AiEvalDatasetService promote baseline', () => {
     );
   });
 
-  it('旧版本 v3 运行拒绝登记，原因可读且结果保留', async () => {
+  it('旧版本 v4 运行拒绝登记，原因可读且结果保留', async () => {
     const { service, prisma } = makeService();
     prisma.aiEvalRun.findUnique.mockResolvedValue(
-      promotableRun({ metricSpecVersion: '3' }),
+      promotableRun({ metricSpecVersion: '4' }),
     );
 
     await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
-      /metricSpecVersion 3 != current 4; results are not comparable/,
+      /metricSpecVersion 4 != current 5; results are not comparable/,
     );
     expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
     expect(prisma.aiEvalRun.updateMany).not.toHaveBeenCalled();

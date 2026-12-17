@@ -788,9 +788,15 @@ export class RagService {
         documentVersion: doc.activeVersion,
       },
       orderBy: { chunkIndex: 'asc' },
-      select: { chunkIndex: true, content: true, documentVersion: true },
+      select: {
+        id: true,
+        chunkIndex: true,
+        content: true,
+        documentVersion: true,
+      },
     });
     return chunks.map((chunk) => ({
+      chunkId: chunk.id,
       docId: doc.docId,
       title: doc.title,
       content: chunk.content,
@@ -824,6 +830,7 @@ export class RagService {
         document: { locale, isActive: true, deletedAt: null },
       },
       select: {
+        id: true,
         chunkIndex: true,
         content: true,
         documentVersion: true,
@@ -839,6 +846,7 @@ export class RagService {
         (chunk) => chunk.documentVersion === chunk.document.activeVersion,
       )
       .map((chunk) => ({
+        chunkId: chunk.id,
         docId: chunk.document.docId,
         title: chunk.document.title,
         content: chunk.content,

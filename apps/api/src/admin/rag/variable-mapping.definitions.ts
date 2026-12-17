@@ -5,12 +5,17 @@
  * 内置 `judge-input-v5` 必须与 `buildV5Input` 逐字节等价：
  * QUESTION ← case.question、ANSWER ← result.answer、
  * EXPECTED_ANSWER ← case.expectedAnswer。
+ * 内置 `judge-input-v6` 增加带角色的证据来源：
+ * REFERENCE_SOURCES ← result.referenceSources（golden chunk）、
+ * CITED_SOURCES ← result.citedSources（回答实际引用 chunk）。
  *
  * 版本内容不可变：调整映射 = 追加新版本 + 切激活指针。
  */
 
 export const BUILTIN_JUDGE_INPUT_MAPPING_KEY = 'judge-input-v5';
 export const BUILTIN_JUDGE_INPUT_MAPPING_VERSION = 1;
+export const BUILTIN_JUDGE_INPUT_MAPPING_V6_KEY = 'judge-input-v6';
+export const BUILTIN_JUDGE_INPUT_MAPPING_V6_VERSION = 1;
 
 export type MappingSource = 'case' | 'result';
 
@@ -51,6 +56,41 @@ export const BUILTIN_JUDGE_INPUT_MAPPING: VariableMappingDefinition = {
       templateVariable: 'EXPECTED_ANSWER',
       source: 'case',
       column: 'expectedAnswer',
+      required: false,
+    },
+  ],
+};
+
+export const BUILTIN_JUDGE_INPUT_MAPPING_V6: VariableMappingDefinition = {
+  variables: [
+    {
+      templateVariable: 'QUESTION',
+      source: 'case',
+      column: 'question',
+      required: true,
+    },
+    {
+      templateVariable: 'ANSWER',
+      source: 'result',
+      column: 'answer',
+      required: true,
+    },
+    {
+      templateVariable: 'EXPECTED_ANSWER',
+      source: 'case',
+      column: 'expectedAnswer',
+      required: true,
+    },
+    {
+      templateVariable: 'REFERENCE_SOURCES',
+      source: 'result',
+      column: 'referenceSources',
+      required: false,
+    },
+    {
+      templateVariable: 'CITED_SOURCES',
+      source: 'result',
+      column: 'citedSources',
       required: false,
     },
   ],

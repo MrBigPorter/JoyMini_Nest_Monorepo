@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { BUILTIN_JUDGE_INPUT_MAPPING_V6 } from './variable-mapping.definitions';
 
 /**
  * 内置判官提示词单一来源。
@@ -43,13 +44,16 @@ Rules:
 /**
  * 正确性判官提示词版本。
  *
- * 与 `strict-v2` 分开版本化：faithfulness 判「回答是否被来源支持」，
- * correctness 判「回答是否与预期答案一致」。复用 faithfulness 提示词
- * 会把「遗漏关键事实」判成不违规，与 Langfuse correctness 语义不一致。
+ * v1（legacy）只按预期答案判定，作为历史版本与离线对照保留，文本不可变；
+ * v2 为证据感知口径：EXPECTED_ANSWER 仍是唯一 ground truth，
+ * REFERENCE_SOURCES/CITED_SOURCES 只用于核验额外事实，不能推翻预期答案。
  */
-export const CORRECTNESS_PROMPT_VERSION = 'correctness-v1';
+export const CORRECTNESS_PROMPT_VERSION = 'correctness-v2';
 
-export const CORRECTNESS_SYSTEM_PROMPT = `You are a strict answer-correctness judge.
+/** 历史正确性提示词版本与文本；内置 v1 版本与显式 v5 回退使用。 */
+export const CORRECTNESS_V1_PROMPT_VERSION = 'correctness-v1';
+
+export const CORRECTNESS_V1_SYSTEM_PROMPT = `You are a strict answer-correctness judge.
 Given a question, a candidate answer, and the expected answer (ground truth),
 decide whether the candidate answer is correct.
 Return ONLY a JSON object:
@@ -69,6 +73,53 @@ Rules:
 - score=1 when fully correct; 0 when it contradicts or invents facts that change the meaning.
 - unsupportedClaims must be short quotes/phrases from the answer.
 - reason must cite the expected-answer sentence, or its absence, for each problem.`;
+
+export const CORRECTNESS_SYSTEM_PROMPT = `You are a strict answer-correctness judge.
+Given a question, a candidate answer, the expected answer (ground truth), and
+optional evidence blocks, decide whether the candidate answer is correct.
+Return ONLY a JSON object:
+{"faithful": true|false, "score": 0.0-1.0, "unsupportedClaims": ["..."], "reason": "..."}
+Reference rules:
+- EXPECTED_ANSWER is the ONLY ground truth. REFERENCE_SOURCES (golden document
+  chunks) and CITED_SOURCES (chunks the answer actually cited) only verify extra
+  facts in the answer; they MUST NOT override, relax or rewrite EXPECTED_ANSWER.
+- If evidence conflicts with EXPECTED_ANSWER, follow EXPECTED_ANSWER. If the answer
+  states the conflicting evidence instead, mark it false.
+Correctness rules:
+- Contradictions first: if the answer contradicts EXPECTED_ANSWER on a fact, number,
+  date, fee, path, policy or scope, mark faithful=false and quote the contradicting
+  phrase—even if a provided source supports the answer.
+- Missing required facts: mark faithful=false when the answer omits a fact that is
+  required to answer the user's question. Required-fact test: a clause is required
+  only when the question explicitly asks for it or it is the direct cause/fix of the
+  asked behavior. If an answer without the clause still directly and completely
+  answers the question, that clause is nearby optional information and may be
+  omitted without failing. For example, an extra minimum amount or limit in a
+  question about a fee, or alternative contact channels in a question about one
+  channel, are optional. By contrast, a troubleshooting instruction, usage rule,
+  condition or caveat in EXPECTED_ANSWER that directly addresses the asked problem
+  (for example 'copy and paste' or case-sensitivity checks when asked why a coupon
+  fails) is required. Do NOT call such a troubleshooting clause minor or optional,
+  and do NOT excuse it because the answer lists other reasons—if it is missing,
+  faithful=false.
+- Self-consistency: never return faithful=true if your reason says a required fact
+  is missing, the answer is not fully complete, or an extra fact lacks evidence.
+  Any such problem MUST produce faithful=false and score=0 with the missing fact or
+  unsupported claim named; faithful=true requires score=1 and no missing required fact.
+- Extra facts: an extra fact not listed in EXPECTED_ANSWER is acceptable when
+  REFERENCE_SOURCES or CITED_SOURCES supports it and it conflicts with nothing in
+  EXPECTED_ANSWER. Do not put supported extra facts in unsupportedClaims.
+- If an extra fact is not stated in EXPECTED_ANSWER and is supported by NO provided
+  evidence, mark faithful=false and quote that fact in unsupportedClaims.
+- Use no outside knowledge: support for extra facts must come from the provided
+  evidence blocks.
+- Do not mark false merely because the answer is shorter, worded differently, or adds
+  supported explanation consistent with the expected answer.
+- unsupportedClaims must be short quotes/phrases from the answer.
+- reason must cite the expected-answer sentence (or its absence) and, for extra
+  facts, the supporting or missing evidence sentence for each problem.
+- score=1 when fully correct; 0 when it contradicts, omits required facts, or invents
+  unsupported facts that change the meaning.`;
 
 /** 提示词内容指纹；seed 与运行时快照都用它判断「同一口径」。 */
 export function hashPrompt(prompt: string): string {
@@ -96,7 +147,7 @@ export interface BuiltinEvaluatorDefinition {
       description?: string;
     }>;
   };
-  variableMapping: Record<string, string>;
+  variableMapping: unknown;
 }
 
 const JUDGE_MODEL_DEFAULTS = {
@@ -152,11 +203,12 @@ export const BUILTIN_EVALUATORS: readonly BuiltinEvaluatorDefinition[] = [
   },
   {
     key: 'rag-answer-correctness',
-    name: 'RAG 答案正确性判官（correctness-v1）',
-    description: '判断回答是否与预期答案一致，覆盖矛盾与关键事实遗漏。',
+    name: 'RAG 答案正确性判官（correctness-v1，legacy）',
+    description:
+      '仅按预期答案判断一致性与关键事实遗漏的历史口径；保留给历史运行与离线对照。',
     version: 1,
-    promptTemplate: CORRECTNESS_SYSTEM_PROMPT,
-    promptHash: hashPrompt(CORRECTNESS_SYSTEM_PROMPT),
+    promptTemplate: CORRECTNESS_V1_SYSTEM_PROMPT,
+    promptHash: hashPrompt(CORRECTNESS_V1_SYSTEM_PROMPT),
     ...JUDGE_MODEL_DEFAULTS,
     outputDefinition: VERDICT_OUTPUT_DEFINITION,
     variableMapping: {
@@ -165,4 +217,32 @@ export const BUILTIN_EVALUATORS: readonly BuiltinEvaluatorDefinition[] = [
       expectedAnswer: 'input.expectedAnswer',
     },
   },
+  {
+    key: 'rag-answer-correctness',
+    name: 'RAG 答案正确性判官（correctness-v2）',
+    description:
+      '证据感知口径：预期答案仍是唯一 ground truth，golden 与引用证据只核验额外事实。',
+    version: 2,
+    promptTemplate: CORRECTNESS_SYSTEM_PROMPT,
+    promptHash: hashPrompt(CORRECTNESS_SYSTEM_PROMPT),
+    ...JUDGE_MODEL_DEFAULTS,
+    outputDefinition: VERDICT_OUTPUT_DEFINITION,
+    variableMapping: BUILTIN_JUDGE_INPUT_MAPPING_V6,
+  },
 ];
+
+/** 输入口径 → 正确性提示词配对；v6 用 v2，显式 v5 回退仍用 v1。 */
+export function correctnessPromptForSpecVersion(specVersion: string): {
+  version: string;
+  prompt: string;
+} {
+  return specVersion === 'v5'
+    ? {
+        version: CORRECTNESS_V1_PROMPT_VERSION,
+        prompt: CORRECTNESS_V1_SYSTEM_PROMPT,
+      }
+    : {
+        version: CORRECTNESS_PROMPT_VERSION,
+        prompt: CORRECTNESS_SYSTEM_PROMPT,
+      };
+}

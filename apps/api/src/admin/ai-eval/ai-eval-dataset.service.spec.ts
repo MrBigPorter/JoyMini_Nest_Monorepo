@@ -1,3 +1,5 @@
+jest.mock('meilisearch', () => ({ Meilisearch: class {} }));
+
 import {
   BadRequestException,
   ConflictException,
@@ -16,6 +18,7 @@ import {
   snapshotHashOfCaseIds,
 } from './ai-eval-dataset.service';
 import { computeIndexVersion } from './release-version.util';
+import { BUILTIN_JUDGE_INPUT_MAPPING_V6 } from '@api/admin/rag/variable-mapping.definitions';
 
 /**
  * 评测执行链路单测：
@@ -67,7 +70,7 @@ function verdictOf(verdict: string) {
   };
 }
 
-function makeService() {
+function makeService(options: { rag?: any } = {}) {
   const prisma = {
     aiScore: { create: jest.fn().mockResolvedValue({ id: 'score-1' }) },
     aiEvalDataset: {
@@ -194,6 +197,7 @@ function makeService() {
     assignments as any,
     scores as any,
     datasetVersions as any,
+    options.rag as any,
   );
   return {
     service,
@@ -4908,6 +4912,7 @@ describe('getRunEvidence 版本清单接线', () => {
       attempts: 1,
       success: 0,
       failed: 1,
+      failedKinds: { timeout: 1 },
       status: 'unavailable',
     });
     expect(summary.judgeModelAgreement).toEqual({
@@ -4921,6 +4926,179 @@ describe('getRunEvidence 版本清单接线', () => {
       .filter(Boolean);
     expect(statuses).toContain('COMPLETED');
   });
+
+  it('v6 映射指派：LIVE 引用 chunk + golden 文档装配为角色证据输入', async () => {
+    const rag = {
+      getChunksByDocId: jest.fn(async (docId: string) =>
+        docId === 'golden-doc'
+          ? [
+              {
+                docId: 'golden-doc',
+                chunkId: 'g1',
+                title: '退款政策',
+                content: 'golden 正文',
+              },
+            ]
+          : [],
+      ),
+      getChunksByIds: jest.fn(async (chunkIds: string[]) =>
+        chunkIds
+          .filter((id) => id === 'c1')
+          .map((id) => ({
+            docId: 'cited-doc',
+            chunkId: id,
+            title: '帮助中心',
+            content: 'cited 正文',
+          })),
+      ),
+    };
+    const { service, prisma, judge, aiCustomer, dispatch, assignments } =
+      makeService({ rag });
+    const baseCase = makeCase('c1', '怎么退款', '历史回答');
+    const cases = [
+      {
+        ...baseCase,
+        expected: ['golden-doc'],
+        expectedAnswer: '退款 3–5 个工作日到账',
+      },
+    ];
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      makeRun('LIVE', cases as any),
+    );
+    aiCustomer.testChat.mockResolvedValue({
+      agentOutput: '实时回答：3–5 个工作日',
+      sources: [
+        {
+          chunkId: 'c1',
+          docId: 'cited-doc',
+          documentId: 'cited-doc',
+          title: '帮助中心',
+          content: '不应直传正文',
+        },
+      ],
+    });
+    judge.judge.mockResolvedValue(verdictOf('solved'));
+    dispatch.resolve.mockResolvedValue([
+      {
+        ruleId: 'rule-1',
+        ruleKey: 'v6-judge',
+        ruleVersion: 1,
+        status: 'dispatched',
+        reason: null,
+        appliedDelayMs: 0,
+        assignments: [
+          {
+            assignmentId: 'asg-v6',
+            evaluatorVersionId: 'ver-v6',
+            evaluatorVersion: {
+              id: 'ver-v6',
+              promptTemplate: 'prompt v6',
+              model: 'model-a',
+              vendor: 'groq',
+              modelParams: null,
+              outputDefinition: { type: 'BOOLEAN' },
+              variableMapping: BUILTIN_JUDGE_INPUT_MAPPING_V6,
+            },
+          },
+        ],
+      },
+    ]);
+    assignments.run.mockResolvedValue({
+      status: 'scored',
+      ruleId: 'rule-1',
+      assignmentId: 'asg-v6',
+      evaluatorVersionId: 'ver-v6',
+      scoreType: 'BOOLEAN',
+      created: true,
+      clamped: false,
+    });
+    (prisma as any).evalScore.findMany.mockResolvedValue([]);
+
+    await (service as any).executeRun('run-1');
+
+    expect(rag.getChunksByDocId).toHaveBeenCalledWith('golden-doc');
+    expect(rag.getChunksByIds).toHaveBeenCalledWith(['c1']);
+    const input = assignments.run.mock.calls[0][0].input as string;
+    expect(input).toContain('EXPECTED_ANSWER:');
+    expect(input).toContain('退款 3–5 个工作日到账');
+    expect(input).toContain('REFERENCE_SOURCES:');
+    expect(input).toContain('[GOLDEN docId=golden-doc chunkId=g1]');
+    expect(input).toContain('golden 正文');
+    expect(input).toContain('CITED_SOURCES:');
+    expect(input).toContain('[CITED docId=cited-doc chunkId=c1]');
+    expect(input).toContain('cited 正文');
+    expect(input).not.toContain('不应直传正文');
+    expect(summaryOf(prisma).evaluatorStats).toEqual([
+      {
+        evaluatorVersionId: 'ver-v6',
+        attempts: 1,
+        success: 1,
+        failed: 0,
+        status: 'available',
+      },
+    ]);
+  });
+
+  it('v6 映射指派：golden 不可用时跳过判定并记 evidence_unavailable', async () => {
+    const rag = {
+      getChunksByDocId: jest.fn(async () => []),
+      getChunksByIds: jest.fn(async () => []),
+    };
+    const { service, prisma, judge, dispatch, assignments } = makeService({
+      rag,
+    });
+    const cases = [
+      {
+        ...makeCase('c1', '怎么退款', '历史回答'),
+        expected: ['missing-golden'],
+        expectedAnswer: '退款 3–5 个工作日到账',
+      },
+    ];
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      makeRun('STORED', cases as any),
+    );
+    judge.judge.mockResolvedValue(verdictOf('solved'));
+    dispatch.resolve.mockResolvedValue([
+      {
+        ruleId: 'rule-1',
+        ruleKey: 'v6-judge',
+        ruleVersion: 1,
+        status: 'dispatched',
+        reason: null,
+        appliedDelayMs: 0,
+        assignments: [
+          {
+            assignmentId: 'asg-v6',
+            evaluatorVersionId: 'ver-v6',
+            evaluatorVersion: {
+              id: 'ver-v6',
+              promptTemplate: 'prompt v6',
+              model: 'model-a',
+              vendor: 'groq',
+              modelParams: null,
+              outputDefinition: { type: 'BOOLEAN' },
+              variableMapping: BUILTIN_JUDGE_INPUT_MAPPING_V6,
+            },
+          },
+        ],
+      },
+    ]);
+
+    await (service as any).executeRun('run-1');
+
+    expect(assignments.run).not.toHaveBeenCalled();
+    expect(summaryOf(prisma).evaluatorStats).toEqual([
+      {
+        evaluatorVersionId: 'ver-v6',
+        attempts: 1,
+        success: 0,
+        failed: 1,
+        failedKinds: { evidence_unavailable: 1 },
+        status: 'unavailable',
+      },
+    ]);
+  });
+
 });
 
 describe('AiEvalDatasetService · LIVE 评测用户来源', () => {

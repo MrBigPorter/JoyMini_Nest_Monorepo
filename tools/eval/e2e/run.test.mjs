@@ -5,6 +5,8 @@ import {
   ACTION_MAX_FOLLOW_UP_STEPS,
   buildRunMetadata,
   isQuotaReply,
+  isResumeCacheCompatible,
+  judgePromptVersionForSpec,
   maskPhonesInText,
   pickPoolEntry,
   runActionCase,
@@ -113,7 +115,7 @@ test("buildRunMetadata：代码/门禁/判官/指标四维齐全", () => {
     codeVersion: "f00dcafe",
     gateMode: "shadow",
     judgeSpecVersion: "v1",
-    metricSpecVersion: "4",
+    metricSpecVersion: "5",
   });
 });
 
@@ -125,8 +127,8 @@ test("buildRunMetadata：CI 无 GIT_SHA 用完整 sha；缺门禁配置时默认
   });
   assert.equal(meta.codeVersion, "abc1234567890");
   assert.equal(meta.gateMode, "shadow");
-  assert.equal(meta.judgeSpecVersion, "v5");
-  assert.equal(meta.metricSpecVersion, "4");
+  assert.equal(meta.judgeSpecVersion, "v6");
+  assert.equal(meta.metricSpecVersion, "5");
 });
 
 test("buildRunMetadata：服务端 health 的 commitSha 优先于本地 GIT_SHA", () => {
@@ -578,16 +580,108 @@ test("toExternalResult：harness 失败与配额跳过都不计为回答错误",
   assert.equal(quota.judgeErrorKind, "harness");
 });
 
-test("classifyJudgeError：五类错误归档", () => {
+test("classifyJudgeError：错误归档含网络与证据不可用", () => {
   assert.equal(classifyJudgeError("429 Too Many Requests"), "rate_limit");
   assert.equal(classifyJudgeError("judge_error: timed out"), "timeout");
   assert.equal(classifyJudgeError("401 unauthorized"), "auth");
   assert.equal(classifyJudgeError("blocked by content policy"), "policy");
   assert.equal(classifyJudgeError("unparseable output"), "output_format");
+  assert.equal(
+    classifyJudgeError("judge_error: evidence_unavailable"),
+    "evidence_unavailable",
+  );
+  assert.equal(
+    classifyJudgeError("judge_error: golden_doc_chunks_missing evidence unavailable"),
+    "evidence_unavailable",
+  );
+  assert.equal(classifyJudgeError("judge_error: fetch failed ECONNRESET"), "network");
+  assert.equal(classifyJudgeError("502 Bad Gateway"), "network");
 });
 
-test("HARNESS_METRIC_SPEC_VERSION 跟随指标规范升到 4", () => {
-  assert.equal(HARNESS_METRIC_SPEC_VERSION, "4");
+test("judgePromptVersionForSpec：v6 对应 correctness-v2，v5 保留 v1 对照", () => {
+  assert.equal(judgePromptVersionForSpec("v6"), "correctness-v2");
+  assert.equal(judgePromptVersionForSpec("v5"), "correctness-v1");
+  assert.equal(judgePromptVersionForSpec("v4"), null);
+});
+
+test("isResumeCacheCompatible：拒绝旧版本或无版本缓存混入", () => {
+  const expected = { metricSpecVersion: "5", judgeSpecVersion: "v6" };
+  assert.equal(
+    isResumeCacheCompatible(
+      {
+        status: "ok",
+        runVersion: {
+          metricSpecVersion: "5",
+          judgeSpecVersion: "v6",
+          judgePromptVersion: "correctness-v2",
+        },
+      },
+      expected,
+    ),
+    true,
+  );
+  // v6 之前的结果没有 runVersion
+  assert.equal(isResumeCacheCompatible({ status: "ok" }, expected), false);
+  // v5 + correctness-v1 旧口径缓存不能混进 v6
+  assert.equal(
+    isResumeCacheCompatible(
+      {
+        status: "ok",
+        runVersion: {
+          metricSpecVersion: "5",
+          judgeSpecVersion: "v5",
+          judgePromptVersion: "correctness-v1",
+        },
+      },
+      expected,
+    ),
+    false,
+  );
+  // 同 spec 版本但 prompt 版本不一致也不复用
+  assert.equal(
+    isResumeCacheCompatible(
+      {
+        status: "ok",
+        runVersion: {
+          metricSpecVersion: "5",
+          judgeSpecVersion: "v6",
+          judgePromptVersion: "correctness-v1",
+        },
+      },
+      expected,
+    ),
+    false,
+  );
+  // metric 版本不一致（例如旧 metric 4）拒绝
+  assert.equal(
+    isResumeCacheCompatible(
+      {
+        status: "ok",
+        runVersion: {
+          metricSpecVersion: "4",
+          judgeSpecVersion: "v6",
+          judgePromptVersion: "correctness-v2",
+        },
+      },
+      expected,
+    ),
+    false,
+  );
+  // 非 ok 结果（如 skipped）允许没有实际判官 prompt 版本
+  assert.equal(
+    isResumeCacheCompatible(
+      {
+        status: "skipped",
+        runVersion: { metricSpecVersion: "5", judgeSpecVersion: "v6" },
+      },
+      expected,
+    ),
+    true,
+  );
+});
+
+test("HARNESS_METRIC_SPEC_VERSION 跟随指标规范升到 5", () => {
+  assert.equal(HARNESS_METRIC_SPEC_VERSION, "5");
 });
 
 test("summarizeExternalResults：与服务端同口径，排除 harness/not_applicable", () => {
