@@ -42,6 +42,38 @@ describe('judge-evidence 角色证据装配', () => {
     expect(resolved.missingCitedSources).toBe(0);
   });
 
+  it('cited 同时给出 chunkId 与 docId 时展开整篇文档，不只保留命中的单块', async () => {
+    const rag = mockRag(
+      {
+        golden: [{ docId: 'golden', chunkId: 'g1', content: 'golden-1' }],
+        troubleshooting: [
+          { docId: 'troubleshooting', chunkId: 'd1', content: 'login-issues' },
+          {
+            docId: 'troubleshooting',
+            chunkId: 'd2',
+            content: 'account-security',
+          },
+        ],
+      },
+      {
+        d1: {
+          docId: 'troubleshooting',
+          chunkId: 'd1',
+          content: 'login-issues',
+        },
+      },
+    );
+
+    const resolved = await resolveJudgeEvidence(rag, {
+      expectedDocIds: ['golden'],
+      citedChunkIds: ['d1'],
+      citedDocIds: ['troubleshooting'],
+    });
+
+    expect(resolved.cited.map((s) => s.chunkId)).toEqual(['d1', 'd2']);
+    expect(resolved.missingCitedSources).toBe(0);
+  });
+
   it('同一 chunk 与 golden 文档下的引用不重复进入 cited', async () => {
     const rag = mockRag(
       {

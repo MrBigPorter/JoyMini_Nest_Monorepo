@@ -65,11 +65,7 @@ export async function resolveJudgeEvidence(
   params: JudgeEvidenceParams,
   maxDocs = MAX_JUDGE_DOCS,
 ): Promise<JudgeEvidenceResolution> {
-  const expectedDocIds = resolveJudgeDocIds(
-    params.expectedDocIds,
-    [],
-    maxDocs,
-  );
+  const expectedDocIds = resolveJudgeDocIds(params.expectedDocIds, [], maxDocs);
   const golden: JudgeSource[] = [];
   for (const docId of expectedDocIds) {
     const chunks = await rag.getChunksByDocId(docId).catch(() => []);
@@ -118,7 +114,6 @@ export async function resolveJudgeEvidence(
     }
   }
 
-  const coveredDocIds = new Set<string>();
   if (preciseChunkIds.length > 0) {
     const chunks = await rag
       .getChunksByIds(preciseChunkIds)
@@ -129,7 +124,6 @@ export async function resolveJudgeEvidence(
         .filter((id): id is string => typeof id === 'string' && id.length > 0),
     );
     for (const chunk of chunks) {
-      coveredDocIds.add(chunk.docId);
       if (chunk.docId && goldenDocIds.has(chunk.docId)) continue;
       const source = toJudgeSource(chunk);
       const key = chunkKey(source);
@@ -142,13 +136,13 @@ export async function resolveJudgeEvidence(
     ).length;
   }
 
+  // citedDocIds 存在时展开该文档全部 chunk：单条引用只命中一个切片，
+  // 不补齐同文档其余段判官会误判回答引用了不存在的知识。
   const citedDocIds = resolveJudgeDocIds(
     [],
     [...documentModeDocIds, ...(params.citedDocIds ?? [])],
     maxDocs,
-  ).filter(
-    (docId) => !goldenDocIds.has(docId) && !coveredDocIds.has(docId),
-  );
+  ).filter((docId) => !goldenDocIds.has(docId));
   const expandedDocIds = new Set<string>();
   for (const docId of citedDocIds) {
     if (expandedDocIds.has(docId)) continue;
