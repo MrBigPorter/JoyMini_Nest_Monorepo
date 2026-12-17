@@ -14,20 +14,17 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import {
+  EXTERNAL_ANSWER_VERDICTS,
+  type ExternalAnswerVerdict,
+} from '@api/common/ai/correctness-verdict';
 import { EVAL_CASE_LIMITS } from './eval-input.validators';
 
-export const ANSWER_VERDICTS = [
-  /**
-   * complete：覆盖 KB 可支持的必答事实（历史外部结果写作 correct，二者等价）。
-   */
-  'correct',
-  /** incomplete：回答忠实、无矛盾，但漏掉 KB 可支持的必答事实。 */
-  'incomplete',
-  'incorrect',
-  /** reference_gap：目标事实在知识库无出处，不算回答错误也不算判官失败。 */
-  'reference_gap',
-  'judge_error',
-] as const;
+/**
+ * 外部评测结果兼容词表（入口即归一）：内部 complete 在这里写作 correct。
+ * 业务代码不要直接比较字符串，统一用 correctness-verdict 里的判定函数。
+ */
+export const ANSWER_VERDICTS = EXTERNAL_ANSWER_VERDICTS;
 export const GROUNDING_KINDS = [
   'kb',
   'tool',
@@ -77,7 +74,7 @@ export const JUDGE_ATTEMPT_OUTCOMES = [
   'call_error',
 ] as const;
 
-export type AnswerVerdict = (typeof ANSWER_VERDICTS)[number];
+export type AnswerVerdict = ExternalAnswerVerdict;
 export type GroundingKind = (typeof GROUNDING_KINDS)[number];
 export type JudgeErrorKind = (typeof JUDGE_ERROR_KINDS)[number];
 export type JudgeAttemptOutcome = (typeof JUDGE_ATTEMPT_OUTCOMES)[number];

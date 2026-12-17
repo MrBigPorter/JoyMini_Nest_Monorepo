@@ -3449,8 +3449,15 @@ export interface EvalRun {
     verdict: string | null;
     /** 任务成功率分数；EXTERNAL run 为 null */
     score: number | null;
-    /** 答案准确性（correct | incorrect | judge_error） */
-    answerVerdict?: 'correct' | 'incorrect' | 'judge_error' | null;
+    /** 答案准确性（correct/complete | incomplete | incorrect | reference_gap | judge_error） */
+    answerVerdict?:
+      | 'correct'
+      | 'complete'
+      | 'incomplete'
+      | 'incorrect'
+      | 'reference_gap'
+      | 'judge_error'
+      | null;
     answerScore?: number | null;
     grounding?: string | null;
     judgeErrorKind?: string | null;

@@ -58,6 +58,36 @@ test("classifyGroundingVerdict：complete/incomplete 归 kb_grounded，reference
   assert.equal(classifyGroundingVerdict({ errorKind: "timeout" }).errorKind, "timeout");
 });
 
+test("classifyGroundingVerdict：verdict 归一别名并按统一规则清洗事实列表", () => {
+  const gap = classifyGroundingVerdict({
+    verdict: " Reference Gap ",
+    gapFacts: [
+      " 缺口A ",
+      "缺口A",
+      "",
+      "   ",
+      "缺口B",
+      42,
+      ...Array.from({ length: 12 }, (_, i) => `缺口${i}`),
+    ],
+    missingFacts: [" 事实 ", "事实", ""],
+    reason: "KB 无出处",
+  });
+  assert.equal(gap.status, "kb_gap");
+  assert.equal(gap.verdict, "reference_gap");
+  assert.equal(gap.gapFacts.length, 10);
+  assert.deepEqual(gap.gapFacts.slice(0, 3), ["缺口A", "缺口B", "缺口0"]);
+  assert.deepEqual(gap.missingFacts, ["事实"]);
+
+  const alias = classifyGroundingVerdict({ verdict: "Correct" });
+  assert.equal(alias.status, "kb_grounded");
+  assert.equal(alias.verdict, "complete");
+
+  const unknown = classifyGroundingVerdict({ verdict: "mostly", reason: "?" });
+  assert.equal(unknown.status, "audit_error");
+  assert.equal(unknown.verdict, "mostly");
+});
+
 test("selectAuditItems：只保留有 expectedAnswer 与 expectedDocIds 的用例", () => {
   const items = [
     item(),

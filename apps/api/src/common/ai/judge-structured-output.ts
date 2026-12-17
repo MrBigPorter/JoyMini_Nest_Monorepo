@@ -7,6 +7,25 @@
  * 因此取法固定 jsonMode，schema 保持宽容，解析失败回退既有文本解析。
  */
 import { z } from 'zod';
+import { CORRECTNESS_VERDICTS } from './correctness-verdict';
+
+/** 判官列表字段的统一归一：只留字符串，去空白、去空项、去重、截断到 10 条。 */
+export const MAX_JUDGE_LIST_ITEMS = 10;
+
+export function normalizeJudgeStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+    if (result.length >= MAX_JUDGE_LIST_ITEMS) break;
+  }
+  return result;
+}
 
 /**
  * 结构化输出开关：默认开启，只有显式 false 才关闭。
@@ -46,9 +65,9 @@ export function rawOutputText(raw: unknown): string {
 export const FAITHFULNESS_JUDGE_SCHEMA = z.object({
   // 严格忠实度判官与旧正确性判官返回布尔；correctness-v3 返回分层 verdict。
   faithful: z.boolean().optional(),
-  verdict: z
-    .enum(['complete', 'incomplete', 'incorrect', 'reference_gap'])
-    .optional(),
+  // 允许任意字符串进入后处理：大小写/别名/未知都在归一入口处理，
+  // 避免 schema 先把可识别的别名判成整条结构化输出失败。
+  verdict: z.string().optional(),
   score: z.union([z.number(), z.string()]).optional(),
   reason: z.string().optional(),
   unsupportedClaims: z.array(z.string()).optional(),

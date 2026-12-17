@@ -55,6 +55,67 @@ describe('parseJudgeOutput', () => {
       parseJudgeOutput('{"faithful": false, "score": -1, "reason": ""}')?.score,
     ).toBe(0);
   });
+
+  it('verdict 归一化大小写、空白与别名', () => {
+    expect(parseJudgeOutput('{"verdict":" Complete ","reason":"ok"}')).toEqual({
+      faithful: true,
+      verdict: 'complete',
+      score: 1,
+      unsupportedClaims: [],
+      missingFacts: [],
+      gapFacts: [],
+      reason: 'ok',
+    });
+    expect(parseJudgeOutput('{"verdict":"correct"}')?.verdict).toBe('complete');
+    expect(parseJudgeOutput('{"verdict":"Reference Gap"}')?.verdict).toBe(
+      'reference_gap',
+    );
+    expect(parseJudgeOutput('{"verdict":"reference-gap"}')?.verdict).toBe(
+      'reference_gap',
+    );
+    expect(parseJudgeOutput('{"verdict":"incomplete"}')?.faithful).toBeNull();
+  });
+
+  it('未知 verdict 记录警告而不是静默丢弃', () => {
+    const withFaithful = parseJudgeOutput(
+      '{"verdict":"mostly","faithful":true,"score":0.8,"reason":"ok"}',
+    );
+    expect(withFaithful?.faithful).toBe(true);
+    expect(withFaithful?.verdict).toBeUndefined();
+    expect(withFaithful?.verdictWarning).toBe('unknown_verdict:mostly');
+
+    // 无显式 faithful 时无法得出合法结论，返回 null（由调用方记录原始输出）。
+    expect(parseJudgeOutput('{"verdict":"mostly","reason":"?"}')).toBeNull();
+  });
+
+  it('列表字段去空白、去空项、去重并截断到 10 条', () => {
+    const claims = [
+      '  事实A ',
+      '事实A',
+      '',
+      '   ',
+      '事实B',
+      42,
+      ...Array.from({ length: 12 }, (_, i) => `事实${i + 3}`),
+    ];
+    const result = parseJudgeOutput(
+      JSON.stringify({
+        verdict: 'incomplete',
+        unsupportedClaims: claims,
+        missingFacts: [' 到账时效 ', '到账时效', ''],
+        gapFacts: [],
+        reason: 'r',
+      }),
+    );
+    expect(result?.missingFacts).toEqual(['到账时效']);
+    expect(result?.unsupportedClaims).toHaveLength(10);
+    expect(result?.unsupportedClaims?.slice(0, 3)).toEqual([
+      '事实A',
+      '事实B',
+      '事实3',
+    ]);
+    expect(result?.gapFacts).toEqual([]);
+  });
 });
 
 describe('structuredOutputEnabled', () => {
@@ -96,9 +157,8 @@ describe('RagFaithfulnessService', () => {
     };
     const rag = {
       getChunksByDocId: jest.fn(async (docId: string) => chunks[docId] ?? []),
-      getChunksByIds: jest.fn(
-        async (chunkIds: string[]) =>
-          chunkIds.flatMap((chunkId) => chunksById[chunkId] ?? []),
+      getChunksByIds: jest.fn(async (chunkIds: string[]) =>
+        chunkIds.flatMap((chunkId) => chunksById[chunkId] ?? []),
       ),
     };
     const service = new RagFaithfulnessService(config as any, rag as any);
@@ -590,9 +650,12 @@ describe('RagFaithfulnessService', () => {
         return fallback;
       }),
     };
-    const service = new RagFaithfulnessService(config as any, {
-      getChunksByDocId: jest.fn(),
-    } as any);
+    const service = new RagFaithfulnessService(
+      config as any,
+      {
+        getChunksByDocId: jest.fn(),
+      } as any,
+    );
 
     expect((service as any).structuredChain).toBeDefined();
   });
@@ -866,11 +929,22 @@ describe('RagFaithfulnessService', () => {
 
     it('v7 多数聚合按 verdict 投票，而非按派生 faithful', async () => {
       const outputs = [
-        JSON.stringify({ verdict: 'incomplete', missingFacts: ['f'], reason: 'r1' }),
-        JSON.stringify({ verdict: 'incomplete', missingFacts: ['f'], reason: 'r2' }),
+        JSON.stringify({
+          verdict: 'incomplete',
+          missingFacts: ['f'],
+          reason: 'r1',
+        }),
+        JSON.stringify({
+          verdict: 'incomplete',
+          missingFacts: ['f'],
+          reason: 'r2',
+        }),
         JSON.stringify({ verdict: 'complete', reason: 'r3' }),
       ];
-      const { service } = makeService({ repeatsEnv: 3, invoke: invokeSequence(...outputs) });
+      const { service } = makeService({
+        repeatsEnv: 3,
+        invoke: invokeSequence(...outputs),
+      });
       const result = await service.judge({
         question: 'q',
         answer: 'a',
@@ -1031,6 +1105,29 @@ describe('RagFaithfulnessService', () => {
       expect(result.rawOutput).toBe('not json');
     });
 
+    it('只返回未知 verdict 时把原因写入 error 与 verdictWarning', async () => {
+      const { service } = makeService({
+        structuredEnv: 'false',
+        repeatsEnv: 1,
+        chunks: { d: [chunk('d', 'c')] },
+        invoke: jest.fn(async () => '{"verdict":"mostly","reason":"unclear"}'),
+      });
+
+      const result = await service.judge({
+        question: 'q',
+        answer: 'a',
+        sources: source,
+      });
+
+      expect(result.faithful).toBeNull();
+      expect(result.errorKind).toBe('output_format');
+      expect(result.verdictWarning).toBe('unknown_verdict:mostly');
+      expect(result.error).toBe('unknown_verdict:mostly');
+      expect(result.judgeAttempts?.[0].verdictWarning).toBe(
+        'unknown_verdict:mostly',
+      );
+    });
+
     it('开关关闭时完全不请求结构化输出', async () => {
       const structuredInvoke = structuredOk({ faithful: true, score: 1 });
       const { service, chainInvoke } = makeService({
@@ -1080,7 +1177,12 @@ describe('RagFaithfulnessService', () => {
         });
         return {
           raw: '{"faithful":true,"score":1,"reason":"ok"}',
-          parsed: { faithful: true, score: 1, unsupportedClaims: [], reason: 'ok' },
+          parsed: {
+            faithful: true,
+            score: 1,
+            unsupportedClaims: [],
+            reason: 'ok',
+          },
         };
       });
       const { service } = makeService({

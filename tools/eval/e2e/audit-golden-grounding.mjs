@@ -26,6 +26,10 @@ import {
   parseDatasetArgs,
 } from "./dataset-source.mjs";
 import { classifyJudgeError } from "./judge.mjs";
+import {
+  normalizeCorrectnessVerdict,
+  normalizeJudgeStringList,
+} from "./judge-normalization.mjs";
 
 const E2E_DIR = path.dirname(fileURLToPath(import.meta.url));
 const log = (message) => process.stderr.write(`[audit] ${message}\n`);
@@ -34,11 +38,11 @@ export const AUDIT_VERSION = "v1";
 export const AUDIT_JUDGE_SPEC_VERSION = "v7";
 export const AUDIT_VERDICTS = Object.freeze(["kb_grounded", "kb_gap", "audit_error"]);
 
-function stringList(value) {
-  if (!Array.isArray(value)) return [];
-  return value
-    .map((item) => (typeof item === "string" ? item.trim() : ""))
-    .filter(Boolean);
+const stringList = normalizeJudgeStringList;
+
+function parseAuditVerdict(judge) {
+  if (typeof judge?.verdict !== "string") return null;
+  return normalizeCorrectnessVerdict(judge.verdict);
 }
 
 /**
@@ -50,7 +54,8 @@ function stringList(value) {
  * - 无有效分层结论 / 判官失败 → audit_error
  */
 export function classifyGroundingVerdict(judge) {
-  const verdict = typeof judge?.verdict === "string" ? judge.verdict : null;
+  const parsedVerdict = parseAuditVerdict(judge);
+  const verdict = parsedVerdict ?? null;
   if (verdict === "complete" || verdict === "incomplete") {
     return {
       status: "kb_grounded",
@@ -81,7 +86,7 @@ export function classifyGroundingVerdict(judge) {
   const reason = String(judge?.reason ?? "").trim();
   return {
     status: "audit_error",
-    verdict,
+    verdict: verdict ?? (typeof judge?.verdict === "string" ? judge.verdict : null),
     gapFacts: [],
     missingFacts: [],
     unsupportedClaims: [],

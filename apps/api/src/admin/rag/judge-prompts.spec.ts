@@ -4,6 +4,8 @@ import {
   CORRECTNESS_SYSTEM_PROMPT,
   CORRECTNESS_V1_PROMPT_VERSION,
   CORRECTNESS_V1_SYSTEM_PROMPT,
+  CORRECTNESS_V3_PROMPT_VERSION,
+  CORRECTNESS_V3_SYSTEM_PROMPT,
   JUDGE_PROMPT_VERSION,
   JUDGE_SYSTEM_PROMPT,
   correctnessPromptForSpecVersion,
@@ -58,14 +60,21 @@ describe('judge-prompts 版本与文本契约', () => {
     expect(prompt).toMatch(/Use no outside knowledge/i);
   });
 
-  it('输入口径与提示词版本配对：v6→v2、v5→v1', () => {
+  it('输入口径与提示词版本配对：v7→v3、v6→v2、v5→v1', () => {
+    expect(correctnessPromptForSpecVersion('v7')).toEqual({
+      version: CORRECTNESS_V3_PROMPT_VERSION,
+      prompt: CORRECTNESS_V3_SYSTEM_PROMPT,
+      promptKind: 'correctness-v3',
+    });
     expect(correctnessPromptForSpecVersion('v6')).toEqual({
       version: CORRECTNESS_PROMPT_VERSION,
       prompt: CORRECTNESS_SYSTEM_PROMPT,
+      promptKind: 'correctness-v2',
     });
     expect(correctnessPromptForSpecVersion('v5')).toEqual({
       version: CORRECTNESS_V1_PROMPT_VERSION,
       prompt: CORRECTNESS_V1_SYSTEM_PROMPT,
+      promptKind: 'correctness-v1',
     });
   });
 

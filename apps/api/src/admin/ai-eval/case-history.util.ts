@@ -6,6 +6,11 @@
  * 未判出结论（judge_error / 缺结果）的用例不参与分类，
  * 否则判官故障会被记成回归或修复。
  */
+import {
+  isAnswerVerdictIncomplete,
+  isAnswerVerdictIncorrect,
+  isAnswerVerdictPassing,
+} from '@api/common/ai/correctness-verdict';
 
 /** 单次运行的判定归一：pass / fail / undecided。 */
 export type CaseOutcome = 'pass' | 'fail' | 'undecided';
@@ -22,12 +27,15 @@ export type CaseDiffClass = (typeof CASE_DIFF_CLASSES)[number];
 /**
  * 外部 answer_accuracy：correct（complete）通过，incomplete/incorrect 失败；
  * reference_gap 是 KB 缺口，judge_error/空 是未判定。
+ * 词表归一由 correctness-verdict 负责，兼容 correct/complete 与大小写/空白。
  */
 export function outcomeFromAnswerVerdict(
   verdict: string | null | undefined,
 ): CaseOutcome {
-  if (verdict === 'correct') return 'pass';
-  if (verdict === 'incomplete' || verdict === 'incorrect') return 'fail';
+  if (isAnswerVerdictPassing(verdict)) return 'pass';
+  if (isAnswerVerdictIncomplete(verdict) || isAnswerVerdictIncorrect(verdict)) {
+    return 'fail';
+  }
   return 'undecided';
 }
 

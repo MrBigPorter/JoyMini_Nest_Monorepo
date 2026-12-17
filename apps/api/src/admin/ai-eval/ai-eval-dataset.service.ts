@@ -24,6 +24,13 @@ import { Role } from '@lucky/shared';
 import { redactPiiText } from '@api/common/utils/pii-redaction';
 import { redactJudgeRawCapture } from '@api/common/ai/judge-raw-output';
 import {
+  isAnswerVerdictDecided,
+  isAnswerVerdictPassing,
+  isJudgeErrorVerdict,
+  normalizeExternalAnswerVerdict,
+  type ExternalAnswerVerdict,
+} from '@api/common/ai/correctness-verdict';
+import {
   addUsageSnapshot,
   emptyUsageSnapshot,
   LlmUsageCollector,
@@ -4892,7 +4899,10 @@ export class AiEvalDatasetService {
       if (!caseId) {
         throw new BadRequestException(`unknown caseId: ${item.caseId}`);
       }
-      if (item.answerVerdict === 'judge_error' && !item.judgeErrorKind) {
+      const answerVerdict =
+        normalizeExternalAnswerVerdict(item.answerVerdict) ??
+        item.answerVerdict;
+      if (isJudgeErrorVerdict(answerVerdict) && !item.judgeErrorKind) {
         throw new BadRequestException(
           `judge_error requires judgeErrorKind (case ${item.caseId})`,
         );
@@ -4900,7 +4910,7 @@ export class AiEvalDatasetService {
       return {
         runId,
         caseId,
-        answerVerdict: item.answerVerdict,
+        answerVerdict,
         answerScore: item.answerScore ?? this.defaultAnswerScore(item),
         grounding: item.grounding ?? 'unknown',
         judgeErrorKind: item.judgeErrorKind ?? null,
@@ -5088,7 +5098,7 @@ export class AiEvalDatasetService {
   }
 
   private defaultAnswerScore(item: ExternalEvalResultDto): number {
-    return item.answerVerdict === 'correct' ? 1 : 0;
+    return isAnswerVerdictPassing(item.answerVerdict) ? 1 : 0;
   }
 
   /**
@@ -5110,7 +5120,7 @@ export class AiEvalDatasetService {
     },
     results: ExternalEvalResultDto[],
   ): Promise<Record<string, any>> {
-    const counts = {
+    const counts: Record<ExternalAnswerVerdict, number> = {
       correct: 0,
       incomplete: 0,
       incorrect: 0,
@@ -5122,10 +5132,13 @@ export class AiEvalDatasetService {
     let judgeAttempted = 0;
     let judgeFailures = 0;
     for (const item of results) {
-      counts[item.answerVerdict] += 1;
+      const answerVerdict =
+        normalizeExternalAnswerVerdict(item.answerVerdict) ??
+        item.answerVerdict;
+      counts[answerVerdict] += 1;
       const kind = item.grounding ?? 'unknown';
       grounding[kind] = (grounding[kind] ?? 0) + 1;
-      if (item.answerVerdict !== 'judge_error') {
+      if (!isJudgeErrorVerdict(answerVerdict)) {
         judgeAttempted += 1;
         continue;
       }
@@ -5288,28 +5301,25 @@ export class AiEvalDatasetService {
     // 只有「判过」的两端才有可比性：judge_error / null 既不是通过也不是失败，
     // 拿来对比会把判官故障记成回归（或修复），污染 newFailures/fixed。
     const isDecided = (verdict: string | null | undefined): boolean =>
-      verdict === 'correct' ||
-      verdict === 'incomplete' ||
-      verdict === 'incorrect';
+      isAnswerVerdictDecided(verdict);
+    const isPassing = (verdict: string | null | undefined): boolean =>
+      isAnswerVerdictPassing(verdict);
 
     let newFailures = 0;
     let fixed = 0;
     for (const item of results) {
       const previous = baseline.verdictByCase.get(item.caseId);
       if (!isDecided(previous) || !isDecided(item.answerVerdict)) continue;
-      const wasCorrect = previous === 'correct';
-      const isCorrect = item.answerVerdict === 'correct';
+      const wasCorrect = isPassing(previous);
+      const isCorrect = isPassing(item.answerVerdict);
       if (wasCorrect && !isCorrect) newFailures += 1;
       if (!wasCorrect && isCorrect) fixed += 1;
     }
-    const judged = results.filter(
-      (item) =>
-        item.answerVerdict === 'correct' ||
-        item.answerVerdict === 'incomplete' ||
-        item.answerVerdict === 'incorrect',
+    const judged = results.filter((item) =>
+      isDecided(item.answerVerdict),
     ).length;
-    const correct = results.filter(
-      (item) => item.answerVerdict === 'correct',
+    const correct = results.filter((item) =>
+      isPassing(item.answerVerdict),
     ).length;
     const accuracy = judged > 0 ? Number((correct / judged).toFixed(4)) : null;
     const delta =

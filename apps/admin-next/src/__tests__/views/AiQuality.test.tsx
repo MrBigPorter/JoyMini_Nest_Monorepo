@@ -3017,10 +3017,12 @@ describe('AiQualityPage', () => {
     expect(screen.getByText(/依据分型：未检查/)).toBeTruthy();
   });
 
-  it('外部运行单条结果按 correct / incorrect / judge_error 显示中文结论', () => {
+  it('外部运行单条结果按全部答案结论显示中文', () => {
     const cases = [
       { id: 'r-ok', answerVerdict: 'correct', answerScore: 0.9 },
+      { id: 'r-incomplete', answerVerdict: 'incomplete', answerScore: 0.4 },
       { id: 'r-bad', answerVerdict: 'incorrect', answerScore: 0.2 },
+      { id: 'r-gap', answerVerdict: 'reference_gap', answerScore: 0 },
       { id: 'r-err', answerVerdict: 'judge_error', answerScore: null },
     ];
     const enterEval = wireEvalTab(evalDatasetDetail, {
@@ -3030,7 +3032,14 @@ describe('AiQualityPage', () => {
       mode: 'EXTERNAL',
       baselineRunId: null,
       createdBy: 'admin',
-      summary: { total: 3, correct: 1, incorrect: 1, judgeError: 1 },
+      summary: {
+        total: 5,
+        correct: 1,
+        incomplete: 1,
+        incorrect: 1,
+        referenceGap: 1,
+        judgeError: 1,
+      },
       startedAt: '2026-01-02T00:00:00.000Z',
       finishedAt: '2026-01-02T00:10:00.000Z',
       results: cases.map((item) => ({
@@ -3048,7 +3057,9 @@ describe('AiQualityPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
 
     expect(screen.getByText(/^正确 · 分数 0\.9/)).toBeTruthy();
+    expect(screen.getByText(/^不完整 · 分数 0\.4/)).toBeTruthy();
     expect(screen.getByText(/^错误 · 分数 0\.2/)).toBeTruthy();
+    expect(screen.getByText(/^知识库缺口 · 分数 0/)).toBeTruthy();
     expect(screen.getByText(/^判官未判定 · 分数 -/)).toBeTruthy();
   });
 

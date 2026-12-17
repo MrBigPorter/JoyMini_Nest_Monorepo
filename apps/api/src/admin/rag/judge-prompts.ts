@@ -202,7 +202,6 @@ Rules:
   concise fact descriptions; reason must cite the supporting or absent
   evidence.`;
 
-
 /** 提示词内容指纹；seed 与运行时快照都用它判断「同一口径」。 */
 export function hashPrompt(prompt: string): string {
   return createHash('sha256').update(prompt).digest('hex');
@@ -360,24 +359,36 @@ export const BUILTIN_EVALUATORS: readonly BuiltinEvaluatorDefinition[] = [
   },
 ];
 
-/** 输入口径 → 正确性提示词配对；v7 用 v3，v6 用 v2，显式 v5 回退仍用 v1。 */
+export type CorrectnessPromptKind =
+  | 'correctness-v1'
+  | 'correctness-v2'
+  | 'correctness-v3';
+
+/**
+ * 输入口径 → 正确性提示词与链口径的唯一映射；
+ * v7 用 v3，v6 用 v2，显式 v5 回退仍用 v1。
+ */
 export function correctnessPromptForSpecVersion(specVersion: string): {
   version: string;
   prompt: string;
+  promptKind: CorrectnessPromptKind;
 } {
   if (specVersion === 'v7') {
     return {
       version: CORRECTNESS_V3_PROMPT_VERSION,
       prompt: CORRECTNESS_V3_SYSTEM_PROMPT,
+      promptKind: 'correctness-v3',
     };
   }
   return specVersion === 'v5'
     ? {
         version: CORRECTNESS_V1_PROMPT_VERSION,
         prompt: CORRECTNESS_V1_SYSTEM_PROMPT,
+        promptKind: 'correctness-v1',
       }
     : {
         version: CORRECTNESS_PROMPT_VERSION,
         prompt: CORRECTNESS_SYSTEM_PROMPT,
+        promptKind: 'correctness-v2',
       };
 }

@@ -8,9 +8,13 @@ import {
 
 describe('case-history util', () => {
   describe('判定归一', () => {
-    it('外部 answer_accuracy：只有 correct/incorrect 可比较', () => {
+    it('外部 answer_accuracy：correct/complete 通过，incomplete/incorrect 失败', () => {
       expect(outcomeFromAnswerVerdict('correct')).toBe('pass');
+      expect(outcomeFromAnswerVerdict('complete')).toBe('pass');
+      expect(outcomeFromAnswerVerdict(' Correct ')).toBe('pass');
+      expect(outcomeFromAnswerVerdict('incomplete')).toBe('fail');
       expect(outcomeFromAnswerVerdict('incorrect')).toBe('fail');
+      expect(outcomeFromAnswerVerdict('reference_gap')).toBe('undecided');
       expect(outcomeFromAnswerVerdict('judge_error')).toBe('undecided');
       expect(outcomeFromAnswerVerdict(null)).toBe('undecided');
       expect(outcomeFromAnswerVerdict(undefined)).toBe('undecided');

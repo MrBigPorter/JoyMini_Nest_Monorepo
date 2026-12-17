@@ -412,16 +412,22 @@ const RESULT_VERDICT_LABELS: Record<string, string> = {
   solved: '解决',
   partial: '部分解决',
   unsolved: '未解决',
-  // 外部运行判的是答案正确性；judge_error 表示判官未给出结论。
+  // 外部运行判的是答案正确性；complete 是 correct 的内部别名。
   correct: '正确',
+  complete: '正确',
+  incomplete: '不完整',
   incorrect: '错误',
+  reference_gap: '知识库缺口',
   judge_error: '判官未判定',
 };
 
-/** 答案准确性三态（与任务成功率 solved/partial/unsolved 分栏展示）。 */
+/** 答案准确性分层结论（与任务成功率 solved/partial/unsolved 分栏展示）。 */
 const ANSWER_VERDICT_LABELS: Record<string, string> = {
   correct: '正确',
+  complete: '正确',
+  incomplete: '不完整',
   incorrect: '错误',
+  reference_gap: '知识库缺口',
   judge_error: '判官未判定',
 };
 

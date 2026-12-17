@@ -16,7 +16,14 @@ import {
   METRIC_SPEC_VERSION,
   p95Latency,
   ungroundedRisk,
+  verdictBreakdown,
+  verdictOf,
 } from "./metrics-spec.mjs";
+import {
+  normalizeExternalAnswerVerdict,
+  normalizeJudgeStringList,
+  parseCorrectnessVerdict,
+} from "./judge-normalization.mjs";
 
 const correct = { faithful: true, score: 1, reason: "ok" };
 const incorrect = { faithful: false, score: 0, reason: "contradicts" };
@@ -69,6 +76,70 @@ test("v5：evidence_unavailable/network 算判官失败，不进准确率分母"
     { kind: "evidence_unavailable", count: 1 },
     { kind: "network", count: 1 },
   ]);
+});
+
+test("verdictOf / 外部词表：大小写、空白、别名统一归一", () => {
+  assert.equal(verdictOf({ verdict: " Complete " }), "complete");
+  assert.equal(verdictOf({ verdict: "correct" }), "complete");
+  assert.equal(verdictOf({ verdict: "Reference Gap" }), "reference_gap");
+  assert.equal(verdictOf({ verdict: "reference-gap" }), "reference_gap");
+  assert.equal(verdictOf({ verdict: "maybe", faithful: true }), "complete");
+  assert.equal(verdictOf({ verdict: "maybe" }), null);
+  assert.deepEqual(parseCorrectnessVerdict(" mostly "), {
+    verdict: null,
+    unknownVerdict: "mostly",
+  });
+  assert.equal(normalizeExternalAnswerVerdict("complete"), "correct");
+  assert.equal(normalizeExternalAnswerVerdict(" Correct "), "correct");
+  assert.equal(normalizeExternalAnswerVerdict("judge error"), "judge_error");
+  assert.equal(normalizeExternalAnswerVerdict("bogus"), null);
+});
+
+test("normalizeJudgeStringList：去空白、去空项、去重并截断 10 条", () => {
+  const list = normalizeJudgeStringList([
+    " a ",
+    "a",
+    "",
+    "  ",
+    "b",
+    42,
+    ...Array.from({ length: 12 }, (_, i) => `item-${i}`),
+  ]);
+  assert.equal(list.length, 10);
+  assert.deepEqual(list.slice(0, 3), ["a", "b", "item-0"]);
+  assert.deepEqual(normalizeJudgeStringList("n/a"), []);
+});
+
+test("answerAccuracy：不把 incomplete 折进 incorrect；reference_gap 单列", () => {
+  const incomplete = { verdict: "incomplete", faithful: null };
+  const referenceGap = { verdict: "reference_gap", faithful: null };
+  const result = answerAccuracy([
+    correct,
+    incomplete,
+    incorrect,
+    referenceGap,
+    judgeFailure("timeout"),
+  ]);
+  assert.deepEqual(result, {
+    judged: 3,
+    correct: 1,
+    incomplete: 1,
+    incorrect: 1,
+    referenceGap: 1,
+    missingReference: 0,
+    accuracy: 1 / 3,
+  });
+  const breakdown = verdictBreakdown([
+    correct,
+    incomplete,
+    incorrect,
+    referenceGap,
+  ]);
+  assert.equal(breakdown.answerCompleteness.successes, 1);
+  assert.equal(breakdown.answerCompleteness.total, 2);
+  assert.equal(breakdown.groundedCorrectRate.successes, 1);
+  assert.equal(breakdown.groundedCorrectRate.total, 3);
+  assert.equal(breakdown.referenceGap, 1);
 });
 
 test("answerAccuracy：correct/(correct+incorrect)，judge_error/不适用/缺参照不进分母", () => {

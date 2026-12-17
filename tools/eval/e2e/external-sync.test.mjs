@@ -28,6 +28,45 @@ test("toExternalResult 没有 conversationId 时不带该字段", () => {
   assert.equal("conversationId" in result, false);
 });
 
+test("toExternalResult 归一 verdict 别名，summary 不把 incomplete 折进 incorrect", () => {
+  const incomplete = toExternalResult(
+    knowledgeItem({
+      id: "knowledge:r-incomplete",
+      judge: {
+        goldenAgreement: {
+          verdict: " Incomplete ",
+          faithful: null,
+          reason: "缺事实",
+        },
+      },
+    }),
+  );
+  const pass = toExternalResult(
+    knowledgeItem({
+      id: "knowledge:r-pass",
+      judge: { goldenAgreement: { verdict: "correct", faithful: true, reason: "ok" } },
+    }),
+  );
+  const gap = toExternalResult(
+    knowledgeItem({
+      id: "knowledge:r-gap",
+      judge: {
+        goldenAgreement: { verdict: "Reference Gap", faithful: null, reason: "KB 缺" },
+      },
+    }),
+  );
+  assert.equal(incomplete.answerVerdict, "incomplete");
+  assert.equal(pass.answerVerdict, "correct");
+  assert.equal(gap.answerVerdict, "reference_gap");
+
+  const summary = summarizeExternalResults([incomplete, pass, gap]);
+  assert.equal(summary.correct, 1);
+  assert.equal(summary.incomplete, 1);
+  assert.equal(summary.incorrect, 0);
+  assert.equal(summary.referenceGap, 1);
+  assert.equal(summary.accuracy, 1 / 2);
+});
+
 test("toExternalResult：evidence_unavailable 记 judge_error 且不进准确率分母", () => {
   const unavailable = toExternalResult(
     knowledgeItem({

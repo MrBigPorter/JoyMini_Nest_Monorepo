@@ -7,6 +7,10 @@ import path from "node:path";
 
 import { cannedReplyCheck } from "./judge.mjs";
 import {
+  isAnswerVerdictIncomplete,
+  isAnswerVerdictIncorrect,
+} from "./judge-normalization.mjs";
+import {
   answeredRate,
   formatRate,
   hasRepeatEvidence,
@@ -220,7 +224,7 @@ export function summarize(cases) {
         .length,
     };
   }
-  // 缺参照不并入「判错」：准确率分母已经在 answerAccuracy 里排除，这里只留计数与版本提示。
+  // 缺参照不并入「判错」：准确率分母已经在 verdictBreakdown 里排除，这里只留计数与版本提示。
   const missingReferenceTotal = knowledge.filter((item) =>
     isMissingReference(goldenJudgeOf(item)),
   ).length;
@@ -266,14 +270,14 @@ export function summarize(cases) {
     (item) =>
       groundingKind(item) === "kb" &&
       isApplicableJudged(goldenJudgeOf(item)) &&
-      verdictOf(goldenJudgeOf(item)) === "incorrect",
+      isAnswerVerdictIncorrect(verdictOf(goldenJudgeOf(item))),
   );
   // 回答忠实但漏掉 KB 可支持的事实：单列，不是 incorrect。
   const kbIncomplete = knowledge.filter(
     (item) =>
       groundingKind(item) === "kb" &&
       isApplicableJudged(goldenJudgeOf(item)) &&
-      verdictOf(goldenJudgeOf(item)) === "incomplete",
+      isAnswerVerdictIncomplete(verdictOf(goldenJudgeOf(item))),
   );
   // 目标事实在 KB 无出处：KB 内容缺口清单，不计入准确率分母。
   const kbGaps = knowledge.filter(

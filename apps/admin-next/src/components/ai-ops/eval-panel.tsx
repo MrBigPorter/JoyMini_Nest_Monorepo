@@ -2739,7 +2739,8 @@ export function EvalPanel() {
                 const isLowScore =
                   verdict === 'unsolved' ||
                   verdict === 'partial' ||
-                  r.answerVerdict === 'incorrect';
+                  r.answerVerdict === 'incorrect' ||
+                  r.answerVerdict === 'incomplete';
                 return (
                   <div
                     key={r.id}

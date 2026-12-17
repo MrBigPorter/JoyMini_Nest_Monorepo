@@ -22,35 +22,11 @@
  */
 
 import { cannedReplyCheck } from "./judge.mjs";
+import { CORRECTNESS_VERDICTS, verdictOf } from "./judge-normalization.mjs";
+
+export { CORRECTNESS_VERDICTS, verdictOf } from "./judge-normalization.mjs";
 
 export const METRIC_SPEC_VERSION = 6;
-
-/** 答案正确性分层结论（correctness-v3）；旧判官只有布尔 faithful。 */
-export const CORRECTNESS_VERDICTS = [
-  "complete",
-  "incomplete",
-  "incorrect",
-  "reference_gap",
-];
-
-/**
- * 归一化单条判定的分层结论。
- *
- * 旧判官（correctness-v1/v2）没有 verdict 字段：faithful=true 视为 complete，
- * faithful=false 视为 incorrect，保持历史口径可读。
- */
-export function verdictOf(judge) {
-  if (!judge) return null;
-  if (
-    typeof judge.verdict === "string" &&
-    CORRECTNESS_VERDICTS.includes(judge.verdict)
-  ) {
-    return judge.verdict;
-  }
-  if (judge.faithful === true) return "complete";
-  if (judge.faithful === false) return "incorrect";
-  return null;
-}
 
 /** 判官失败类型：只有这些进入 judgeErrorRate 分子。 */
 export const JUDGE_FAILURE_KINDS = [
@@ -196,8 +172,9 @@ export function verdictBreakdown(judges) {
 }
 
 /**
- * 答案正确率（backward-compatible 命名）：complete / (complete + incomplete + incorrect)。
- * 等价于 groundedCorrectRate；新报告请直接使用 verdictBreakdown 的分维度字段。
+ * @deprecated 旧版兼容命名；新报告请直接使用 verdictBreakdown 的
+ * answerCompleteness / groundedCorrectRate / verdictCounts。
+ * 保留仅用于读取旧调用方，不再把 incomplete 折算进 incorrect。
  */
 export function answerAccuracy(judges) {
   const breakdown = verdictBreakdown(judges);
@@ -205,7 +182,7 @@ export function answerAccuracy(judges) {
     judged: breakdown.accuracyJudged,
     correct: breakdown.complete,
     incomplete: breakdown.incomplete,
-    incorrect: breakdown.incomplete + breakdown.incorrect,
+    incorrect: breakdown.incorrect,
     missingReference: breakdown.missingReference,
     referenceGap: breakdown.referenceGap,
     accuracy:

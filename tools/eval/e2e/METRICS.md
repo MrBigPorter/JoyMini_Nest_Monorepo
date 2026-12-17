@@ -138,6 +138,24 @@ summary 显式声明了异族基线时，服务端跳过对比（不产出 delta
 - `EVAL_JUDGE_REPEATS=1` 时行为等价单次判定，每例 `judgeAgreement=1` 但标记
   `judgeLowAttempts`，不计入运行汇总的全票一致用例与分母。
 
+### 2.2 入口即归一：词表与列表字段
+
+- **唯一解析入口**：判官 verdict 在进入业务代码前统一归一，后端为
+  `apps/api/src/common/ai/correctness-verdict.ts`，harness 镜像为
+  `tools/eval/e2e/judge-normalization.mjs`。规则：`trim` + 小写 + 空格/连字符转下划线；
+  显式别名 `correct → complete`、`reference gap` / `reference-gap` / `referencegap → reference_gap`。
+- **未知 verdict 不静默丢弃**：解析失败时保留原值并记录
+  `verdictWarning = unknown_verdict:<原文>`（判官尝试与结果均保留），同时写告警日志；
+  若模型另有合法 `faithful` 布尔则仍按布尔结论处理，否则记 `output_format` 判官错误。
+- **业务代码不裸比较词表**：`isAnswerVerdictPassing` / `isAnswerVerdictDecided` /
+  `isAnswerVerdictIncomplete` / `isAnswerVerdictIncorrect` / `isAnswerVerdictReferenceGap` /
+  `isJudgeErrorVerdict` 为唯一判定函数；DTO 兼容词表 `EXTERNAL_ANSWER_VERDICTS`
+  （`correct` 等价 `complete`）仅允许在入口与持久化 schema 使用。
+- **列表字段归一**：判官的 `unsupportedClaims` / `missingFacts` / `gapFacts` 在两端统一
+  `normalizeJudgeStringList`：只保留字符串、`trim`、丢弃空串、去重、最多 10 条。
+- **旧函数 `answerAccuracy` 已废弃**：仅保留兼容读法，且不再把 `incomplete` 并入
+  `incorrect` 计数；新报告与对比必须使用 `verdictBreakdown`。
+
 ## 3. 依据分型
 
 每条回答按运行时记录分为，优先级 `fallback > tool > kb > none`：
@@ -192,6 +210,7 @@ summary 显式声明了异族基线时，服务端跳过对比（不产出 delta
 | v4（服务端对齐） | 服务端 `CURRENT_METRIC_SPEC_VERSION` 由 3 补齐为 4，与 `metrics-spec.mjs` 同源；本次未改任何指标口径，只修版本漂移。 |
 | v5 | 正确性判官改为证据感知：判官输入升级为 `judgeSpecVersion = v6`（`QUESTION / ANSWER / EXPECTED_ANSWER / REFERENCE_SOURCES / CITED_SOURCES`，golden 优先占预算、cited 精确 chunk 补充），提示词 `correctness-v2`；`expectedAnswer` 仍是唯一 ground truth，证据不能推翻预期答案；新增判官失败分类 `evidence_unavailable`（golden 请求但证据不可用，零模型调用）与 `network`；`REJUDGE_VERSION` 升为 `v5`。v4 及更早的 `kbAccuracy` 基线（含 metric 4 生产基线）与新口径**不可直接比较**，需用 `rejudge.mjs` 离线重判后再对照。 |
 | v6 | 权威关系翻转：知识库为唯一权威，`expectedAnswer` 降级为问题级参考/目标事实。新增 `judgeSpecVersion = v7`（复用 v6 格式与预算，独立版本/hash）、提示词 `correctness-v3` 与内置 `rag-answer-correctness` v3；正确性输出分层结论 `complete / incomplete / incorrect / reference_gap`（`incomplete` 不判 `incorrect`、不置 `faithful=false`；`reference_gap` 是成功判定）。新指标族 `answer_accuracy-v4`：`answerCompleteness`、`groundedCorrectRate`、独立 `faithfulness`、`kbGapCount` / `referenceGapRate`；`reference_gap`、`missing_reference`、`judge_error` 不进两个准确率分母。新增离线 golden 溯源审计脚本，输出 `kb_grounded` / `kb_gap` 清单而不改知识库文档或用例。旧族 `answer_accuracy-v3` / `kbAccuracy` 与新口径**不可直接比较**，历史运行不重算不混比。 |
+| v6（归一补齐） | 口径不变，补齐词表与字段归一：verdict 大小写/空白/别名统一解析（`correct → complete`、`reference gap → reference_gap`），未知 verdict 记录 `verdictWarning`；判官列表字段统一 trim/去空/去重/截断 10；服务端与 harness 共用同一归一规则；旧 `answerAccuracy` 修正不再并入 `incomplete` 并标记 `@deprecated`，新报告使用 `verdictBreakdown`。 |
 
 ## 6. 版本一致性检查
 

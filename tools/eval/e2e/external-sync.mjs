@@ -14,10 +14,12 @@
 
 import { classifyJudgeError } from "./judge.mjs";
 import {
-  JUDGE_FAILURE_KINDS,
-  METRIC_SPEC_VERSION,
+  EXTERNAL_ANSWER_VERDICTS,
+  isJudgeErrorVerdict,
+  normalizeExternalAnswerVerdict,
   verdictOf,
-} from "./metrics-spec.mjs";
+} from "./judge-normalization.mjs";
+import { JUDGE_FAILURE_KINDS, METRIC_SPEC_VERSION } from "./metrics-spec.mjs";
 
 export { classifyJudgeError };
 
@@ -308,19 +310,17 @@ export function summarizeExternalResults(
   results,
   { scope = "full", selectedCaseCount = null } = {},
 ) {
-  const counts = {
-    correct: 0,
-    incomplete: 0,
-    incorrect: 0,
-    reference_gap: 0,
-    judge_error: 0,
-  };
+  const counts = Object.fromEntries(
+    EXTERNAL_ANSWER_VERDICTS.map((verdict) => [verdict, 0]),
+  );
   let attempted = 0;
   let failures = 0;
   const kinds = new Map();
   for (const item of results ?? []) {
-    counts[item.answerVerdict] += 1;
-    if (item.answerVerdict !== "judge_error") {
+    const answerVerdict =
+      normalizeExternalAnswerVerdict(item.answerVerdict) ?? item.answerVerdict;
+    if (answerVerdict in counts) counts[answerVerdict] += 1;
+    if (!isJudgeErrorVerdict(answerVerdict)) {
       attempted += 1;
       continue;
     }

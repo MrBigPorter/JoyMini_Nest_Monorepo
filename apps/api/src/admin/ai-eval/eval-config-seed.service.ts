@@ -16,10 +16,19 @@ import {
 } from '@api/admin/rag/variable-mapping.definitions';
 import { EvalVariableMappingService } from './eval-variable-mapping.service';
 
+export interface SeedVersionDrift {
+  key: string;
+  version: number;
+  expectedHash: string;
+  actualHash: string;
+}
+
 export interface SeedReport {
   evaluators: number;
   createdVersions: number;
   reusedVersions: number;
+  /** 库中已有内置版本内容与代码常量不一致；按不可变契约只报告、不覆盖。 */
+  driftedVersions: SeedVersionDrift[];
 }
 
 /**
@@ -27,8 +36,9 @@ export interface SeedReport {
  *
  * 设计要点：
  * - 按 `(key, version)` 幂等：重复执行、多实例并发都不产生重复实体或版本。
- * - 版本内容不可变：已存在的版本不覆盖；若库中 prompt hash 与当前常量不一致，
- *   只记 WARN（说明有人改过文本却没升版本）。
+ * - 版本内容不可变：已存在的版本永远不覆盖（包括启动与修复入口）；
+ *   若库中 prompt hash 与当前常量不一致，只记 WARN 并在报告里列出漂移，
+ *   由开发者按新版本号追加内容，不原地修改历史版本。
  * - 启动时执行，失败只记 ERROR，不阻塞应用；管理端修复入口可手动重试。
  */
 @Injectable()
@@ -85,6 +95,7 @@ export class EvalConfigSeedService implements OnApplicationBootstrap {
   ): Promise<SeedReport> {
     let createdVersions = 0;
     let reusedVersions = 0;
+    const driftedVersions: SeedVersionDrift[] = [];
     const groups = new Map<string, BuiltinEvaluatorDefinition[]>();
     for (const definition of BUILTIN_EVALUATORS) {
       const list = groups.get(definition.key) ?? [];
@@ -100,12 +111,13 @@ export class EvalConfigSeedService implements OnApplicationBootstrap {
       let defaultVersionId: string | null = null;
       let defaultVersion = -1;
       for (const definition of definitions) {
-        const { version, created } = await this.ensureVersion(
+        const { version, created, drift } = await this.ensureVersion(
           evaluator.id,
           definition,
         );
         createdVersions += created ? 1 : 0;
         reusedVersions += created ? 0 : 1;
+        if (drift) driftedVersions.push(drift);
         if (definition.version > defaultVersion) {
           defaultVersion = definition.version;
           defaultVersionId = version.id;
@@ -128,6 +140,7 @@ export class EvalConfigSeedService implements OnApplicationBootstrap {
       evaluators: groups.size,
       createdVersions,
       reusedVersions,
+      driftedVersions,
     };
   }
 
@@ -169,10 +182,17 @@ export class EvalConfigSeedService implements OnApplicationBootstrap {
     });
     if (existing) {
       if (existing.promptHash !== definition.promptHash) {
+        const drift: SeedVersionDrift = {
+          key: definition.key,
+          version: definition.version,
+          expectedHash: definition.promptHash,
+          actualHash: existing.promptHash,
+        };
         this.logger.warn(
           `内置判官 ${definition.key} v${definition.version} 的 promptHash 与代码常量不一致：` +
-            '内容不可原地修改，请新增版本而不是改文本',
+            '按不可变契约不覆盖已有版本；请提升版本号追加新版本，而非修改旧文本',
         );
+        return { version: existing, created: false, drift };
       }
       return { version: existing, created: false };
     }

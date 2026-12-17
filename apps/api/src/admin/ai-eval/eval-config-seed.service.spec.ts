@@ -76,9 +76,12 @@ function makeFakePrisma() {
 describe('EvalConfigSeedService', () => {
   it('空库首次写入两个内置判官，正确性预置 v1/v2/v3 并激活 v3', async () => {
     const prisma = makeFakePrisma();
-    const service = new EvalConfigSeedService(prisma as any, {
-      ensureBuiltin: jest.fn(),
-    } as any);
+    const service = new EvalConfigSeedService(
+      prisma as any,
+      {
+        ensureBuiltin: jest.fn(),
+      } as any,
+    );
 
     const report = await service.seedBuiltinEvaluators();
 
@@ -137,9 +140,12 @@ describe('EvalConfigSeedService', () => {
       where: { id: evaluator.id },
       data: { activeVersionId: v1.id },
     });
-    const service = new EvalConfigSeedService(prisma as any, {
-      ensureBuiltin: jest.fn(),
-    } as any);
+    const service = new EvalConfigSeedService(
+      prisma as any,
+      {
+        ensureBuiltin: jest.fn(),
+      } as any,
+    );
 
     const report = await service.seedBuiltinEvaluators();
 
@@ -159,9 +165,12 @@ describe('EvalConfigSeedService', () => {
 
   it('重复执行不新增实体或版本', async () => {
     const prisma = makeFakePrisma();
-    const service = new EvalConfigSeedService(prisma as any, {
-      ensureBuiltin: jest.fn(),
-    } as any);
+    const service = new EvalConfigSeedService(
+      prisma as any,
+      {
+        ensureBuiltin: jest.fn(),
+      } as any,
+    );
 
     await service.seedBuiltinEvaluators();
     const second = await service.seedBuiltinEvaluators();
@@ -174,20 +183,26 @@ describe('EvalConfigSeedService', () => {
 
   it('两个实例并发执行仍只有两个 evaluator、四个内置版本', async () => {
     const prisma = makeFakePrisma();
-    const a = new EvalConfigSeedService(prisma as any, {
-      ensureBuiltin: jest.fn(),
-    } as any);
-    const b = new EvalConfigSeedService(prisma as any, {
-      ensureBuiltin: jest.fn(),
-    } as any);
+    const a = new EvalConfigSeedService(
+      prisma as any,
+      {
+        ensureBuiltin: jest.fn(),
+      } as any,
+    );
+    const b = new EvalConfigSeedService(
+      prisma as any,
+      {
+        ensureBuiltin: jest.fn(),
+      } as any,
+    );
 
     await Promise.all([a.seedBuiltinEvaluators(), b.seedBuiltinEvaluators()]);
 
     expect(prisma.evaluators.size).toBe(2);
     expect(prisma.versions.size).toBe(4);
-    expect(
-      [...prisma.versions.values()].map((v) => v.version).sort(),
-    ).toEqual([1, 1, 2, 3]);
+    expect([...prisma.versions.values()].map((v) => v.version).sort()).toEqual([
+      1, 1, 2, 3,
+    ]);
   });
 
   it('种子里的 prompt hash 与运行时文本复算值一致', () => {
@@ -212,10 +227,10 @@ describe('EvalConfigSeedService', () => {
     expect(correctnessV1?.promptHash).toBe(
       sha256(CORRECTNESS_V1_SYSTEM_PROMPT),
     );
-    expect(correctnessV2?.promptHash).toBe(
-      sha256(CORRECTNESS_SYSTEM_PROMPT),
+    expect(correctnessV2?.promptHash).toBe(sha256(CORRECTNESS_SYSTEM_PROMPT));
+    expect(correctnessV3?.promptHash).toBe(
+      sha256(CORRECTNESS_V3_SYSTEM_PROMPT),
     );
-    expect(correctnessV3?.promptHash).toBe(sha256(CORRECTNESS_V3_SYSTEM_PROMPT));
     expect(JUDGE_PROMPT_VERSION).toBe('strict-v2');
     expect(CORRECTNESS_V1_PROMPT_VERSION).toBe('correctness-v1');
     expect(CORRECTNESS_PROMPT_VERSION).toBe('correctness-v2');
@@ -225,11 +240,51 @@ describe('EvalConfigSeedService', () => {
     );
   });
 
+  it('已有内置版本 hash 漂移时只报告漂移、不原地覆盖', async () => {
+    const prisma = makeFakePrisma();
+    const service = new EvalConfigSeedService(
+      prisma as any,
+      {
+        ensureBuiltin: jest.fn(),
+      } as any,
+    );
+    await service.seedBuiltinEvaluators();
+
+    const correctness = prisma.evaluators.get('rag-answer-correctness');
+    const v3Key = `${correctness.id}:3`;
+    const before = { ...prisma.versions.get(v3Key) };
+    prisma.versions.set(v3Key, {
+      ...before,
+      promptHash: '0'.repeat(64),
+      promptTemplate: 'stale text',
+    });
+
+    const report = await service.seedBuiltinEvaluators({ activate: true });
+
+    expect(report.createdVersions).toBe(0);
+    expect(report.driftedVersions).toEqual([
+      expect.objectContaining({
+        key: 'rag-answer-correctness',
+        version: 3,
+        expectedHash: before.promptHash,
+        actualHash: '0'.repeat(64),
+      }),
+    ]);
+    const after = prisma.versions.get(v3Key);
+    expect(after.promptHash).toBe('0'.repeat(64));
+    expect(after.promptTemplate).toBe('stale text');
+    // 没有 version.update 调用入口 / 内容保持不变，符合不可变版本契约。
+    expect(correctness.activeVersionId).toBe(before.id);
+  });
+
   it('已停用的内置判官在启动种子时不自动恢复，修复入口显式恢复', async () => {
     const prisma = makeFakePrisma();
-    const service = new EvalConfigSeedService(prisma as any, {
-      ensureBuiltin: jest.fn(),
-    } as any);
+    const service = new EvalConfigSeedService(
+      prisma as any,
+      {
+        ensureBuiltin: jest.fn(),
+      } as any,
+    );
     await service.seedBuiltinEvaluators();
 
     for (const row of prisma.evaluators.values()) {
