@@ -577,7 +577,7 @@ describe('AiEvalDatasetService', () => {
       .mockResolvedValueOnce(makeRun('STORED', cases, 'baseline-ext'))
       .mockResolvedValueOnce({
         // 外部族的同名 key 是准确率，拿来当任务通过率基线会算出假的 delta。
-        summary: { metricFamily: 'answer_accuracy-v3', accuracy: 0.9 },
+        summary: { metricFamily: 'answer_accuracy-v4', accuracy: 0.9 },
         results: [{ caseId: 'c1', verdict: null }],
       });
     judge.judge.mockResolvedValue(verdictOf('solved'));
@@ -2728,7 +2728,7 @@ describe('AiEvalDatasetService', () => {
           datasetId: 'ds-1',
           baselineRunId: 'run-2',
           mode: 'EXTERNAL',
-          summary: { metricFamily: 'answer_accuracy-v3' },
+          summary: { metricFamily: 'answer_accuracy-v4' },
           results: currentResults,
         })
         .mockResolvedValueOnce({
@@ -2736,7 +2736,7 @@ describe('AiEvalDatasetService', () => {
           datasetId: 'ds-1',
           mode: 'EXTERNAL',
           createdAt: new Date('2026-11-02T00:00:00Z'),
-          summary: { metricFamily: 'answer_accuracy-v3' },
+          summary: { metricFamily: 'answer_accuracy-v4' },
           results: [
             answerResult('c-new', 'correct'),
             answerResult('c-regressed', 'correct'),
@@ -2780,7 +2780,7 @@ describe('AiEvalDatasetService', () => {
       const diff = await service.getRunDiff('run-3');
 
       expect(diff.baselineRunId).toBe('run-2');
-      expect(diff.metricFamily).toBe('answer_accuracy-v3');
+      expect(diff.metricFamily).toBe('answer_accuracy-v4');
       expect(diff.counts!).toEqual({
         newFailure: 1,
         fixed: 1,
@@ -2816,7 +2816,7 @@ describe('AiEvalDatasetService', () => {
         datasetId: 'ds-1',
         baselineRunId: 'run-2',
         mode: 'EXTERNAL',
-        summary: { metricFamily: 'answer_accuracy-v3' },
+        summary: { metricFamily: 'answer_accuracy-v4' },
         results: [],
       });
 
@@ -2832,7 +2832,7 @@ describe('AiEvalDatasetService', () => {
         datasetId: 'ds-1',
         baselineRunId: null,
         mode: 'EXTERNAL',
-        summary: { metricFamily: 'answer_accuracy-v3' },
+        summary: { metricFamily: 'answer_accuracy-v4' },
       });
 
       await expect(service.getRunDiff('run-3')).rejects.toThrow(
@@ -2848,13 +2848,13 @@ describe('AiEvalDatasetService', () => {
           datasetId: 'ds-1',
           baselineRunId: 'run-2',
           mode: 'EXTERNAL',
-          summary: { metricFamily: 'answer_accuracy-v3' },
+          summary: { metricFamily: 'answer_accuracy-v4' },
         })
         .mockResolvedValueOnce({
           id: 'run-2',
           datasetId: 'ds-2',
           mode: 'EXTERNAL',
-          summary: { metricFamily: 'answer_accuracy-v3' },
+          summary: { metricFamily: 'answer_accuracy-v4' },
           results: [],
         });
 
@@ -3035,7 +3035,7 @@ describe('AiEvalDatasetService', () => {
         id: 'run-cal',
         datasetId: 'ds-ext',
         mode: 'EXTERNAL',
-        summary: { metricFamily: 'answer_accuracy-v3' },
+        summary: { metricFamily: 'answer_accuracy-v4' },
         results: [
           ...Array.from({ length: 20 }, (_, i) => ({
             caseId: `c${i}`,
@@ -3076,7 +3076,7 @@ describe('AiEvalDatasetService', () => {
 
       const calibration = await service.getRunCalibration('run-cal');
 
-      expect(calibration.metricFamily).toBe('answer_accuracy-v3');
+      expect(calibration.metricFamily).toBe('answer_accuracy-v4');
       expect(calibration.status).toBe('ok');
       expect(calibration.n).toBe(22);
       expect(calibration.unavailable).toBe(1);
@@ -3098,7 +3098,7 @@ describe('AiEvalDatasetService', () => {
         id: 'run-cal',
         datasetId: 'ds-ext',
         mode: 'EXTERNAL',
-        summary: { metricFamily: 'answer_accuracy-v3' },
+        summary: { metricFamily: 'answer_accuracy-v4' },
         results: Array.from({ length: 20 }, (_, i) => ({
           caseId: `c${i}`,
           verdict: null,
@@ -3394,7 +3394,7 @@ describe('AiEvalDatasetService', () => {
         {
           id: 'run-ext',
           mode: 'EXTERNAL',
-          summary: { metricFamily: 'answer_accuracy-v3' },
+          summary: { metricFamily: 'answer_accuracy-v4' },
         },
       ]);
       prisma.aiEvalResult.findMany.mockResolvedValueOnce([
@@ -3414,7 +3414,7 @@ describe('AiEvalDatasetService', () => {
 
       expect(calibration.groups).toHaveLength(2);
       expect(calibration.groups.map((group) => group.metricFamily)).toEqual([
-        'answer_accuracy-v3',
+        'answer_accuracy-v4',
         'verdict3',
       ]);
       for (const group of calibration.groups) {
@@ -3709,7 +3709,7 @@ describe('AiEvalDatasetService', () => {
         ids.map((id) =>
           sampleResult(id, 1, null, { answerVerdict: 'correct' }),
         ),
-        'answer_accuracy-v3',
+        'answer_accuracy-v4',
       );
       prisma.aiEvalCase.findMany.mockResolvedValueOnce(
         ids.map((id) => ({ sourceConversationId: id, sourceTurn: 1 })),
@@ -3722,7 +3722,7 @@ describe('AiEvalDatasetService', () => {
 
       expect(calibration).toMatchObject({
         status: 'ok',
-        metricFamily: 'answer_accuracy-v3',
+        metricFamily: 'answer_accuracy-v4',
         n: 20,
         humanPassRate: 100,
         judgePassRate: 100,
@@ -4425,7 +4425,7 @@ describe('AiEvalDatasetService · getRunDiff 可比性与抖动', () => {
     variableMappingVersionId: 'mapv-3',
     datasetSnapshot: { hash: 'fp-1' },
     startedAt: new Date('2026-11-03T00:00:00Z'),
-    summary: { metricFamily: 'answer_accuracy-v3', metricSpecVersion: '3' },
+    summary: { metricFamily: 'answer_accuracy-v4', metricSpecVersion: '3' },
     results: [],
     ...overrides,
   });
@@ -4481,7 +4481,7 @@ describe('AiEvalDatasetService · getRunDiff 可比性与抖动', () => {
     [
       'metricSpecVersion',
       {
-        summary: { metricFamily: 'answer_accuracy-v3', metricSpecVersion: '4' },
+        summary: { metricFamily: 'answer_accuracy-v4', metricSpecVersion: '4' },
       },
       'metricSpecVersion mismatch',
     ],

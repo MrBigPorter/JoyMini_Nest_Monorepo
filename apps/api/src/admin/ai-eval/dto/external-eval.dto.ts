@@ -16,7 +16,18 @@ import {
 } from 'class-validator';
 import { EVAL_CASE_LIMITS } from './eval-input.validators';
 
-export const ANSWER_VERDICTS = ['correct', 'incorrect', 'judge_error'] as const;
+export const ANSWER_VERDICTS = [
+  /**
+   * complete：覆盖 KB 可支持的必答事实（历史外部结果写作 correct，二者等价）。
+   */
+  'correct',
+  /** incomplete：回答忠实、无矛盾，但漏掉 KB 可支持的必答事实。 */
+  'incomplete',
+  'incorrect',
+  /** reference_gap：目标事实在知识库无出处，不算回答错误也不算判官失败。 */
+  'reference_gap',
+  'judge_error',
+] as const;
 export const GROUNDING_KINDS = [
   'kb',
   'tool',

@@ -11,6 +11,8 @@ import {
   BUILTIN_JUDGE_INPUT_MAPPING_KEY,
   BUILTIN_JUDGE_INPUT_MAPPING_V6,
   BUILTIN_JUDGE_INPUT_MAPPING_V6_KEY,
+  BUILTIN_JUDGE_INPUT_MAPPING_V7,
+  BUILTIN_JUDGE_INPUT_MAPPING_V7_KEY,
 } from '@api/admin/rag/variable-mapping.definitions';
 import { EvalVariableMappingService } from './eval-variable-mapping.service';
 
@@ -55,7 +57,7 @@ export class EvalConfigSeedService implements OnApplicationBootstrap {
     }
   }
 
-  /** 幂等写入内置判官输入变量映射 `judge-input-v5` 与 `judge-input-v6`。 */
+  /** 幂等写入内置判官输入变量映射 `judge-input-v5` / `v6` / `v7`。 */
   async seedBuiltinVariableMapping(
     options: { activate?: boolean } = {},
   ): Promise<{ created: boolean }> {
@@ -69,7 +71,12 @@ export class EvalConfigSeedService implements OnApplicationBootstrap {
       BUILTIN_JUDGE_INPUT_MAPPING_V6,
       options,
     );
-    return { created: v5.created || v6.created };
+    const v7 = await this.variableMappingService.ensureBuiltin(
+      BUILTIN_JUDGE_INPUT_MAPPING_V7_KEY,
+      BUILTIN_JUDGE_INPUT_MAPPING_V7,
+      options,
+    );
+    return { created: v5.created || v6.created || v7.created };
   }
 
   /** 幂等写入全部内置判官，返回本次实际新建的版本数。 */

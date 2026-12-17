@@ -44,10 +44,16 @@ export function rawOutputText(raw: unknown): string {
  * 不开严格模式拒绝未知字段。裁剪与兜底仍由后处理完成，schema 不改变业务语义。
  */
 export const FAITHFULNESS_JUDGE_SCHEMA = z.object({
-  faithful: z.boolean(),
+  // 严格忠实度判官与旧正确性判官返回布尔；correctness-v3 返回分层 verdict。
+  faithful: z.boolean().optional(),
+  verdict: z
+    .enum(['complete', 'incomplete', 'incorrect', 'reference_gap'])
+    .optional(),
   score: z.union([z.number(), z.string()]).optional(),
   reason: z.string().optional(),
   unsupportedClaims: z.array(z.string()).optional(),
+  missingFacts: z.array(z.string()).optional(),
+  gapFacts: z.array(z.string()).optional(),
 });
 
 /**

@@ -33,11 +33,27 @@ import { resolveJudgeEvidence } from './judge-evidence';
 export type { JudgeSource };
 
 /** 单次判官尝试。`faithful: null` 表示这次尝试失败（见 errorKind）。 */
+export type CorrectnessVerdict =
+  | 'complete'
+  | 'incomplete'
+  | 'incorrect'
+  | 'reference_gap';
+
+const CORRECTNESS_VERDICTS: readonly CorrectnessVerdict[] = [
+  'complete',
+  'incomplete',
+  'incorrect',
+  'reference_gap',
+];
+
 export interface FaithfulnessAttempt {
   faithful: boolean | null;
+  verdict?: CorrectnessVerdict;
   score: number | null;
   reason: string;
   unsupportedClaims?: string[];
+  missingFacts?: string[];
+  gapFacts?: string[];
   error?: string;
   errorKind?: JudgeErrorKind;
   /** 截断后的原始输出（成功与解析失败都保留），供留痕复盘。 */
@@ -47,10 +63,16 @@ export interface FaithfulnessAttempt {
 }
 
 export interface FaithfulnessResult {
-  /** null 表示「判官没能给出判定」，与 `faithful:false`（回答有错）不是一回事。 */
+  /** null 表示「判官没能给出判定」，与 `faithful:false`（回答有错）不是一回事；reference_gap 也为 null 且不是失败。 */
   faithful: boolean | null;
+  /** correctness-v3 分层结论；旧判官不填。 */
+  verdict?: CorrectnessVerdict;
   score: number | null;
   unsupportedClaims: string[];
+  /** incomplete 时缺失的必答事实（correctness-v3）。 */
+  missingFacts?: string[];
+  /** reference_gap 时知识库无出处的目标事实（correctness-v3）。 */
+  gapFacts?: string[];
   reason: string;
   error?: string;
   /** 仅 `faithful === null` 时出现：判官失败或该用例不判答案准确性。 */
@@ -114,10 +136,17 @@ export interface FaithfulnessJudgeParams {
   expectedAnswer?: string | null;
   /** 重复判定次数；不传读 EVAL_JUDGE_REPEATS，默认 3。 */
   repeats?: number;
+  /** 显式指定输入规范版本（离线重判/审计用）；不传读 EVAL_JUDGE_SPEC。 */
+  judgeSpecVersion?: string;
 }
 
-/** 判定口径：A 忠实度看来源，B 正确性看预期答案。 */
-export type JudgePromptKind = 'faithfulness' | 'correctness' | 'correctness-v1' | 'correctness-v2';
+/** 判定口径：A 忠实度看来源，B 正确性看预期答案 / 知识库权威。 */
+export type JudgePromptKind =
+  | 'faithfulness'
+  | 'correctness'
+  | 'correctness-v1'
+  | 'correctness-v2'
+  | 'correctness-v3';
 
 /** 响应里的参照物类型；来源口径（旧调用方）不填。 */
 export type JudgeReferenceKind = 'expected_answer' | 'missing';
@@ -146,6 +175,8 @@ export {
   CORRECTNESS_V1_PROMPT_VERSION,
   CORRECTNESS_V1_SYSTEM_PROMPT,
   CORRECTNESS_SYSTEM_PROMPT,
+  CORRECTNESS_V3_PROMPT_VERSION,
+  CORRECTNESS_V3_SYSTEM_PROMPT,
   JUDGE_PROMPT_VERSION,
   JUDGE_SYSTEM_PROMPT,
   correctnessPromptForSpecVersion,
@@ -156,6 +187,8 @@ import {
   CORRECTNESS_SYSTEM_PROMPT,
   CORRECTNESS_V1_PROMPT_VERSION,
   CORRECTNESS_V1_SYSTEM_PROMPT,
+  CORRECTNESS_V3_PROMPT_VERSION,
+  CORRECTNESS_V3_SYSTEM_PROMPT,
   JUDGE_PROMPT_VERSION,
   JUDGE_SYSTEM_PROMPT,
   correctnessPromptForSpecVersion,
@@ -163,37 +196,70 @@ import {
 
 type ParsedFaithfulness = Pick<
   FaithfulnessResult,
-  'faithful' | 'score' | 'unsupportedClaims' | 'reason'
+  | 'faithful'
+  | 'verdict'
+  | 'score'
+  | 'unsupportedClaims'
+  | 'missingFacts'
+  | 'gapFacts'
+  | 'reason'
 >;
 
 /**
  * 把「已解析成对象」的判官结果收敛到统一形状。
  * 文本解析与结构化解析共用，避免两条路对分值/声明的处理漂移。
  */
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value
+        .filter((item: unknown): item is string => typeof item === 'string')
+        .slice(0, 10)
+    : [];
+}
+
 export function normalizeFaithfulnessVerdict(
   value: unknown,
 ): ParsedFaithfulness | null {
   if (!value || typeof value !== 'object') return null;
   const parsed = value as Record<string, unknown>;
-  if (typeof parsed.faithful !== 'boolean') return null;
+  const rawVerdict = parsed.verdict;
+  const verdict =
+    typeof rawVerdict === 'string' &&
+    (CORRECTNESS_VERDICTS as readonly string[]).includes(rawVerdict)
+      ? (rawVerdict as CorrectnessVerdict)
+      : undefined;
+  const explicitFaithful =
+    typeof parsed.faithful === 'boolean' ? parsed.faithful : undefined;
+  if (verdict === undefined && explicitFaithful === undefined) return null;
+
+  // correctness-v3 以 verdict 为准；旧判官只看布尔 faithful。
+  // incomplete 不是错误（不是 incorrect，也不标 faithful=false）；只有 incorrect 判 false。
+  const faithful =
+    verdict === undefined
+      ? explicitFaithful!
+      : verdict === 'complete'
+        ? true
+        : verdict === 'incorrect'
+          ? false
+          : null;
 
   const rawScore = Number(parsed.score);
   const score = Number.isFinite(rawScore)
     ? Math.max(0, Math.min(1, rawScore))
-    : parsed.faithful
+    : faithful
       ? 1
       : 0;
 
-  const unsupportedClaims = Array.isArray(parsed.unsupportedClaims)
-    ? parsed.unsupportedClaims
-        .filter((claim: unknown) => typeof claim === 'string')
-        .slice(0, 10)
-    : [];
+  const unsupportedClaims = stringList(parsed.unsupportedClaims);
+  const missingFacts = stringList(parsed.missingFacts);
+  const gapFacts = stringList(parsed.gapFacts);
 
   return {
-    faithful: parsed.faithful,
+    faithful,
+    ...(verdict !== undefined ? { verdict } : {}),
     score: Number(score.toFixed(2)),
     unsupportedClaims,
+    ...(verdict !== undefined ? { missingFacts, gapFacts } : {}),
     reason: typeof parsed.reason === 'string' ? parsed.reason : '',
   };
 }
@@ -238,10 +304,12 @@ export class RagFaithfulnessService {
   private readonly chain;
   private readonly correctnessChain;
   private readonly correctnessV1Chain;
+  private readonly correctnessV3Chain;
   private readonly structuredEnabled: boolean;
   private readonly structuredChain?: StructuredJudgeChain;
   private readonly structuredCorrectnessChain?: StructuredJudgeChain;
   private readonly structuredCorrectnessV1Chain?: StructuredJudgeChain;
+  private readonly structuredCorrectnessV3Chain?: StructuredJudgeChain;
 
   constructor(
     private readonly configService: ConfigService,
@@ -257,6 +325,10 @@ export class RagFaithfulnessService {
     this.correctnessV1Chain = this.buildChain(
       model,
       CORRECTNESS_V1_SYSTEM_PROMPT,
+    );
+    this.correctnessV3Chain = this.buildChain(
+      model,
+      CORRECTNESS_V3_SYSTEM_PROMPT,
     );
 
     // 必须显式 jsonMode：@langchain/openai 对非 gpt 模型默认用 jsonSchema，
@@ -276,6 +348,10 @@ export class RagFaithfulnessService {
       this.structuredCorrectnessV1Chain = this.buildStructuredChain(
         model,
         CORRECTNESS_V1_SYSTEM_PROMPT,
+      );
+      this.structuredCorrectnessV3Chain = this.buildStructuredChain(
+        model,
+        CORRECTNESS_V3_SYSTEM_PROMPT,
       );
     }
   }
@@ -311,7 +387,8 @@ export class RagFaithfulnessService {
 
   async judge(params: FaithfulnessJudgeParams): Promise<FaithfulnessResult> {
     const specVersion = resolveJudgeSpecVersion(
-      this.configService.get<string>('EVAL_JUDGE_SPEC'),
+      params.judgeSpecVersion ??
+        this.configService.get<string>('EVAL_JUDGE_SPEC'),
     );
     const expectedAnswer =
       typeof params.expectedAnswer === 'string' &&
@@ -325,18 +402,18 @@ export class RagFaithfulnessService {
       (params.citedDocIds?.length ?? 0) > 0 ||
       (params.citedChunkIds?.length ?? 0) > 0;
 
-    // v5/v6 correctness：有预期答案即走正确性口径；v6 额外装配角色证据。
+    // v5–v7 correctness：有预期答案即走正确性口径；v6/v7 额外装配角色证据。
     if (
-      (specVersion === 'v5' || specVersion === 'v6') &&
+      (specVersion === 'v5' || specVersion === 'v6' || specVersion === 'v7') &&
       expectedAnswer
     ) {
       return this.judgeCorrectness(params, expectedAnswer, specVersion);
     }
 
-    // v5/v6 下按 docId/chunkId 发起、却没有预期答案：用例缺参照物，
+    // v5–v7 下按 docId/chunkId 发起、却没有预期答案：用例缺参照物，
     // 既不是判官失败也不是回答错误，直接标 missing_reference。
     if (
-      (specVersion === 'v5' || specVersion === 'v6') &&
+      (specVersion === 'v5' || specVersion === 'v6' || specVersion === 'v7') &&
       !hasSources &&
       hasReferenceInputs
     ) {
@@ -404,12 +481,14 @@ export class RagFaithfulnessService {
     const promptTarget: JudgePromptKind =
       prompt.version === CORRECTNESS_V1_PROMPT_VERSION
         ? 'correctness-v1'
-        : 'correctness-v2';
+        : prompt.version === CORRECTNESS_V3_PROMPT_VERSION
+          ? 'correctness-v3'
+          : 'correctness-v2';
     let judgeInput: ReturnType<typeof buildJudgeInput>;
     let evidenceRoles: { golden: number; cited: number } | undefined;
     let missingCitedSources: number | undefined;
 
-    if (specVersion === 'v6') {
+    if (specVersion === 'v6' || specVersion === 'v7') {
       const evidence = await resolveJudgeEvidence(this.ragService, params);
       if (evidence.goldenRequested && evidence.golden.length === 0) {
         return this.evidenceUnavailableResult(specVersion);
@@ -579,17 +658,21 @@ export class RagFaithfulnessService {
   ): Promise<{ raw: string; parsed: ParsedFaithfulness | null }> {
     const callbacks = [usage];
     const structuredChain =
-      promptKind === 'correctness' || promptKind === 'correctness-v2'
-        ? this.structuredCorrectnessChain
-        : promptKind === 'correctness-v1'
-          ? this.structuredCorrectnessV1Chain
-          : this.structuredChain;
+      promptKind === 'correctness-v3'
+        ? this.structuredCorrectnessV3Chain
+        : promptKind === 'correctness' || promptKind === 'correctness-v2'
+          ? this.structuredCorrectnessChain
+          : promptKind === 'correctness-v1'
+            ? this.structuredCorrectnessV1Chain
+            : this.structuredChain;
     const textChain =
-      promptKind === 'correctness' || promptKind === 'correctness-v2'
-        ? this.correctnessChain
-        : promptKind === 'correctness-v1'
-          ? this.correctnessV1Chain
-          : this.chain;
+      promptKind === 'correctness-v3'
+        ? this.correctnessV3Chain
+        : promptKind === 'correctness' || promptKind === 'correctness-v2'
+          ? this.correctnessChain
+          : promptKind === 'correctness-v1'
+            ? this.correctnessV1Chain
+            : this.chain;
     if (this.structuredEnabled && structuredChain) {
       try {
         const result = await structuredChain.invoke({ input }, { callbacks });
@@ -637,20 +720,36 @@ export class RagFaithfulnessService {
       usage: LlmUsageSnapshot;
     },
   ): FaithfulnessResult {
+    const voteKey = (attempt: FaithfulnessAttempt): string | null =>
+      attempt.verdict !== undefined
+        ? attempt.verdict
+        : attempt.faithful !== null
+          ? String(attempt.faithful)
+          : null;
+    // reference_gap 的 faithful 为 null，但它是成功判定，不是判官失败。
     const successes = attempts.filter(
-      (attempt): attempt is FaithfulnessAttempt & { faithful: boolean } =>
-        attempt.faithful !== null,
+      (attempt): attempt is FaithfulnessAttempt => voteKey(attempt) !== null,
     );
-    const failures = attempts.filter((attempt) => attempt.faithful === null);
-    const trueVotes = successes.filter((attempt) => attempt.faithful).length;
-    const falseVotes = successes.length - trueVotes;
-    const majority =
-      trueVotes > falseVotes ? true : falseVotes > trueVotes ? false : null;
+    const failures = attempts.filter((attempt) => voteKey(attempt) === null);
+    const counts = new Map<string, number>();
+    for (const attempt of successes) {
+      const key = voteKey(attempt)!;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    let majorityKey: string | null = null;
+    let majorityVotes = 0;
+    for (const [key, count] of counts.entries()) {
+      if (count > majorityVotes) {
+        majorityKey = key;
+        majorityVotes = count;
+      }
+    }
+    if (successes.length > 0 && majorityVotes * 2 <= successes.length) {
+      majorityKey = null;
+    }
     const judgeAgreement =
       successes.length > 0
-        ? Math.round(
-            (Math.max(trueVotes, falseVotes) / successes.length) * 100,
-          ) / 100
+        ? Math.round((majorityVotes / successes.length) * 100) / 100
         : 0;
 
     const common = {
@@ -703,7 +802,7 @@ export class RagFaithfulnessService {
       };
     }
 
-    if (majority === null) {
+    if (majorityKey === null) {
       return {
         ...common,
         faithful: null,
@@ -718,12 +817,19 @@ export class RagFaithfulnessService {
       };
     }
 
-    const winner = successes.find((attempt) => attempt.faithful === majority)!;
+    const winner = successes.find(
+      (attempt) => voteKey(attempt) === majorityKey,
+    )!;
     return {
       ...common,
       faithful: winner.faithful,
+      ...(winner.verdict !== undefined ? { verdict: winner.verdict } : {}),
       score: winner.score,
       unsupportedClaims: winner.unsupportedClaims ?? [],
+      ...(winner.missingFacts !== undefined
+        ? { missingFacts: winner.missingFacts }
+        : {}),
+      ...(winner.gapFacts !== undefined ? { gapFacts: winner.gapFacts } : {}),
       reason: winner.reason,
       rawOutput: winner.rawOutput ?? null,
       rawTruncated: winner.rawTruncated ?? false,
@@ -782,7 +888,7 @@ export class RagFaithfulnessService {
     // 已被精确 chunk 覆盖的文档不再整篇展开，否则 v4 会退化成 v3。
     const coveredDocIdSet = new Set<string>();
     if (
-      (specVersion === 'v4' || specVersion === 'v6') &&
+      (specVersion === 'v4' || specVersion === 'v6' || specVersion === 'v7') &&
       preciseChunkIds.length > 0
     ) {
       const chunks = await this.ragService

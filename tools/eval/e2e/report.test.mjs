@@ -285,8 +285,15 @@ test("renderSummary：v3 主口径、严格诊断与判官一致性三行并列"
     cases: [merged, split],
   });
 
-  // 主 kbAccuracy 用合并口径（两条都 faithful）
-  assert.match(text, /kbAccuracy（kb 组，只算判得动的） \| 2\/2 = 100\.0%/);
+  // 主口径 answer_accuracy-v4：两条 complete
+  assert.match(
+    text,
+    /知识问答 · answerCompleteness（complete\/\(complete\+incomplete\)） \| 2\/2 = 100\.0%/,
+  );
+  assert.match(
+    text,
+    /知识问答 · groundedCorrectRate（complete\/\(complete\+incomplete\+incorrect\)） \| 2\/2 = 100\.0%/,
+  );
   // 严格诊断只统计有 strictAgreement 的 1 条
   assert.match(text, /严格口径诊断.*0\/1 = 0\.0%/);
   // 一致性：两条都有 ≥2 次成功，只有一条全票一致
@@ -674,7 +681,10 @@ test("renderSummary：输出结论表、动作明细与判定口径", () => {
 
   assert.match(text, /# 真实账号端到端 AI 客服验收/);
   assert.match(text, /知识问答 · 有回复 \| 1\/1 = 100\.0%/);
-  assert.match(text, /知识问答 · kbAccuracy（kb 组，只算判得动的） \| 1\/1 = 100\.0%/);
+  assert.match(
+    text,
+    /知识问答 · groundedCorrectRate（complete\/\(complete\+incomplete\+incorrect\)） \| 1\/1 = 100\.0%/,
+  );
   assert.match(text, /coupon_claim：续期到 \+30d/);
   assert.match(text, /忠实度（A）/);
   assert.match(text, /执行路径分组/);

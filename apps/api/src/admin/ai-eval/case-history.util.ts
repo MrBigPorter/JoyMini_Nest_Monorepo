@@ -19,12 +19,15 @@ export const CASE_DIFF_CLASSES = [
 
 export type CaseDiffClass = (typeof CASE_DIFF_CLASSES)[number];
 
-/** 外部 answer_accuracy：correct 通过，incorrect 失败，judge_error/空 未判定。 */
+/**
+ * 外部 answer_accuracy：correct（complete）通过，incomplete/incorrect 失败；
+ * reference_gap 是 KB 缺口，judge_error/空 是未判定。
+ */
 export function outcomeFromAnswerVerdict(
   verdict: string | null | undefined,
 ): CaseOutcome {
   if (verdict === 'correct') return 'pass';
-  if (verdict === 'incorrect') return 'fail';
+  if (verdict === 'incomplete' || verdict === 'incorrect') return 'fail';
   return 'undecided';
 }
 

@@ -13,7 +13,11 @@
  */
 
 import { classifyJudgeError } from "./judge.mjs";
-import { JUDGE_FAILURE_KINDS, METRIC_SPEC_VERSION } from "./metrics-spec.mjs";
+import {
+  JUDGE_FAILURE_KINDS,
+  METRIC_SPEC_VERSION,
+  verdictOf,
+} from "./metrics-spec.mjs";
 
 export { classifyJudgeError };
 
@@ -48,11 +52,29 @@ function verdict(result, reason, answerScore) {
   };
 }
 
+function incomplete(result, reason, answerScore) {
+  return {
+    ...result,
+    answerVerdict: "incomplete",
+    answerScore: answerScore ?? 0,
+    reason,
+  };
+}
+
 function incorrect(result, reason, answerScore) {
   return {
     ...result,
     answerVerdict: "incorrect",
     answerScore: answerScore ?? 0,
+    reason,
+  };
+}
+
+/** KB 缺口：成功判定，不算回答错误，也不算判官失败，不进准确率分母。 */
+function referenceGap(result, reason) {
+  return {
+    ...result,
+    answerVerdict: "reference_gap",
     reason,
   };
 }
@@ -94,11 +116,26 @@ function answerVerdictOf(base, judged, labels) {
   if (judged.applicable === false) {
     return notApplicable(base, reasonOf(judged) || labels.notApplicable);
   }
-  if (judged.faithful === true) {
+  // 分层结论优先；旧判官只有布尔 faithful，由 verdictOf 归一为 complete/incorrect。
+  const verdictKind = verdictOf(judged);
+  if (verdictKind === "complete") {
     return verdict(base, reasonOf(judged) || labels.faithful, judged.score);
   }
-  if (judged.faithful === false) {
+  if (verdictKind === "incomplete") {
+    return incomplete(
+      base,
+      reasonOf(judged) || labels.incomplete,
+      judged.score,
+    );
+  }
+  if (verdictKind === "incorrect") {
     return incorrect(base, reasonOf(judged) || labels.unfaithful, judged.score);
+  }
+  if (verdictKind === "reference_gap") {
+    return referenceGap(
+      base,
+      reasonOf(judged) || labels.referenceGap,
+    );
   }
   // 结构化失败类别：只要在既有枚举内就直接采用，不再从文本猜。
   if (judged.errorKind === "not_applicable") {
@@ -128,7 +165,9 @@ function knowledgeVerdict(base, item) {
     return answerVerdictOf(base, golden, {
       notApplicable: "golden_not_applicable",
       faithful: "golden_faithful",
+      incomplete: "golden_incomplete",
       unfaithful: "golden_unfaithful",
+      referenceGap: "golden_reference_gap",
       judgeError: "golden_judge_error",
       inconclusive: "golden_judge_inconclusive",
     });
@@ -139,7 +178,9 @@ function knowledgeVerdict(base, item) {
     return answerVerdictOf(base, faithfulness, {
       notApplicable: "judge_not_applicable",
       faithful: "faithful",
+      incomplete: "incomplete",
       unfaithful: "unfaithful",
+      referenceGap: "reference_gap",
       judgeError: "judge_error",
       inconclusive: "judge_inconclusive",
     });
@@ -190,7 +231,9 @@ function attemptsOf(item) {
     judgeAttempts: attempts.map((attempt, index) => ({
       attemptIndex: index,
       outcome:
-        attempt?.faithful === true || attempt?.faithful === false
+        verdictOf(attempt) !== null ||
+        attempt?.faithful === true ||
+        attempt?.faithful === false
           ? "success"
           : attempt?.errorKind === "output_format"
             ? "parse_failed"
@@ -265,7 +308,13 @@ export function summarizeExternalResults(
   results,
   { scope = "full", selectedCaseCount = null } = {},
 ) {
-  const counts = { correct: 0, incorrect: 0, judge_error: 0 };
+  const counts = {
+    correct: 0,
+    incomplete: 0,
+    incorrect: 0,
+    reference_gap: 0,
+    judge_error: 0,
+  };
   let attempted = 0;
   let failures = 0;
   const kinds = new Map();
@@ -281,7 +330,9 @@ export function summarizeExternalResults(
     failures += 1;
     kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
   }
-  const judged = counts.correct + counts.incorrect;
+  const judged = counts.correct + counts.incomplete + counts.incorrect;
+  const completenessBase = counts.correct + counts.incomplete;
+  const referenceGapBase = judged + counts.reference_gap;
   const total = results?.length ?? 0;
   // 判官稳定性：全票一致用例 / 有 ≥2 次成功判定的用例。
   const agreementRows = (results ?? []).filter(
@@ -297,7 +348,16 @@ export function summarizeExternalResults(
   return {
     total,
     correct: counts.correct,
+    incomplete: counts.incomplete,
     incorrect: counts.incorrect,
+    referenceGap: counts.reference_gap,
+    kbGapCount: counts.reference_gap,
+    answerCompleteness:
+      completenessBase > 0 ? round4(counts.correct / completenessBase) : null,
+    groundedCorrectRate:
+      judged > 0 ? round4(counts.correct / judged) : null,
+    referenceGapRate:
+      referenceGapBase > 0 ? round4(counts.reference_gap / referenceGapBase) : null,
     judgeError: counts.judge_error,
     accuracy: judged > 0 ? round4(counts.correct / judged) : null,
     // 覆盖率只看「有没有得到布尔判定」：分母是本次入库条数（含跳过与不适用），
@@ -326,7 +386,13 @@ export function compareSummaryWithRecord(local, record) {
   const fields = [
     "total",
     "correct",
+    "incomplete",
     "incorrect",
+    "referenceGap",
+    "kbGapCount",
+    "answerCompleteness",
+    "groundedCorrectRate",
+    "referenceGapRate",
     "judgeError",
     "accuracy",
     "judgedCases",

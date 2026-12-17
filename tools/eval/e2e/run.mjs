@@ -159,8 +159,8 @@ function gitInfo() {
  * - codeVersion：服务端 health 的 commitSha 优先（部署真值），其次
  *   `GIT_SHA`（CI 里没有 .git 也能记），最后本地 git sha
  * - gateMode：发布门禁当前模式（shadow 时数字与 enforce 不可直接对比）
- * - judgeSpecVersion：判官输入规范版本（v6 起默认；v1–v5 仅历史对照用）
- * - metricSpecVersion：指标定义版本（当前为 5，见 METRICS.md）
+ * - judgeSpecVersion：判官输入规范版本（v7 起默认，KB 为唯一权威；v1–v6 仅历史对照用）
+ * - metricSpecVersion：指标定义版本（当前为 6，见 METRICS.md）
  */
 export function buildRunMetadata({
   env = process.env,
@@ -172,13 +172,14 @@ export function buildRunMetadata({
     codeVersion:
       serverCommitSha || env.GIT_SHA || git.fullSha || git.sha || "unknown",
     gateMode: readEnv("AI_GROUNDING_GATE") || "shadow",
-    judgeSpecVersion: readEnv("EVAL_JUDGE_SPEC") || "v6",
+    judgeSpecVersion: readEnv("EVAL_JUDGE_SPEC") || "v7",
     metricSpecVersion: env.E2E_METRIC_SPEC_VERSION || HARNESS_METRIC_SPEC_VERSION,
   };
 }
 
-/** v6 起正确性提示词与输入规范版本配对；旧版本保持可重放。 */
+/** v7 起正确性提示词与输入规范版本配对；旧版本保持可重放。 */
 export function judgePromptVersionForSpec(specVersion) {
+  if (specVersion === "v7") return "correctness-v3";
   if (specVersion === "v6") return "correctness-v2";
   if (specVersion === "v5") return "correctness-v1";
   return null;
@@ -535,6 +536,7 @@ async function runKnowledgeCase(runtime, testCase, session) {
     testCase,
     rounds,
     judgeConcurrency: runtime.config.judgeConcurrency,
+    judgeSpecVersion: runtime.judgeSpecVersion,
   });
   return result;
 }
@@ -552,6 +554,7 @@ async function runMultiCase(runtime, testCase, session) {
     testCase,
     rounds,
     judgeConcurrency: runtime.config.judgeConcurrency,
+    judgeSpecVersion: runtime.judgeSpecVersion,
   });
   return result;
 }
@@ -1105,6 +1108,7 @@ export async function main(env = process.env) {
   }
 
   const runMetadata = buildRunMetadata({ env, serverCommitSha });
+  runtime.judgeSpecVersion = runMetadata.judgeSpecVersion;
   const resumeExpectedVersion = {
     judgeSpecVersion: runMetadata.judgeSpecVersion,
     metricSpecVersion: runMetadata.metricSpecVersion,
@@ -1325,6 +1329,9 @@ export async function main(env = process.env) {
         item.judge?.grounding?.kind === "kb" &&
         item.judge?.goldenAgreement?.applicable === true &&
         item.judge.goldenAgreement.faithful == null &&
+        !item.judge.goldenAgreement.verdict &&
+        item.judge.goldenAgreement.referenceKind !== "missing" &&
+        !item.judge.goldenAgreement.errorKind &&
         (item.expectedDocIds ?? []).length > 0,
     );
     for (const item of missing) {
@@ -1338,6 +1345,7 @@ export async function main(env = process.env) {
         expectedDocIds: item.expectedDocIds,
         citedDocIds: citedDocIdsFor(item.expectedDocIds, sources),
         citedChunkIds: citedChunkIdsFor(item.expectedDocIds, sources),
+        judgeSpecVersion: runtime.judgeSpecVersion,
       });
     }
     if (missing.length > 0) {

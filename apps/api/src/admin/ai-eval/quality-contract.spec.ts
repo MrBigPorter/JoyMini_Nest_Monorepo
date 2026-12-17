@@ -101,7 +101,7 @@ async function externalSummary(): Promise<Record<string, any>> {
       codeVersion: 'sha-abc',
       gateMode: 'shadow',
       judgeSpecVersion: 'task-judge-v2',
-      metricSpecVersion: '3',
+      metricSpecVersion: '6',
       scope: 'full',
     },
     [
@@ -134,7 +134,7 @@ describe('quality-contract 注册表', () => {
 
     it('外部 answer_accuracy 摘要的 key 全部已登记', async () => {
       const summary = await externalSummary();
-      expect(summary.metricFamily).toBe('answer_accuracy-v3');
+      expect(summary.metricFamily).toBe('answer_accuracy-v4');
       expect(summaryContractViolations(summary)).toEqual([]);
     });
 
@@ -147,7 +147,7 @@ describe('quality-contract 注册表', () => {
 
     it('每个族至少登记一个 key，且两族 key 集合不共用同名口径字段', () => {
       expect(Object.keys(SUMMARY_KEYS).sort()).toEqual(
-        ['answer_accuracy-v3', 'verdict3'].sort(),
+        ['answer_accuracy-v3', 'answer_accuracy-v4', 'verdict3'].sort(),
       );
       for (const keys of Object.values(SUMMARY_KEYS)) {
         expect(keys.length).toBeGreaterThan(0);
@@ -155,6 +155,7 @@ describe('quality-contract 注册表', () => {
       // 同名字段必须带族标识（metricFamily 两边都有）。
       expect(SUMMARY_KEYS.verdict3).toContain('metricFamily');
       expect(SUMMARY_KEYS['answer_accuracy-v3']).toContain('metricFamily');
+      expect(SUMMARY_KEYS['answer_accuracy-v4']).toContain('metricFamily');
     });
   });
 
@@ -167,11 +168,16 @@ describe('quality-contract 注册表', () => {
       const runtimeFamilies = entries
         .map(([, value]) => value.summaryFamily)
         .filter(
-          (value): value is 'verdict3' | 'answer_accuracy-v3' => value !== null,
+          (
+            value,
+          ): value is
+            | 'verdict3'
+            | 'answer_accuracy-v3'
+            | 'answer_accuracy-v4' => value !== null,
         );
       expect(new Set(runtimeFamilies).size).toBe(runtimeFamilies.length);
       expect(runtimeFamilies.sort()).toEqual(
-        ['answer_accuracy-v3', 'verdict3'].sort(),
+        ['answer_accuracy-v3', 'answer_accuracy-v4', 'verdict3'].sort(),
       );
     });
 
@@ -185,11 +191,11 @@ describe('quality-contract 注册表', () => {
       );
 
       const external = await externalSummary();
-      expect(METRIC_FAMILIES['answer_accuracy-v3'].summaryFamily).toBe(
+      expect(METRIC_FAMILIES['answer_accuracy-v4'].summaryFamily).toBe(
         external.metricFamily,
       );
       expect(external.metricSpecVersion).toBe(
-        METRIC_FAMILIES['answer_accuracy-v3'].summarySpecVersion,
+        METRIC_FAMILIES['answer_accuracy-v4'].summarySpecVersion,
       );
     });
 

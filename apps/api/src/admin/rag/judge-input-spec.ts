@@ -18,6 +18,8 @@
  * v6 起准确性判官改为证据感知：`EXPECTED_ANSWER` 仍是唯一 ground truth，
  * 另按角色附上 `REFERENCE_SOURCES`（golden 文档 chunk）与
  * `CITED_SOURCES`（回答实际引用 chunk），用于核验额外事实；golden 先占预算。
+ * v7 沿用 v6 的输入段落与证据预算，配合 correctness-v3：知识库是唯一权威，
+ * 预期答案降级为问题级参考与目标事实；版本号独立，避免与 v6 运行混同。
  */
 
 import { createHash } from 'node:crypto';
@@ -25,14 +27,15 @@ import { redactPiiText } from '@api/common/utils/pii-redaction';
 import {
   BUILTIN_JUDGE_INPUT_MAPPING,
   BUILTIN_JUDGE_INPUT_MAPPING_V6,
+  BUILTIN_JUDGE_INPUT_MAPPING_V7,
   type MappingVariable,
   type VariableMappingDefinition,
 } from './variable-mapping.definitions';
 
-export const JUDGE_INPUT_SPEC_VERSION = 'v6';
+export const JUDGE_INPUT_SPEC_VERSION = 'v7';
 
-/** 允许显式切回 v1–v5 做历史对照；非法值回落 v6。 */
-export type JudgeSpecVersion = 'v1' | 'v2' | 'v3' | 'v4' | 'v5' | 'v6';
+/** 允许显式切回 v1–v6 做历史对照；非法值回落 v7。 */
+export type JudgeSpecVersion = 'v1' | 'v2' | 'v3' | 'v4' | 'v5' | 'v6' | 'v7';
 
 export function resolveJudgeSpecVersion(raw?: string | null): JudgeSpecVersion {
   const value = String(raw ?? '')
@@ -44,11 +47,12 @@ export function resolveJudgeSpecVersion(raw?: string | null): JudgeSpecVersion {
     value === 'v3' ||
     value === 'v4' ||
     value === 'v5' ||
-    value === 'v6'
+    value === 'v6' ||
+    value === 'v7'
   ) {
     return value;
   }
-  return 'v6';
+  return 'v7';
 }
 
 export const JUDGE_MAX_SOURCE_CHARS = 2000;
@@ -479,6 +483,17 @@ export function hashJudgeInput(input: string): string {
   return createHash('sha256').update(input).digest('hex');
 }
 
+/**
+ * v7 与 v6 送审文本逐字相同，但版本标识必须可区分：v7 哈希带版本前缀，
+ * 旧 v1–v6 哈希保持原算法不变，历史 `judgeInputHash` 可重放。
+ */
+function judgeInputHashFor(specVersion: JudgeSpecVersion, input: string): string {
+  return specVersion === 'v7'
+    ? hashJudgeInput(`v7\n${input}`)
+    : hashJudgeInput(input);
+}
+
+
 /** 变量映射结构非法。服务层转成 400，不把内部错误直接暴露给调用方。 */
 export class JudgeMappingValidationError extends Error {
   constructor(message: string) {
@@ -521,7 +536,18 @@ export function normalizeVariableMapping(
     throw new JudgeMappingValidationError('变量映射必须包含非空 variables 数组');
   }
   const seen = new Set<string>();
+  const rawSpecVersion = raw.specVersion;
+  if (
+    rawSpecVersion !== undefined &&
+    rawSpecVersion !== 'v6' &&
+    rawSpecVersion !== 'v7'
+  ) {
+    throw new JudgeMappingValidationError(
+      'specVersion 必须是 v6 或 v7（可省略）',
+    );
+  }
   return {
+    ...(rawSpecVersion ? { specVersion: rawSpecVersion } : {}),
     variables: variables.map((item, index) => {
       const label = `variables[${index}]`;
       if (!isRecord(item)) {
@@ -584,6 +610,32 @@ function isBuiltinV6Mapping(definition: VariableMappingDefinition): boolean {
   );
 }
 
+function isBuiltinV7Mapping(definition: VariableMappingDefinition): boolean {
+  return (
+    JSON.stringify(definition) ===
+    JSON.stringify(BUILTIN_JUDGE_INPUT_MAPPING_V7)
+  );
+}
+
+/** 判断一个尚未归一化的映射是否为内置 v7 映射（内部证据装配入口）。 */
+export function isV7JudgeInputMapping(raw: unknown): boolean {
+  try {
+    return isBuiltinV7Mapping(normalizeVariableMapping(raw));
+  } catch {
+    return false;
+  }
+}
+
+/** 判断映射是否为需要装配 golden/cited 角色证据的 v6 或 v7 内置映射。 */
+export function isEvidenceJudgeInputMapping(raw: unknown): boolean {
+  try {
+    const definition = normalizeVariableMapping(raw);
+    return isBuiltinV6Mapping(definition) || isBuiltinV7Mapping(definition);
+  } catch {
+    return false;
+  }
+}
+
 /** 判断一个尚未归一化的映射是否为内置 v6 映射（内部证据装配入口）。 */
 export function isV6JudgeInputMapping(raw: unknown): boolean {
   try {
@@ -615,7 +667,7 @@ function toJudgeInput(
 ): JudgeInput {
   return {
     input: built.input,
-    judgeInputHash: hashJudgeInput(built.input),
+    judgeInputHash: judgeInputHashFor(specVersion, built.input),
     specVersion,
     sourceCount: built.selectedSources.length,
     sourceDocIds: built.selectedSources
@@ -741,7 +793,10 @@ export function buildJudgeInputFromMapping(
     };
   }
 
-  if (isBuiltinV6Mapping(definition)) {
+  if (isBuiltinV6Mapping(definition) || isBuiltinV7Mapping(definition)) {
+    const specVersion: JudgeSpecVersion = isBuiltinV7Mapping(definition)
+      ? 'v7'
+      : 'v6';
     const byName = new Map(
       values.map((item) => [item.variable.templateVariable, item.text]),
     );
@@ -762,7 +817,7 @@ export function buildJudgeInputFromMapping(
     if (Number.isFinite(missing) && missing > 0) {
       built.truncation.missingCitedSources = missing;
     }
-    return toJudgeInput(built, 'v6');
+    return toJudgeInput(built, specVersion);
   }
 
   let truncated = false;
@@ -803,12 +858,12 @@ export function buildJudgeInput(options: JudgeInputOptions): JudgeInput {
       ? buildV1Input(options)
       : specVersion === 'v5' && hasExpectedAnswer
         ? buildV5Input(options)
-        : specVersion === 'v6' && hasExpectedAnswer
+        : (specVersion === 'v6' || specVersion === 'v7') && hasExpectedAnswer
           ? buildV6Input(options)
           : buildV2Input(options);
   return {
     input: built.input,
-    judgeInputHash: hashJudgeInput(built.input),
+    judgeInputHash: judgeInputHashFor(specVersion, built.input),
     specVersion,
     sourceCount: built.selectedSources.length,
     truncation: built.truncation,

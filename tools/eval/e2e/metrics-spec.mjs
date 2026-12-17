@@ -1,26 +1,56 @@
 /**
- * 指标规范的唯一实现（METRIC_SPEC_VERSION = 5）。
+ * 指标规范的唯一实现（METRIC_SPEC_VERSION = 6）。
  *
  * 任何指标含义、分母或排除项的变化都必须提升版本号；文本定义见
  * `METRICS.md`，报告只负责排版，不再内联公式。
  *
  * 核心约束：
- *   - 两套判定维度不合并：答案准确性（faithful）与任务成功率（solved）分开。
- *   - `judge_error`（faithful === null + errorKind）不进任何准确率分母。
+ *   - 两套判定维度不合并：答案准确性（complete/incomplete/incorrect）与
+ *     任务成功率（solved）分开；忠实度（A）独立展示。
+ *   - `judge_error`（无有效判定且有失败类别）不进任何准确率分母。
+ *   - `reference_gap` 是成功判定（KB 缺目标事实）：不算判官失败、不算回答
+ *     错误，不进准确率分母，单独计入 kbGapCount / referenceGapRate。
  *   - `harness` / `not_applicable` 不是判官失败，单列且不计入判官错误率。
  *   - v3：判官输入为 golden ∪ 回答引用文档；每题重复判定，稳定性单列。
  *   - v4：正确性参照物改为 `expectedAnswer`；缺参照的 `missing_reference`
  *     不进准确率分母并单列计数，参照变化时数据集指纹随之变化。
- *   - v5：正确性判官升级为证据感知（`judgeSpecVersion = v6`、提示词
- *     `correctness-v2`）：判定前装配分角色的 golden/cited 证据；`expectedAnswer`
- *     仍是唯一 ground truth；golden 请求但证据不可用返回
- *     `evidence_unavailable`（算判官失败，不进准确率分母）；`network` 纳入判官
- *     失败类型。v4 与 v5 的 `kbAccuracy` 不可直接比较。
+ *   - v5：证据感知正确性（v6 / correctness-v2）。
+ *   - v6：知识库为唯一权威（`judgeSpecVersion = v7`、提示词 `correctness-v3`），
+ *     判定分层为 complete / incomplete / incorrect / reference_gap；指标族
+ *     `answer_accuracy-v4` 拆出 answerCompleteness、groundedCorrectRate、
+ *     kbGapCount、referenceGapRate。v5 及更早的 kbAccuracy 不可直接比较。
  */
 
 import { cannedReplyCheck } from "./judge.mjs";
 
-export const METRIC_SPEC_VERSION = 5;
+export const METRIC_SPEC_VERSION = 6;
+
+/** 答案正确性分层结论（correctness-v3）；旧判官只有布尔 faithful。 */
+export const CORRECTNESS_VERDICTS = [
+  "complete",
+  "incomplete",
+  "incorrect",
+  "reference_gap",
+];
+
+/**
+ * 归一化单条判定的分层结论。
+ *
+ * 旧判官（correctness-v1/v2）没有 verdict 字段：faithful=true 视为 complete，
+ * faithful=false 视为 incorrect，保持历史口径可读。
+ */
+export function verdictOf(judge) {
+  if (!judge) return null;
+  if (
+    typeof judge.verdict === "string" &&
+    CORRECTNESS_VERDICTS.includes(judge.verdict)
+  ) {
+    return judge.verdict;
+  }
+  if (judge.faithful === true) return "complete";
+  if (judge.faithful === false) return "incorrect";
+  return null;
+}
 
 /** 判官失败类型：只有这些进入 judgeErrorRate 分子。 */
 export const JUDGE_FAILURE_KINDS = [
@@ -79,14 +109,27 @@ export function percentile(values, p) {
   return sorted[index];
 }
 
-/** 判官给出过布尔判定（correct / incorrect）。 */
-export const isJudged = (judge) =>
-  Boolean(judge) &&
-  judge.faithful !== null &&
-  judge.faithful !== undefined;
+/**
+ * 判官给出过可用于准确率分母的结论（complete / incomplete / incorrect）。
+ * reference_gap 是成功判定，但不参与回答正确率，故不在此列（见 isReferenceGap）。
+ */
+export const isJudged = (judge) => {
+  if (!judge || isMissingReference(judge)) return false;
+  const verdict = verdictOf(judge);
+  return (
+    verdict === "complete" ||
+    verdict === "incomplete" ||
+    verdict === "incorrect"
+  );
+};
+
+/** 参照缺口：成功判定，KB 缺目标事实；不是判官失败也不是回答错误。 */
+export const isReferenceGap = (judge) =>
+  Boolean(judge) && !isMissingReference(judge) && verdictOf(judge) === "reference_gap";
 
 export function isJudgeError(judge) {
-  if (!judge || isJudged(judge)) return false;
+  if (!judge || isMissingReference(judge)) return false;
+  if (isJudged(judge) || isReferenceGap(judge)) return false;
   if (
     typeof judge.errorKind === "string" &&
     judge.errorKind.length > 0
@@ -102,38 +145,85 @@ export const isMissingReference = (judge) =>
   Boolean(judge) &&
   (judge.referenceKind === "missing" || judge.reason === "missing_reference");
 
-/** 可计入准确率分母：有布尔判定、未被标记不适用、不是判官失败。 */
+/** 可计入准确率分母：有有效分层结论、未被标记不适用、不是判官失败。 */
 export const isApplicableJudged = (judge) =>
   isJudged(judge) && judge.applicable !== false && !judge.errorKind;
 
 /**
- * 答案准确性：correct / (correct + incorrect)。
- * `judge_error`、`not_applicable` 与 `missing_reference` 同时从分子分母排除；
- * 缺参照单独计数，便于报告说明分母为什么变小。
+ * 答案分层计数与分维度指标（metric spec 6 / answer_accuracy-v4）。
+ *
+ * - answerCompleteness = complete / (complete + incomplete)
+ * - groundedCorrectRate = complete / (complete + incomplete + incorrect)
+ * - kbGapCount = reference_gap 条数
+ * - referenceGapRate = reference_gap / (complete + incomplete + incorrect + reference_gap)
+ *
+ * reference_gap / missing_reference / judge_error 都不进两个准确率分母。
  */
-export function answerAccuracy(judges) {
+export function verdictBreakdown(judges) {
   const list = (judges ?? []).filter(Boolean);
   const judged = list.filter(isApplicableJudged);
-  const correct = judged.filter((judge) => judge.faithful === true).length;
-  const incorrect = judged.filter((judge) => judge.faithful === false).length;
+  const counts = { complete: 0, incomplete: 0, incorrect: 0 };
+  for (const judge of judged) {
+    const verdict = verdictOf(judge);
+    if (verdict in counts) counts[verdict] += 1;
+  }
+  const referenceGap = list.filter(isReferenceGap).length;
   const missingReference = list.filter(isMissingReference).length;
+  const judgeErrors = list.filter(isJudgeError).length;
+  const accuracyDenominator = judged.length;
+  const completenessDenominator = counts.complete + counts.incomplete;
+  const gapDenominator = accuracyDenominator + referenceGap;
   return {
-    judged: judged.length,
-    correct,
-    incorrect,
+    judged: accuracyDenominator,
+    accuracyJudged: accuracyDenominator,
+    complete: counts.complete,
+    incomplete: counts.incomplete,
+    incorrect: counts.incorrect,
+    referenceGap,
+    kbGapCount: referenceGap,
     missingReference,
-    accuracy: judged.length === 0 ? null : correct / judged.length,
+    judgeErrors,
+    verdictCounts: {
+      complete: counts.complete,
+      incomplete: counts.incomplete,
+      incorrect: counts.incorrect,
+      reference_gap: referenceGap,
+    },
+    answerCompleteness: rate(counts.complete, completenessDenominator),
+    groundedCorrectRate: rate(counts.complete, accuracyDenominator),
+    referenceGapRate: rate(referenceGap, gapDenominator),
+  };
+}
+
+/**
+ * 答案正确率（backward-compatible 命名）：complete / (complete + incomplete + incorrect)。
+ * 等价于 groundedCorrectRate；新报告请直接使用 verdictBreakdown 的分维度字段。
+ */
+export function answerAccuracy(judges) {
+  const breakdown = verdictBreakdown(judges);
+  return {
+    judged: breakdown.accuracyJudged,
+    correct: breakdown.complete,
+    incomplete: breakdown.incomplete,
+    incorrect: breakdown.incomplete + breakdown.incorrect,
+    missingReference: breakdown.missingReference,
+    referenceGap: breakdown.referenceGap,
+    accuracy:
+      breakdown.accuracyJudged === 0
+        ? null
+        : breakdown.complete / breakdown.accuracyJudged,
   };
 }
 
 /**
  * 判官错误率 = 判官失败 / 全部判定调用。
+ * 成功判定包含 complete/incomplete/incorrect/reference_gap；
  * `harness` / `not_applicable` 与「没有调过判官」都不进分母。
  */
 export function judgeErrorRate(judges) {
   const list = (judges ?? []).filter(Boolean);
   const attempted = list.filter(
-    (judge) => isJudged(judge) || isJudgeError(judge),
+    (judge) => isJudged(judge) || isReferenceGap(judge) || isJudgeError(judge),
   );
   const errors = attempted.filter(isJudgeError);
   return {

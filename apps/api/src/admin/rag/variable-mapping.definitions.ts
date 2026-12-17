@@ -8,6 +8,8 @@
  * 内置 `judge-input-v6` 增加带角色的证据来源：
  * REFERENCE_SOURCES ← result.referenceSources（golden chunk）、
  * CITED_SOURCES ← result.citedSources（回答实际引用 chunk）。
+ * 内置 `judge-input-v7` 与 v6 的变量和取值完全相同，供知识库权威口径的
+ * correctness-v3 使用；版本号独立，旧运行仍钉住 v6。
  *
  * 版本内容不可变：调整映射 = 追加新版本 + 切激活指针。
  */
@@ -16,6 +18,8 @@ export const BUILTIN_JUDGE_INPUT_MAPPING_KEY = 'judge-input-v5';
 export const BUILTIN_JUDGE_INPUT_MAPPING_VERSION = 1;
 export const BUILTIN_JUDGE_INPUT_MAPPING_V6_KEY = 'judge-input-v6';
 export const BUILTIN_JUDGE_INPUT_MAPPING_V6_VERSION = 1;
+export const BUILTIN_JUDGE_INPUT_MAPPING_V7_KEY = 'judge-input-v7';
+export const BUILTIN_JUDGE_INPUT_MAPPING_V7_VERSION = 1;
 
 export type MappingSource = 'case' | 'result';
 
@@ -34,6 +38,11 @@ export interface MappingVariable {
 
 export interface VariableMappingDefinition {
   variables: MappingVariable[];
+  /**
+   * 内置 v7 起显式声明判官输入规范版本：v6/v7 变量定义相同，需要身份标记
+   * 让持久化后的映射与历史 v6 可区分；未声明时按 v5 兼容口径解释。
+   */
+  specVersion?: 'v6' | 'v7';
 }
 
 export const BUILTIN_JUDGE_INPUT_MAPPING: VariableMappingDefinition = {
@@ -62,6 +71,42 @@ export const BUILTIN_JUDGE_INPUT_MAPPING: VariableMappingDefinition = {
 };
 
 export const BUILTIN_JUDGE_INPUT_MAPPING_V6: VariableMappingDefinition = {
+  variables: [
+    {
+      templateVariable: 'QUESTION',
+      source: 'case',
+      column: 'question',
+      required: true,
+    },
+    {
+      templateVariable: 'ANSWER',
+      source: 'result',
+      column: 'answer',
+      required: true,
+    },
+    {
+      templateVariable: 'EXPECTED_ANSWER',
+      source: 'case',
+      column: 'expectedAnswer',
+      required: true,
+    },
+    {
+      templateVariable: 'REFERENCE_SOURCES',
+      source: 'result',
+      column: 'referenceSources',
+      required: false,
+    },
+    {
+      templateVariable: 'CITED_SOURCES',
+      source: 'result',
+      column: 'citedSources',
+      required: false,
+    },
+  ],
+};
+
+export const BUILTIN_JUDGE_INPUT_MAPPING_V7: VariableMappingDefinition = {
+  specVersion: 'v7',
   variables: [
     {
       templateVariable: 'QUESTION',

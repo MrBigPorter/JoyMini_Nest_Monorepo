@@ -40,8 +40,8 @@ const missingReference = {
   referenceKind: "missing",
 };
 
-test("版本号固定为 5", () => {
-  assert.equal(METRIC_SPEC_VERSION, 5);
+test("版本号固定为 6", () => {
+  assert.equal(METRIC_SPEC_VERSION, 6);
 });
 
 test("v5：evidence_unavailable/network 算判官失败，不进准确率分母", () => {
@@ -83,7 +83,9 @@ test("answerAccuracy：correct/(correct+incorrect)，judge_error/不适用/缺�
   assert.deepEqual(result, {
     judged: 3,
     correct: 2,
+    incomplete: 0,
     incorrect: 1,
+    referenceGap: 0,
     missingReference: 1,
     accuracy: 2 / 3,
   });

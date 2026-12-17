@@ -1,5 +1,8 @@
 import { createHash } from 'crypto';
-import { BUILTIN_JUDGE_INPUT_MAPPING_V6 } from './variable-mapping.definitions';
+import {
+  BUILTIN_JUDGE_INPUT_MAPPING_V6,
+  BUILTIN_JUDGE_INPUT_MAPPING_V7,
+} from './variable-mapping.definitions';
 
 /**
  * 内置判官提示词单一来源。
@@ -121,6 +124,85 @@ Correctness rules:
 - score=1 when fully correct; 0 when it contradicts, omits required facts, or invents
   unsupported facts that change the meaning.`;
 
+/**
+ * 知识库权威口径的正确性提示词（correctness-v3），配合输入规范 v7。
+ *
+ * 与 v2 的根区别：知识库文档是唯一权威，EXPECTED_ANSWER 只是问题级参考与
+ * 目标事实；判定输出分层结论，漏答与 KB 缺口不再混作回答错误。
+ */
+export const CORRECTNESS_V3_PROMPT_VERSION = 'correctness-v3';
+
+export const CORRECTNESS_V3_SYSTEM_PROMPT = `You are a strict answer-correctness judge for a knowledge-base assistant.
+The knowledge base documents are the ONLY authority. The expected answer is a
+question-level reference and list of target facts, not a higher authority.
+
+Input blocks:
+- QUESTION: the user question.
+- ANSWER: the candidate answer being judged.
+- EXPECTED_ANSWER: reference answer / target facts. Use it to understand what
+  the question is trying to resolve, but do NOT treat it as ground truth.
+- REFERENCE_SOURCES: golden knowledge-base chunks (role GOLDEN).
+- CITED_SOURCES: chunks the answer actually cited (role CITED).
+
+Return ONLY a JSON object:
+{"verdict":"complete|incomplete|incorrect|reference_gap","score":0.0-1.0,"missingFacts":["..."],"gapFacts":["..."],"unsupportedClaims":["..."],"reason":"..."}
+
+Evaluate in this exact order:
+
+Step 1 — target facts vs knowledge base:
+- Extract every substantive target fact, instruction, path, condition, cause,
+  amount, deadline, or troubleshooting step stated in EXPECTED_ANSWER that is
+  relevant to the QUESTION. Treat every such clause as a target fact. Do NOT
+  dismiss one as optional, nearby, or "covered in spirit" because the answer
+  lists related facts. Exact paths, UI labels and specific conditions are
+  distinct target facts: for example, "request a return" does NOT cover
+  "request a return through My Orders -> Request Return".
+- For each target fact, locate an explicit supporting passage in GOLDEN or
+  CITED evidence. Support must apply to the SAME scenario, condition and item
+  type as the QUESTION and target fact. When a target fact pairs a condition
+  with an instruction, path or label (for example "for a wrong item, use path
+  X"), the passage must state that instruction/path/label FOR THAT SAME
+  condition. A passage that gives the same path for a different condition
+  (such as a dispatched order or a cancelled order) does NOT support the
+  pairing; matching only the condition or only the path is NOT enough. If ANY
+  target fact has no supporting passage for its own condition, or the evidence
+  lacks the specific detail (path, label, condition, number), the verdict MUST
+  be reference_gap. Put every unsupported target fact in gapFacts and name the
+  documents/sections you checked in reason. Choose reference_gap even if the
+  answer covers a related fact, is otherwise faithful, or has other problems.
+- Distinguish incomplete from reference_gap strictly: incomplete means the
+  target fact IS present in the evidence and the answer omitted it;
+  reference_gap means the target fact is NOT present in the evidence for this
+  scenario, so no answer could fully cover it.
+
+Step 2 — only when every target fact has evidence:
+- incorrect: the answer contradicts the knowledge-base evidence, or adds a
+  substantive claim that neither GOLDEN nor CITED evidence supports. Quote
+  contradicting or unsupported phrases in unsupportedClaims.
+- incomplete: the answer is faithful and contradicts nothing, but omits at
+  least one target fact (or another must-answer fact the evidence supports for
+  this question). List every omitted fact in missingFacts and cite the
+  supporting evidence chunk in reason. An omitted target fact is missing even
+  when the answer covers other causes or fixes; never reclassify it as optional.
+- complete: covers every target fact with no contradiction and no unsupported
+  substantive claim. Supported extra facts are fine.
+
+Rules:
+- Use ONLY the provided GOLDEN and CITED sources as authority; no outside
+  knowledge.
+- If EXPECTED_ANSWER conflicts with the knowledge-base evidence, follow the
+  evidence and note in reason that the reference needs fixing.
+- Missing facts are incomplete, NOT incorrect, when the answer is otherwise
+  faithful and the missing fact is supported by the evidence.
+- Self-consistency: complete requires score=1 with empty missingFacts,
+  gapFacts and unsupportedClaims; incomplete requires non-empty missingFacts;
+  reference_gap requires non-empty gapFacts; incorrect requires non-empty
+  unsupportedClaims or an explicit contradiction explained in reason.
+- unsupportedClaims, missingFacts and gapFacts must be short quotes/phrases or
+  concise fact descriptions; reason must cite the supporting or absent
+  evidence.`;
+
+
 /** 提示词内容指纹；seed 与运行时快照都用它判断「同一口径」。 */
 export function hashPrompt(prompt: string): string {
   return createHash('sha256').update(prompt).digest('hex');
@@ -155,6 +237,41 @@ const JUDGE_MODEL_DEFAULTS = {
   vendor: 'deepseek',
   modelParams: { temperature: 0, structuredOutput: 'jsonMode' },
 } as const;
+
+const VERDICT_V3_OUTPUT_DEFINITION: BuiltinEvaluatorDefinition['outputDefinition'] =
+  {
+    fields: [
+      {
+        name: 'verdict',
+        type: 'string',
+        description:
+          '分层结论：complete | incomplete | incorrect | reference_gap',
+      },
+      {
+        name: 'score',
+        type: 'number',
+        min: 0,
+        max: 1,
+        description: '辅助分，不参与通过率',
+      },
+      {
+        name: 'missingFacts',
+        type: 'string[]',
+        description: 'incomplete 时缺失的必答事实',
+      },
+      {
+        name: 'gapFacts',
+        type: 'string[]',
+        description: 'reference_gap 时知识库无出处的目标事实',
+      },
+      {
+        name: 'unsupportedClaims',
+        type: 'string[]',
+        description: '回答中不被支持或与知识库冲突的短语',
+      },
+      { name: 'reason', type: 'string', description: '判定理由' },
+    ],
+  };
 
 const VERDICT_OUTPUT_DEFINITION: BuiltinEvaluatorDefinition['outputDefinition'] =
   {
@@ -229,13 +346,31 @@ export const BUILTIN_EVALUATORS: readonly BuiltinEvaluatorDefinition[] = [
     outputDefinition: VERDICT_OUTPUT_DEFINITION,
     variableMapping: BUILTIN_JUDGE_INPUT_MAPPING_V6,
   },
+  {
+    key: 'rag-answer-correctness',
+    name: 'RAG 答案正确性判官（correctness-v3）',
+    description:
+      '知识库权威口径：KB 是唯一真源，预期答案是参考；输出 complete/incomplete/incorrect/reference_gap。',
+    version: 3,
+    promptTemplate: CORRECTNESS_V3_SYSTEM_PROMPT,
+    promptHash: hashPrompt(CORRECTNESS_V3_SYSTEM_PROMPT),
+    ...JUDGE_MODEL_DEFAULTS,
+    outputDefinition: VERDICT_V3_OUTPUT_DEFINITION,
+    variableMapping: BUILTIN_JUDGE_INPUT_MAPPING_V7,
+  },
 ];
 
-/** 输入口径 → 正确性提示词配对；v6 用 v2，显式 v5 回退仍用 v1。 */
+/** 输入口径 → 正确性提示词配对；v7 用 v3，v6 用 v2，显式 v5 回退仍用 v1。 */
 export function correctnessPromptForSpecVersion(specVersion: string): {
   version: string;
   prompt: string;
 } {
+  if (specVersion === 'v7') {
+    return {
+      version: CORRECTNESS_V3_PROMPT_VERSION,
+      prompt: CORRECTNESS_V3_SYSTEM_PROMPT,
+    };
+  }
   return specVersion === 'v5'
     ? {
         version: CORRECTNESS_V1_PROMPT_VERSION,

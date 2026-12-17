@@ -95,7 +95,7 @@ function promotableRun(overrides: Record<string, any> = {}) {
     },
     codeVersion: 'sha-abc',
     judgeSpecVersion: 'v2',
-    metricSpecVersion: '5',
+    metricSpecVersion: '6',
     datasetSnapshot: { hash: 'fp1234', cases: promotableCases() },
     knowledgeSnapshot: { stable: true, stableReason: 'stable' },
     datasetVersionId: 'dsv-1',
@@ -579,13 +579,15 @@ describe('AiEvalDatasetService external runs', () => {
     expect(summary.judgeErrorKinds).toEqual([{ kind: 'timeout', count: 1 }]);
     expect(summary.answerVerdicts).toEqual({
       correct: 1,
+      incomplete: 0,
       incorrect: 1,
+      reference_gap: 0,
       judge_error: 1,
     });
     expect(summary.grounding).toEqual({ kb: 3 });
     expect(summary.mode).toBe('EXTERNAL');
-    // 族随数字走：外部口径固定 answer_accuracy-v3，消费方不用猜 key 属于哪族。
-    expect(summary.metricFamily).toBe('answer_accuracy-v3');
+    // 族随数字走：外部口径固定 answer_accuracy-v4，消费方不用猜 key 属于哪族。
+    expect(summary.metricFamily).toBe('answer_accuracy-v4');
     // 判官稳定性进 summary Json（不加数据库列）：3 条都有 ≥2 次成功，1 条全票一致。
     expect(summary.judgeAgreement).toBe(0.3333);
     expect(summary.judgeAgreementMeasured).toBe(3);
@@ -775,7 +777,7 @@ describe('AiEvalDatasetService external runs', () => {
     });
 
     const summary = prisma.aiEvalRun.update.mock.calls[0][0].data.summary;
-    expect(summary.metricFamily).toBe('answer_accuracy-v3');
+    expect(summary.metricFamily).toBe('answer_accuracy-v4');
     expect(summary).not.toHaveProperty('baselineAccuracy');
     expect(summary).not.toHaveProperty('delta');
     expect(summary).not.toHaveProperty('newFailures');
@@ -1487,10 +1489,10 @@ describe('AiEvalDatasetService promote baseline', () => {
     expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
   });
 
-  it('v5 外部运行通过版本校验并可登记基线', async () => {
+  it('v6 外部运行通过版本校验并可登记基线', async () => {
     const { service, prisma } = makeService();
     prisma.aiEvalRun.findUnique.mockResolvedValue(
-      promotableRun({ metricSpecVersion: '5' }),
+      promotableRun({ metricSpecVersion: '6' }),
     );
 
     await service.promoteRun('run-ext-1');
@@ -1503,14 +1505,14 @@ describe('AiEvalDatasetService promote baseline', () => {
     );
   });
 
-  it('旧版本 v4 运行拒绝登记，原因可读且结果保留', async () => {
+  it('旧版本 v5 运行拒绝登记，原因可读且结果保留', async () => {
     const { service, prisma } = makeService();
     prisma.aiEvalRun.findUnique.mockResolvedValue(
-      promotableRun({ metricSpecVersion: '4' }),
+      promotableRun({ metricSpecVersion: '5' }),
     );
 
     await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
-      /metricSpecVersion 4 != current 5; results are not comparable/,
+      /metricSpecVersion 5 != current 6; results are not comparable/,
     );
     expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
     expect(prisma.aiEvalRun.updateMany).not.toHaveBeenCalled();

@@ -48,6 +48,7 @@ import {
   buildJudgeInputFromMapping,
   classifyJudgeError,
   isV6JudgeInputMapping,
+  isV7JudgeInputMapping,
 } from '@api/admin/rag/judge-input-spec';
 import { resolveJudgeEvidence } from '@api/admin/rag/judge-evidence';
 import type { RagService } from '@api/admin/rag/rag.service';
@@ -528,7 +529,7 @@ export const EVAL_JUDGE_EVIDENCE_RAG = 'EVAL_JUDGE_EVIDENCE_RAG';
  * 与同目录 METRICS.md；本常量只是服务端镜像，新增 harness 测试锁死两者一致。
  * 只有同一版本下的运行才能登记为基线，否则数字不可直接比较。
  */
-export const CURRENT_METRIC_SPEC_VERSION = '5';
+export const CURRENT_METRIC_SPEC_VERSION = '6';
 
 /** 基线准入的判官失败率上限；可用 EVAL_MAX_JUDGE_ERROR_RATE 覆盖。 */
 export const DEFAULT_MAX_JUDGE_ERROR_RATE = 0.02;
@@ -5109,7 +5110,13 @@ export class AiEvalDatasetService {
     },
     results: ExternalEvalResultDto[],
   ): Promise<Record<string, any>> {
-    const counts = { correct: 0, incorrect: 0, judge_error: 0 };
+    const counts = {
+      correct: 0,
+      incomplete: 0,
+      incorrect: 0,
+      reference_gap: 0,
+      judge_error: 0,
+    };
     const grounding: Record<string, number> = {};
     const judgeErrorKindCounts = new Map<string, number>();
     let judgeAttempted = 0;
@@ -5152,12 +5159,30 @@ export class AiEvalDatasetService {
       agreementRows.length > 0
         ? Number((unanimous / agreementRows.length).toFixed(4))
         : null;
-    const judged = counts.correct + counts.incorrect;
+    // 答案指标族 answer_accuracy-v4（规范版本 6）：
+    // - answerCompleteness = correct / (correct + incomplete)
+    // - groundedCorrectRate = correct / (correct + incomplete + incorrect)
+    // - referenceGapRate = reference_gap / (可判定 + reference_gap)
+    // reference_gap 是 KB 缺口，不是回答错误，也不进模型准确率分母。
+    const judged = counts.correct + counts.incomplete + counts.incorrect;
     const accuracy =
       judged > 0 ? Number((counts.correct / judged).toFixed(4)) : null;
+    const completenessBase = counts.correct + counts.incomplete;
+    const answerCompleteness =
+      completenessBase > 0
+        ? Number((counts.correct / completenessBase).toFixed(4))
+        : null;
+    const referenceGapRate =
+      judged + counts.reference_gap > 0
+        ? Number(
+            (counts.reference_gap / (judged + counts.reference_gap)).toFixed(4),
+          )
+        : null;
     // 调用过判官却一条判定都没拿到：判官整体不可用，不能让 0/0 冒充结论。
-    // 全部 not_applicable / harness 时 judgeAttempted=0，不算不可用。
-    const judgeUnavailable = judgeAttempted > 0 && judged === 0;
+    // 全部 not_applicable / harness 时 judgeAttempted=0，不算不可用；
+    // 全是 reference_gap 说明判官给出了成功判定，也不算不可用。
+    const judgeUnavailable =
+      judgeAttempted > 0 && judged + counts.reference_gap === 0;
     // 覆盖率：分母是本次入库条数（含跳过与不适用），零条时无定义 → null。
     const coverage =
       results.length > 0 ? Number((judged / results.length).toFixed(4)) : null;
@@ -5177,7 +5202,13 @@ export class AiEvalDatasetService {
       metricFamily: EXTERNAL_METRIC_FAMILY,
       total: results.length,
       correct: counts.correct,
+      incomplete: counts.incomplete,
       incorrect: counts.incorrect,
+      referenceGap: counts.reference_gap,
+      kbGapCount: counts.reference_gap,
+      answerCompleteness,
+      groundedCorrectRate: accuracy,
+      referenceGapRate,
       judgeError: counts.judge_error,
       accuracy,
       // 已判条数 + 覆盖率：未判/跳过同样计入 total，避免「准确率很高但其实大半没判」。
@@ -5257,7 +5288,9 @@ export class AiEvalDatasetService {
     // 只有「判过」的两端才有可比性：judge_error / null 既不是通过也不是失败，
     // 拿来对比会把判官故障记成回归（或修复），污染 newFailures/fixed。
     const isDecided = (verdict: string | null | undefined): boolean =>
-      verdict === 'correct' || verdict === 'incorrect';
+      verdict === 'correct' ||
+      verdict === 'incomplete' ||
+      verdict === 'incorrect';
 
     let newFailures = 0;
     let fixed = 0;
@@ -5270,7 +5303,10 @@ export class AiEvalDatasetService {
       if (!wasCorrect && isCorrect) fixed += 1;
     }
     const judged = results.filter(
-      (item) => item.answerVerdict !== 'judge_error',
+      (item) =>
+        item.answerVerdict === 'correct' ||
+        item.answerVerdict === 'incomplete' ||
+        item.answerVerdict === 'incorrect',
     ).length;
     const correct = results.filter(
       (item) => item.answerVerdict === 'correct',
@@ -5858,7 +5894,10 @@ export class AiEvalDatasetService {
 
         const rawMapping = assignment.evaluatorVersion.variableMapping;
         const resultFields: Record<string, unknown> = { answer: input.answer };
-        if (isV6JudgeInputMapping(rawMapping)) {
+        if (
+          isV6JudgeInputMapping(rawMapping) ||
+          isV7JudgeInputMapping(rawMapping)
+        ) {
           const expectedDocIds = Array.isArray(input.caseFields.expectedDocIds)
             ? (input.caseFields.expectedDocIds as unknown[]).filter(
                 (docId): docId is string =>

@@ -406,8 +406,12 @@ export function createAdminApi(
       citedDocIds,
       citedChunkIds,
       expectedAnswer,
+      judgeSpecVersion,
     }) {
       const body = { question, answer };
+      if (typeof judgeSpecVersion === "string" && judgeSpecVersion) {
+        body.judgeSpecVersion = judgeSpecVersion;
+      }
       if (typeof expectedAnswer === "string" && expectedAnswer.trim().length > 0) {
         body.expectedAnswer = expectedAnswer;
       }

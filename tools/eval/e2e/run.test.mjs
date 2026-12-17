@@ -115,7 +115,7 @@ test("buildRunMetadata：代码/门禁/判官/指标四维齐全", () => {
     codeVersion: "f00dcafe",
     gateMode: "shadow",
     judgeSpecVersion: "v1",
-    metricSpecVersion: "5",
+    metricSpecVersion: "6",
   });
 });
 
@@ -127,8 +127,8 @@ test("buildRunMetadata：CI 无 GIT_SHA 用完整 sha；缺门禁配置时默认
   });
   assert.equal(meta.codeVersion, "abc1234567890");
   assert.equal(meta.gateMode, "shadow");
-  assert.equal(meta.judgeSpecVersion, "v6");
-  assert.equal(meta.metricSpecVersion, "5");
+  assert.equal(meta.judgeSpecVersion, "v7");
+  assert.equal(meta.metricSpecVersion, "6");
 });
 
 test("buildRunMetadata：服务端 health 的 commitSha 优先于本地 GIT_SHA", () => {
@@ -598,31 +598,32 @@ test("classifyJudgeError：错误归档含网络与证据不可用", () => {
   assert.equal(classifyJudgeError("502 Bad Gateway"), "network");
 });
 
-test("judgePromptVersionForSpec：v6 对应 correctness-v2，v5 保留 v1 对照", () => {
+test("judgePromptVersionForSpec：v7 对应 correctness-v3，v6/v5 保持旧对照", () => {
+  assert.equal(judgePromptVersionForSpec("v7"), "correctness-v3");
   assert.equal(judgePromptVersionForSpec("v6"), "correctness-v2");
   assert.equal(judgePromptVersionForSpec("v5"), "correctness-v1");
   assert.equal(judgePromptVersionForSpec("v4"), null);
 });
 
 test("isResumeCacheCompatible：拒绝旧版本或无版本缓存混入", () => {
-  const expected = { metricSpecVersion: "5", judgeSpecVersion: "v6" };
+  const expected = { metricSpecVersion: "6", judgeSpecVersion: "v7" };
   assert.equal(
     isResumeCacheCompatible(
       {
         status: "ok",
         runVersion: {
-          metricSpecVersion: "5",
-          judgeSpecVersion: "v6",
-          judgePromptVersion: "correctness-v2",
+          metricSpecVersion: "6",
+          judgeSpecVersion: "v7",
+          judgePromptVersion: "correctness-v3",
         },
       },
       expected,
     ),
     true,
   );
-  // v6 之前的结果没有 runVersion
+  // 没有 runVersion 的结果
   assert.equal(isResumeCacheCompatible({ status: "ok" }, expected), false);
-  // v5 + correctness-v1 旧口径缓存不能混进 v6
+  // 旧口径缓存（v5/correctness-v1）不能混进 v7
   assert.equal(
     isResumeCacheCompatible(
       {
@@ -643,22 +644,22 @@ test("isResumeCacheCompatible：拒绝旧版本或无版本缓存混入", () => 
       {
         status: "ok",
         runVersion: {
-          metricSpecVersion: "5",
-          judgeSpecVersion: "v6",
-          judgePromptVersion: "correctness-v1",
+          metricSpecVersion: "6",
+          judgeSpecVersion: "v7",
+          judgePromptVersion: "correctness-v2",
         },
       },
       expected,
     ),
     false,
   );
-  // metric 版本不一致（例如旧 metric 4）拒绝
+  // metric 版本不一致（例如旧 metric 5）拒绝
   assert.equal(
     isResumeCacheCompatible(
       {
         status: "ok",
         runVersion: {
-          metricSpecVersion: "4",
+          metricSpecVersion: "5",
           judgeSpecVersion: "v6",
           judgePromptVersion: "correctness-v2",
         },
@@ -672,7 +673,7 @@ test("isResumeCacheCompatible：拒绝旧版本或无版本缓存混入", () => 
     isResumeCacheCompatible(
       {
         status: "skipped",
-        runVersion: { metricSpecVersion: "5", judgeSpecVersion: "v6" },
+        runVersion: { metricSpecVersion: "6", judgeSpecVersion: "v7" },
       },
       expected,
     ),
@@ -680,8 +681,8 @@ test("isResumeCacheCompatible：拒绝旧版本或无版本缓存混入", () => 
   );
 });
 
-test("HARNESS_METRIC_SPEC_VERSION 跟随指标规范升到 5", () => {
-  assert.equal(HARNESS_METRIC_SPEC_VERSION, "5");
+test("HARNESS_METRIC_SPEC_VERSION 跟随指标规范升到 6", () => {
+  assert.equal(HARNESS_METRIC_SPEC_VERSION, "6");
 });
 
 test("summarizeExternalResults：与服务端同口径，排除 harness/not_applicable", () => {
@@ -697,7 +698,13 @@ test("summarizeExternalResults：与服务端同口径，排除 harness/not_appl
   assert.deepEqual(local, {
     total: 6,
     correct: 1,
+    incomplete: 0,
     incorrect: 1,
+    referenceGap: 0,
+    kbGapCount: 0,
+    answerCompleteness: 1,
+    groundedCorrectRate: 0.5,
+    referenceGapRate: 0,
     judgeError: 4,
     accuracy: 0.5,
     judgedCases: 2,
@@ -809,7 +816,13 @@ test("compareSummaryWithRecord：逐字段核对库内 summary", () => {
   const record = {
     total: 2,
     correct: 1,
+    incomplete: 0,
     incorrect: 0,
+    referenceGap: 0,
+    kbGapCount: 0,
+    answerCompleteness: 1,
+    groundedCorrectRate: 1,
+    referenceGapRate: 0,
     judgeError: 1,
     accuracy: 1,
     judgedCases: 1,

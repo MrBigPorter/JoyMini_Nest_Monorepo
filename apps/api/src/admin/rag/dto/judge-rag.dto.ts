@@ -112,4 +112,13 @@ export class JudgeRagDto {
   @IsInt()
   @IsIn([1, 3, 5])
   repeats?: number;
+
+  @ApiPropertyOptional({
+    description:
+      '判官输入规范版本覆盖（v1–v7）。不传时读 EVAL_JUDGE_SPEC，默认 v7；v7 配合 correctness-v3（知识库为唯一权威）。',
+    enum: ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7'],
+  })
+  @IsOptional()
+  @IsIn(['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7'])
+  judgeSpecVersion?: string;
 }

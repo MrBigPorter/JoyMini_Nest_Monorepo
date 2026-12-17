@@ -268,11 +268,13 @@ export function classifyJudgeError(reason) {
  *
  * v5 起参照物是用例登记的 `expectedAnswer`；v6 起同时传带角色的
  * golden/cited 证据标识，由服务端装配证据后判「回答是否与预期答案一致」。
+ * v7 起知识库为唯一权威，预期答案只是参考/目标事实，判官输出
+ * `complete | incomplete | incorrect | reference_gap` 分层结论。
  * 缺预期答案时不发请求，直接标 `missing_reference`——既不是判官失败，
  * 也不是回答错误，指标侧排除出分母。
  *
  * 正确性判定始终传全 `expectedDocIds / citedDocIds / citedChunkIds`，
- * 旧口径（`EVAL_JUDGE_SPEC=v4`）与 v6 端点共用同一请求形状。
+ * 旧口径（`EVAL_JUDGE_SPEC=v4`）与 v6/v7 端点共用同一请求形状。
  */
 export async function judgeGoldenAgreement({
   admin,
@@ -282,6 +284,7 @@ export async function judgeGoldenAgreement({
   expectedDocIds = [],
   citedDocIds = [],
   citedChunkIds = [],
+  judgeSpecVersion,
 }) {
   if (typeof expectedAnswer !== "string" || expectedAnswer.trim().length === 0) {
     return {
@@ -303,15 +306,19 @@ export async function judgeGoldenAgreement({
       expectedDocIds,
       citedDocIds,
       citedChunkIds,
+      ...(typeof judgeSpecVersion === "string" && judgeSpecVersion
+        ? { judgeSpecVersion }
+        : {}),
     });
     const sourceChunks = Number(verdict?.sourceCount ?? 0);
-    // v5/v6 的 referenceKind = expected_answer 表示按预期答案判定；
-    // v6 响应即使缺 referenceKind 也按正确性口径记账，不能误判为来源判定。
+    // v5/v6/v7 的 referenceKind = expected_answer 表示按预期答案判定；
+    // v6/v7 响应即使缺 referenceKind 也按正确性口径记账，不能误判为来源判定。
     const sourceBased =
       verdict?.errorKind !== "evidence_unavailable" &&
       (typeof verdict?.referenceKind === "string"
         ? verdict.referenceKind !== "expected_answer"
-        : verdict?.judgeSpecVersion !== "v6");
+        : verdict?.judgeSpecVersion !== "v6" &&
+          verdict?.judgeSpecVersion !== "v7");
     return {
       applicable: true,
       sourceDocIds: unionDocIds(expectedDocIds, citedDocIds),
@@ -470,6 +477,7 @@ export async function judgeKnowledgeCase({
   rounds,
   judgeConcurrency = 1,
   grounding = null,
+  judgeSpecVersion,
 }) {
   const last = rounds[rounds.length - 1];
   const answer = last?.reply?.content ?? "";
@@ -543,6 +551,7 @@ export async function judgeKnowledgeCase({
             testCase.expectedDocIds,
             sources,
           ),
+          judgeSpecVersion,
         }).then((verdict) => {
           result.goldenAgreement = verdict;
         }),

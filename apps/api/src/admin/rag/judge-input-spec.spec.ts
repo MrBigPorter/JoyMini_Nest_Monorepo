@@ -5,6 +5,7 @@ import {
   classifyJudgeError,
   JudgeMappingError,
   isV6JudgeInputMapping,
+  isV7JudgeInputMapping,
   JUDGE_INPUT_SPEC_VERSION,
   JUDGE_MAX_SOURCE_CHARS,
   JUDGE_MAX_TOTAL_SOURCE_CHARS,
@@ -17,19 +18,21 @@ import {
 import {
   BUILTIN_JUDGE_INPUT_MAPPING,
   BUILTIN_JUDGE_INPUT_MAPPING_V6,
+  BUILTIN_JUDGE_INPUT_MAPPING_V7,
 } from './variable-mapping.definitions';
 
 describe('judge-input-spec', () => {
-  it('版本号：默认 v6，非法值回落 v6，显式 v1–v5 保留', () => {
-    expect(JUDGE_INPUT_SPEC_VERSION).toBe('v6');
-    expect(resolveJudgeSpecVersion(undefined)).toBe('v6');
-    expect(resolveJudgeSpecVersion('garbage')).toBe('v6');
+  it('版本号：默认 v7，非法值回落 v7，显式 v1–v6 保留', () => {
+    expect(JUDGE_INPUT_SPEC_VERSION).toBe('v7');
+    expect(resolveJudgeSpecVersion(undefined)).toBe('v7');
+    expect(resolveJudgeSpecVersion('garbage')).toBe('v7');
     expect(resolveJudgeSpecVersion('v1')).toBe('v1');
     expect(resolveJudgeSpecVersion('v2')).toBe('v2');
     expect(resolveJudgeSpecVersion('v3')).toBe('v3');
     expect(resolveJudgeSpecVersion('v4')).toBe('v4');
     expect(resolveJudgeSpecVersion('v5')).toBe('v5');
     expect(resolveJudgeSpecVersion('v6')).toBe('v6');
+    expect(resolveJudgeSpecVersion('v7')).toBe('v7');
   });
 
   it('resolveJudgeChunkIds：去重、忽略空值、按上限截断', () => {
@@ -534,6 +537,39 @@ describe('judge-input-spec 变量映射', () => {
     expect(mapped.judgeInputHash).toBe(direct.judgeInputHash);
     expect(isV6JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V6)).toBe(true);
     expect(isV6JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING)).toBe(false);
+  });
+
+  it('内置 v7 映射装配五类角色变量，版本与 hash 可与 v6 区分', () => {
+    const referenceSources = [
+      { docId: 'refund', chunkId: 'g1', title: 'Refund', content: 'golden' },
+    ];
+    const citedSources = [
+      { docId: 'help', chunkId: 'c1', title: 'Help', content: 'cited' },
+    ];
+    const mapped = buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V7, {
+      case: { question: 'q', expectedAnswer: 'expected' },
+      result: { answer: 'a', referenceSources, citedSources },
+    });
+    const v6 = buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V6, {
+      case: { question: 'q', expectedAnswer: 'expected' },
+      result: { answer: 'a', referenceSources, citedSources },
+    });
+    const direct = buildJudgeInput({
+      question: 'q',
+      answer: 'a',
+      expectedAnswer: 'expected',
+      referenceSources,
+      citedSources,
+      specVersion: 'v7',
+    });
+    expect(mapped.specVersion).toBe('v7');
+    expect(mapped.input).toBe(direct.input);
+    expect(mapped.judgeInputHash).toBe(direct.judgeInputHash);
+    expect(mapped.input).toBe(v6.input);
+    expect(mapped.judgeInputHash).not.toBe(v6.judgeInputHash);
+    expect(isV7JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V7)).toBe(true);
+    expect(isV7JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V6)).toBe(false);
+    expect(isV6JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V7)).toBe(false);
   });
 
   it('内置 v6 映射必填 EXPECTED_ANSWER 缺失抛出含变量名的 JudgeMappingError', () => {

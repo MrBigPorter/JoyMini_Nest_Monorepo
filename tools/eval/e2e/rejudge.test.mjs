@@ -47,8 +47,8 @@ test("judgeRejudgeCase：有 expectedAnswer 时按新口径重判并回传版本
         faithful: true,
         score: 1,
         reason: "matches",
-        judgeSpecVersion: "v6",
-        judgePromptVersion: "correctness-v2",
+        judgeSpecVersion: "v7",
+        judgePromptVersion: "correctness-v3",
         referenceKind: "expected_answer",
         evidenceRoles: { goldenSources: 1, citedSources: 0 },
         missingCitedSources: 0,
@@ -77,13 +77,14 @@ test("judgeRejudgeCase：有 expectedAnswer 时按新口径重判并回传版本
     last: withAnswer.rounds[0],
   });
 
-  assert.equal(REJUDGE_VERSION, "v5");
+  assert.equal(REJUDGE_VERSION, "v6");
+  assert.equal(payload.judgeSpecVersion, "v7");
   assert.equal(payload.expectedAnswer, "3–5 个工作日到账");
   assert.deepEqual(payload.expectedDocIds, ["refund-policy"]);
   assert.deepEqual(payload.citedDocIds, []);
   assert.deepEqual(payload.citedChunkIds, ["chunk-1"]);
   assert.equal(result.goldenAgreement.faithful, true);
   assert.equal(result.goldenAgreement.referenceKind, "expected_answer");
-  assert.equal(result.goldenAgreement.judgePromptVersion, "correctness-v2");
+  assert.equal(result.goldenAgreement.judgePromptVersion, "correctness-v3");
   assert.equal(result.judgeRepeats, null);
 });

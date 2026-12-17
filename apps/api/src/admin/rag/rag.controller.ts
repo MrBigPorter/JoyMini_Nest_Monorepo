@@ -97,6 +97,7 @@ export class RagController {
       citedChunkIds: dto.citedChunkIds,
       expectedAnswer: dto.expectedAnswer,
       repeats: dto.repeats,
+      judgeSpecVersion: dto.judgeSpecVersion,
     });
   }
 
