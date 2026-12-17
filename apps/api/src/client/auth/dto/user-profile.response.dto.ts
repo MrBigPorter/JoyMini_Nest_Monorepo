@@ -53,15 +53,18 @@ export class UserProfileResponseDto {
   @FieldMeta({
     label: { zh: 'KYC实名状态', en: 'KYC Status' },
     enum: {
-      0: { zh: '待审核', en: 'Pending' },
-      1: { zh: '审核中', en: 'Review' },
-      2: { zh: '已通过', en: 'Approved' },
-      3: { zh: '已拒绝', en: 'Rejected' },
+      0: { zh: '未提交', en: 'Draft' },
+      1: { zh: '审核中', en: 'Reviewing' },
+      2: { zh: '审核失败', en: 'Rejected' },
+      3: { zh: '待补充', en: 'Need More Info' },
+      4: { zh: '已通过', en: 'Approved' },
+      5: { zh: '系统拒绝', en: 'Auto Rejected (Risk)' },
     },
   })
   @ApiProperty({
-    example: 1,
-    description: 'KYC status (0=Pending,1=Review,2=Approved,3=Rejected)',
+    example: 4,
+    description:
+      'KYC status (0=Draft, 1=Reviewing, 2=Rejected, 3=Need More Info, 4=Approved, 5=Auto Rejected)',
   })
   @Expose()
   kycStatus!: number;

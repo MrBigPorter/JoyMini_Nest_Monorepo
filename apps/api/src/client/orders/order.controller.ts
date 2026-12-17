@@ -11,7 +11,10 @@ import { JwtAuthGuard } from '@api/common/jwt/jwt.guard';
 import { ApiBearerAuth, ApiOkResponse } from '@nestjs/swagger';
 import { CheckoutDto } from '@api/client/orders/dto/checkout.dto';
 import { CurrentUserId } from '@api/common/decorators/user.decorator';
-import { CheckoutResponseDto } from '@api/client/orders/dto/checkout-response.dto';
+import {
+  CheckoutPreviewResponseDto,
+  CheckoutResponseDto,
+} from '@api/client/orders/dto/checkout-response.dto';
 import { ListOrdersDto } from '@api/client/orders/dto/list-orders.dto';
 import { OrderDetailDto } from '@api/client/orders/dto/order-detail.dto';
 import { ListOrdersResponseDto } from '@api/client/orders/dto/list-orders-response.dto';
@@ -38,6 +41,20 @@ export class OrderController {
   ): Promise<CheckoutResponseDto> {
     const data = await this.orders.checkOut(userId, dto);
     return plainToInstance(CheckoutResponseDto, data);
+  }
+
+  // Read-only checkout preview endpoint
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Post('checkout/preview')
+  @HttpCode(HttpStatus.OK)
+  @ApiOkResponse({ type: CheckoutPreviewResponseDto })
+  async previewCheckout(
+    @Body() dto: CheckoutDto,
+    @CurrentUserId() userId: string,
+  ): Promise<CheckoutPreviewResponseDto> {
+    const data = await this.orders.previewCheckout(userId, dto);
+    return plainToInstance(CheckoutPreviewResponseDto, data);
   }
 
   // List orders endpoint

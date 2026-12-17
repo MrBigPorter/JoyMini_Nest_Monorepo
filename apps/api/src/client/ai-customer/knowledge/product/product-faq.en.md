@@ -6,6 +6,9 @@ keywords: [product faq, stock, out of stock, restock, pre-order, warranty, backo
 locale: en
 contentType: faq
 priority: P2
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: faq
 ---
 
 # Product FAQ
@@ -176,13 +179,13 @@ JoyMini does **not** sell refurbished or second-hand items unless explicitly sta
 | Stock | Usually available | Limited stock, time-limited |
 | Warranty | Yes (for electronics/appliances) | No (final sale) |
 | Returns | 7-day return policy | No returns (unless damaged) |
-| Coupons can be applied | Yes | No |
+| Coupons can be applied | Yes | Compared with the Flash Sale price; the lower payable option is applied |
 
 See [Lucky Draw Rules](../lucky-draw/lucky-draw-rules.en.md) for Lucky Draw product rules.
 
 ### "Can I use a coupon on Flash Sale items?"
 
-No, Flash Sale and Lucky Draw items are **not eligible** for coupon discounts. See [Coupon Rules](../coupon/coupon-rules.en.md) for details.
+Flash Sale items are not automatically excluded from coupons. If both a Flash Sale price and an eligible coupon are available, checkout compares the two and applies the option with the lower payable amount; on a tie, the Flash Sale price is used and the coupon stays unused. Checkout or checkout preview is the final authority for your order. See [Coupon Rules — Stacking Rules](../coupon/coupon-rules.en.md#stacking-rules) for details.
 
 ## Pricing
 

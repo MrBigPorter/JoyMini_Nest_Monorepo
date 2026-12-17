@@ -6,6 +6,9 @@ keywords: [review, rating, product review, write review, review photos, feedback
 locale: en
 contentType: how-to
 priority: P2
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 ---
 
 # Reviews & Ratings Guide

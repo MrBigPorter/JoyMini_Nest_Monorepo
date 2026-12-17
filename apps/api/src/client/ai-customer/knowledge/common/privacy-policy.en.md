@@ -6,6 +6,9 @@ keywords: [privacy, data, personal information, GDPR, data protection, cookie, p
 locale: en
 contentType: policy
 priority: P0
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 ---
 
 # Privacy Policy

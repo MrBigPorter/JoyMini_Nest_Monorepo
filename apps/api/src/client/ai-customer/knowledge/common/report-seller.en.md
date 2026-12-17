@@ -6,6 +6,9 @@ keywords: [report, report seller, report listing, report user, flag, violation,ä
 locale: en
 contentType: how-to
 priority: P2
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 ---
 
 # Report a Seller or Listing

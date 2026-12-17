@@ -46,11 +46,30 @@ export function claimPendingConfirmReply(needsOtp: boolean): string {
  */
 const CLAIM_PATTERNS = [
   /(?:提现|退款|充值|优惠券|兑换码|收货地址|地址|抽奖券|奖品|中奖)[^。！？!?\n]{0,12}?(?:已|已经)(?:提交|领取|兑换|删除|修改|新增|完成)/,
-  /has been (submitted|claimed|redeemed|completed|deleted|updated|created)/i,
+  /\b(?:withdrawal|refund|deposit|top-?up|recharge|coupon|voucher|promo\s*code|redeem\s*code|address|draw\s*ticket|prize|payout|request|application|order|payment|account|profile)\b[^.!?\n]{0,32}?\bhas been (?:submitted|claimed|redeemed|completed|deleted|updated|created)\b/i,
 ];
 
 /** 明确在描述计划/要求确认/尚未发生的句子，不当作完成声明。 */
 const NON_CLAIM_HINTS = /请确认|请点击|需要|将会|如果|尚未|还没有|未完成/;
+
+/** 说明性/状态释义语境，不是助手宣称自己完成了写操作。 */
+const INSTRUCTION_OR_STATUS_HINTS =
+  /(?:请?确认(?:一下)?|核对|检查|查看|表示|指的是|是指|意味着|说明)/;
+
+/**
+ * 状态标签式定义，如：
+ * - Pending audit: the request has been submitted...
+ * - Success: the payout has been completed.
+ * - No refund: no refund request has been submitted.
+ */
+const STATUS_DEFINITION_PATTERN =
+  /^\s*(?:[-*]\s*)?(?:\*\*)?(?:pending(?:\s+audit)?|approved|processing|success(?:ful)?|rejected|failed|refunding|refunded|no\s+refund|cancelled|canceled|completed|expired)\b[^:：\n]{0,30}[:：]/i;
+
+/** 否定句里的 has been 不是完成声明。 */
+const NEGATED_CLAIM_PATTERN =
+  /\b(?:no|not|never)\b[^.!?\n]{0,30}?\bhas\s+been\b|\bhas\s+not\s+been\b/i;
+
+const SENTENCE_SPLIT_PATTERN = /(?<=[.!?。！？])\s+|\n+/;
 
 export function detectCompletionClaim(text: string): boolean {
   const value = text ?? '';
@@ -58,16 +77,22 @@ export function detectCompletionClaim(text: string): boolean {
 
   // 目录里的成功话术是强信号：只有执行成功才会由服务端发出。
   for (const entry of ACTION_CATALOG) {
-    if (
-      entry.successMessage &&
-      value.includes(entry.successMessage)
-    ) {
+    if (entry.successMessage && value.includes(entry.successMessage)) {
       return true;
     }
   }
 
   if (NON_CLAIM_HINTS.test(value)) return false;
-  return CLAIM_PATTERNS.some((pattern) => pattern.test(value));
+  return value
+    .split(SENTENCE_SPLIT_PATTERN)
+    .map((sentence) => sentence.trim())
+    .filter(Boolean)
+    .some((sentence) => {
+      if (STATUS_DEFINITION_PATTERN.test(sentence)) return false;
+      if (NEGATED_CLAIM_PATTERN.test(sentence)) return false;
+      if (INSTRUCTION_OR_STATUS_HINTS.test(sentence)) return false;
+      return CLAIM_PATTERNS.some((pattern) => pattern.test(sentence));
+    });
 }
 
 const SEMANTIC_CLAIM_PROMPT = `你是客服回复的事实守卫分类器。只判断这段助手回复是否在宣称已经替用户完成了某个业务写操作（提现、领券、兑换、抽奖、地址新增/修改/删除等）或操作已成功。

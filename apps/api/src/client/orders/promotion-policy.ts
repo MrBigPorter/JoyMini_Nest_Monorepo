@@ -71,3 +71,23 @@ export const PROMOTION_REASON_MESSAGES: Record<PromotionReasonCode, string> = {
 export function promotionReason(code: PromotionReasonCode): PromotionReason {
   return { code, message: PROMOTION_REASON_MESSAGES[code] };
 }
+
+/**
+ * 面向 AI 工具/说明层的策略摘要。
+ * 必须从 PROMOTION_POLICY 生成，避免提示词或工具描述复制另一套口径。
+ */
+export function describePromotionPolicy() {
+  return {
+    maxCouponsPerCheckout: PROMOTION_POLICY.maxCouponsPerCheckout,
+    flashSaleAndCoupon: PROMOTION_POLICY.flashSaleAndCoupon,
+    tieBreaker: PROMOTION_POLICY.tieBreaker,
+    couponAndCoins: PROMOTION_POLICY.couponAndCoins,
+    calculationOrder: [...PROMOTION_POLICY.calculationOrder],
+    rules: [
+      'At most one coupon can be used per checkout.',
+      'Flash sale price and coupon are mutually exclusive; the option with the lower payable amount is chosen.',
+      'When flash sale and coupon produce the same payable amount, flash sale is chosen and the coupon is kept unused.',
+      'Coupons and coins are stackable: coins only offset the remaining payable amount after the selected flash sale or coupon.',
+    ],
+  };
+}

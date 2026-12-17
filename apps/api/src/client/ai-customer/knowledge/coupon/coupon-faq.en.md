@@ -6,9 +6,14 @@ keywords: [coupon problem, coupon not working, cannot use coupon, voucher error,
 locale: en
 contentType: faq
 priority: P1
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: faq
 ---
 
 # Coupon FAQ
+
+> Owner: **ai-customer** · Effective date: **2026-12-18**. Eligibility and final payable amounts follow checkout or checkout preview.
 
 ## Common Questions
 
@@ -16,92 +21,89 @@ priority: P1
 
 | Possible Reason | Check |
 |:----------------|:------|
-| **Minimum spend not met** | Your order total may be below the minimum spend requirement. Add more items. |
-| **Expired** | Check the validity date in My Vouchers. |
-| **Item excluded** | Some items (Flash Sale, Lucky Draw) are not eligible for coupons. |
-| **Already used** | Most coupons are one-time use. Check your usage history. |
-| **Stacking limit** | Most coupons cannot be combined with other discounts. |
-| **Account limit reached** | Some coupons are limited to first N users. |
+| **Minimum spend not met** | Your eligible order amount may be below the coupon's minimum spend requirement. Add more items or choose another coupon. |
+| **Expired or outside validity period** | Check the validity period in **Account → My Vouchers**. |
+| **Already used or void** | Each coupon can be used once. Check its status in My Vouchers. |
+| **Coupon not in this account** | Make sure the coupon was claimed or redeemed into the account you are checking out with. |
+| **One coupon per checkout** | You can apply at most one coupon to an order. Remove the extra coupon before applying another. |
+| **Flash Sale selected instead** | If a Flash Sale price and a coupon are both available, checkout applies the option with the lower payable amount. If the amounts are equal, Flash Sale is chosen and the coupon remains unused. |
 
 ### "My coupon code is not working"
 
-1. **Check spelling** — codes are case-sensitive. Try copying and pasting directly.
-2. **Check the format** — some codes include hyphens (e.g., JOY-10-OFF).
-3. **Check if it's activated** — some codes need to be manually activated in My Vouchers.
-4. **Check region** — some codes are region-specific (e.g., Metro Manila only).
+1. **Check the code** — copy the code as provided and avoid extra characters.
+2. **Use the coupon redemption flow** — the code is normalized (surrounding spaces are trimmed and letter case is ignored) before lookup.
+3. **Check eligibility** — the code must be an active redeemable coupon, within its validity period, and within any claim limit.
+4. **Check whether it was already redeemed** — each coupon code can be redeemed only once per applicable limit.
+5. If it still fails, contact support with the code and a screenshot of the error.
 
 ### "Where do I enter my coupon code?"
 
-On the **Checkout page**, there is a "Coupon / Promo Code" field:
-1. Add items to your cart.
-2. Proceed to **Checkout**.
-3. Enter or paste your coupon code.
-4. Tap **Apply**.
-5. The discount will be shown in the order summary.
+There are two different steps:
+
+1. **Redeeming a code**: enter the redeemable code in the coupon redemption flow to add the coupon to your account. It then appears in **Account → My Vouchers**.
+2. **Using a coupon on an order**: at **Checkout**, select an available coupon from your coupons. Only one coupon can be applied per order. The discount is shown in the order summary and final payable amount; checkout preview, where available, shows the same calculation before you place the order.
 
 ### "Applied coupon disappeared from my order"
 
-| Possible Cause | Solution |
-|:---------------|:---------|
-| You changed items in the cart | Re-apply the coupon after changing items. |
+| Possible Cause | What to Check |
+|:---------------|:--------------|
+| You changed items in the cart | Minimum spend, prices, and Flash Sale eligibility are re-evaluated. Re-select the coupon and check the summary. |
 | The coupon expired while you were shopping | Check the expiry date in My Vouchers. |
-| You applied a different coupon | Coupons cannot be stacked; the new one replaces the old one. |
-| Session expired | Your cart may have been saved but the coupon needs to be re-applied. |
+| You selected a different coupon | Coupons cannot be stacked; selecting another coupon replaces the previous one. |
+| Flash Sale was chosen instead | If the Flash Sale price is equal to or lower than the coupon result, Flash Sale is applied and the coupon stays unused. |
+| Page or session refreshed | Re-select the coupon and check checkout or checkout preview again. |
 
 ### "Coupon shows in My Vouchers but can't be used"
 
-| Reason | Solution |
-|:-------|:---------|
-| Targeted coupon (not for you) | Some coupons are sent to specific users only. |
+| Reason | What to Check |
+|:-------|:--------------|
+| Expired or void | Check the coupon status and validity period. |
+| Already used | Each coupon can be used once. |
 | Minimum spend not met | Check the coupon's minimum spend requirement. |
 | Cart is empty | Add items to your cart first. |
-| Already used on another device | Coupons are synced; if used on another device, it's consumed. |
+| Flash Sale is better or equal | Checkout applies the lower-payable option; on a tie, Flash Sale is chosen and the coupon stays unused. |
+| Wrong account | Coupons belong to the account that received them. |
 
 ## Coupon Refund Questions
 
 ### "If I return an item, is my coupon refunded?"
 
-| Coupon Type | Refund Policy |
-|:------------|:--------------|
-| **Free coupon** (given by platform) | Not refunded. The coupon is consumed. |
-| **Purchased coupon** | Refunded as a new coupon with the same terms. |
-| **Cashback coupon** | The cashback value stays as wallet credit. |
+- A coupon applied to an order is consumed when the order is placed.
+- Automatic coupon return or reissue after cancellation or return is not supported by the current checkout flow.
+- Contact support with your order number and coupon details; support will review the order under the applicable policy.
 
 ### "I returned a partial order, what happens to my coupon?"
 
-- The coupon discount is **distributed proportionally** across all items in the order.
-- If you return some but not all items, the coupon is **not refunded** — you already received the benefit.
-- If the entire order is cancelled before shipping, the coupon is **returned** to your account.
+- Do not assume the coupon is returned automatically for a partial or full cancellation.
+- Contact support with your order number and coupon details for review under the applicable policy.
 
 ## Other Coupon Issues
 
 ### "Coupon not sent after promotion"
 
-- Some promotions have a **delivery delay** of up to 24 hours.
-- Check **My Vouchers** — they may be categorized as "Unused."
-- Contact support with the promotion name if not received after 24 hours.
+- Coupons from a promotion appear in **Account → My Vouchers** once issued.
+- Check whether you met the promotion's stated conditions, such as claiming or redeeming within the promotion period.
+- If it is still missing, contact support with the promotion name, your account details, and any relevant order number.
 
 ### "I accidentally claimed a coupon I don't need"
 
 - Unused coupons **cannot be transferred** to other users.
-- They will expire on their own after the validity period.
-- You can **ignore** the coupon — unused coupons don't affect your account.
+- Unused coupons remain in My Vouchers until their validity period ends; you can ignore them.
 
 ### "How do I get more coupons?"
 
 | Method | Details |
 |:-------|:--------|
-| Daily Check-in | Log in daily to earn check-in coupons. |
-| Flash Sale events | Special coupons during Flash Sale periods. |
-| Referral program | Invite friends to earn referral coupons. |
-| Birthday voucher | Automatic on your birthday (Gold tier and above). |
-| Promotional emails | Subscribe to marketing emails for exclusive codes. |
+| Claimable coupons | Coupons marked as claimable in the coupon center can be claimed while stock and the claim period allow. |
+| Coupon codes | Redeem a valid coupon code into your account. |
+| Lucky Draw prizes | Coupons won as Lucky Draw prizes are added to your account. |
+| Promotions and rewards | Coupons issued through JoyMini promotions or rewards appear in My Vouchers where offered. |
 
 ## Still Having Coupon Issues?
 
 If your coupon issue is not listed here, contact support with:
 1. The **coupon code** (or screenshot of My Vouchers).
-2. Your **order total** before and after applying the coupon.
+2. Your **order total** before and after applying the coupon, if applicable.
 3. **Screenshots** of any error messages.
 
 See [Coupon Rules](coupon-rules.en.md) for detailed coupon policies, or [Contact Support](../common/contact-support.en.md).

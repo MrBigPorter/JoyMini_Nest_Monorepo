@@ -6,7 +6,7 @@ export function policyFallback(message: string): string | null {
   const text = message.toLowerCase();
 
   if (/(审核|认证).{0,8}(多久|多长时间)|(多久|多长时间).{0,8}(审核|认证)/.test(message)) {
-    return '实名认证审核通常需要 1–3 个工作日。如果当前是“草稿/未提交”，请先在 App「我的 → 实名认证」提交资料。';
+    return '实名认证审核时长以 App 当前显示状态为准。如果当前是“草稿/未提交”，请先在 App「我的 → 实名认证」提交资料；如果状态长时间没有更新，可联系客服。';
   }
 
   if (

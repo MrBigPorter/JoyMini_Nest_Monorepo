@@ -6,6 +6,9 @@ keywords: [size, sizing, measurement, fit, size chart,尺码, 尺寸, 尺码表]
 locale: en
 contentType: reference
 priority: P2
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: faq
 ---
 
 # Size Guide

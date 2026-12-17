@@ -6,6 +6,9 @@ keywords: [support, help, contact, customer service, assistant,客服, 帮助, �
 locale: en
 contentType: reference
 priority: P0
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: faq
 ---
 
 # Contact Support

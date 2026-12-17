@@ -1396,6 +1396,7 @@ export class AiCustomerService implements OnModuleDestroy {
           llmConfig: this.llmConfig,
           intent: String(finalState?.values?.intent ?? ''),
           pendingConfirm: finalState?.values?.pendingConfirm ?? null,
+          ragSourceCount: ragSources.length,
         },
       );
     }
@@ -2697,6 +2698,8 @@ export class AiCustomerService implements OnModuleDestroy {
       llmConfig?: LlmProviderConfig | null;
       intent?: string;
       pendingConfirm?: unknown;
+      /** 本轮知识库引用条数；>0 且无待确认卡片时属于知识问答，不走动作完成语守卫 */
+      ragSourceCount?: number;
     },
   ): Promise<any[]> {
     const aiMessages = messages
@@ -2707,6 +2710,12 @@ export class AiCustomerService implements OnModuleDestroy {
           String(message.content ?? '').trim().length > 0,
       );
     if (aiMessages.length === 0) return messages;
+
+    // 知识问答引用的是 KB 原文，其中的状态释义（如 "has been submitted"）
+    // 不是助手宣称自己完成了写操作；只有动作/待确认轮次才需要做完成语检查。
+    if ((context?.ragSourceCount ?? 0) > 0 && !context?.pendingConfirm) {
+      return messages;
+    }
 
     const regexClaimIndexes = new Set<number>();
     for (const { message, index } of aiMessages) {

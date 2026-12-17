@@ -6,6 +6,9 @@ keywords: [account, profile, password, login, registration, register,账户, 注
 locale: en
 contentType: how-to
 priority: P0
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 ---
 
 # Account Guide

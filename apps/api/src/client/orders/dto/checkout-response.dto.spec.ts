@@ -1,6 +1,9 @@
 import { plainToInstance } from 'class-transformer';
 import { Prisma } from '@prisma/client';
-import { CheckoutResponseDto } from './checkout-response.dto';
+import {
+  CheckoutPreviewResponseDto,
+  CheckoutResponseDto,
+} from './checkout-response.dto';
 import { PROMOTION_REASON_CODES } from '../promotion-policy';
 
 const D = (n: number | string) => new Prisma.Decimal(n);
@@ -53,6 +56,36 @@ describe('CheckoutResponseDto', () => {
           code: PROMOTION_REASON_CODES.FLASH_SALE_NOT_SELECTED_COUPON_BETTER,
           message:
             'Flash sale was not applied because the coupon price is lower.',
+        },
+      ],
+    });
+  });
+
+  it('serializes checkout preview amounts as decimal strings', () => {
+    const dto = plainToInstance(CheckoutPreviewResponseDto, {
+      selected: 'flash_sale',
+      originalAmount: D(90),
+      couponAmount: D(0),
+      coinAmount: D(10),
+      finalAmount: D(80),
+      unappliedReasons: [
+        {
+          code: PROMOTION_REASON_CODES.COUPON_NOT_SELECTED_FLASH_BETTER,
+          message:
+            'Coupon was not applied because the flash sale price is lower.',
+        },
+      ],
+    });
+
+    expect(dto).toMatchObject({
+      selected: 'flash_sale',
+      originalAmount: '90.00',
+      couponAmount: '0.00',
+      coinAmount: '10.00',
+      finalAmount: '80.00',
+      unappliedReasons: [
+        {
+          code: PROMOTION_REASON_CODES.COUPON_NOT_SELECTED_FLASH_BETTER,
         },
       ],
     });

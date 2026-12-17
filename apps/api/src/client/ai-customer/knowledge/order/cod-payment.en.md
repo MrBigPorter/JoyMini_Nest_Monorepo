@@ -6,6 +6,9 @@ keywords: [cod, cash on delivery, pay on delivery, cash payment,货到付款]
 locale: en
 contentType: how-to
 priority: P1
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 ---
 
 # COD (Cash on Delivery) Payment Guide

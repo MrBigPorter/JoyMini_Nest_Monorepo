@@ -142,6 +142,10 @@ async function checkout(body: Record<string, unknown>): Promise<ApiResult> {
   return rawRequest('POST', '/v1/orders/checkout', { token, body });
 }
 
+async function preview(body: Record<string, unknown>): Promise<ApiResult> {
+  return rawRequest('POST', '/v1/orders/checkout/preview', { token, body });
+}
+
 async function createTreasure(
   price: number | string,
   opts: { stock?: number } = {},
@@ -999,6 +1003,148 @@ describe('POST /api/v1/orders/checkout promotion e2e', () => {
         coin: '0.00',
       });
     }
+  });
+
+  it('预览只读：与结算结果一致且不消耗券、库存、金币或创建订单', async () => {
+    const treasure = await createTreasure(100, { stock: 5 });
+    const coupon = await createCoupon({ discountValue: 30 });
+    const userCoupon = await createUserCoupon(coupon.id);
+    const flash = await createFlashSale({
+      treasureId: treasure.treasureId,
+      flashPrice: 90,
+      flashStock: 5,
+    });
+    await resetWallet(1000, 100);
+
+    const body = {
+      treasureId: treasure.treasureId,
+      entries: 1,
+      isGroup: false,
+      paymentMethod: 2,
+      couponId: userCoupon.id,
+      flashSaleProductId: flash.product.id,
+    };
+
+    const orderCountBefore = await prisma.order.count({ where: { userId } });
+    const txnCountBefore = await prisma.walletTransaction.count({
+      where: { userId },
+    });
+
+    const previewRes = await preview(body);
+    expect(previewRes.status).toBe(200);
+    expect(previewRes.body.code).toBe(10000);
+    expect(previewRes.body.data).toEqual({
+      selected: 'coupon',
+      originalAmount: '100.00',
+      couponAmount: '30.00',
+      coinAmount: '10.00',
+      finalAmount: '60.00',
+      unappliedReasons: [
+        {
+          code: 'FLASH_SALE_NOT_SELECTED_COUPON_BETTER',
+          message:
+            'Flash sale was not applied because the coupon price is lower.',
+        },
+      ],
+    });
+
+    const ucBefore = await prisma.userCoupon.findUniqueOrThrow({
+      where: { id: userCoupon.id },
+    });
+    expect(ucBefore.status).toBe(0);
+    expect(ucBefore.usedAt).toBeNull();
+    expect(ucBefore.discountAmount).toBeNull();
+
+    const flashBefore = await prisma.flashSaleProduct.findUniqueOrThrow({
+      where: { id: flash.product.id },
+    });
+    expect(flashBefore.flashStock).toBe(5);
+
+    const treasureBefore = await prisma.treasure.findUniqueOrThrow({
+      where: { treasureId: treasure.treasureId },
+    });
+    expect(treasureBefore.seqBuyQuantity).toBe(0);
+
+    const walletBefore = await prisma.userWallet.findUniqueOrThrow({
+      where: { userId },
+    });
+    expect(money(walletBefore.realBalance)).toBe('1000.00');
+    expect(money(walletBefore.coinBalance)).toBe('100.00');
+
+    expect(await prisma.order.count({ where: { userId } })).toBe(
+      orderCountBefore,
+    );
+    expect(await prisma.walletTransaction.count({ where: { userId } })).toBe(
+      txnCountBefore,
+    );
+
+    const checkoutRes = await checkout(body);
+    expect(checkoutRes.status).toBe(200);
+    expect(checkoutRes.body.code).toBe(10000);
+    expect(checkoutRes.body.data.promotion).toEqual(previewRes.body.data);
+
+    const ucAfter = await prisma.userCoupon.findUniqueOrThrow({
+      where: { id: userCoupon.id },
+    });
+    expect(ucAfter.status).toBe(1);
+    expect(money(ucAfter.discountAmount ?? 0)).toBe('30.00');
+
+    const flashAfter = await prisma.flashSaleProduct.findUniqueOrThrow({
+      where: { id: flash.product.id },
+    });
+    expect(flashAfter.flashStock).toBe(5);
+
+    const walletAfter = await prisma.userWallet.findUniqueOrThrow({
+      where: { userId },
+    });
+    expect(money(walletAfter.realBalance)).toBe('940.00');
+    expect(money(walletAfter.coinBalance)).toBe('0.00');
+  });
+
+  it('预览无效券与不可购买商品时返回明确业务错误且不写库', async () => {
+    const treasure = await createTreasure(100, { stock: 5 });
+    const coupon = await createCoupon({ discountValue: 10 });
+    const usedCoupon = await createUserCoupon(coupon.id, {
+      status: 1,
+      usedAt: new Date(),
+      discountAmount: 10,
+    });
+    await resetWallet(1000, 0);
+
+    const orderCountBefore = await prisma.order.count({ where: { userId } });
+
+    const invalidCoupon = await preview({
+      treasureId: treasure.treasureId,
+      entries: 1,
+      isGroup: false,
+      paymentMethod: 1,
+      couponId: usedCoupon.id,
+    });
+    expect(invalidCoupon.status).toBe(400);
+    expect(invalidCoupon.body?.message).toBe('Coupon has already been used.');
+
+    const missingTreasure = await preview({
+      treasureId: `missing_${TAG}`,
+      entries: 1,
+      isGroup: false,
+      paymentMethod: 1,
+    });
+    expect(missingTreasure.status).toBe(400);
+    expect(missingTreasure.body?.message).toBe(
+      'treasure not available for purchase',
+    );
+
+    expect(await prisma.order.count({ where: { userId } })).toBe(
+      orderCountBefore,
+    );
+    const wallet = await prisma.userWallet.findUniqueOrThrow({
+      where: { userId },
+    });
+    expect(money(wallet.realBalance)).toBe('1000.00');
+    const treasureAfter = await prisma.treasure.findUniqueOrThrow({
+      where: { treasureId: treasure.treasureId },
+    });
+    expect(treasureAfter.seqBuyQuantity).toBe(0);
   });
 
   it('并发重复提交同一张券：只允许一次成功', async () => {

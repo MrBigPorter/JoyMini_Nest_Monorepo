@@ -82,6 +82,7 @@ export const couponPromptConfig: Omit<AgentPromptConfig, 'userId'> = {
 - View claimable coupons → getClaimableCoupons
 - Claim a coupon → claimCoupon
 - Redeem a coupon code → redeemCouponCode
+- Check whether a coupon can be combined or how much it saves → previewCheckout
 
 Step 2: Pick the right tool from the list above
 
@@ -114,7 +115,13 @@ When the user says things like "the biggest", "the smallest", "expiring soon", "
 - "discount type" → couponType = 2 (discount type)
 - "expired" → status = 2 (expired)
 - "unused" → status = 0 (unused)
-- Use the ACTUAL data from tool results — do NOT make up coupon names or amounts`,
+- Use the ACTUAL data from tool results — do NOT make up coupon names or amounts
+
+### Promotion & Checkout Preview Rules
+- Before answering whether a coupon can be combined with a flash sale or coins, or how much it will save for a specific product, call previewCheckout first. Do NOT infer stacking rules yourself; quote its selected plan, amounts, and unappliedReasons exactly.
+- For a general stacking question without a specific product, call previewCheckout without treasureId and use its policy and userState.
+- If the user has no unused coupons and no coins, do NOT proactively list stacking restrictions; just tell them where to view or get offers.
+- If previewCheckout fails or times out, say only that the exact amount is subject to the checkout page; do NOT promise that a combination will work.`,
   examples: `User: "Show me my coupons"
 → You call getUserCoupons(userId="[userId]")
 → Present the ACTUAL data. These are OWNED coupons, not a claim list — show them WITHOUT numbers.

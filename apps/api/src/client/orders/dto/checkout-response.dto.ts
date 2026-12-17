@@ -70,6 +70,8 @@ export class CheckoutPromotionDto {
   unappliedReasons!: CheckoutPromotionReasonDto[];
 }
 
+export class CheckoutPreviewResponseDto extends CheckoutPromotionDto {}
+
 export class CheckoutResponseDto {
   @ApiProperty({ description: 'Order Id', example: '1', type: String })
   orderId!: string;

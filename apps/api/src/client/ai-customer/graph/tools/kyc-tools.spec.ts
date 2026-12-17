@@ -1,3 +1,4 @@
+import { KYC_STATUS_LABEL } from '@lucky/shared';
 import { createKycTools } from './kyc-tools';
 import { runWithContext } from '@api/common/logger/trace-context';
 
@@ -46,5 +47,12 @@ describe('kyc-tools 身份边界', () => {
     await getTool('getIdTypes').invoke({} as any);
 
     expect(kycService.getIdTypes).toHaveBeenCalled();
+  });
+
+  it('getKycDetail 描述与系统六态状态定义一致', () => {
+    const description = getTool('getKycDetail').description ?? '';
+    for (const [value, label] of Object.entries(KYC_STATUS_LABEL)) {
+      expect(description).toContain(`${value}=${label}`);
+    }
   });
 });

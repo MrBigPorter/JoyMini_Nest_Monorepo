@@ -6,6 +6,9 @@ keywords: [account problem, login failed, otp not received, account locked, forg
 locale: en
 contentType: troubleshooting
 priority: P1
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: faq
 ---
 
 # Account Troubleshooting

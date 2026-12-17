@@ -2,6 +2,9 @@
 title: KYC Troubleshooting
 domain: kyc
 docId: kyc-troubleshooting
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: faq
 keywords: [kyc problem, kyc rejected, verification failed, document rejected, identity verification failed,认证问题, 认证失败, 证件被拒]
 locale: en
 contentType: troubleshooting
@@ -14,113 +17,84 @@ priority: P2
 
 ### "Photo is blurry or unclear"
 
-**Why**: The uploaded photo of your ID or selfie is not clear enough for verification.
+**Why**: The uploaded ID or selfie photo is not clear enough for verification.
 
 **Solution**:
-1. Ensure you are in a **well-lit area** (natural daylight is best).
-2. Hold the camera **steady** — avoid shaky hands.
-3. Make sure the **entire ID** is visible in the frame (no cropping).
-4. Ensure **no glare** or reflection on the ID.
-5. Take the photo against a **plain background** (white wall).
+1. Use a well-lit area and avoid glare or reflections.
+2. Hold the camera steady and make sure the entire document is visible in the frame.
+3. Use the original photo, not an edited image or a screenshot of a photo.
+4. Retake and resubmit the photo in the App.
 
 ### "ID document is expired"
 
-**Why**: The government ID you submitted has passed its expiration date.
+**Why**: The government ID submitted has passed its expiration date.
 
 **Solution**:
 1. Check the expiry date on your ID.
-2. Submit a different, valid ID from the accepted list.
-3. If you've renewed your ID, use the renewed version.
+2. Submit a valid, non-expired ID type shown on the App verification page.
+3. If your ID was renewed, use the renewed version.
 
-Accepted IDs: Passport, UMID, Driver's License, PRC ID, Postal ID, Senior Citizen ID, PhilSys ID. See [KYC Guide](kyc-guide.en.md).
+See [KYC Guide](kyc-guide.en.md) for the process.
 
-### "Name mismatch"
+### "Face or liveness check does not match"
 
-**Why**: The name on your submitted ID does not match your JoyMini account name.
-
-**Solution**:
-1. Check the exact spelling of your name on your ID.
-2. Update your profile name in **Account → Settings** to match the ID.
-3. If your ID has a middle name, ensure your profile includes it.
-4. If married and your surname changed, submit a Marriage Certificate along with your ID.
-
-### "Face does not match ID photo"
-
-**Why**: The selfie you took does not match the photo on your government ID.
+**Why**: The selfie or liveness check did not pass or did not match the ID photo.
 
 **Solution**:
-1. Remove any accessories that may alter your appearance (sunglasses, masks, heavy makeup).
-2. Ensure the lighting is even on your face.
-3. Make sure you are facing the camera directly.
-4. If you've changed significantly since your ID was issued, use a more recent ID.
+1. Remove sunglasses, masks, or anything that blocks your face.
+2. Use even lighting and face the camera directly.
+3. Complete the liveness session again in the App.
+4. If your appearance changed significantly since your ID was issued, use a more recent government ID.
 
 ### "Document is not an accepted ID type"
 
-**Why**: The document you submitted is not on our list of accepted government IDs.
-
-**Accepted IDs**:
-- Passport
-- UMID (Unified Multi-Purpose ID)
-- Driver's License
-- PRC ID
-- Postal ID
-- Senior Citizen ID
-- PhilSys ID (Philippine National ID)
-
-**Company IDs, school IDs, and barangay certificates are NOT accepted.**
-
-### "Incomplete document — missing back side"
-
-**Why**: Some ID types require both front and back photos.
+**Why**: The submitted document is not an accepted government ID or is not currently available on the verification page.
 
 **Solution**:
-1. Check if your ID type requires both sides (Driver's License and UMID require both).
-2. Take clear photos of both the front and back of your ID.
-3. Ensure all text and barcodes on the back are visible.
+- Use an ID type currently shown on the App verification page.
+- Company IDs, school IDs, and barangay certificates are not accepted.
+
+### "Incomplete document — missing side"
+
+**Why**: The selected ID type requires a side that was not uploaded.
+
+**Solution**:
+1. Check the upload instructions on the App verification page for the selected ID type.
+2. Upload the front, and the back when the page requests it.
+3. Ensure all text and codes on the uploaded side are readable.
 
 ## Document Upload Issues
 
 ### "Upload failed"
 
-| Cause | Solution |
-|:------|:---------|
-| File too large | Compress the image to under 5MB. |
-| Unsupported format | Use JPG, PNG, or PDF format only. |
-| Network error | Check your internet connection and retry. |
-| Server timeout | Wait a few minutes and try again. |
+- Check your internet connection and retry.
+- Use a clear original image within the file size and format limits shown in the App.
+- If the issue continues, close and reopen the page and try again.
 
 ### "Camera not working"
 
 - Grant camera permissions in your phone settings.
-- If using the app, ensure it has camera access.
-- Try uploading a photo from your gallery instead.
+- Ensure the App has camera access.
+- Try uploading a photo from your gallery if the App offers that option.
 
 ## Processing Time Issues
 
-### "My KYC has been pending for a long time"
+### "My KYC is still Reviewing"
 
-| Status | Expected Time | What to Do |
-|:-------|:-------------:|:-----------|
-| Under review | 24 hours | Wait. Check back after 24 hours. |
-| Pending > 48 hours | — | Contact support with your KYC submission ID. |
-| Re-reviewed | 24 hours after resubmission | Wait for the new review. |
+Review time can vary. Check the current status in the App; there is no fixed processing time promised.
 
-### "Why is my KYC taking longer than usual?"
+If the status has not changed for an unusually long time, contact support with your User ID and submission time. Do not send your ID documents in chat.
 
-Possible reasons:
-- High volume of KYC applications (new promotion period).
-- Your document requires manual review (e.g., uncommon ID type).
-- Technical issue with the verification system.
+### "My KYC status is Need More Info"
+
+Open the App verification page, follow the instructions for the additional information or documents requested, and resubmit.
 
 ## Still Can't Pass KYC?
 
-If you've tried everything and still can't complete verification:
+If you have tried the steps above and still cannot complete verification:
 
-1. Contact support via in-app chat.
-2. Provide:
-   - A clear photo of your valid government ID
-   - A selfie holding the ID next to your face
-   - Your User ID
-3. Our team will manually verify your identity.
+1. Contact support via in-app chat or [Contact Support](../common/contact-support.en.md).
+2. Provide your User ID and the error message shown in the App.
+3. Do not send ID photos, ID numbers, passwords, or OTPs in chat; support will guide you on the next steps.
 
-See [KYC Guide](kyc-guide.en.md) for the full KYC process, or [Contact Support](../common/contact-support.en.md).
+See [KYC Guide](kyc-guide.en.md) for the full verification process.

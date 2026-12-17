@@ -244,6 +244,12 @@ async function createHarness(options: HarnessOptions = {}) {
         throw e;
       }
     }),
+    userCoupon: {
+      count: jest.fn(async () => 0),
+    },
+    userWallet: {
+      findUnique: jest.fn(async () => ({ coinBalance: state.coinBalance })),
+    },
   };
 
   const walletMock = {
@@ -649,6 +655,112 @@ describe('OrderService.checkOut promotion policy', () => {
       expect(h.state.coinBalance.equals(D(500))).toBe(true);
       expect(h.state.cashBalance.equals(D(100000))).toBe(true);
       expect(h.state.seqBuyQuantity).toBe(0);
+      expect(h.state.orders).toHaveLength(0);
+    });
+
+    it('previewCheckout matches checkout and performs no writes', async () => {
+      const h = await createHarness({
+        dto: {
+          couponId: COUPON_ID,
+          flashSaleProductId: FLASH_ID,
+          paymentMethod: 2,
+        },
+        coupon: { coupon: { discountValue: D(30) } },
+        flashSale: { flashPrice: D(90) },
+        coinBalance: D(100),
+      });
+
+      const preview = await h.service.previewCheckout(USER_ID, h.dto as any);
+
+      expect(preview).toMatchObject({
+        selected: 'coupon',
+        unappliedReasons: [
+          expect.objectContaining({
+            code: PROMOTION_REASON_CODES.FLASH_SALE_NOT_SELECTED_COUPON_BETTER,
+          }),
+        ],
+      });
+      expect(preview.originalAmount.equals(D(100))).toBe(true);
+      expect(preview.couponAmount.equals(D(30))).toBe(true);
+      expect(preview.coinAmount.equals(D(10))).toBe(true);
+      expect(preview.finalAmount.equals(D(60))).toBe(true);
+
+      expect(h.state.couponStatus).toBe(0);
+      expect(h.state.flashStock).toBe(5);
+      expect(h.state.coinBalance.equals(D(100))).toBe(true);
+      expect(h.state.cashBalance.equals(D(100000))).toBe(true);
+      expect(h.state.seqBuyQuantity).toBe(0);
+      expect(h.state.orders).toHaveLength(0);
+      expect(h.txMock.userCoupon.updateMany).not.toHaveBeenCalled();
+      expect(h.executeRaw).not.toHaveBeenCalled();
+      expect(h.walletMock.debitCoin).not.toHaveBeenCalled();
+      expect(h.walletMock.debitCash).not.toHaveBeenCalled();
+      expect(h.groupMock.joinOrCreateGroup).not.toHaveBeenCalled();
+
+      const checkout = await h.service.checkOut(USER_ID, h.dto as any);
+      expect({
+        selected: preview.selected,
+        originalAmount: preview.originalAmount.toFixed(2),
+        couponAmount: preview.couponAmount.toFixed(2),
+        coinAmount: preview.coinAmount.toFixed(2),
+        finalAmount: preview.finalAmount.toFixed(2),
+        unappliedReasons: preview.unappliedReasons,
+      }).toEqual({
+        selected: checkout.promotion.selected,
+        originalAmount: checkout.promotion.originalAmount.toFixed(2),
+        couponAmount: checkout.promotion.couponAmount.toFixed(2),
+        coinAmount: checkout.promotion.coinAmount.toFixed(2),
+        finalAmount: checkout.promotion.finalAmount.toFixed(2),
+        unappliedReasons: checkout.promotion.unappliedReasons,
+      });
+    });
+
+    it('previewCheckout rejects invalid coupon without consuming resources', async () => {
+      const h = await createHarness({
+        dto: { couponId: COUPON_ID },
+        coupon: { status: 1 },
+      });
+
+      await expect(
+        h.service.previewCheckout(USER_ID, h.dto as any),
+      ).rejects.toThrow('Coupon has already been used.');
+
+      expect(h.state.couponStatus).toBe(1);
+      expect(h.state.orders).toHaveLength(0);
+      expect(h.txMock.userCoupon.updateMany).not.toHaveBeenCalled();
+      expect(h.executeRaw).not.toHaveBeenCalled();
+    });
+
+    it('previewCheckout returns a business error for an unavailable treasure', async () => {
+      const h = await createHarness();
+      h.txMock.treasure.findUnique.mockResolvedValueOnce({
+        treasureId: TREASURE_ID,
+        state: 0,
+        unitAmount: D(100),
+        soloAmount: D(90),
+        seqShelvesQuantity: 100,
+        seqBuyQuantity: 0,
+        maxPerBuyQuantity: 10,
+        maxUnitCoins: null,
+      });
+
+      await expect(
+        h.service.previewCheckout(USER_ID, h.dto as any),
+      ).rejects.toThrow('treasure not available for purchase');
+      expect(h.state.orders).toHaveLength(0);
+    });
+
+    it('getPromotionContext returns policy and read-only user state', async () => {
+      const h = await createHarness({ coinBalance: D(250) });
+      h.prismaMock.userCoupon.count.mockResolvedValueOnce(2);
+
+      const context = await h.service.getPromotionContext(USER_ID);
+
+      expect(context.unusedCouponCount).toBe(2);
+      expect(context.coinBalance.equals(D(250))).toBe(true);
+      expect(context.policy.maxCouponsPerCheckout).toBe(1);
+      expect(context.policy.couponAndCoins).toBe('stackable');
+      expect(context.policy.rules.length).toBeGreaterThan(0);
       expect(h.state.orders).toHaveLength(0);
     });
 

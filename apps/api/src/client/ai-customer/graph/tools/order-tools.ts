@@ -14,6 +14,10 @@ import {
   requireToolUserId,
 } from '@api/client/ai-customer/graph/tools/tool-identity';
 import { toResultChain } from '@lucky/shared';
+import { Prisma } from '@prisma/client';
+
+const money = (value: Prisma.Decimal | number | string) =>
+  new Prisma.Decimal(value).toFixed(2);
 
 /**
  * "纯函数" 工厂：创建订单查询工具
@@ -30,6 +34,116 @@ export const createOrderTools = (orderService: IOrderService): TaggedTool[] => {
   const logger = new Logger('OrderTools');
 
   return [
+    /**
+     * 只读结算预览（订单/优惠券/钱包 Agent 共用）
+     * 有 treasureId：调用与下单共享的定价引擎试算；
+     * 无 treasureId：返回策略真源摘要 + 用户未用券数量/金币余额。
+     */
+    {
+      tool: tool(
+        async ({
+          treasureId,
+          entries,
+          couponId,
+          flashSaleProductId,
+          paymentMethod,
+          isGroup,
+        }: {
+          treasureId?: string;
+          entries?: number;
+          couponId?: string;
+          flashSaleProductId?: string;
+          paymentMethod?: number;
+          isGroup?: boolean;
+        }) => {
+          const userId = requireToolUserId('previewCheckout');
+          if (!userId) return toolFailure(MISSING_USER_CONTEXT);
+
+          try {
+            if (!treasureId) {
+              const context = await orderService.getPromotionContext(userId);
+              return toolSuccess({
+                mode: 'policy',
+                policy: context.policy,
+                userState: {
+                  unusedCouponCount: context.unusedCouponCount,
+                  coinBalance: money(context.coinBalance),
+                },
+                note: 'No treasureId was provided, so no exact amount was calculated. For exact amounts, call again with the treasureId of the product.',
+              });
+            }
+
+            const preview = await orderService.previewCheckout(userId, {
+              treasureId,
+              entries: entries ?? 1,
+              couponId,
+              flashSaleProductId,
+              paymentMethod: paymentMethod ?? 1,
+              isGroup: isGroup ?? true,
+            } as any);
+            return toolSuccess({
+              mode: 'preview',
+              readOnly: true,
+              selected: preview.selected,
+              originalAmount: money(preview.originalAmount),
+              couponAmount: money(preview.couponAmount),
+              coinAmount: money(preview.coinAmount),
+              finalAmount: money(preview.finalAmount),
+              unappliedReasons: preview.unappliedReasons,
+            });
+          } catch (err: any) {
+            logger.warn(
+              `[order-tools:previewCheckout] failed: ${err?.message ?? String(err)}`,
+            );
+            return toolFailure(
+              `Failed to preview checkout: ${err?.message ?? String(err)}`,
+            );
+          }
+        },
+        {
+          name: 'previewCheckout',
+          schema: z.object({
+            treasureId: z
+              .string()
+              .optional()
+              .describe(
+                'The treasure/product ID to preview. Omit only for general promotion policy questions without a specific product.',
+              ),
+            entries: z
+              .number()
+              .int()
+              .positive()
+              .optional()
+              .default(1)
+              .describe('Number of entries to purchase (default 1)'),
+            couponId: z
+              .string()
+              .optional()
+              .describe('User coupon ID to test in the preview'),
+            flashSaleProductId: z
+              .string()
+              .optional()
+              .describe('Flash sale product ID to test in the preview'),
+            paymentMethod: z
+              .union([z.literal(1), z.literal(2)])
+              .optional()
+              .describe(
+                '1 = cash, 2 = coins. Use 2 to preview coin deduction with a coupon.',
+              ),
+            isGroup: z
+              .boolean()
+              .optional()
+              .describe(
+                'true for group purchase price (default), false for solo price',
+              ),
+          }),
+          description:
+            "Read-only checkout preview. Call this BEFORE answering whether a coupon, flash sale, and coins can be combined, or how much the user will save. With treasureId it returns the selected promotion, exact amounts and unappliedReasons from the same pricing engine as checkout. Without treasureId it returns the platform promotion policy and the current user's unused coupon count and coin balance. Never creates an order or consumes any coupon, stock or coins.",
+        },
+      ),
+      displayName: 'Checking checkout price...',
+      tags: ['order', 'coupon', 'wallet'],
+    },
     /**
      * 获取当前用户的订单列表
      * @param status - 订单状态过滤，可选值：all, paid, unpaid, refunded, cancelled

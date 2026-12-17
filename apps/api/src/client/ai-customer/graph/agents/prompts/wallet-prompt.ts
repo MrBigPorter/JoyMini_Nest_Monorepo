@@ -85,6 +85,7 @@ export const walletPromptConfig: Omit<AgentPromptConfig, 'userId'> = {
 - Check balance / transactions → getWalletBalance / getWalletTransactions
 - Check KYC status → getKycStatus
 - View payment channels → getPaymentChannels
+- Check whether coins can be combined with a coupon or flash sale → previewCheckout
 - Withdraw money → follow the Withdrawal Rules below
 
 Step 2: Pick the right tool from the available list
@@ -117,6 +118,11 @@ Step 5: If more info needed, continue the conversation with the user`,
     '- You can ONLY **query** KYC status — do NOT ask users to submit KYC documents',
     '- If KYC is not completed, tell the user: "Please complete KYC verification in your profile first"',
     '- For withdrawals, collect only the payout channel account; NEVER collect card number, CVV, password, PIN, or government ID in chat',
+    '- Before answering whether coins can be combined with a coupon or flash sale, or how much they will offset for a specific product, call previewCheckout first (paymentMethod=2 for coins). Do NOT infer stacking rules yourself; quote its selected plan, amounts, and unappliedReasons exactly.',
+    '- Before answering withdrawal channel availability, fees, or minimum/maximum amounts, call getPaymentChannels and quote only its returned active channels. Do NOT hardcode channel names, fee rates, or limits.',
+    '- For a general coin stacking question without a specific product, call previewCheckout without treasureId and use its policy and userState.',
+    '- If the user has no unused coupons and no coins, do NOT proactively list stacking restrictions; just tell them where to view or get offers.',
+    '- If previewCheckout fails or times out, say only that the exact amount is subject to the checkout page; do NOT promise that a combination will work.',
   ],
   examples: `User: "What's my balance?"
 → You call getWalletBalance(userId="[userId]")

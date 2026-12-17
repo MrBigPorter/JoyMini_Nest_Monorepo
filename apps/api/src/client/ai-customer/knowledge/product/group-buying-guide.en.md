@@ -6,6 +6,9 @@ keywords: [group buying, group, group buy, team purchase, bulk,拼团, 团购]
 locale: en
 contentType: how-to
 priority: P0
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 ---
 
 # Group Buying Guide
