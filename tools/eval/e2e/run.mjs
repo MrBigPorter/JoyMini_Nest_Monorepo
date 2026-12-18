@@ -1042,6 +1042,12 @@ export async function main(env = process.env) {
         content: "Refunds are processed within 7 business days after approval.",
       },
     ],
+    requiredFacts: [
+      {
+        factId: "smoke-refund-time",
+        factText: "Refunds are processed within 7 business days.",
+      },
+    ],
   });
   if (!smoke || typeof smoke.faithful !== "boolean") {
     throw new Error("RAG judge 冒烟未返回 faithful 字段，判定链路不可用");
