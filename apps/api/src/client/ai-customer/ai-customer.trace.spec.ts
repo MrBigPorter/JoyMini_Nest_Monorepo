@@ -636,3 +636,59 @@ describe('AiCustomerService · 状态持久化标记', () => {
     ).toBeUndefined();
   });
 });
+
+describe('AiCustomerService · answerPlan 轮次元数据', () => {
+  beforeEach(() => resetMetricsForTest());
+
+  it('完整记录 answerPlan 且不改变回答正文', async () => {
+    const recordTrace = jest.fn(async (_input: any) => ({ id: 'trace-9' }));
+    const { service } = makeService(recordTrace);
+    const answerPlan = {
+      planId: 'plan-1',
+      knowledgeVersionId: 'kv-1',
+      factIds: ['f-1', 'f-2'],
+      gateStatus: 'repaired',
+      missingFactIds: ['f-2'],
+      repairAttempts: 1,
+      degradedReason: null,
+      checkerVersion: 'coverage-check-v1',
+    };
+    const reply = '退款审核通过后 1-3 个工作日原路退回，银行转账退款手续费为 0。';
+
+    await (service as any).recordReplyTrace({
+      message: '退款多久到账？',
+      userId: 'u1',
+      conversationId: 'c1',
+      triggerMessageId: 'm1',
+      startedAt: Date.now() - 10,
+      status: 'SUCCESS',
+      finalState: { values: { intent: 'rag', answerPlan } },
+      newMessages: [{ content: reply }],
+      ragSources: [],
+    });
+
+    const input = recordTrace.mock.calls[0]![0] as any;
+    expect(input.metadata.answerPlan).toEqual(answerPlan);
+    expect(input.output).toBe(reply);
+  });
+
+  it('未被覆盖闸门处理的轮次不写 answerPlan 字段', async () => {
+    const recordTrace = jest.fn(async (_input: any) => ({ id: 'trace-10' }));
+    const { service } = makeService(recordTrace);
+
+    await (service as any).recordReplyTrace({
+      message: '你好',
+      userId: 'u1',
+      conversationId: 'c1',
+      triggerMessageId: 'm1',
+      startedAt: Date.now(),
+      status: 'SUCCESS',
+      finalState: { values: { intent: 'general' } },
+      newMessages: [{ content: '你好' }],
+      ragSources: [],
+    });
+
+    const input = recordTrace.mock.calls[0]![0] as any;
+    expect(input.metadata.answerPlan).toBeUndefined();
+  });
+});

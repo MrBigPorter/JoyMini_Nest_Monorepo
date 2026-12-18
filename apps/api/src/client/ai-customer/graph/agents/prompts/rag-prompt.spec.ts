@@ -1,4 +1,4 @@
-import { RAG_PROMPT } from './rag-prompt';
+import { buildRagPrompt, RAG_PROMPT } from './rag-prompt';
 
 describe('RAG_PROMPT · broad 省略章节约束', () => {
   it('明确禁止推断 [omitted: ...] 标注掉的章节', async () => {
@@ -19,7 +19,8 @@ describe('RAG_PROMPT · 关键事实覆盖约束', () => {
   it('要求覆盖全部关键事实，包括表格每一列/行与所有渠道步骤', async () => {
     const messages = await RAG_PROMPT.formatMessages({
       memory: '',
-      documents: '## Shipping Policy\n\n| Order Type | Processing Time | Shipping Time |',
+      documents:
+        '## Shipping Policy\n\n| Order Type | Processing Time | Shipping Time |',
       input: '一般多久发货？',
     });
 
@@ -42,6 +43,75 @@ describe('RAG_PROMPT · 关键事实覆盖约束', () => {
   });
 });
 
+describe('buildRagPrompt · AnswerPlan 注入与去冲突', () => {
+  const PLAN = {
+    factIds: ['f-refund-time', 'f-refund-fee'],
+    facts: [
+      {
+        factId: 'f-refund-time',
+        documentId: 'doc-refund',
+        documentVersion: 2,
+        condition: '退款审核通过后',
+        conclusion: '1-3 个工作日原路退回',
+        sourceChunkId: 'chunk-refund',
+        sourceSectionPath: 'Refund > Timing',
+        ordinal: 0,
+      },
+      {
+        factId: 'f-refund-fee',
+        documentId: 'doc-refund',
+        documentVersion: 2,
+        condition: '银行转账退款',
+        conclusion: '手续费为 0',
+        sourceChunkId: 'chunk-fee',
+        sourceSectionPath: null,
+        ordinal: 1,
+      },
+    ],
+  };
+
+  it('有计划时注入必答事实清单，并要求逐条覆盖且计划外事实不强制', async () => {
+    const messages = await buildRagPrompt(PLAN).formatMessages({
+      memory: '',
+      documents: '## Refund Policy\n\nRefund arrives in 3-5 business days.',
+      input: '退款多久到账？',
+    });
+    const system = String(messages[0]?.content ?? '');
+
+    expect(system).toContain('## Required Facts Plan');
+    expect(system).toContain('Every item below is a mandatory fact');
+    expect(system).toContain('[f-refund-time]');
+    expect(system).toContain('Condition: 退款审核通过后');
+    expect(system).toContain('Conclusion: 1-3 个工作日原路退回');
+    expect(system).toContain('section: Refund > Timing');
+    expect(system).toContain('[f-refund-fee]');
+    expect(system).toMatch(
+      /Cover EVERY fact listed in the Required Facts Plan/i,
+    );
+    expect(system).toMatch(/outside the plan are optional context/i);
+    expect(system).not.toMatch(/Cover EVERY key fact in the documents/i);
+  });
+
+  it('无计划时沿用原 RAG_PROMPT，不出现必答事实清单', async () => {
+    const messages = await buildRagPrompt(null).formatMessages({
+      memory: '',
+      documents: '## Shipping Policy\n\nShips in 1 day.',
+      input: '多久发货？',
+    });
+    const system = String(messages[0]?.content ?? '');
+    const base = await RAG_PROMPT.formatMessages({
+      memory: '',
+      documents: '## Shipping Policy\n\nShips in 1 day.',
+      input: '多久发货？',
+    });
+
+    expect(system).toBe(String(base[0]?.content ?? ''));
+    expect(system).not.toContain('Required Facts Plan');
+    expect(system).toMatch(/Cover EVERY key fact in the documents/i);
+    expect(system).toMatch(/Stay focused on the question/i);
+  });
+});
+
 describe('RAG_PROMPT · 文档内兜底指引约束', () => {
   it('禁止在文档含相关兜底/升级指引时误报找不到', async () => {
     const messages = await RAG_PROMPT.formatMessages({
@@ -52,9 +122,13 @@ describe('RAG_PROMPT · 文档内兜底指引约束', () => {
     });
 
     const system = String(messages[0]?.content ?? '');
-    expect(system).toMatch(/Do NOT say "I'm sorry, I couldn't find specific information" when the user asks how to ask, contact, report, or submit something/i);
+    expect(system).toMatch(
+      /Do NOT say "I'm sorry, I couldn't find specific information" when the user asks how to ask, contact, report, or submit something/i,
+    );
     expect(system).toMatch(/support-contact fallback instruction/i);
-    expect(system).toMatch(/If your question isn't answered here, please contact support with/i);
+    expect(system).toMatch(
+      /If your question isn't answered here, please contact support with/i,
+    );
     expect(system).toMatch(/list every required item from the document/i);
     expect(system).toMatch(/fallback or escalation instruction/i);
     expect(system).toMatch(/Do NOT say you couldn't find information/i);

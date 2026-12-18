@@ -6,6 +6,7 @@ import { RagIndexReconcileService } from './rag-index-reconcile.service';
 import { RAG_EMBEDDING_QUEUE } from './rag-embedding-queue.constants';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { KbVersionService } from '@api/client/ai-customer/knowledge/kb-version.service';
+import { KnowledgeFactService } from './knowledge-fact.service';
 
 /**
  * Rag Embedding Job 数据类型
@@ -73,6 +74,7 @@ export class RagEmbeddingProcessor extends WorkerHost {
     private readonly prisma: PrismaService,
     private readonly kbVersionService: KbVersionService,
     private readonly ragIndexReconcileService: RagIndexReconcileService,
+    private readonly knowledgeFactService: KnowledgeFactService,
   ) {
     super();
   }
@@ -176,6 +178,35 @@ export class RagEmbeddingProcessor extends WorkerHost {
         `[Job ${job.id}] Document ${documentId} section summaries (v${summaryVersion}): ` +
           `${summaryResult.generated} generated, ${summaryResult.reused} reused`,
       );
+    }
+
+    // ---------- 结构化事实集 ----------
+    // 排在激活之前：激活时版本事实集必须已固化（ready），否则运行时读到无事实。
+    // 抽取失败只记录 failed，不抛错、不阻断文档激活：运行时只读取 ready 事实集，
+    // failed/pending 视作无事实走既有降级；可由管理端/回填重试。
+    const factVersion = targetVersion ?? doc.version;
+    if (factVersion != null) {
+      try {
+        const factOutcome =
+          await this.knowledgeFactService.extractForVersion(
+            documentId,
+            factVersion,
+          );
+        this.logger.log(
+          `[Job ${job.id}] Document ${documentId} fact set (v${factVersion}): ` +
+            `${factOutcome.status}` +
+            (factOutcome.reused ? ' (reused)' : '') +
+            `, ${factOutcome.factCount} facts` +
+            (factOutcome.error ? `, reason: ${factOutcome.error}` : ''),
+        );
+      } catch (factError) {
+        const message =
+          factError instanceof Error ? factError.message : 'Unknown error';
+        this.logger.warn(
+          `[Job ${job.id}] Fact extraction errored for ${documentId} ` +
+            `v${factVersion}: ${message}`,
+        );
+      }
     }
 
     // 全部 chunk 向量化并写入索引完成，但还没过门切换 → 只能写 embedded。

@@ -8,14 +8,22 @@ import {
   toRagCitations,
 } from './direct-handlers';
 import { createLlmFromConfig } from '@api/client/ai-customer/graph/llm-factory';
+import { CoverageGateService } from '@api/client/ai-customer/knowledge/coverage-gate.service';
 
 // 合成/生成阶段的模型调用：必须包成 Runnable，pipe 才会真正走 invoke。
 const invokeMock = jest.fn(async () => ({ content: '答案：5-8 个工作日。' }));
 jest.mock('@api/client/ai-customer/graph/llm-factory', () => {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { RunnableLambda } = require('@langchain/core/runnables');
+  const actual = jest.requireActual(
+    '@api/client/ai-customer/graph/llm-factory',
+  );
   const createModel = jest.fn(() => RunnableLambda.from(invokeMock));
-  return { createLLM: createModel, createLlmFromConfig: createModel };
+  return {
+    ...actual,
+    createLLM: createModel,
+    createLlmFromConfig: createModel,
+  };
 });
 
 jest.mock('@api/admin/ai-config/ai-config.runtime', () => ({
@@ -282,5 +290,193 @@ describe('direct-handlers · 同轮上下文覆盖', () => {
     const rendered = JSON.stringify(calls[calls.length - 1]?.[0]);
     expect(rendered).toContain('紫色小猫');
     expect(rendered).not.toContain('旧暗号');
+  });
+});
+
+
+describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (getAiConfig as jest.Mock).mockReset();
+  });
+
+  const state = () =>
+    ({ messages: [new HumanMessage('退款多久到账')], userMemory: '' }) as any;
+
+  const plan = {
+    planId: 'plan-1',
+    questionFingerprint: 'fp-1',
+    knowledgeVersionId: 'kv-1',
+    factIds: ['f-refund-fee', 'f-refund-time'],
+    facts: [
+      {
+        factId: 'f-refund-fee',
+        documentId: 'doc-1',
+        documentVersion: 1,
+        condition: '退款申请审核通过',
+        conclusion: '不收取手续费',
+        sourceChunkId: 'chunk-1',
+        sourceSectionPath: 'refund-fee',
+        ordinal: 0,
+      },
+      {
+        factId: 'f-refund-time',
+        documentId: 'doc-1',
+        documentVersion: 1,
+        condition: '原路退回',
+        conclusion: '1-3 个工作日到账',
+        sourceChunkId: 'chunk-1',
+        sourceSectionPath: 'refund-time',
+        ordinal: 1,
+      },
+    ],
+  };
+
+  const coveredVerdicts = JSON.stringify({
+    verdicts: [
+      { factId: 'f-refund-fee', status: 'covered' },
+      { factId: 'f-refund-time', status: 'covered' },
+    ],
+  });
+
+  const makeOptions = (overrides: Record<string, any> = {}) => {
+    const ragService = { retrieve: jest.fn(async () => [chunk]) };
+    const answerPlanService = { planForQuestion: jest.fn(async () => plan) };
+    const gate = new CoverageGateService({} as any, {
+      runModel: jest.fn(async () => coveredVerdicts),
+      runRepair: jest.fn(async ({ draftAnswer }: any) => draftAnswer),
+    });
+    return {
+      ragService,
+      answerPlanService,
+      gate,
+      options: {
+        prefetchedResults: [chunk],
+        answerPlanService: answerPlanService as any,
+        coverageGateService: gate,
+        ...overrides,
+      },
+    };
+  };
+
+  it('通过时记录完整 answerPlan 元数据且回答正文不变', async () => {
+    const { ragService, answerPlanService, options } = makeOptions();
+
+    const result = await handleRagQuery(
+      state(),
+      {} as any,
+      ragService as any,
+      null,
+      options,
+    );
+
+    expect(answerPlanService.planForQuestion).toHaveBeenCalledWith({
+      question: '退款多久到账',
+      retrievedHits: [
+        {
+          chunkId: 'chunk-1',
+          documentId: 'doc-1',
+          resultKind: undefined,
+          includedSections: undefined,
+        },
+      ],
+    });
+    const messages = result.messages ?? [];
+    const last = messages[messages.length - 1] as any;
+    // passed 时闸门返回的 finalAnswer 与草稿逐字一致，元数据不改变回答正文。
+    expect(last.content).toBe('答案：5-8 个工作日。');
+    expect(result.answerPlan).toEqual({
+      planId: 'plan-1',
+      knowledgeVersionId: 'kv-1',
+      factIds: ['f-refund-fee', 'f-refund-time'],
+      gateStatus: 'passed',
+      missingFactIds: [],
+      repairAttempts: 0,
+      degradedReason: null,
+      checkerVersion: 'coverage-check-v1',
+    });
+    expect(result.transferToHuman).toBeUndefined();
+    expect(result.ragSources).toHaveLength(1);
+  });
+
+  it('补写后仍缺项与校验依赖超时可通过降级原因和缺失事实区分', async () => {
+    const missingGate = new CoverageGateService({} as any, {
+      runModel: jest.fn(async () =>
+        JSON.stringify({
+          verdicts: [
+            { factId: 'f-refund-fee', status: 'not_covered' },
+            { factId: 'f-refund-time', status: 'covered' },
+          ],
+        }),
+      ),
+      runRepair: jest.fn(async ({ draftAnswer }: any) => draftAnswer),
+    });
+    const timeoutGate = new CoverageGateService({} as any, {
+      runModel: jest.fn(async () => {
+        throw new Error('request timeout');
+      }),
+      runRepair: jest.fn(async ({ draftAnswer }: any) => draftAnswer),
+    });
+    const ragService = { retrieve: jest.fn(async () => [chunk]) };
+
+    const missingResult = await handleRagQuery(
+      state(),
+      {} as any,
+      ragService as any,
+      null,
+      {
+        prefetchedResults: [chunk],
+        answerPlan: plan,
+        coverageGateService: missingGate,
+      },
+    );
+    const timeoutResult = await handleRagQuery(
+      state(),
+      {} as any,
+      ragService as any,
+      null,
+      {
+        prefetchedResults: [chunk],
+        answerPlan: plan,
+        coverageGateService: timeoutGate,
+      },
+    );
+
+    expect(missingResult.answerPlan).toEqual({
+      planId: 'plan-1',
+      knowledgeVersionId: 'kv-1',
+      factIds: ['f-refund-fee', 'f-refund-time'],
+      gateStatus: 'degraded_missing_facts',
+      missingFactIds: ['f-refund-fee'],
+      repairAttempts: 1,
+      degradedReason: 'missing_facts',
+      checkerVersion: 'coverage-check-v1',
+    });
+    expect(timeoutResult.answerPlan).toEqual({
+      planId: 'plan-1',
+      knowledgeVersionId: 'kv-1',
+      factIds: ['f-refund-fee', 'f-refund-time'],
+      gateStatus: 'degraded_checker_timeout',
+      missingFactIds: [],
+      repairAttempts: 0,
+      degradedReason: 'checker_timeout',
+      checkerVersion: 'coverage-check-v1',
+    });
+
+    // 两种降级都 fail-closed：不发布草稿、不带引用、转人工兜底。
+    for (const result of [missingResult, timeoutResult]) {
+      const messages = result.messages ?? [];
+    const last = messages[messages.length - 1] as any;
+      expect(last.content).not.toBe('答案：5-8 个工作日。');
+      expect(result.ragSources).toEqual([]);
+      expect(result.transferToHuman).toBe(true);
+    }
+    expect(missingResult.transferReason).toBe('coverage_gate_missing_facts');
+    expect(timeoutResult.transferReason).toBe('coverage_gate_checker_timeout');
+    // 依赖失败不得被记为回答缺项。
+    expect(timeoutResult.answerPlan?.missingFactIds).toEqual([]);
+    expect(timeoutResult.answerPlan?.degradedReason).not.toBe(
+      missingResult.answerPlan?.degradedReason,
+    );
   });
 });

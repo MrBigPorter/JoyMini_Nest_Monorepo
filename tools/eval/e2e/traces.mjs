@@ -31,12 +31,60 @@ export function groundingSql(messageIds) {
     "       coalesce(string_agg(distinct s.name, ',') filter (where s.type = 'tool'), ''),",
     "       coalesce(t.metadata->>'grounding', ''),",
     "       coalesce(t.metadata->'groundingGate'->>'mode', ''),",
-    "       coalesce(t.metadata->'groundingGate'->>'decision', '')",
+    "       coalesce(t.metadata->'groundingGate'->>'decision', ''),",
+    "       coalesce((t.metadata->'answerPlan')::text, '')",
     "from ai_traces t",
     "left join ai_spans s on s.trace_id = t.id",
     `where t.ai_message_id in (${list})`,
     "group by t.ai_message_id, t.intent, t.metadata",
   ].join("\n");
+}
+
+/**
+ * 解析运行时落库的 answerPlan 元数据（D3 可观测记录）。
+ * 空串或畸形 JSON 返回 null，不猜测字段；依赖失败与缺项由 gateStatus /
+ * degradedReason / missingFactIds 分别表达，调用方按原值分账。
+ */
+export function parseAnswerPlan(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  return {
+    planId: typeof parsed.planId === "string" ? parsed.planId : null,
+    knowledgeVersionId:
+      typeof parsed.knowledgeVersionId === "string"
+        ? parsed.knowledgeVersionId
+        : null,
+    factIds: Array.isArray(parsed.factIds)
+      ? parsed.factIds.filter((item) => typeof item === "string")
+      : [],
+    gateStatus:
+      typeof parsed.gateStatus === "string" ? parsed.gateStatus : null,
+    missingFactIds: Array.isArray(parsed.missingFactIds)
+      ? parsed.missingFactIds.filter((item) => typeof item === "string")
+      : [],
+    repairAttempts:
+      typeof parsed.repairAttempts === "number" &&
+      Number.isFinite(parsed.repairAttempts)
+        ? parsed.repairAttempts
+        : 0,
+    degradedReason:
+      typeof parsed.degradedReason === "string"
+        ? parsed.degradedReason
+        : null,
+    checkerVersion:
+      typeof parsed.checkerVersion === "string"
+        ? parsed.checkerVersion
+        : null,
+  };
 }
 
 /** 解析 `psql -tA` 的 `|` 分隔输出（跳过 SET 之类的命令行标记）。 */
@@ -54,6 +102,7 @@ export function parseGroundingRows(stdout) {
       grounding,
       gateMode,
       gateDecision,
+      answerPlanRaw,
     ] = parts;
     map.set(messageId, {
       intent: intent || null,
@@ -70,6 +119,8 @@ export function parseGroundingRows(stdout) {
         gateMode && gateDecision
           ? { mode: gateMode, decision: gateDecision }
           : null,
+      // 必答事实计划与覆盖闸门结果（旧 trace 没有这一列 → null）
+      answerPlan: parseAnswerPlan(answerPlanRaw),
     });
   }
   return map;
@@ -170,6 +221,7 @@ export function applyGrounding(cases, groundingByMessageId) {
       ...item,
       grounding,
       groundingGate,
+      answerPlan: trace.answerPlan ?? null,
       judge: {
         ...item.judge,
         grounding,

@@ -13,8 +13,22 @@ import { formatMessage } from '@api/client/ai-customer/graph/utils/format-messag
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import type { RetrievedChunk } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import type { QueryRewriteService } from '@api/client/ai-customer/knowledge/query-rewrite.service';
+import type {
+  AnswerPlan,
+  AnswerPlanService,
+} from '@api/client/ai-customer/knowledge/answer-plan.service';
 import {
-  RAG_PROMPT,
+  buildAnswerPlanTurnMetadata,
+  COVERAGE_CHECKER_VERSION,
+  CoverageGateService,
+} from '@api/client/ai-customer/knowledge/coverage-gate.service';
+import type {
+  AnswerPlanTurnMetadata,
+  CoverageGateOutcome,
+} from '@api/client/ai-customer/knowledge/coverage-gate.service';
+import { handoffReply } from '@api/client/ai-customer/ai-failure-handler';
+import {
+  buildRagPrompt,
   RAG_FALLBACK_PROMPT,
 } from '@api/client/ai-customer/graph/agents/prompts/rag-prompt';
 import { GENERAL_CHAT_PROMPT } from '@api/client/ai-customer/graph/agents/prompts/general-chat-prompt';
@@ -113,6 +127,7 @@ export async function handleGeneralChat(
     },
     promptBindings: [],
     maxIterationsReached: false,
+    answerPlan: null,
   };
 }
 
@@ -139,6 +154,12 @@ export interface RagQueryOptions {
   queryRewriteService?: QueryRewriteService;
   /** 编排层已预取的检索结果；传入时不再检索一次 */
   prefetchedResults?: RetrievedChunk[];
+  /** 本轮必答事实计划；存在时使用有计划提示词，否则沿用原 RAG_PROMPT */
+  answerPlan?: AnswerPlan | null;
+  /** 运行时 Planner；显式传入 answerPlan 时不调用。默认未注入，保持旧链路 */
+  answerPlanService?: AnswerPlanService;
+  /** 覆盖闸门；仅当本轮有计划时运行。默认未注入，保持旧链路 */
+  coverageGateService?: CoverageGateService;
 }
 
 /**
@@ -159,13 +180,12 @@ export function buildRagDocuments(
   const turnBudget = tokenBudget;
   const separator = '\n\n---\n\n';
   const headers = results.map(
-    (r: any) => `## ${r.title} (domain: ${r.domain}, priority: ${r.priority})\n`,
+    (r: any) =>
+      `## ${r.title} (domain: ${r.domain}, priority: ${r.priority})\n`,
   );
   // broad 文档结果已在检索层按 broadBudgetTokens 装配完成：
   // 它已只包含选中的整节并标注 omitted，这里不再二次均分或截断。
-  const documentResults = results.filter(
-    (r) => r.resultKind === 'document',
-  );
+  const documentResults = results.filter((r) => r.resultKind === 'document');
   const chunkResults = results.filter((r) => r.resultKind !== 'document');
   const documentTokens = documentResults.reduce(
     (sum, r) => sum + safeEstimateText(r.content ?? '').tokens,
@@ -175,8 +195,7 @@ export function buildRagDocuments(
   // 先扣固定开销（版本提示 + 分隔符 + 来源行），剩余预算分给 specific 片段。
   const fixedTokens =
     headers.reduce((sum, header) => sum + safeEstimateText(header).tokens, 0) +
-    Math.max(0, results.length - 1) *
-      safeEstimateText(separator).tokens +
+    Math.max(0, results.length - 1) * safeEstimateText(separator).tokens +
     (versionNotice
       ? safeEstimateText(`${versionNotice}${separator}`).tokens
       : 0);
@@ -199,9 +218,7 @@ export function buildRagDocuments(
     return `${headers[index]}${body}`;
   });
 
-  return [versionNotice ?? null, ...blocks]
-    .filter(Boolean)
-    .join(separator);
+  return [versionNotice ?? null, ...blocks].filter(Boolean).join(separator);
 }
 
 /**
@@ -253,10 +270,7 @@ export function prepareRagContext(
   report: ContextBudgetReport;
 } {
   const profile = CONTEXT_BUDGET_PROFILES.rag;
-  const taskContent = formatContextSummary(
-    contextState,
-    state.pendingConfirm,
-  );
+  const taskContent = formatContextSummary(contextState, state.pendingConfirm);
   const memoryContent = state.userMemory ?? '';
   const summaryContent = state.rollingSummary ?? '';
   // 按「截断后」占用估算：memory/summary 超过各自上限时只占上限。
@@ -292,8 +306,11 @@ export function prepareRagContext(
     ],
   });
   return {
-    documents: fitted.segments.find((segment) => segment.kind === 'turn')?.content ?? '',
-    memory: fitted.segments.find((segment) => segment.kind === 'memory')?.content ?? '',
+    documents:
+      fitted.segments.find((segment) => segment.kind === 'turn')?.content ?? '',
+    memory:
+      fitted.segments.find((segment) => segment.kind === 'memory')?.content ??
+      '',
     summary: joinContextSegments(fitted.segments),
     report: fitted.report,
   };
@@ -375,10 +392,7 @@ export async function handleRagQuery(
       segments: [
         {
           kind: 'task',
-          content: formatContextSummary(
-            contextState,
-            state.pendingConfirm,
-          ),
+          content: formatContextSummary(contextState, state.pendingConfirm),
         },
         { kind: 'memory', content: state.userMemory ?? '' },
         { kind: 'summary', content: state.rollingSummary ?? '' },
@@ -407,6 +421,7 @@ export async function handleRagQuery(
       },
       promptBindings: [],
       maxIterationsReached: false,
+      answerPlan: null,
     };
   }
   const prepared = prepareRagContext(
@@ -416,19 +431,87 @@ export async function handleRagQuery(
     contextState,
   );
   reportContextBudget(prepared.report, logger);
+
+  // 运行时计划：优先使用调用方显式传入的计划；否则在注入 Planner 时按本轮
+  // 检索命中生成。Planner 失败/无 ready 事实集 → 无计划，沿用旧 RAG_PROMPT。
+  let plan: AnswerPlan | null = options?.answerPlan ?? null;
+  if (options?.answerPlan === undefined && options?.answerPlanService) {
+    plan = await options.answerPlanService
+      .planForQuestion({
+        question: userInput,
+        retrievedHits: results.map((r: any) => ({
+          chunkId: r.chunkId,
+          documentId: r.documentId,
+          resultKind: r.resultKind,
+          includedSections: r.includedSections,
+        })),
+      })
+      .catch((err: any) => {
+        logger.warn(
+          `[orchestrator] RAG planner failed, continue without plan: ${err?.message ?? err}`,
+        );
+        return null;
+      });
+  }
+
   const model = createLlmFromConfig(llmConfig, { temperature: 0 });
-  const chain = RAG_PROMPT.pipe(model).pipe(new StringOutputParser());
-  const result = await chain.invoke({
+  const chain = buildRagPrompt(plan)
+    .pipe(model)
+    .pipe(new StringOutputParser());
+  const draft = await chain.invoke({
     input: userInput,
     documents: prepared.documents,
     memory: prepared.summary,
   });
-  return {
-    messages: [...state.messages, new AIMessage(result)],
+
+  let finalContent = draft;
+  let answerPlanMetadata: AnswerPlanTurnMetadata | null = null;
+  let failClosedTransferReason: string | null = null;
+
+  // 覆盖闸门：仅当有计划且注入了闸门时运行；未注入时行为与旧链路完全一致。
+  if (plan && options?.coverageGateService) {
+    let outcome: CoverageGateOutcome;
+    try {
+      outcome = await options.coverageGateService.enforce({
+        plan,
+        question: userInput,
+        draftAnswer: draft,
+      });
+    } catch (err: any) {
+      logger.warn(
+        `[orchestrator] coverage gate threw unexpectedly: ${err?.message ?? err}`,
+      );
+      outcome = {
+        gateStatus: 'degraded_checker_unavailable',
+        published: false,
+        finalAnswer: null,
+        missingFactIds: [],
+        repairAttempts: 0,
+        degradedReason: 'checker_unavailable',
+        checkerVersion: COVERAGE_CHECKER_VERSION,
+        verdicts: [],
+      };
+    }
+    answerPlanMetadata = buildAnswerPlanTurnMetadata(plan, outcome);
+    if (outcome.published && outcome.finalAnswer !== null) {
+      // passed 时 finalAnswer 与草稿逐字一致；repaired 时发布补写后的受约束答案。
+      finalContent = outcome.finalAnswer;
+    } else {
+      // fail-closed：不发布草稿，走既有转人工兜底话术；元数据保留真实降级原因。
+      failClosedTransferReason =
+        outcome.gateStatus === 'degraded_missing_facts'
+          ? 'coverage_gate_missing_facts'
+          : `coverage_gate_${outcome.degradedReason ?? 'degraded'}`;
+      finalContent = handoffReply('no_evidence', userInput);
+    }
+  }
+
+  const base: OrchestratorStateUpdate = {
+    messages: [...state.messages, new AIMessage(finalContent)],
     previousIntent: state.intent,
     labels: [],
     pendingConfirm: null,
-    ragSources: toRagCitations(results),
+    ragSources: failClosedTransferReason ? [] : toRagCitations(results),
     promptBinding: {
       name: 'rag',
       version: null,
@@ -437,5 +520,11 @@ export async function handleRagQuery(
     },
     promptBindings: [],
     maxIterationsReached: false,
+    answerPlan: answerPlanMetadata,
   };
+  if (failClosedTransferReason) {
+    base.transferToHuman = true;
+    base.transferReason = failClosedTransferReason;
+  }
+  return base;
 }

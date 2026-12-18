@@ -24,6 +24,62 @@ const objectSchema = (
   additionalProperties: true,
 });
 
+/** 结构化必答事实（CASE_REQUIRED_FACTS_V1）的通用 schema 节点。 */
+export const REQUIRED_FACTS_SCHEMA_NODE: EvalSchemaNode = {
+  type: 'array',
+  title: '必答事实',
+  description:
+    '结构化必答事实列表：factId 唯一，每条至少一条来源引用；expectedAnswer 仅作展示',
+  maxItems: 50,
+  items: {
+    type: 'object',
+    properties: {
+      factId: {
+        type: 'string',
+        title: '事实 ID',
+        required: true,
+        maxLength: 128,
+        placeholder: 'fact-1',
+      },
+      factText: {
+        type: 'string',
+        title: '事实文本',
+        required: true,
+        maxLength: 4000,
+        placeholder: '退款 1-3 个工作日内原路退回',
+      },
+      sourceRefs: {
+        type: 'array',
+        title: '来源引用',
+        required: true,
+        minItems: 1,
+        maxItems: 10,
+        items: {
+          type: 'object',
+          properties: {
+            documentVersionId: {
+              type: 'string',
+              title: '文档版本 ID',
+              maxLength: 1000,
+            },
+            docKey: {
+              type: 'string',
+              title: '文档 Key',
+              maxLength: 1000,
+            },
+            chunkId: { type: 'string', title: '分块 ID', maxLength: 1000 },
+            sectionPath: {
+              type: 'string',
+              title: '章节路径',
+              maxLength: 1000,
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
 export const DATASET_TEMPLATES: DatasetTemplate[] = [
   {
     id: 'rag',
@@ -43,9 +99,10 @@ export const DATASET_TEMPLATES: DatasetTemplate[] = [
         expectedAnswer: {
           type: 'string',
           title: '参考回答',
-          description: '判官比对的参考要点',
+          description: '判官比对的参考要点（仅展示，判分以 requiredFacts 为准）',
           maxLength: 4000,
         },
+        requiredFacts: REQUIRED_FACTS_SCHEMA_NODE,
         expect: {
           type: 'object',
           title: '判分条件',
@@ -198,6 +255,7 @@ export const DATASET_TEMPLATES: DatasetTemplate[] = [
         question: { type: 'string', title: '题干', maxLength: 2000 },
         answer: { type: 'string', title: '参考回答', maxLength: 8000 },
         expectedAnswer: { type: 'string', title: '参考回答要点' },
+        requiredFacts: REQUIRED_FACTS_SCHEMA_NODE,
         metadata: {
           type: 'object',
           title: '会话上下文',
@@ -235,6 +293,7 @@ export const DATASET_TEMPLATES: DatasetTemplate[] = [
         question: { type: 'string', title: '题干', maxLength: 2000 },
         answer: { type: 'string', title: '参考回答', maxLength: 8000 },
         expectedAnswer: { type: 'string', title: '预期答案', maxLength: 4000 },
+        requiredFacts: REQUIRED_FACTS_SCHEMA_NODE,
       },
       ['question', 'answer'],
     ),
@@ -295,6 +354,7 @@ export const CORE_CASE_LABELS: Record<string, string> = {
   question: '题干',
   answer: '参考回答',
   expectedAnswer: '预期答案',
+  requiredFacts: '必答事实',
   expect: '判分条件',
   expected: '结构化期望',
   metadata: '扩展信息',
@@ -843,6 +903,9 @@ const DEMO_VALUES: Record<string, string> = {
   question: '退款多久能到账？',
   answer: '退款一般会在 1-3 个工作日内原路退回。',
   expectedAnswer: '退款 1-3 个工作日内原路退回',
+  factId: 'fact-refund-time',
+  factText: '退款 1-3 个工作日内原路退回',
+  documentVersionId: 'dv-demo',
 };
 
 function exampleValue(node: EvalSchemaNode, name: string): unknown {

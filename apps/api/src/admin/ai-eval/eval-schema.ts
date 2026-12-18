@@ -13,6 +13,7 @@
  */
 
 import { createHash, randomUUID } from 'crypto';
+import { validateRequiredFacts } from './required-facts';
 
 export const EVAL_FIELD_TYPES = [
   'string',
@@ -465,6 +466,7 @@ export interface EvalCaseInput {
   question?: string;
   answer?: string;
   expectedAnswer?: string | null;
+  requiredFacts?: unknown;
   expect?: unknown;
   expected?: unknown;
   metadata?: unknown;
@@ -620,6 +622,9 @@ export function validateEvalCase(
   for (const [field, spec] of Object.entries(schema.fields)) {
     validateValue(input?.[field], spec, field, issues, true);
   }
+  // requiredFacts 使用固定结构化校验（唯一 factId / sourceRefs 非空等），
+  // 不依赖自定义 schema 是否声明该字段，保证旧数据集也受同一口径约束。
+  issues.push(...validateRequiredFacts(input?.requiredFacts));
   return issues;
 }
 

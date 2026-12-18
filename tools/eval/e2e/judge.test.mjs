@@ -1019,3 +1019,69 @@ test("judgeGoldenAgreement：citedChunkIds 透传给判官端点", async () => {
   assert.deepEqual(payload.citedChunkIds, ["chunk-1", "chunk-2"]);
   assert.equal(payload.expectedAnswer, "预期答案");
 });
+
+test("judgeGoldenAgreement：v8 缺 requiredFacts 时不请求判官，直接 missing_reference", async () => {
+  let called = 0;
+  const admin = {
+    judgeFaithfulness: async () => {
+      called += 1;
+      return { faithful: true, score: 1, reason: "ok" };
+    },
+  };
+  for (const requiredFacts of [undefined, null, []]) {
+    const result = await judgeGoldenAgreement({
+      admin,
+      question: "q",
+      answer: "a",
+      expectedAnswer: "预期答案",
+      requiredFacts,
+      judgeSpecVersion: "v8",
+    });
+    assert.equal(result.reason, "missing_reference");
+    assert.equal(result.referenceKind, "missing");
+    assert.equal(result.faithful, null);
+    assert.equal(result.score, null);
+  }
+  assert.equal(called, 0);
+});
+
+test("judgeGoldenAgreement：v8 传 requiredFacts 且按 correctness 口径不改写原因", async () => {
+  let payload = null;
+  const requiredFacts = [
+    {
+      factId: "refund_timing",
+      factText: "退款审核通过后 3–5 个工作日到账",
+      sourceRefs: [{ docKey: "refund-policy" }],
+    },
+  ];
+  const admin = {
+    judgeFaithfulness: async (input) => {
+      payload = input;
+      return {
+        faithful: null,
+        score: 0.5,
+        verdict: "incomplete",
+        missingFactIds: ["refund_timing"],
+        reason: "漏了时效",
+        referenceKind: "required_facts",
+        judgeSpecVersion: "v8",
+        sourceCount: 0,
+      };
+    },
+  };
+  const result = await judgeGoldenAgreement({
+    admin,
+    question: "退款多久到账？",
+    answer: "会尽快处理。",
+    expectedAnswer: "预期答案",
+    requiredFacts,
+    expectedDocIds: ["golden-doc"],
+    judgeSpecVersion: "v8",
+  });
+  assert.deepEqual(payload.requiredFacts, requiredFacts);
+  assert.equal("expectedAnswer" in payload, false);
+  assert.equal(payload.judgeSpecVersion, "v8");
+  assert.equal(result.reason, "漏了时效");
+  assert.equal(result.referenceKind, "required_facts");
+  assert.deepEqual(result.missingFactIds, ["refund_timing"]);
+});

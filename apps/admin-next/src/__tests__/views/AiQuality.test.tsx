@@ -1980,6 +1980,76 @@ describe('AiQualityPage', () => {
     );
   });
 
+  it('结构化编辑保留 expectedAnswer 与 requiredFacts 并无损提交', async () => {
+    const facts = [
+      {
+        factId: 'fact-refund-time',
+        factText: '退款 7 天内原路退回',
+        sourceRefs: [{ docKey: 'refund-policy' }],
+      },
+    ];
+    const detail = {
+      ...evalDatasetDetail,
+      inputSchema: {
+        type: 'object',
+        required: ['question'],
+        properties: {
+          question: { type: 'string', title: '题干' },
+          answer: { type: 'string', title: '回答' },
+          expectedAnswer: { type: 'string', title: '预期答案' },
+        },
+      },
+      cases: [
+        {
+          ...evalDatasetDetail.cases[0],
+          id: 'case-structured',
+          version: 3,
+          expectedAnswer: '7 天内原路退回',
+          requiredFacts: facts,
+          expect: { mustMention: ['3 个工作日'] },
+          tags: ['refund'],
+        },
+      ],
+    };
+    const enterEval = wireEvalTab(detail);
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    selectEvalDataset('售后退款回归集');
+
+    fireEvent.click(screen.getByRole('button', { name: '结构化编辑' }));
+    expect((screen.getByLabelText('预期答案') as HTMLInputElement).value).toBe(
+      '7 天内原路退回',
+    );
+    expect((screen.getByLabelText('事实文本') as HTMLInputElement).value).toBe(
+      '退款 7 天内原路退回',
+    );
+    fireEvent.change(screen.getByLabelText('事实文本'), {
+      target: { value: '退款 7 天内原路退回（已更新）' },
+    });
+    fireEvent.change(screen.getByLabelText('结构化编辑变更原因'), {
+      target: { value: '更新必答事实' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存用例' }));
+
+    await waitFor(() => expect(mockUpdateCase).toHaveBeenCalled());
+    const payload = mockUpdateCase.mock.calls[0][2];
+    expect(mockUpdateCase.mock.calls[0].slice(0, 2)).toEqual([
+      'ds-1',
+      'case-structured',
+    ]);
+    expect(payload.expectedAnswer).toBe('7 天内原路退回');
+    expect(payload.requiredFacts).toEqual([
+      {
+        factId: 'fact-refund-time',
+        factText: '退款 7 天内原路退回（已更新）',
+        sourceRefs: [{ docKey: 'refund-policy' }],
+      },
+    ]);
+    expect(payload.expectedCaseVersion).toBe(3);
+    expect(payload.reason).toBe('更新必答事实');
+  });
+
   it('题干重复被拒绝时展示后端原因且保留编辑表单', async () => {
     mockUpdateCase.mockRejectedValueOnce(
       new Error('题干与数据集内已有用例重复：怎么退款'),

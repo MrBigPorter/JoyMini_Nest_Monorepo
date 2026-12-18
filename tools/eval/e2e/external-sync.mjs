@@ -248,6 +248,12 @@ function attemptsOf(item) {
       ...(typeof attempt?.rawTruncated === "boolean"
         ? { rawTruncated: attempt.rawTruncated }
         : {}),
+      ...(Array.isArray(attempt?.missingFactIds)
+        ? { missingFactIds: attempt.missingFactIds }
+        : {}),
+      ...(Array.isArray(attempt?.gapFactIds)
+        ? { gapFactIds: attempt.gapFactIds }
+        : {}),
       ...(judge?.judgeSpecVersion
         ? { judgeVersion: judge.judgeSpecVersion }
         : {}),

@@ -243,6 +243,22 @@ export class ExternalJudgeAttemptDto {
   @IsString()
   @MaxLength(64)
   judgeInputHash?: string;
+
+  /** correctness-v4：incomplete 时缺失的契约必答事实 factId。 */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(128, { each: true })
+  missingFactIds?: string[];
+
+  /** correctness-v4：reference_gap 时无知识库出处的必答事实 factId。 */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(128, { each: true })
+  gapFactIds?: string[];
 }
 
 export class ExternalEvalResultDto {

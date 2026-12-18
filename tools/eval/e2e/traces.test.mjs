@@ -5,6 +5,7 @@ import {
   applyGrounding,
   collectMessageIds,
   groundingSql,
+  parseAnswerPlan,
   parseGroundingRows,
 } from "./traces.mjs";
 import {
@@ -63,6 +64,7 @@ test("parseGroundingRows：跳过 SET 行，解析意图/flow/来源数/工具",
     tools: ["getIdTypes"],
     grounding: "tool",
     groundingGate: { mode: "shadow", decision: "allow" },
+    answerPlan: null,
   });
   assert.deepEqual(map.get("m2"), {
     intent: "rag",
@@ -71,6 +73,7 @@ test("parseGroundingRows：跳过 SET 行，解析意图/flow/来源数/工具",
     tools: [],
     grounding: "kb",
     groundingGate: null,
+    answerPlan: null,
   });
   // 旧 trace 没写 grounding：保持 null，交给回退推断；门禁决定单独解析
   assert.equal(map.get("m3").grounding, null);
@@ -354,4 +357,58 @@ test("annotateJudgeError：只给判官失败补 errorKind", () => {
   // 不适用（not_applicable）没有 reason 前缀，不加错误类型
   const notApplicable = { faithful: null, errorKind: "not_applicable", reason: "tool" };
   assert.equal(annotateJudgeError(notApplicable), notApplicable);
+});
+
+
+test("parseAnswerPlan + applyGrounding：读取 answerPlan 并区分缺项与依赖失败", () => {
+  assert.equal(parseAnswerPlan(""), null);
+  assert.equal(parseAnswerPlan("{not json"), null);
+
+  const missing = {
+    planId: "plan-1",
+    knowledgeVersionId: "kv-1",
+    factIds: ["f1", "f2"],
+    gateStatus: "degraded_missing_facts",
+    missingFactIds: ["f2"],
+    repairAttempts: 1,
+    degradedReason: "missing_facts",
+    checkerVersion: "coverage-check-v1",
+  };
+  const timeout = {
+    ...missing,
+    gateStatus: "degraded_checker_timeout",
+    missingFactIds: [],
+    repairAttempts: 0,
+    degradedReason: "checker_timeout",
+  };
+  const row = (id, plan) =>
+    `${id}|rag|POLICY|2||kb|||${JSON.stringify(plan)}`;
+  const map = parseGroundingRows([
+    row("m-missing", missing),
+    row("m-timeout", timeout),
+    "m-legacy|rag|POLICY|2||kb|||",
+  ].join("\n"));
+
+  assert.deepEqual(map.get("m-missing").answerPlan, missing);
+  assert.deepEqual(map.get("m-timeout").answerPlan, timeout);
+  assert.equal(map.get("m-legacy").answerPlan, null);
+  // 依赖失败不得被当成回答缺项
+  assert.deepEqual(map.get("m-timeout").answerPlan.missingFactIds, []);
+  assert.notEqual(
+    map.get("m-timeout").answerPlan.degradedReason,
+    map.get("m-missing").answerPlan.degradedReason,
+  );
+
+  const cases = [
+    knowledgeCase("missing", { messageId: "m-missing", content: "答" }),
+    knowledgeCase("timeout", { messageId: "m-timeout", content: "请稍后再试" }),
+    knowledgeCase("legacy", { messageId: "m-legacy", content: "答" }),
+  ];
+  const [missingCase, timeoutCase, legacyCase] = applyGrounding(cases, map);
+  assert.deepEqual(missingCase.answerPlan, missing);
+  assert.deepEqual(missingCase.grounding.answerPlan, missing);
+  assert.equal(missingCase.answerPlan.gateStatus, "degraded_missing_facts");
+  assert.equal(timeoutCase.answerPlan.gateStatus, "degraded_checker_timeout");
+  assert.equal(timeoutCase.answerPlan.degradedReason, "checker_timeout");
+  assert.equal(legacyCase.answerPlan, null);
 });

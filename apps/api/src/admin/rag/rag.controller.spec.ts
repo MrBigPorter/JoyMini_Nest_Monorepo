@@ -64,6 +64,7 @@ describe('RagController GET meta/corpus-fingerprint', () => {
     {} as never,
     new CorpusFingerprintService(prisma as never),
     {} as never,
+    {} as never,
   );
 
   it('返回整体指纹、逐文档明细与待激活列表，且不含正文', async () => {
@@ -104,6 +105,7 @@ describe('RagController judge expectedAnswer 透传', () => {
       { judge } as never,
       {} as never,
       {} as never,
+      {} as never,
     );
 
     const result = await controller.judge({
@@ -131,6 +133,7 @@ describe('RagController judge expectedAnswer 透传', () => {
       { judge } as never,
       {} as never,
       {} as never,
+      {} as never,
     );
 
     await controller.judge({
@@ -153,5 +156,41 @@ describe('RagController judge expectedAnswer 透传', () => {
       expectedAnswer: 'expected',
       repeats: 1,
     });
+  });
+
+  it('v8 requiredFacts 与 judgeSpecVersion 原样透传', async () => {
+    const judge = jest.fn().mockResolvedValue({ faithful: null });
+    const controller = new RagController(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { judge } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const requiredFacts = [
+      {
+        factId: 'refund_timing',
+        factText: '退款审核通过后 3–5 个工作日到账',
+        sourceRefs: [{ docKey: 'refund-policy' }],
+      },
+    ];
+
+    await controller.judge({
+      question: '退款多久到账？',
+      answer: '3–5 个工作日。',
+      requiredFacts,
+      judgeSpecVersion: 'v8',
+    });
+
+    expect(judge).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requiredFacts,
+        judgeSpecVersion: 'v8',
+      }),
+    );
   });
 });

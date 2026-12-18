@@ -56,6 +56,7 @@ import { RejectRagContentGuard } from './reject-rag-content.guard';
 import { KbVersionService } from '@api/client/ai-customer/knowledge/kb-version.service';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import { CorpusFingerprintService } from '@api/common/knowledge/corpus-fingerprint.service';
+import { KnowledgeFactService } from './knowledge-fact.service';
 import { RagFaithfulnessService } from './rag-faithfulness.service';
 import {
   RagDocResponseDto,
@@ -75,6 +76,7 @@ export class RagController {
     private readonly ragFaithfulnessService: RagFaithfulnessService,
     private readonly corpusFingerprintService: CorpusFingerprintService,
     private readonly documentVersionService: RagDocumentVersionService,
+    private readonly knowledgeFactService: KnowledgeFactService,
   ) {}
 
   // ==================== Retrieval Eval ====================
@@ -96,6 +98,7 @@ export class RagController {
       citedDocIds: dto.citedDocIds,
       citedChunkIds: dto.citedChunkIds,
       expectedAnswer: dto.expectedAnswer,
+      requiredFacts: dto.requiredFacts,
       repeats: dto.repeats,
       judgeSpecVersion: dto.judgeSpecVersion,
     });
@@ -469,6 +472,20 @@ export class RagController {
     @Param('version', ParseIntPipe) version: number,
   ) {
     return this.documentVersionService.getVersion(id, version);
+  }
+
+  @Get(':id/versions/:version/facts')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({
+    summary: 'Get structured fact set status and facts of a document version',
+  })
+  @ApiParam({ name: 'id', description: 'Document ID' })
+  @ApiParam({ name: 'version', description: 'Snapshot version' })
+  async getVersionFacts(
+    @Param('id') id: string,
+    @Param('version', ParseIntPipe) version: number,
+  ) {
+    return this.knowledgeFactService.getVersionFacts(id, version);
   }
 
   @Get(':id/versions/:version/diff')

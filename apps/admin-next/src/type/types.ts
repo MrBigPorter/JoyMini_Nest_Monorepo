@@ -2823,6 +2823,8 @@ export interface EvalCase {
   expected?: string | Record<string, any> | null;
   /** 预期答案一等字段（correctness 判官的参考） */
   expectedAnswer?: string | null;
+  /** 结构化必答事实（CASE_REQUIRED_FACTS_V1）；判分范围只取 factId */
+  requiredFacts?: unknown;
   metadata?: Record<string, any> | null;
   sourceFeedbackId?: string | null;
   source?: string | null;
@@ -2843,6 +2845,7 @@ export interface EvalCaseInput {
   expect?: Record<string, any>;
   expected?: string | Record<string, any>;
   expectedAnswer?: string;
+  requiredFacts?: unknown;
   metadata?: Record<string, any>;
   sourceFeedbackId?: string;
   source?: string;
@@ -3013,6 +3016,7 @@ export interface EvalCaseVersion {
   tags: string[] | null;
   expected: string | Record<string, any> | null;
   expectedAnswer: string | null;
+  requiredFacts?: unknown;
   metadata: Record<string, any> | null;
   validFrom: string;
   validTo: string | null;

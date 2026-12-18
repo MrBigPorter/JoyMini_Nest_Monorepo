@@ -8,6 +8,7 @@ import {
   fieldLabel,
   formatPathLabel,
   normalizeDatasetSchema,
+  REQUIRED_FACTS_SCHEMA_NODE,
   validateCaseAgainstSchema,
 } from './dataset-governance-lib';
 
@@ -424,7 +425,17 @@ export function SchemaCaseForm({
   cancelLabel = '取消',
   externalErrors = [],
 }: SchemaCaseFormProps) {
-  const normalized = useMemo(() => normalizeDatasetSchema(schema), [schema]);
+  const normalized = useMemo(() => {
+    const base = normalizeDatasetSchema(schema);
+    // 老数据集 schema 尚未声明 requiredFacts 时也提供统一编辑入口。
+    if (base.fields.requiredFacts) return base;
+    return {
+      fields: {
+        ...base.fields,
+        requiredFacts: REQUIRED_FACTS_SCHEMA_NODE,
+      },
+    };
+  }, [schema]);
   const [rawMode, setRawMode] = useState(false);
   const [rawText, setRawText] = useState('');
   const [rawError, setRawError] = useState('');

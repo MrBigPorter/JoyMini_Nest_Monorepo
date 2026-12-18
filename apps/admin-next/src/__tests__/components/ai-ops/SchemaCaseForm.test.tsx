@@ -222,4 +222,55 @@ describe('SchemaCaseForm', () => {
     const input = screen.getByLabelText('外部键（可选）');
     expect(input).toBeTruthy();
   });
+
+  it('schema 未声明 requiredFacts 时仍渲染并编辑，保留 expectedAnswer', () => {
+    const onChangeSpy = vi.fn();
+    function FactsHarness() {
+      const [value, setValue] = useState<Record<string, any>>({
+        question: 'ok',
+        expectedAnswer: '参考答案',
+        requiredFacts: [
+          {
+            factId: 'fact-1',
+            factText: '原事实',
+            sourceRefs: [{ docKey: 'doc-1' }],
+          },
+        ],
+      });
+      return (
+        <SchemaCaseForm
+          schema={schema}
+          value={value}
+          onChange={(next) => {
+            onChangeSpy(next);
+            setValue(next);
+          }}
+        />
+      );
+    }
+    render(<FactsHarness />);
+
+    expect((screen.getByLabelText('事实 ID') as HTMLInputElement).value).toBe(
+      'fact-1',
+    );
+    expect(
+      (screen.getByLabelText('事实文本') as HTMLInputElement).value,
+    ).toBe('原事实');
+    expect((screen.getByLabelText('文档 Key') as HTMLInputElement).value).toBe(
+      'doc-1',
+    );
+
+    fireEvent.change(screen.getByLabelText('事实文本'), {
+      target: { value: '新事实' },
+    });
+    const next = onChangeSpy.mock.calls.at(-1)?.[0];
+    expect(next.expectedAnswer).toBe('参考答案');
+    expect(next.requiredFacts).toEqual([
+      {
+        factId: 'fact-1',
+        factText: '新事实',
+        sourceRefs: [{ docKey: 'doc-1' }],
+      },
+    ]);
+  });
 });

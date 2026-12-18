@@ -73,6 +73,7 @@ export async function judgeRejudgeCase({
       question,
       answer,
       expectedAnswer: item.expectedAnswer ?? null,
+      requiredFacts: item.requiredFacts ?? null,
       expectedDocIds: item.expectedDocIds,
       citedDocIds: citedDocIdsFor(item.expectedDocIds, last?.reply?.sources ?? []),
       citedChunkIds: citedChunkIdsFor(
@@ -91,6 +92,7 @@ export async function judgeRejudgeCase({
         question,
         answer,
         expectedAnswer: item.expectedAnswer ?? null,
+        requiredFacts: item.requiredFacts ?? null,
         expectedDocIds: item.expectedDocIds,
         citedDocIds: [],
         judgeSpecVersion,

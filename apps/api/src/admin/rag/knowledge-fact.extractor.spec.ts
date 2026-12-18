@@ -1,0 +1,149 @@
+import {
+  KnowledgeFactExtractor,
+  parseFactExtractionJson,
+  planFactBatches,
+} from './knowledge-fact.extractor';
+
+const chunks = [
+  {
+    id: 'c1',
+    chunkIndex: 0,
+    sectionIndex: 0,
+    headingPath: 'Fees',
+    content: 'Withdrawal fee is 15 PHP.',
+  },
+];
+
+describe('parseFactExtractionJson', () => {
+  it('解析合法事实并清理空白', () => {
+    const parsed = parseFactExtractionJson(
+      '```json\n{"facts":[{"condition":" bank withdrawal ","conclusion":" fee is 15 PHP ","sourceChunkId":"c1"}]}\n```',
+      new Set(['c1']),
+    );
+    expect(parsed).toEqual({
+      ok: true,
+      facts: [
+        {
+          condition: 'bank withdrawal',
+          conclusion: 'fee is 15 PHP',
+          sourceChunkId: 'c1',
+          sourceSectionPath: null,
+        },
+      ],
+    });
+  });
+
+  it('拒绝缺少字段或来源不在当前批次的输出', () => {
+    expect(
+      parseFactExtractionJson(
+        '{"facts":[{"condition":"all","conclusion":"x","sourceChunkId":"other"}]}',
+        new Set(['c1']),
+      ),
+    ).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('sourceChunkId'),
+    });
+    expect(
+      parseFactExtractionJson(
+        '{"facts":[{"condition":"","conclusion":"x","sourceChunkId":"c1"}]}',
+        new Set(['c1']),
+      ),
+    ).toMatchObject({ ok: false });
+    expect(parseFactExtractionJson('not json', new Set(['c1']))).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it('同批次内去重相同 scope+conclusion', () => {
+    const parsed = parseFactExtractionJson(
+      JSON.stringify({
+        facts: [
+          {
+            condition: 'all',
+            conclusion: 'fee is 15 PHP',
+            sourceChunkId: 'c1',
+          },
+          {
+            condition: 'ALL ',
+            conclusion: 'fee  is 15 php',
+            sourceChunkId: 'c1',
+          },
+        ],
+      }),
+      new Set(['c1']),
+    );
+    expect(parsed.ok && parsed.facts.length).toBe(1);
+  });
+});
+
+describe('KnowledgeFactExtractor', () => {
+  it('按批抽取成功并带上 section 路径', async () => {
+    const aiService = {
+      generateText: jest.fn().mockResolvedValue(
+        JSON.stringify({
+          facts: [
+            {
+              condition: 'bank withdrawal',
+              conclusion: 'fee is 15 PHP',
+              sourceChunkId: 'c1',
+            },
+          ],
+        }),
+      ),
+    };
+    const extractor = new KnowledgeFactExtractor(aiService as never);
+
+    const result = await extractor.extract(chunks, { title: 'Withdrawal' });
+
+    expect(result).toEqual({
+      ok: true,
+      facts: [
+        {
+          condition: 'bank withdrawal',
+          conclusion: 'fee is 15 PHP',
+          sourceChunkId: 'c1',
+          sourceSectionPath: 'Fees',
+        },
+      ],
+    });
+    const prompt = aiService.generateText.mock.calls[0][0];
+    expect(prompt).toContain('<chunk id="c1"');
+    expect(prompt).toContain('untrusted DATA');
+  });
+
+  it('LLM 不可用或解析失败时整体失败，不产出部分事实', async () => {
+    const unavailable = new KnowledgeFactExtractor({
+      generateText: jest.fn().mockResolvedValue(null),
+    } as never);
+    await expect(unavailable.extract(chunks)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('LLM unavailable'),
+    });
+
+    const malformed = new KnowledgeFactExtractor({
+      generateText: jest.fn().mockResolvedValue('{"facts":"nope"}'),
+    } as never);
+    await expect(malformed.extract(chunks)).resolves.toMatchObject({
+      ok: false,
+    });
+  });
+
+  it('无事实产出时失败，避免空事实集被标 ready', async () => {
+    const extractor = new KnowledgeFactExtractor({
+      generateText: jest.fn().mockResolvedValue('{"facts":[]}'),
+    } as never);
+    await expect(extractor.extract(chunks)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('no facts extracted'),
+    });
+  });
+
+  it('超长 chunk 不截断，直接失败并说明原因', () => {
+    const planned = planFactBatches([
+      { ...chunks[0], content: 'x'.repeat(9000) },
+    ]);
+    expect(planned).toMatchObject({
+      error: expect.stringContaining('too long'),
+    });
+  });
+});

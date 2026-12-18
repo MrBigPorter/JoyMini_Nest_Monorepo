@@ -48,6 +48,7 @@ import { Prisma } from '@prisma/client';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import { QueryRewriteService } from '@api/client/ai-customer/knowledge/query-rewrite.service';
 import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-resolver.service';
+import type { AnswerPlanTurnMetadata } from '@api/client/ai-customer/knowledge/coverage-gate.service';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
 import { AiMemoryService } from '@api/common/ai/ai-memory.service';
 import { AiSummaryService } from '@api/common/ai/ai-summary.service';
@@ -1710,6 +1711,11 @@ export class AiCustomerService implements OnModuleDestroy {
           }>)
         : [];
 
+      // 覆盖闸门元数据：只落计划与判定结论，不包含/不改变回答正文。
+      const answerPlan =
+        (values.answerPlan as AnswerPlanTurnMetadata | null | undefined) ??
+        null;
+
       // 工具调用留痕：type=tool，含工具名、状态、耗时与脱敏参数摘要。
       // 放在 rag 之后、llm 之前，时间线上就是「检索 → 调工具 → 生成回答」。
       const toolSpans: RecordTraceSpanInput[] = (
@@ -1818,6 +1824,8 @@ export class AiCustomerService implements OnModuleDestroy {
           // 工具循环触顶：回答可能不完整，评测与排查要能按此筛。
           maxIterationsReached:
             values.maxIterationsReached === true ? true : undefined,
+          // 必答事实计划与覆盖闸门结果：评测读取并按降级原因分账。
+          answerPlan: answerPlan ?? undefined,
           // 本轮由哪家 provider 服务、是否发生过降级；评测可按 provider 分组。
           providerRuntime: params.providerRuntime,
           // 状态没存上不能被当作成功：只在失败时显式标 false。

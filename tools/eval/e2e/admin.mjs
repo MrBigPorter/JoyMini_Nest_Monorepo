@@ -406,6 +406,7 @@ export function createAdminApi(
       citedDocIds,
       citedChunkIds,
       expectedAnswer,
+      requiredFacts,
       judgeSpecVersion,
     }) {
       const body = { question, answer };
@@ -414,6 +415,9 @@ export function createAdminApi(
       }
       if (typeof expectedAnswer === "string" && expectedAnswer.trim().length > 0) {
         body.expectedAnswer = expectedAnswer;
+      }
+      if (Array.isArray(requiredFacts) && requiredFacts.length > 0) {
+        body.requiredFacts = requiredFacts;
       }
       if (Array.isArray(sources) && sources.length > 0) body.sources = sources;
       if (Array.isArray(expectedDocIds) && expectedDocIds.length > 0) {

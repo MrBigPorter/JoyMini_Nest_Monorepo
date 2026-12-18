@@ -14,10 +14,17 @@ import { parseAuditDetails } from '@api/common/audit/audit-log.util';
 import { hashCanonical } from './eval-canonical-json';
 import { ComparableCase, diffCaseSets, CaseSetDiff } from './eval-case-diff';
 import { EXTERNAL_METRIC_FAMILY, INTERNAL_METRIC_FAMILY } from './judge-spec';
+import {
+  hasNonEmptyRequiredFacts,
+  isKnowledgeEvalCase,
+  validateRequiredFacts,
+} from './required-facts';
 
 interface DatasetVersionCaseRef {
   caseId: string;
   caseVersion: number;
+  /** 仅在用例登记了 requiredFacts 时写入快照，保证旧版本快照与哈希不变。 */
+  requiredFacts?: unknown;
 }
 
 /** 版本历史中相邻版本的用例变更摘要（按快照 {caseId, caseVersion} 计算）。 */
@@ -108,6 +115,7 @@ export interface PinnedDatasetCase {
   tags: unknown;
   expected: unknown;
   expectedAnswer: string | null;
+  requiredFacts: unknown;
   metadata: unknown;
 }
 
@@ -286,6 +294,7 @@ export class EvalDatasetVersionService {
       expect: item.expect,
       expected: item.expected,
       expectedAnswer: item.expectedAnswer,
+      requiredFacts: item.requiredFacts,
       metadata: item.metadata,
       tags: item.tags,
     };
@@ -473,7 +482,14 @@ export class EvalDatasetVersionService {
             cases: {
               where: { isDeleted: false },
               orderBy: { id: 'asc' },
-              select: { id: true, version: true },
+              select: {
+                id: true,
+                version: true,
+                expectedAnswer: true,
+                requiredFacts: true,
+                tags: true,
+                metadata: true,
+              },
             },
           },
         });
@@ -485,6 +501,9 @@ export class EvalDatasetVersionService {
         const snapshot: DatasetVersionCaseRef[] = dataset.cases.map((row) => ({
           caseId: row.id,
           caseVersion: row.version,
+          ...(row.requiredFacts != null
+            ? { requiredFacts: row.requiredFacts }
+            : {}),
         }));
         const contentHash = hashCanonical({
           inputSchema: dataset.inputSchema ?? null,
@@ -501,6 +520,12 @@ export class EvalDatasetVersionService {
             data: { activeVersionId: existing.id },
           });
           return { version: existing, created: false };
+        }
+
+        // 新版本发布校验：知识用例必须登记结构化必答事实。
+        // 外部 harness 的 e2e 快照数据集由采集侧拥有，缺参照时运行期兜底 missing_reference。
+        if (!dataset.name?.startsWith('e2e:')) {
+          this.assertKnowledgeCasesHaveRequiredFacts(dataset.cases);
         }
 
         const aggregate = await tx.evalDatasetVersion.aggregate({
@@ -545,6 +570,57 @@ export class EvalDatasetVersionService {
       }
       throw error;
     }
+  }
+
+  /** 发布前校验：知识用例缺 requiredFacts 或结构非法按字段级错误拦截。 */
+  private assertKnowledgeCasesHaveRequiredFacts(
+    cases: Array<{
+      id: string;
+      expectedAnswer?: string | null;
+      requiredFacts?: unknown;
+      tags?: unknown;
+      metadata?: unknown;
+    }>,
+  ): void {
+    const issues: Array<{
+      caseId: string;
+      field: string;
+      path: string;
+      code: string;
+      reason: string;
+    }> = [];
+    for (const row of cases) {
+      if (
+        isKnowledgeEvalCase(row) &&
+        !hasNonEmptyRequiredFacts(row.requiredFacts)
+      ) {
+        issues.push({
+          caseId: row.id,
+          field: 'requiredFacts',
+          path: 'requiredFacts',
+          code: 'required',
+          reason: '知识用例必须登记结构化必答事实 requiredFacts',
+        });
+        continue;
+      }
+      for (const issue of validateRequiredFacts(row.requiredFacts)) {
+        issues.push({
+          caseId: row.id,
+          field: issue.field,
+          path: issue.path,
+          code: issue.code,
+          reason: issue.reason,
+        });
+      }
+    }
+    if (issues.length === 0) return;
+    throw new BadRequestException({
+      message: `发布校验失败：${issues
+        .slice(0, 20)
+        .map((i) => `[${i.caseId}] ${i.path}: ${i.reason}`)
+        .join('; ')}`,
+      issues: issues.slice(0, 100),
+    });
   }
 
   /** 激活/回滚：只切指针，版本内容与历史运行不动。 */
@@ -602,6 +678,8 @@ export class EvalDatasetVersionService {
           tags: historical.tags,
           expected: historical.expected,
           expectedAnswer: historical.expectedAnswer,
+          requiredFacts:
+            historical.requiredFacts ?? entry.requiredFacts ?? null,
           metadata: historical.metadata,
         };
       }
@@ -619,6 +697,7 @@ export class EvalDatasetVersionService {
           tags: live.tags,
           expected: live.expected,
           expectedAnswer: live.expectedAnswer,
+          requiredFacts: live.requiredFacts ?? entry.requiredFacts ?? null,
           metadata: live.metadata,
         };
       }

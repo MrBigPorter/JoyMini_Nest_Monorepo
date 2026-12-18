@@ -39,6 +39,71 @@ export class JudgeSourceDto {
   content!: string;
 }
 
+/** v8 REQUIRED_FACTS 的来源引用。 */
+export class JudgeRequiredFactSourceRefDto {
+  @ApiPropertyOptional({ description: '知识文档版本 id' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  documentVersionId?: string;
+
+  @ApiPropertyOptional({ description: '知识文档业务 key' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  docKey?: string;
+
+  @ApiPropertyOptional({ description: '来源 chunkId' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  chunkId?: string;
+
+  @ApiPropertyOptional({ description: '来源章节路径' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  sectionPath?: string;
+}
+
+/** v8 契约必答事实条目：数据集 factText 形态，或运行时 condition/conclusion 形态。 */
+export class JudgeRequiredFactDto {
+  @ApiProperty({ description: '事实标识（用例内唯一）' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(128)
+  factId!: string;
+
+  @ApiPropertyOptional({ description: '事实文本（数据集 requiredFacts 形态）' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  factText?: string;
+
+  @ApiPropertyOptional({ description: '适用条件/范围（运行时计划形态）' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  condition?: string;
+
+  @ApiPropertyOptional({ description: '结论/数值（运行时计划形态）' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  conclusion?: string;
+
+  @ApiPropertyOptional({
+    description: '来源引用',
+    type: [JudgeRequiredFactSourceRefDto],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => JudgeRequiredFactSourceRefDto)
+  sourceRefs?: JudgeRequiredFactSourceRefDto[];
+}
+
 /** LLM-as-Judge：判断回答是否被 sources 支持 */
 export class JudgeRagDto {
   @ApiProperty({ description: '用户问题' })
@@ -95,12 +160,24 @@ export class JudgeRagDto {
 
   @ApiPropertyOptional({
     description:
-      '预期答案（correctness 唯一参照物，v5/v6）。v6 会额外装配 golden/cited 角色证据，但证据不能推翻预期答案；不传且无 sources/docId 时返回 missing_reference。',
+      '预期答案（v5/v6/v7 参照物）。v6/v7 会额外装配 golden/cited 角色证据，但证据不能推翻预期答案；不传且无 sources/docId 时返回 missing_reference。v8 不使用该字段。',
   })
   @IsOptional()
   @IsString()
   @MaxLength(4000)
   expectedAnswer?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'v8 契约必答事实列表（判分范围唯一来源）。v8 下缺失或为空时零模型调用返回 missing_reference。',
+    type: [JudgeRequiredFactDto],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => JudgeRequiredFactDto)
+  requiredFacts?: JudgeRequiredFactDto[];
 
   @ApiPropertyOptional({
     description:
@@ -115,10 +192,10 @@ export class JudgeRagDto {
 
   @ApiPropertyOptional({
     description:
-      '判官输入规范版本覆盖（v1–v7）。不传时读 EVAL_JUDGE_SPEC，默认 v7；v7 配合 correctness-v3（知识库为唯一权威）。',
-    enum: ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7'],
+      '判官输入规范版本覆盖（v1–v8）。不传时读 EVAL_JUDGE_SPEC，默认 v7；v7 配合 correctness-v3（知识库为唯一权威），v8 配合 correctness-v4（契约必答事实）。',
+    enum: ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8'],
   })
   @IsOptional()
-  @IsIn(['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7'])
+  @IsIn(['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8'])
   judgeSpecVersion?: string;
 }

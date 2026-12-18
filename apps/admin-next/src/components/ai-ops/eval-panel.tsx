@@ -1070,6 +1070,8 @@ export function EvalPanel() {
       answer: item.answer ?? '',
     };
     if (item.expectedAnswer != null) value.expectedAnswer = item.expectedAnswer;
+    if (Array.isArray(item.requiredFacts) && item.requiredFacts.length > 0)
+      value.requiredFacts = item.requiredFacts;
     if (item.expect !== undefined) value.expect = item.expect;
     if (item.expected !== undefined && item.expected !== null)
       value.expected = item.expected;
@@ -1095,6 +1097,11 @@ export function EvalPanel() {
           expectedAnswer:
             typeof value.expectedAnswer === 'string'
               ? value.expectedAnswer
+              : undefined,
+          requiredFacts:
+            Array.isArray(value.requiredFacts) &&
+            value.requiredFacts.length > 0
+              ? value.requiredFacts
               : undefined,
           expect:
             value.expect && typeof value.expect === 'object'
@@ -1122,6 +1129,11 @@ export function EvalPanel() {
         if (value.externalKey) payload.externalKey = value.externalKey;
         if (typeof value.expectedAnswer === 'string' && value.expectedAnswer)
           payload.expectedAnswer = value.expectedAnswer;
+        if (
+          Array.isArray(value.requiredFacts) &&
+          value.requiredFacts.length > 0
+        )
+          payload.requiredFacts = value.requiredFacts;
         if (value.expect && typeof value.expect === 'object')
           payload.expect = value.expect;
         if (value.expected !== undefined) payload.expected = value.expected;
@@ -1638,6 +1650,19 @@ export function EvalPanel() {
                               {c.expectedAnswer ? (
                                 <div className="mt-1 text-gray-500">
                                   预期答案：{c.expectedAnswer}
+                                </div>
+                              ) : null}
+                              {Array.isArray(c.requiredFacts) &&
+                              c.requiredFacts.length > 0 ? (
+                                <div className="mt-1 text-gray-500">
+                                  必答事实：
+                                  {c.requiredFacts
+                                    .map((fact: any) =>
+                                      fact?.factId
+                                        ? `${fact.factId}：${fact.factText ?? ''}`
+                                        : String(fact?.factText ?? ''),
+                                    )
+                                    .join('；')}
                                 </div>
                               ) : null}
                               {Array.isArray(c.tags) && c.tags.length > 0 ? (

@@ -4,8 +4,10 @@ import {
   chunkRelevance,
   classifyJudgeError,
   JudgeMappingError,
+  isEvidenceJudgeInputMapping,
   isV6JudgeInputMapping,
   isV7JudgeInputMapping,
+  isV8JudgeInputMapping,
   JUDGE_INPUT_SPEC_VERSION,
   JUDGE_MAX_SOURCE_CHARS,
   JUDGE_MAX_TOTAL_SOURCE_CHARS,
@@ -19,10 +21,11 @@ import {
   BUILTIN_JUDGE_INPUT_MAPPING,
   BUILTIN_JUDGE_INPUT_MAPPING_V6,
   BUILTIN_JUDGE_INPUT_MAPPING_V7,
+  BUILTIN_JUDGE_INPUT_MAPPING_V8,
 } from './variable-mapping.definitions';
 
 describe('judge-input-spec', () => {
-  it('版本号：默认 v7，非法值回落 v7，显式 v1–v6 保留', () => {
+  it('版本号：默认 v7，非法值回落 v7，显式 v1–v8 保留', () => {
     expect(JUDGE_INPUT_SPEC_VERSION).toBe('v7');
     expect(resolveJudgeSpecVersion(undefined)).toBe('v7');
     expect(resolveJudgeSpecVersion('garbage')).toBe('v7');
@@ -33,6 +36,7 @@ describe('judge-input-spec', () => {
     expect(resolveJudgeSpecVersion('v5')).toBe('v5');
     expect(resolveJudgeSpecVersion('v6')).toBe('v6');
     expect(resolveJudgeSpecVersion('v7')).toBe('v7');
+    expect(resolveJudgeSpecVersion('v8')).toBe('v8');
   });
 
   it('resolveJudgeChunkIds：去重、忽略空值、按上限截断', () => {
@@ -579,5 +583,232 @@ describe('judge-input-spec 变量映射', () => {
         result: { answer: 'a' },
       }),
     ).toThrow(/EXPECTED_ANSWER/);
+  });
+});
+
+
+describe('judge-input-spec v8 · REQUIRED_FACTS 判分范围', () => {
+  const requiredFacts = [
+    {
+      factId: 'f-refund-fee',
+      factText: 'Refund requests approved are free of charge.',
+      sourceRefs: [
+        { docKey: 'refund-policy', chunkId: 'c1', sectionPath: 'Fees' },
+        { documentVersionId: 'ver-1' },
+      ],
+    },
+  ];
+
+  it('v8 输入含 REQUIRED_FACTS、不含 EXPECTED_ANSWER，并附带角色证据', () => {
+    const referenceSources = [
+      { docId: 'refund', chunkId: 'g1', title: 'Refund', content: 'golden' },
+    ];
+    const citedSources = [
+      { docId: 'help', chunkId: 'c1', title: 'Help', content: 'cited' },
+    ];
+    const result = buildJudgeInput({
+      question: '退款手续费？',
+      answer: '不收费。',
+      expectedAnswer: 'EXPECTED-ONLY-REFERENCE',
+      requiredFacts,
+      referenceSources,
+      citedSources,
+      specVersion: 'v8',
+    });
+
+    expect(result.specVersion).toBe('v8');
+    expect(result.input).toContain('QUESTION:\n退款手续费？');
+    expect(result.input).toContain('ANSWER:\n不收费。');
+    expect(result.input).toContain(
+      [
+        'REQUIRED_FACTS:',
+        '- [f-refund-fee]',
+        '  Fact: Refund requests approved are free of charge.',
+        '  Source refs: docKey=refund-policy chunkId=c1 sectionPath=Fees; documentVersionId=ver-1',
+      ].join('\n'),
+    );
+    expect(result.input).toContain(
+      'REFERENCE_SOURCES:\n[GOLDEN docId=refund chunkId=g1]\ngolden',
+    );
+    expect(result.input).toContain(
+      'CITED_SOURCES:\n[CITED docId=help chunkId=c1]\ncited',
+    );
+    expect(result.input).not.toContain('EXPECTED_ANSWER');
+    expect(result.input).not.toContain('EXPECTED-ONLY-REFERENCE');
+  });
+
+  it('v8 支持 condition/conclusion 形态的必答事实', () => {
+    const result = buildJudgeInput({
+      question: '退款多久到账？',
+      answer: '1-3 个工作日。',
+      requiredFacts: [
+        {
+          factId: 'f-refund-time',
+          condition: '退款审核通过后',
+          conclusion: '1-3 个工作日原路退回',
+          sourceRefs: [{ docKey: 'refund-policy', sectionPath: 'Timeline' }],
+        },
+      ],
+      specVersion: 'v8',
+    });
+
+    expect(result.input).toContain(
+      [
+        '- [f-refund-time]',
+        '  Condition: 退款审核通过后',
+        '  Conclusion: 1-3 个工作日原路退回',
+        '  Source refs: docKey=refund-policy sectionPath=Timeline',
+      ].join('\n'),
+    );
+  });
+
+  it('REQUIRED_FACTS 缺失或为空时显式失败', () => {
+    expect(() =>
+      buildJudgeInput({ question: 'q', answer: 'a', specVersion: 'v8' }),
+    ).toThrow(/REQUIRED_FACTS/);
+    expect(() =>
+      buildJudgeInput({
+        question: 'q',
+        answer: 'a',
+        requiredFacts: [],
+        specVersion: 'v8',
+      }),
+    ).toThrow(JudgeMappingError);
+  });
+
+  it('v5–v7 重放逐字不变（输入与哈希锁定）', () => {
+    const referenceSources = [
+      { docId: 'refund', chunkId: 'g1', title: 'Refund', content: 'golden' },
+    ];
+    const citedSources = [
+      { docId: 'help', chunkId: 'c1', title: 'Help', content: 'cited' },
+    ];
+    const v5 = buildJudgeInput({
+      question: 'q',
+      answer: 'a',
+      expectedAnswer: 'e',
+      specVersion: 'v5',
+    });
+    const v6 = buildJudgeInput({
+      question: 'q',
+      answer: 'a',
+      expectedAnswer: 'e',
+      referenceSources,
+      citedSources,
+      specVersion: 'v6',
+    });
+    const v7 = buildJudgeInput({
+      question: 'q',
+      answer: 'a',
+      expectedAnswer: 'e',
+      referenceSources,
+      citedSources,
+      specVersion: 'v7',
+    });
+
+    const v56Input =
+      'QUESTION:\nq\n\nANSWER:\na\n\nEXPECTED_ANSWER:\ne\n\nREFERENCE_SOURCES:\n[GOLDEN docId=refund chunkId=g1]\ngolden\n\nCITED_SOURCES:\n[CITED docId=help chunkId=c1]\ncited';
+    expect(v5.input).toBe('QUESTION:\nq\n\nANSWER:\na\n\nEXPECTED_ANSWER:\ne');
+    expect(v5.judgeInputHash).toBe(
+      '8434cb71be28a494c3fc796d4ee3fb40b6cb57584969d419b3455dfbeadb283f',
+    );
+    expect(v6.input).toBe(v56Input);
+    expect(v6.judgeInputHash).toBe(
+      '6549d2953634a439335277b33b5e4a1ff4f05c93e4d62bf466cef377d863989e',
+    );
+    expect(v7.input).toBe(v56Input);
+    expect(v7.judgeInputHash).toBe(
+      'e1ba52b8aabe6d5f47acee4c2a456920fe4b9dcffff23b936ddfd61a268e3eca',
+    );
+  });
+});
+
+describe('judge-input-spec v8 · 内置映射 judge-input-v8', () => {
+  const requiredFacts = [
+    {
+      factId: 'f-refund-fee',
+      factText: 'Refund requests approved are free of charge.',
+      sourceRefs: [{ docKey: 'refund-policy', chunkId: 'c1' }],
+    },
+  ];
+  const referenceSources = [
+    { docId: 'refund', chunkId: 'g1', title: 'Refund', content: 'golden' },
+  ];
+  const citedSources = [
+    { docId: 'help', chunkId: 'c1', title: 'Help', content: 'cited' },
+  ];
+
+  it('内置 v8 映射按 REQUIRED_FACTS 装配，与直接构建逐字节一致', () => {
+    const direct = buildJudgeInput({
+      question: '退款手续费？',
+      answer: '不收费。',
+      requiredFacts,
+      referenceSources,
+      citedSources,
+      specVersion: 'v8',
+    });
+    const mapped = buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V8, {
+      case: { question: '退款手续费？', requiredFacts },
+      result: {
+        answer: '不收费。',
+        referenceSources,
+        citedSources,
+        missingCitedSources: 2,
+      },
+    });
+
+    expect(mapped.specVersion).toBe('v8');
+    expect(mapped.input).toBe(direct.input);
+    expect(mapped.input).toContain('REQUIRED_FACTS:');
+    expect(mapped.input).toContain('- [f-refund-fee]');
+    expect(mapped.input).not.toContain('EXPECTED_ANSWER');
+    expect(mapped.judgeInputHash).toBe(
+      buildJudgeInput({
+        question: '退款手续费？',
+        answer: '不收费。',
+        requiredFacts,
+        referenceSources,
+        citedSources,
+        specVersion: 'v8',
+      }).judgeInputHash,
+    );
+    expect(mapped.truncation.missingCitedSources).toBe(2);
+    expect(isV8JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V8)).toBe(true);
+    expect(isV8JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V7)).toBe(false);
+    expect(isEvidenceJudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V8)).toBe(
+      true,
+    );
+  });
+
+  it('内置 v8 映射缺失 REQUIRED_FACTS 报错含变量名', () => {
+    expect(() =>
+      buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V8, {
+        case: { question: 'q' },
+        result: { answer: 'a' },
+      }),
+    ).toThrow(/REQUIRED_FACTS/);
+    expect(() =>
+      buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V8, {
+        case: { question: 'q', requiredFacts: [] },
+        result: { answer: 'a' },
+      }),
+    ).toThrow(/REQUIRED_FACTS/);
+  });
+
+  it('旧 v5/v6/v7 映射识别与装配保持不变', () => {
+    expect(isV8JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING)).toBe(false);
+    expect(isV8JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V6)).toBe(false);
+    expect(isV8JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V7)).toBe(false);
+    expect(isV7JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V7)).toBe(true);
+    expect(isV6JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V6)).toBe(true);
+    expect(isEvidenceJudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING)).toBe(false);
+    const v7 = buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V7, {
+      case: { question: 'q', expectedAnswer: 'e' },
+      result: { answer: 'a', referenceSources, citedSources },
+    });
+    expect(v7.specVersion).toBe('v7');
+    expect(v7.judgeInputHash).toBe(
+      'e1ba52b8aabe6d5f47acee4c2a456920fe4b9dcffff23b936ddfd61a268e3eca',
+    );
   });
 });

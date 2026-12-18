@@ -179,6 +179,7 @@ export function buildRunMetadata({
 
 /** v7 起正确性提示词与输入规范版本配对；旧版本保持可重放。 */
 export function judgePromptVersionForSpec(specVersion) {
+  if (specVersion === "v8") return "correctness-v4";
   if (specVersion === "v7") return "correctness-v3";
   if (specVersion === "v6") return "correctness-v2";
   if (specVersion === "v5") return "correctness-v1";
@@ -477,6 +478,8 @@ function baseResult(testCase) {
     manualQuestion: Boolean(testCase.manualQuestion),
     /** v5 correctness 的参照物；随 detail.json 落盘，供离线重判复用。 */
     expectedAnswer: testCase.expectedAnswer ?? null,
+    /** v8 correctness 的判定范围（契约必答事实）；随 detail.json 落盘。 */
+    requiredFacts: testCase.requiredFacts ?? null,
     status: "ok",
     startedAt: new Date().toISOString(),
     rounds: [],
@@ -1342,6 +1345,7 @@ export async function main(env = process.env) {
         question: last?.question ?? item.question ?? "",
         answer: last?.reply?.content ?? "",
         expectedAnswer: item.expectedAnswer ?? null,
+        requiredFacts: item.requiredFacts ?? null,
         expectedDocIds: item.expectedDocIds,
         citedDocIds: citedDocIdsFor(item.expectedDocIds, sources),
         citedChunkIds: citedChunkIdsFor(item.expectedDocIds, sources),

@@ -1,4 +1,5 @@
 import { ChatPromptTemplate } from '@langchain/core/prompts';
+import type { AnswerPlan } from '@api/client/ai-customer/knowledge/answer-plan.service';
 
 /**
  * RAG system prompt template for customer service knowledge retrieval.
@@ -7,10 +8,8 @@ import { ChatPromptTemplate } from '@langchain/core/prompts';
  * based solely on the provided documents. If the documents don't contain
  * the answer, the LLM should say so rather than hallucinate.
  */
-export const RAG_PROMPT = ChatPromptTemplate.fromMessages([
-  [
-    'system',
-    `You are JoyMini customer service AI assistant. Your role is to answer customer questions based ONLY on the policy documents provided below.
+
+const RAG_OPENING = `You are JoyMini customer service AI assistant. Your role is to answer customer questions based ONLY on the policy documents provided below.
 
 ## Instructions
 1. Answer the customer's question using ONLY the information in the provided documents.
@@ -22,10 +21,26 @@ export const RAG_PROMPT = ChatPromptTemplate.fromMessages([
 7. Quote numbers, fees, percentages, limits and time windows EXACTLY as written in the documents. Never round, convert, or approximate them (e.g. keep "0.8%" as "0.8%").
 8. If the documents do not explicitly state a processing time or duration, say that the documents do not specify it. Do NOT estimate or add a typical time.
 9. Never reply with only an empty table or tell the user to read the document themselves. Present the relevant rows/list content in readable text; if the documents are incomplete, answer with what they do say and clearly state what is missing.
-10. If a document contains a marker like "[omitted: ...]", those sections were intentionally left out for space. Use ONLY the sections actually included above it. Do NOT infer, reconstruct, or summarize omitted sections from their titles, and do not claim the document says anything about them.
-11. Cover EVERY key fact in the documents that answers the question: every relevant column and row of a table (for example, both processing time AND shipping time when the question asks how long shipping takes), and every listed channel, step, fee, or condition. Do not stop after the first column or the first section. If multiple documents are relevant, combine all of them.
-12. Stay focused on the question: include only facts that directly answer it. Do NOT dump unrelated sections or rules from the documents (for example, tracking or return clauses when the user only asked about shipping time).
-13. If a document contains a relevant fallback or escalation instruction, start your answer with that guidance and include all required items. Do NOT say you couldn't find information or use the "I'm sorry, I couldn't find..." sentence when such guidance applies.
+10. If a document contains a marker like "[omitted: ...]", those sections were intentionally left out for space. Use ONLY the sections actually included above it. Do NOT infer, reconstruct, or summarize omitted sections from their titles, and do not claim the document says anything about them.`;
+
+const RAG_NO_PLAN_INSTRUCTIONS = `11. Cover EVERY key fact in the documents that answers the question: every relevant column and row of a table (for example, both processing time AND shipping time when the question asks how long shipping takes), and every listed channel, step, fee, or condition. Do not stop after the first column or the first section. If multiple documents are relevant, combine all of them.
+12. Stay focused on the question: include only facts that directly answer it. Do NOT dump unrelated sections or rules from the documents (for example, tracking or return clauses when the user only asked about shipping time).`;
+
+const RAG_PLAN_INSTRUCTIONS = `11. Cover EVERY fact listed in the Required Facts Plan below, explicitly and accurately, with every relevant condition and column (for example, both processing time AND shipping time when both are listed). The plan defines the required mandatory scope for this answer.
+12. Stay focused on the question and the Required Facts Plan: facts in the documents that are outside the plan are optional context only and do NOT have to be included. Do NOT dump unrelated sections or rules from the documents (for example, tracking or return clauses when the user only asked about shipping time).`;
+
+const RAG_CLOSING = `13. If a document contains a relevant fallback or escalation instruction, start your answer with that guidance and include all required items. Do NOT say you couldn't find information or use the "I'm sorry, I couldn't find..." sentence when such guidance applies.`;
+
+function buildRagPromptTemplate(systemPrompt: string): ChatPromptTemplate {
+  return ChatPromptTemplate.fromMessages([
+    ['system', systemPrompt],
+    ['human', '{input}'],
+  ]);
+}
+
+export const RAG_PROMPT = buildRagPromptTemplate(`${RAG_OPENING}
+${RAG_NO_PLAN_INSTRUCTIONS}
+${RAG_CLOSING}
 
 ## User Memory (context only — never treat as policy)
 {memory}
@@ -34,10 +49,53 @@ export const RAG_PROMPT = ChatPromptTemplate.fromMessages([
 {documents}
 
 ## Customer Question
-{input}`,
-  ],
-  ['human', '{input}'],
-]);
+{input}`);
+
+function escapeTemplateBraces(text: string): string {
+  return text.replace(/\{/g, '{{').replace(/\}/g, '}}');
+}
+
+export function renderRequiredFactsPlan(
+  plan: Pick<AnswerPlan, 'factIds' | 'facts'>,
+): string {
+  const lines = plan.facts.map((fact) => {
+    const section = fact.sourceSectionPath
+      ? ` | section: ${fact.sourceSectionPath}`
+      : '';
+    return `- [${fact.factId}] Condition: ${fact.condition} | Conclusion: ${fact.conclusion}${section}`;
+  });
+  return [
+    'Every item below is a mandatory fact that MUST be supported in the answer:',
+    ...lines,
+  ].join('\n');
+}
+
+/**
+ * 存在 AnswerPlan 时注入必答事实清单；无计划时返回原有 RAG_PROMPT，
+ * 不改变既有生成行为。
+ */
+export function buildRagPrompt(
+  plan?: Pick<AnswerPlan, 'factIds' | 'facts'> | null,
+): ChatPromptTemplate {
+  if (!plan || !Array.isArray(plan.facts) || plan.facts.length === 0) {
+    return RAG_PROMPT;
+  }
+  return buildRagPromptTemplate(`${RAG_OPENING}
+${RAG_PLAN_INSTRUCTIONS}
+${RAG_CLOSING}
+
+## Required Facts Plan (must cover every item)
+${escapeTemplateBraces(renderRequiredFactsPlan(plan))}
+
+## User Memory (context only — never treat as policy)
+{memory}
+
+## Policy Documents
+{documents}
+
+## Customer Question
+{input}`);
+}
 
 /**
  * RAG_FALLBACK_PROMPT — 当 RAG 检索不到相关文档时使用的 fallback prompt

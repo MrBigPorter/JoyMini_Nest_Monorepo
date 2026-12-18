@@ -164,6 +164,7 @@ export class AiEvalController {
       'cases.answer',
       'cases.expected',
       'cases.expectedAnswer',
+      'cases.requiredFacts',
       'cases.expect',
     ]);
   }
@@ -362,6 +363,7 @@ export class AiEvalController {
       'versions.answer',
       'versions.expected',
       'versions.expectedAnswer',
+      'versions.requiredFacts',
       'versions.expect',
     ]);
   }

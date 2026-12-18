@@ -651,8 +651,100 @@ describe('AiEvalDatasetService external runs', () => {
         rawTruncated: false,
         judgeVersion: 'strict-v1',
         judgeInputHash: 'hash-1',
+        missingFactIds: null,
+        gapFactIds: null,
       },
     ]);
+  });
+
+  it('外部 ingest 保留 correctness-v4 的 missingFactIds / gapFactIds', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeExternalRun());
+
+    await service.ingestExternalResults('run-ext-1', {
+      cases: [
+        {
+          caseId: 'q1',
+          answerVerdict: 'incomplete',
+          reason: '漏了时效',
+          judgeAttempts: [
+            {
+              attemptIndex: 0,
+              outcome: 'success',
+              verdict: 'incomplete',
+              score: 0.5,
+              missingFactIds: ['refund_timing'],
+              gapFactIds: [],
+            },
+          ],
+        },
+        {
+          caseId: 'q2',
+          answerVerdict: 'reference_gap',
+          reason: 'KB 无出处',
+          judgeAttempts: [
+            {
+              attemptIndex: 0,
+              outcome: 'success',
+              verdict: 'reference_gap',
+              gapFactIds: ['return_path'],
+            },
+          ],
+        },
+        {
+          caseId: 'q3',
+          answerVerdict: 'correct',
+          reason: 'ok',
+        },
+      ],
+    });
+
+    const attempts = prisma.aiEvalJudgeAttempt.createMany.mock.calls[0][0].data;
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).toMatchObject({
+      caseId: 'case-db-1',
+      verdict: 'incomplete',
+      missingFactIds: ['refund_timing'],
+      gapFactIds: [],
+    });
+    expect(attempts[1]).toMatchObject({
+      caseId: 'case-db-2',
+      verdict: 'reference_gap',
+      missingFactIds: null,
+      gapFactIds: ['return_path'],
+    });
+  });
+
+  it('reference_gap 不进准确率/完整度分母，只计入 referenceGapRate 与 kbGapCount', async () => {
+    const { service } = makeService();
+
+    const summary = await (service as any).buildExternalSummary(
+      {
+        id: 'run-ext-1',
+        baselineRunId: null,
+        datasetSnapshot: { hash: 'fp1234', cases: [] },
+        codeVersion: 'sha-abc',
+        gateMode: 'shadow',
+        judgeSpecVersion: 'v8',
+        metricSpecVersion: '6',
+      },
+      [
+        { caseId: 'q1', answerVerdict: 'correct', reason: 'ok' },
+        { caseId: 'q2', answerVerdict: 'incomplete', reason: 'missing' },
+        { caseId: 'q3', answerVerdict: 'incorrect', reason: 'wrong' },
+        { caseId: 'q4', answerVerdict: 'reference_gap', reason: 'gap' },
+      ],
+    );
+
+    // 准确率分母 = correct + incomplete + incorrect = 3，不含 reference_gap。
+    expect(summary.accuracy).toBe(0.3333);
+    expect(summary.groundedCorrectRate).toBe(0.3333);
+    expect(summary.answerCompleteness).toBe(0.5);
+    expect(summary.referenceGap).toBe(1);
+    expect(summary.kbGapCount).toBe(1);
+    expect(summary.referenceGapRate).toBe(0.25);
+    expect(summary.judgeUnavailable).toBe(false);
+    expect(summary.answerVerdicts.reference_gap).toBe(1);
   });
 
   it('旧客户端不带判官尝试时照常收录，不写尝试记录', async () => {

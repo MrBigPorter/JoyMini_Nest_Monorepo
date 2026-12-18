@@ -456,6 +456,41 @@ test("toExternalResult：逐次判官尝试随结果上送，含原始输出与�
   assert.equal("rawOutput" in result.judgeAttempts[2], false);
 });
 
+test("toExternalResult：事实级缺口 missingFactIds / gapFactIds 原样上送", () => {
+  const result = toExternalResult({
+    id: "knowledge:refund-gap",
+    kind: "knowledge",
+    status: "ok",
+    judge: {
+      grounding: { kind: "kb" },
+      goldenAgreement: {
+        applicable: true,
+        faithful: null,
+        reason: "incomplete",
+        judgeSpecVersion: "v8",
+        judgeAttempts: [
+          {
+            verdict: "incomplete",
+            missingFactIds: ["refund_timing"],
+            gapFactIds: [],
+            rawOutput: '{"verdict":"incomplete"}',
+            rawTruncated: false,
+          },
+          {
+            verdict: "reference_gap",
+            gapFactIds: ["return_path"],
+          },
+        ],
+      },
+    },
+    rounds: [{ reply: { content: "3-5 天" } }],
+  });
+  assert.deepEqual(result.judgeAttempts[0].missingFactIds, ["refund_timing"]);
+  assert.deepEqual(result.judgeAttempts[0].gapFactIds, []);
+  assert.equal("missingFactIds" in result.judgeAttempts[1], false);
+  assert.deepEqual(result.judgeAttempts[1].gapFactIds, ["return_path"]);
+});
+
 test("toExternalResult：旧判官响应没有逐次明细时不上送该字段", () => {
   const result = toExternalResult({
     id: "knowledge:delivery",
@@ -598,7 +633,8 @@ test("classifyJudgeError：错误归档含网络与证据不可用", () => {
   assert.equal(classifyJudgeError("502 Bad Gateway"), "network");
 });
 
-test("judgePromptVersionForSpec：v7 对应 correctness-v3，v6/v5 保持旧对照", () => {
+test("judgePromptVersionForSpec：v8 对应 correctness-v4，v7 对应 correctness-v3，v6/v5 保持旧对照", () => {
+  assert.equal(judgePromptVersionForSpec("v8"), "correctness-v4");
   assert.equal(judgePromptVersionForSpec("v7"), "correctness-v3");
   assert.equal(judgePromptVersionForSpec("v6"), "correctness-v2");
   assert.equal(judgePromptVersionForSpec("v5"), "correctness-v1");

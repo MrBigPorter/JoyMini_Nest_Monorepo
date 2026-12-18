@@ -5,6 +5,7 @@ export const CASE_DIFF_FIELDS = [
   'expect',
   'expected',
   'expectedAnswer',
+  'requiredFacts',
   'metadata',
   'tags',
 ] as const;
@@ -21,6 +22,7 @@ export interface ComparableCase {
   expect?: unknown;
   expected?: unknown;
   expectedAnswer?: unknown;
+  requiredFacts?: unknown;
   metadata?: unknown;
   tags?: unknown;
 }

@@ -45,6 +45,7 @@ import { extractUserInput } from '@api/client/ai-customer/graph/utils/extract-us
 import { formatMessage } from '@api/client/ai-customer/graph/utils/format-message-preview';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-resolver.service';
+import type { AnswerPlanTurnMetadata } from '@api/client/ai-customer/knowledge/coverage-gate.service';
 import {
   RAG_PROMPT,
   RAG_FALLBACK_PROMPT,
@@ -289,6 +290,11 @@ export const createOrchestratorNode =
      */
     let mainPromptBinding: PromptBinding | null = null;
     let promptBindings: PromptBinding[] = [];
+    /**
+     * 本轮覆盖闸门元数据：仅 RAG direct handler 产出；每条返回路径显式带走，
+     * 防止上一轮的 answerPlan 跨轮残留到 trace。
+     */
+    let answerPlanMeta: AnswerPlanTurnMetadata | null = null;
 
     // ── flowState 的真正写入起点 ──
     // 上一轮状态在这里恢复；本轮 Agent 的 updateFlowData/updateFlowStatus
@@ -422,6 +428,7 @@ export const createOrchestratorNode =
         );
         return {
           ...generalReply,
+          answerPlan: null,
           transferToHuman: false,
           transferReason: '',
           previousIntent: state.intent,
@@ -468,7 +475,12 @@ export const createOrchestratorNode =
         // 必须显式清掉转人工标记：LangGraph 对返回值里缺失的键不调 reducer，
         // 上一轮转人工留下的 transferToHuman=true 会原样残留到这一轮，
         // 服务端据此走 routeTransfer，把刚拿到的知识答案又推进离线留言。
-        return { ...kbAnswer, transferToHuman: false, transferReason: '' };
+        return {
+          ...kbAnswer,
+          answerPlan: kbAnswer.answerPlan ?? null,
+          transferToHuman: false,
+          transferReason: '',
+        };
       }
 
       if (transfer.reason === 'support_consultation') {
@@ -510,6 +522,7 @@ export const createOrchestratorNode =
             },
             promptBindings: [],
             maxIterationsReached: false,
+            answerPlan: null,
           };
         }
       }
@@ -553,6 +566,7 @@ export const createOrchestratorNode =
         nextContextState = (await sessionAttributesPromise).update.state;
         return {
           messages: [...state.messages, new AIMessage(content)],
+          answerPlan: null,
           transferToHuman: true,
           transferReason: transfer.reason,
           previousIntent: state.intent,
@@ -578,6 +592,7 @@ export const createOrchestratorNode =
         );
         nextContextState = (await sessionAttributesPromise).update.state;
         return {
+          answerPlan: null,
           transferToHuman: true,
           transferReason: transfer.reason,
           previousIntent: state.intent,
@@ -625,6 +640,7 @@ export const createOrchestratorNode =
         promptBinding: null,
         promptBindings: [],
         maxIterationsReached: false,
+        answerPlan: null,
       };
     }
 
@@ -706,6 +722,7 @@ export const createOrchestratorNode =
           },
           promptBindings: [],
           maxIterationsReached: false,
+          answerPlan: null,
         };
       }
     } catch (err: any) {
@@ -734,6 +751,7 @@ export const createOrchestratorNode =
         );
         return {
           ...knowledgeReply,
+          answerPlan: knowledgeReply.answerPlan ?? null,
           previousIntent: state.intent,
           repeatCount: 0,
           flowState: finalizeFlowState(flowAccumulator, targetFlowType),
@@ -825,6 +843,7 @@ export const createOrchestratorNode =
         );
         return {
           ...knowledgeReply,
+          answerPlan: knowledgeReply.answerPlan ?? null,
           previousIntent: state.intent,
           repeatCount: 0,
           flowState: finalizeFlowState(flowAccumulator, targetFlowType),
@@ -956,6 +975,7 @@ export const createOrchestratorNode =
           promptBinding: ragResult.promptBinding ?? null,
           promptBindings: ragResult.promptBindings ?? [],
           maxIterationsReached: false,
+          answerPlan: ragResult.answerPlan ?? null,
         };
       } catch (err: any) {
         logger.warn(
@@ -1034,6 +1054,7 @@ export const createOrchestratorNode =
           },
           promptBindings: [],
           maxIterationsReached: false,
+          answerPlan: null,
         };
       }
 
@@ -1098,6 +1119,8 @@ export const createOrchestratorNode =
     //   type='agent'  → 标准 Agent 流水线（含 ToolRegistry + runAgentLoop）
     // ──────────────────────────────────────────────────────────────
     let hasTransferRequest = false;
+    // direct handler 自己判定的转人工原因（目前仅覆盖闸门 fail-closed 使用）。
+    let directTransferReason = '';
     let hasPendingConfirm: typeof AgentState.State.pendingConfirm = null;
     // 任一本轮标准 agent 触顶 → 整轮标为截断（多 agent 时取 OR）。
     let maxIterationsReached = false;
@@ -1170,6 +1193,12 @@ export const createOrchestratorNode =
                 nextContextState,
               );
               ragSources = result.ragSources ?? [];
+              answerPlanMeta = result.answerPlan ?? answerPlanMeta;
+              if (result.transferToHuman) {
+                hasTransferRequest = true;
+                directTransferReason =
+                  result.transferReason || 'coverage_gate_degraded';
+              }
               if (!mainPromptBinding && result.promptBinding) {
                 mainPromptBinding = result.promptBinding;
               }
@@ -1367,6 +1396,7 @@ export const createOrchestratorNode =
         promptBinding: mainPromptBinding,
         promptBindings,
         maxIterationsReached,
+        answerPlan: answerPlanMeta,
         flowState: finalizeFlowState(flowAccumulator, targetFlowType, {
           forceStep: 'CONFIRMING',
         }),
@@ -1402,6 +1432,7 @@ export const createOrchestratorNode =
       !!ragRetrievalService && ragSources.length === 0 && noUsableFacts;
 
     if (
+      !directTransferReason &&
       ragRetrievalService &&
       ragSources.length === 0 &&
       (forcedKnowledgeAvailable || legacyKnowledgeFallback)
@@ -1431,8 +1462,17 @@ export const createOrchestratorNode =
           // Agent 说「我做不了，转人工」只是因为它没有答案；KB 已经给出
           // 可用回答时，这个转人工标记必须一起撤销，否则服务端会用离线
           // 留言话术把刚生成的答案覆盖掉（r15/r67 的端到端失败就是这条）。
-          if (!keepAgentOutputs) hasTransferRequest = false;
+          if (!keepAgentOutputs) {
+            hasTransferRequest = false;
+            directTransferReason = '';
+          }
           ragSources = ragResult.ragSources ?? [];
+          answerPlanMeta = ragResult.answerPlan ?? answerPlanMeta;
+          if (ragResult.transferToHuman) {
+            hasTransferRequest = true;
+            directTransferReason =
+              ragResult.transferReason || 'coverage_gate_degraded';
+          }
           logger.log(
             `[orchestrator] knowledge ${
               forcedKnowledgeAvailable ? 'forced retrieval' : 'fallback'
@@ -1502,7 +1542,9 @@ export const createOrchestratorNode =
       pendingConfirm: null,
       transferToHuman: hasTransferRequest, // 第二条转人工路径：某个 agent 结果带 forceTransfer（工具侧判定要转）
       // 没有这个字段的话，服务端只能记成 'unknown'，转人工原因分布就会多出一个黑洞
-      transferReason: hasTransferRequest ? 'agent_request' : '',
+      transferReason: hasTransferRequest
+        ? directTransferReason || 'agent_request'
+        : '',
       repeatCount: nextRepeatCount(
         state,
         turnFailure.failed,
@@ -1513,6 +1555,7 @@ export const createOrchestratorNode =
       promptBinding: mainPromptBinding,
       promptBindings,
       maxIterationsReached,
+      answerPlan: answerPlanMeta,
       // 转人工的结果仍保留原流程数据，方便人工接手时看到用户填到哪一步。
       flowState: hasTransferRequest
         ? preserveFlowState(state)

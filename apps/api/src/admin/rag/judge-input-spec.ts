@@ -20,6 +20,9 @@
  * `CITED_SOURCES`（回答实际引用 chunk），用于核验额外事实；golden 先占预算。
  * v7 沿用 v6 的输入段落与证据预算，配合 correctness-v3：知识库是唯一权威，
  * 预期答案降级为问题级参考与目标事实；版本号独立，避免与 v6 运行混同。
+ * v8 配合 correctness-v4：判分范围只来自 REQUIRED_FACTS（factId、事实文本/
+ * 条件结论与来源引用），判官输入不再包含 EXPECTED_ANSWER；证据角色与预算
+ * 沿用 v6/v7，版本号与哈希独立。
  */
 
 import { createHash } from 'node:crypto';
@@ -28,14 +31,23 @@ import {
   BUILTIN_JUDGE_INPUT_MAPPING,
   BUILTIN_JUDGE_INPUT_MAPPING_V6,
   BUILTIN_JUDGE_INPUT_MAPPING_V7,
+  BUILTIN_JUDGE_INPUT_MAPPING_V8,
   type MappingVariable,
   type VariableMappingDefinition,
 } from './variable-mapping.definitions';
 
 export const JUDGE_INPUT_SPEC_VERSION = 'v7';
 
-/** 允许显式切回 v1–v6 做历史对照；非法值回落 v7。 */
-export type JudgeSpecVersion = 'v1' | 'v2' | 'v3' | 'v4' | 'v5' | 'v6' | 'v7';
+/** 允许显式切换 v1–v8 做对照；v8 需显式指定，默认口径仍为 v7。 */
+export type JudgeSpecVersion =
+  | 'v1'
+  | 'v2'
+  | 'v3'
+  | 'v4'
+  | 'v5'
+  | 'v6'
+  | 'v7'
+  | 'v8';
 
 export function resolveJudgeSpecVersion(raw?: string | null): JudgeSpecVersion {
   const value = String(raw ?? '')
@@ -48,7 +60,8 @@ export function resolveJudgeSpecVersion(raw?: string | null): JudgeSpecVersion {
     value === 'v4' ||
     value === 'v5' ||
     value === 'v6' ||
-    value === 'v7'
+    value === 'v7' ||
+    value === 'v8'
   ) {
     return value;
   }
@@ -73,6 +86,22 @@ export interface JudgeSource {
 
 export type JudgeEvidenceRole = 'golden' | 'cited';
 
+/** REQUIRED_FACTS 条目：数据集 factText 形态，或运行时计划的 condition/conclusion 形态。 */
+export interface JudgeRequiredFactSourceRef {
+  documentVersionId?: string;
+  docKey?: string;
+  chunkId?: string;
+  sectionPath?: string;
+}
+
+export interface JudgeRequiredFact {
+  factId: string;
+  factText?: string;
+  condition?: string;
+  conclusion?: string;
+  sourceRefs?: JudgeRequiredFactSourceRef[];
+}
+
 export interface JudgeInputOptions {
   question: string;
   answer: string;
@@ -85,6 +114,8 @@ export interface JudgeInputOptions {
   referenceSources?: JudgeSource[];
   /** v6：回答实际引用的 chunk（CITED_SOURCES）。 */
   citedSources?: JudgeSource[];
+  /** v8：契约必答事实（REQUIRED_FACTS），判分范围唯一来源。 */
+  requiredFacts?: JudgeRequiredFact[] | null;
   specVersion?: JudgeSpecVersion;
 }
 
@@ -479,6 +510,168 @@ function buildV6Input(options: JudgeInputOptions): {
   };
 }
 
+const REQUIRED_FACT_REF_FIELDS = [
+  'documentVersionId',
+  'docKey',
+  'chunkId',
+  'sectionPath',
+] as const;
+
+/** 逐条渲染 v8 的 REQUIRED_FACTS 块；顺序与条目顺序一致，字段稳定。 */
+export function renderRequiredFactsForJudge(
+  requiredFacts: JudgeRequiredFact[],
+): string {
+  return requiredFacts
+    .map((fact) => {
+      const lines: string[] = [`- [${redactForJudge(fact.factId)}]`];
+      if (
+        typeof fact.condition === 'string' ||
+        typeof fact.conclusion === 'string'
+      ) {
+        if (typeof fact.condition === 'string' && fact.condition.trim()) {
+          lines.push(`  Condition: ${redactForJudge(fact.condition)}`);
+        }
+        if (typeof fact.conclusion === 'string' && fact.conclusion.trim()) {
+          lines.push(`  Conclusion: ${redactForJudge(fact.conclusion)}`);
+        }
+        if (typeof fact.factText === 'string' && fact.factText.trim()) {
+          lines.push(`  Fact: ${redactForJudge(fact.factText)}`);
+        }
+      } else if (
+        typeof fact.factText === 'string' &&
+        fact.factText.trim()
+      ) {
+        lines.push(`  Fact: ${redactForJudge(fact.factText)}`);
+      }
+      const refs = Array.isArray(fact.sourceRefs) ? fact.sourceRefs : [];
+      const renderedRefs = refs
+        .map((ref) => {
+          if (!ref || typeof ref !== 'object') return '';
+          return REQUIRED_FACT_REF_FIELDS.map((field) => {
+            const raw = (ref as Record<string, unknown>)[field];
+            if (typeof raw !== 'string' || !raw.trim()) return '';
+            return `${field}=${redactForJudge(raw)}`;
+          })
+            .filter(Boolean)
+            .join(' ');
+        })
+        .filter(Boolean);
+      if (renderedRefs.length > 0) {
+        lines.push(`  Source refs: ${renderedRefs.join('; ')}`);
+      }
+      return lines.join('\n');
+    })
+    .join('\n');
+}
+
+/**
+ * v8：契约必答事实输入。
+ *
+ * 判官只按 REQUIRED_FACTS 判定范围，输入不含 EXPECTED_ANSWER；
+ * 证据角色（REFERENCE_SOURCES / CITED_SOURCES）与预算沿用 v6/v7。
+ */
+function buildV8Input(options: JudgeInputOptions): {
+  input: string;
+  selectedSources: JudgeSource[];
+  truncation: JudgeInputTruncation;
+} {
+  const {
+    question,
+    answer,
+    referenceSources = [],
+    citedSources = [],
+    requiredFacts,
+  } = options;
+  if (!Array.isArray(requiredFacts) || requiredFacts.length === 0) {
+    throw new JudgeMappingError(
+      'REQUIRED_FACTS',
+      '变量 REQUIRED_FACTS 缺少必填值：requiredFacts 不能为空',
+    );
+  }
+  const redactedAnswer = redactForJudge(answer);
+
+  const chunkKey = (source: JudgeSource): string =>
+    source.chunkId
+      ? `chunk:${source.chunkId}`
+      : `doc:${source.docId ?? ''}::${source.content}`;
+
+  const goldenSelection = selectJudgeSourcesInternal(referenceSources, {
+    question,
+    answer,
+  });
+  const golden = goldenSelection.sources;
+  const goldenKeys = new Set(golden.map(chunkKey));
+  const goldenDocIds = new Set(
+    golden
+      .map((source) => source.docId)
+      .filter((docId): docId is string => typeof docId === 'string'),
+  );
+  const citedCandidates = citedSources.filter((source) => {
+    if (goldenKeys.has(chunkKey(source))) return false;
+    if (source.docId && goldenDocIds.has(source.docId)) return false;
+    return true;
+  });
+  const remainingBudget = Math.max(
+    0,
+    JUDGE_MAX_TOTAL_SOURCE_CHARS - goldenSelection.usedChars,
+  );
+  const citedSelection = selectJudgeSourcesInternal(citedCandidates, {
+    question,
+    answer,
+    totalBudget: remainingBudget,
+  });
+  const cited = citedSelection.sources;
+
+  const renderSource = (role: 'GOLDEN' | 'CITED', source: JudgeSource) => {
+    const attrs = [
+      source.docId ? `docId=${source.docId}` : null,
+      source.chunkId ? `chunkId=${source.chunkId}` : null,
+    ].filter(Boolean);
+    const label = attrs.length > 0 ? ` ${attrs.join(' ')}` : '';
+    return `[${role}${label}]\n${source.content}`;
+  };
+  const blocks = [
+    `QUESTION:\n${question}`,
+    `ANSWER:\n${redactedAnswer.slice(0, JUDGE_MAX_ANSWER_CHARS)}`,
+    `REQUIRED_FACTS:\n${renderRequiredFactsForJudge(requiredFacts)}`,
+  ];
+  if (golden.length > 0) {
+    blocks.push(
+      `REFERENCE_SOURCES:\n${golden
+        .map((source) => renderSource('GOLDEN', source))
+        .join('\n\n---\n\n')}`,
+    );
+  }
+  if (cited.length > 0) {
+    blocks.push(
+      `CITED_SOURCES:\n${cited
+        .map((source) => renderSource('CITED', source))
+        .join('\n\n---\n\n')}`,
+    );
+  }
+
+  return {
+    input: blocks.join('\n\n'),
+    selectedSources: [...golden, ...cited],
+    truncation: {
+      truncatedSources:
+        goldenSelection.truncation.truncatedSources +
+        citedSelection.truncation.truncatedSources,
+      droppedSources:
+        goldenSelection.truncation.droppedSources +
+        citedSelection.truncation.droppedSources,
+      answerTruncated: redactedAnswer.length > JUDGE_MAX_ANSWER_CHARS,
+      goldenSources: golden.length,
+      citedSources: cited.length,
+      truncatedGoldenSources:
+        goldenSelection.truncation.truncatedSources,
+      droppedGoldenSources: goldenSelection.truncation.droppedSources,
+      truncatedCitedSources: citedSelection.truncation.truncatedSources,
+      droppedCitedSources: citedSelection.truncation.droppedSources,
+    },
+  };
+}
+
 export function hashJudgeInput(input: string): string {
   return createHash('sha256').update(input).digest('hex');
 }
@@ -488,9 +681,9 @@ export function hashJudgeInput(input: string): string {
  * 旧 v1–v6 哈希保持原算法不变，历史 `judgeInputHash` 可重放。
  */
 function judgeInputHashFor(specVersion: JudgeSpecVersion, input: string): string {
-  return specVersion === 'v7'
-    ? hashJudgeInput(`v7\n${input}`)
-    : hashJudgeInput(input);
+  if (specVersion === 'v7') return hashJudgeInput(`v7\n${input}`);
+  if (specVersion === 'v8') return hashJudgeInput(`v8\n${input}`);
+  return hashJudgeInput(input);
 }
 
 
@@ -540,10 +733,11 @@ export function normalizeVariableMapping(
   if (
     rawSpecVersion !== undefined &&
     rawSpecVersion !== 'v6' &&
-    rawSpecVersion !== 'v7'
+    rawSpecVersion !== 'v7' &&
+    rawSpecVersion !== 'v8'
   ) {
     throw new JudgeMappingValidationError(
-      'specVersion 必须是 v6 或 v7（可省略）',
+      'specVersion 必须是 v6、v7 或 v8（可省略）',
     );
   }
   return {
@@ -617,6 +811,13 @@ function isBuiltinV7Mapping(definition: VariableMappingDefinition): boolean {
   );
 }
 
+function isBuiltinV8Mapping(definition: VariableMappingDefinition): boolean {
+  return (
+    JSON.stringify(definition) ===
+    JSON.stringify(BUILTIN_JUDGE_INPUT_MAPPING_V8)
+  );
+}
+
 /** 判断一个尚未归一化的映射是否为内置 v7 映射（内部证据装配入口）。 */
 export function isV7JudgeInputMapping(raw: unknown): boolean {
   try {
@@ -626,11 +827,24 @@ export function isV7JudgeInputMapping(raw: unknown): boolean {
   }
 }
 
-/** 判断映射是否为需要装配 golden/cited 角色证据的 v6 或 v7 内置映射。 */
+/** 判断一个尚未归一化的映射是否为内置 v8 映射（REQUIRED_FACTS 口径入口）。 */
+export function isV8JudgeInputMapping(raw: unknown): boolean {
+  try {
+    return isBuiltinV8Mapping(normalizeVariableMapping(raw));
+  } catch {
+    return false;
+  }
+}
+
+/** 判断映射是否为需要装配 golden/cited 角色证据的 v6/v7/v8 内置映射。 */
 export function isEvidenceJudgeInputMapping(raw: unknown): boolean {
   try {
     const definition = normalizeVariableMapping(raw);
-    return isBuiltinV6Mapping(definition) || isBuiltinV7Mapping(definition);
+    return (
+      isBuiltinV6Mapping(definition) ||
+      isBuiltinV7Mapping(definition) ||
+      isBuiltinV8Mapping(definition)
+    );
   } catch {
     return false;
   }
@@ -793,6 +1007,49 @@ export function buildJudgeInputFromMapping(
     };
   }
 
+  if (isBuiltinV8Mapping(definition)) {
+    const byName = new Map(
+      values.map((item) => [item.variable.templateVariable, item.text]),
+    );
+    const question = byName.get('QUESTION') ?? '';
+    const answer = byName.get('ANSWER') ?? '';
+    let requiredFactsRaw = inputs.case?.requiredFacts;
+    if (typeof requiredFactsRaw === 'string') {
+      try {
+        requiredFactsRaw = JSON.parse(requiredFactsRaw);
+      } catch {
+        requiredFactsRaw = undefined;
+      }
+    }
+    let requiredFacts: JudgeRequiredFact[] = [];
+    if (Array.isArray(requiredFactsRaw)) {
+      requiredFacts = requiredFactsRaw as JudgeRequiredFact[];
+    } else {
+      try {
+        const parsed = JSON.parse(byName.get('REQUIRED_FACTS') ?? '[]');
+        if (Array.isArray(parsed)) {
+          requiredFacts = parsed as JudgeRequiredFact[];
+        }
+      } catch {
+        requiredFacts = [];
+      }
+    }
+    const built = buildV8Input({
+      question,
+      answer,
+      requiredFacts,
+      referenceSources: evidenceSourcesFromValue(
+        inputs.result?.referenceSources,
+      ),
+      citedSources: evidenceSourcesFromValue(inputs.result?.citedSources),
+    });
+    const missing = Number(inputs.result?.missingCitedSources);
+    if (Number.isFinite(missing) && missing > 0) {
+      built.truncation.missingCitedSources = missing;
+    }
+    return toJudgeInput(built, 'v8');
+  }
+
   if (isBuiltinV6Mapping(definition) || isBuiltinV7Mapping(definition)) {
     const specVersion: JudgeSpecVersion = isBuiltinV7Mapping(definition)
       ? 'v7'
@@ -856,11 +1113,13 @@ export function buildJudgeInput(options: JudgeInputOptions): JudgeInput {
   const built =
     specVersion === 'v1'
       ? buildV1Input(options)
-      : specVersion === 'v5' && hasExpectedAnswer
-        ? buildV5Input(options)
-        : (specVersion === 'v6' || specVersion === 'v7') && hasExpectedAnswer
-          ? buildV6Input(options)
-          : buildV2Input(options);
+      : specVersion === 'v8'
+        ? buildV8Input(options)
+        : specVersion === 'v5' && hasExpectedAnswer
+          ? buildV5Input(options)
+          : (specVersion === 'v6' || specVersion === 'v7') && hasExpectedAnswer
+            ? buildV6Input(options)
+            : buildV2Input(options);
   return {
     input: built.input,
     judgeInputHash: judgeInputHashFor(specVersion, built.input),

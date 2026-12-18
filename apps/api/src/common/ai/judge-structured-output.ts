@@ -73,6 +73,8 @@ export const FAITHFULNESS_JUDGE_SCHEMA = z.object({
   unsupportedClaims: z.array(z.string()).optional(),
   missingFacts: z.array(z.string()).optional(),
   gapFacts: z.array(z.string()).optional(),
+  missingFactIds: z.array(z.string()).optional(),
+  gapFactIds: z.array(z.string()).optional(),
 });
 
 /**

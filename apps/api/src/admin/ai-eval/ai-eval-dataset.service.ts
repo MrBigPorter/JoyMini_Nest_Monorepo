@@ -54,8 +54,8 @@ import type {
 import {
   buildJudgeInputFromMapping,
   classifyJudgeError,
-  isV6JudgeInputMapping,
-  isV7JudgeInputMapping,
+  isEvidenceJudgeInputMapping,
+  isV8JudgeInputMapping,
 } from '@api/admin/rag/judge-input-spec';
 import { resolveJudgeEvidence } from '@api/admin/rag/judge-evidence';
 import type { RagService } from '@api/admin/rag/rag.service';
@@ -99,6 +99,7 @@ import {
   validateEvalCase,
   validateEvalSchema,
 } from './eval-schema';
+import { hasNonEmptyRequiredFacts } from './required-facts';
 import {
   CreateExternalRunDto,
   ExternalEvalCaseSnapshotDto,
@@ -1048,6 +1049,7 @@ export class AiEvalDatasetService {
       tags: unknown;
       expected: unknown;
       expectedAnswer: string | null;
+      requiredFacts: unknown;
       metadata: unknown;
       externalKey: string | null;
       source: string | null;
@@ -1078,6 +1080,7 @@ export class AiEvalDatasetService {
         tags: row.tags,
         expected: row.expected,
         expectedAnswer: row.expectedAnswer,
+        requiredFacts: row.requiredFacts ?? null,
         metadata: row.metadata,
         externalKey: currentById.get(row.caseId)?.externalKey ?? null,
         source: currentById.get(row.caseId)?.source ?? 'clone',
@@ -1094,6 +1097,7 @@ export class AiEvalDatasetService {
         tags: row.tags,
         expected: row.expected,
         expectedAnswer: row.expectedAnswer,
+        requiredFacts: row.requiredFacts ?? null,
         metadata: row.metadata,
         externalKey: row.externalKey ?? null,
         source: row.source ?? 'clone',
@@ -1141,6 +1145,7 @@ export class AiEvalDatasetService {
               tags: (row.tags ?? []) as any,
               expected: (row.expected ?? null) as any,
               expectedAnswer: row.expectedAnswer ?? null,
+              requiredFacts: (row.requiredFacts ?? null) as any,
               metadata: (row.metadata ?? null) as any,
               source: row.source ?? 'clone',
             },
@@ -1155,6 +1160,7 @@ export class AiEvalDatasetService {
               tags: (createdCase.tags ?? null) as any,
               expected: (createdCase.expected ?? null) as any,
               expectedAnswer: createdCase.expectedAnswer ?? null,
+              requiredFacts: (createdCase.requiredFacts ?? null) as any,
               metadata: (createdCase.metadata ?? null) as any,
               validFrom: createdCase.createdAt,
             },
@@ -1207,6 +1213,7 @@ export class AiEvalDatasetService {
       question?: string;
       answer?: string;
       expectedAnswer?: string | null;
+      requiredFacts?: unknown;
       expect?: unknown;
       expected?: unknown;
       metadata?: unknown;
@@ -1400,6 +1407,7 @@ export class AiEvalDatasetService {
           expect: (item.expect ?? {}) as any,
           expected: (item.expected ?? null) as any,
           expectedAnswer: item.expectedAnswer ?? null,
+          requiredFacts: (item.requiredFacts ?? null) as any,
           metadata: (item.metadata ?? null) as any,
           sourceFeedbackId: item.sourceFeedbackId ?? null,
           source: item.source ?? null,
@@ -1426,6 +1434,7 @@ export class AiEvalDatasetService {
               tags: true,
               expected: true,
               expectedAnswer: true,
+              requiredFacts: true,
               metadata: true,
               version: true,
               createdAt: true,
@@ -1443,6 +1452,7 @@ export class AiEvalDatasetService {
           tags: (row.tags ?? null) as any,
           expected: (row.expected ?? null) as any,
           expectedAnswer: row.expectedAnswer ?? null,
+          requiredFacts: (row.requiredFacts ?? null) as any,
           metadata: (row.metadata ?? null) as any,
           validFrom: row.createdAt,
         })),
@@ -1571,6 +1581,10 @@ export class AiEvalDatasetService {
               row.expectedAnswer !== undefined
                 ? row.expectedAnswer
                 : existing.expectedAnswer,
+            requiredFacts:
+              row.requiredFacts !== undefined
+                ? row.requiredFacts
+                : existing.requiredFacts,
             metadata: (row.metadata !== undefined
               ? row.metadata
               : existing.metadata) as any,
@@ -1597,6 +1611,7 @@ export class AiEvalDatasetService {
               tags: merged.tags,
               expected: merged.expected,
               expectedAnswer: merged.expectedAnswer ?? null,
+              requiredFacts: (merged.requiredFacts ?? null) as any,
               metadata: merged.metadata,
               validFrom: now,
             },
@@ -1605,6 +1620,7 @@ export class AiEvalDatasetService {
             where: { id: existing.id },
             data: {
               ...merged,
+              requiredFacts: (merged.requiredFacts ?? null) as any,
               version: nextVersion,
               validFrom: now,
               validTo: null,
@@ -1623,6 +1639,7 @@ export class AiEvalDatasetService {
             expect: (row.expect ?? {}) as any,
             expected: (row.expected ?? null) as any,
             expectedAnswer: row.expectedAnswer ?? null,
+            requiredFacts: (row.requiredFacts ?? null) as any,
             metadata: (row.metadata ?? null) as any,
             tags: (row.tags ?? []) as any,
             source: 'import',
@@ -1638,6 +1655,7 @@ export class AiEvalDatasetService {
             tags: (createdCase.tags ?? null) as any,
             expected: (createdCase.expected ?? null) as any,
             expectedAnswer: createdCase.expectedAnswer ?? null,
+            requiredFacts: (createdCase.requiredFacts ?? null) as any,
             metadata: (createdCase.metadata ?? null) as any,
             validFrom: createdCase.createdAt,
           },
@@ -1663,6 +1681,7 @@ export class AiEvalDatasetService {
     expect?: unknown;
     expected?: unknown;
     expectedAnswer?: string | null;
+    requiredFacts?: unknown;
     metadata?: unknown;
     tags?: unknown;
   }): string {
@@ -1674,6 +1693,7 @@ export class AiEvalDatasetService {
         expect: row.expect ?? {},
         expected: row.expected ?? null,
         expectedAnswer: row.expectedAnswer ?? null,
+        requiredFacts: row.requiredFacts ?? null,
         metadata: row.metadata ?? null,
         tags: row.tags ?? [],
       }),
@@ -1818,6 +1838,7 @@ export class AiEvalDatasetService {
           expect: true,
           expected: true,
           expectedAnswer: true,
+          requiredFacts: true,
           metadata: true,
           tags: true,
           isDeleted: true,
@@ -1905,6 +1926,10 @@ export class AiEvalDatasetService {
             entry.row.expectedAnswer !== undefined
               ? entry.row.expectedAnswer
               : existing.expectedAnswer,
+          requiredFacts:
+            entry.row.requiredFacts !== undefined
+              ? entry.row.requiredFacts
+              : existing.requiredFacts,
           metadata:
             entry.row.metadata !== undefined
               ? entry.row.metadata
@@ -2000,6 +2025,7 @@ export class AiEvalDatasetService {
         expect: row.expect,
         expected: row.expected,
         expectedAnswer: row.expectedAnswer,
+        requiredFacts: row.requiredFacts,
         metadata: row.metadata,
         tags: row.tags,
       })),
@@ -2012,6 +2038,7 @@ export class AiEvalDatasetService {
         expect: row.expect,
         expected: row.expected,
         expectedAnswer: row.expectedAnswer,
+        requiredFacts: row.requiredFacts,
         metadata: row.metadata,
         tags: row.tags,
       })),
@@ -2046,6 +2073,7 @@ export class AiEvalDatasetService {
       expect?: Record<string, any>;
       expected?: string | Record<string, any>;
       expectedAnswer?: string;
+      requiredFacts?: unknown;
       metadata?: Record<string, any>;
       tags?: string[];
     },
@@ -2103,6 +2131,10 @@ export class AiEvalDatasetService {
           dto.expectedAnswer !== undefined
             ? dto.expectedAnswer
             : existing.expectedAnswer,
+        requiredFacts:
+          dto.requiredFacts !== undefined
+            ? dto.requiredFacts
+            : existing.requiredFacts,
         expect: mergedExpect,
         expected: dto.expected !== undefined ? dto.expected : existing.expected,
         metadata: dto.metadata !== undefined ? dto.metadata : existing.metadata,
@@ -2146,6 +2178,7 @@ export class AiEvalDatasetService {
           tags: (merged.tags ?? null) as any,
           expected: (merged.expected ?? null) as any,
           expectedAnswer: merged.expectedAnswer ?? null,
+          requiredFacts: (merged.requiredFacts ?? null) as any,
           metadata: (merged.metadata ?? null) as any,
           validFrom: now,
         },
@@ -2159,6 +2192,7 @@ export class AiEvalDatasetService {
           tags: (merged.tags ?? null) as any,
           expected: (merged.expected ?? null) as any,
           expectedAnswer: merged.expectedAnswer ?? null,
+          requiredFacts: (merged.requiredFacts ?? null) as any,
           metadata: (merged.metadata ?? null) as any,
           version: nextVersion,
           validFrom: now,
@@ -4948,6 +4982,8 @@ export class AiEvalDatasetService {
           rawTruncated: attempt.rawTruncated ?? false,
           judgeVersion: attempt.judgeVersion ?? run.judgeSpecVersion,
           judgeInputHash: attempt.judgeInputHash ?? item.judgeInputHash ?? null,
+          missingFactIds: attempt.missingFactIds ?? null,
+          gapFactIds: attempt.gapFactIds ?? null,
         }),
       );
     });
@@ -5829,6 +5865,7 @@ export class AiEvalDatasetService {
   private dispatchCaseFields(item: {
     question: string;
     expectedAnswer?: string | null;
+    requiredFacts?: unknown;
     expected?: unknown;
     tags?: unknown;
     metadata?: unknown;
@@ -5849,6 +5886,7 @@ export class AiEvalDatasetService {
       ...metadata,
       question: item.question,
       expectedAnswer: item.expectedAnswer ?? null,
+      requiredFacts: item.requiredFacts ?? null,
       expectedDocIds: expectedDocIds.filter(
         (docId): docId is string =>
           typeof docId === 'string' && docId.trim().length > 0,
@@ -5904,10 +5942,21 @@ export class AiEvalDatasetService {
 
         const rawMapping = assignment.evaluatorVersion.variableMapping;
         const resultFields: Record<string, unknown> = { answer: input.answer };
+        // v8：契约必答事实缺失时零模型调用标 missing_reference，不混入判官失败。
         if (
-          isV6JudgeInputMapping(rawMapping) ||
-          isV7JudgeInputMapping(rawMapping)
+          isV8JudgeInputMapping(rawMapping) &&
+          !hasNonEmptyRequiredFacts(input.caseFields.requiredFacts)
         ) {
+          stat.failed += 1;
+          stat.failedKinds.missing_reference =
+            (stat.failedKinds.missing_reference ?? 0) + 1;
+          this.logger.warn(
+            `[eval] requiredFacts missing for case ${input.caseId} ` +
+              `assignment ${assignment.assignmentId}; marked missing_reference`,
+          );
+          continue;
+        }
+        if (isEvidenceJudgeInputMapping(rawMapping)) {
           const expectedDocIds = Array.isArray(input.caseFields.expectedDocIds)
             ? (input.caseFields.expectedDocIds as unknown[]).filter(
                 (docId): docId is string =>
@@ -6071,6 +6120,8 @@ export class AiEvalDatasetService {
     rawTruncated?: boolean;
     judgeVersion?: string | null;
     judgeInputHash?: string | null;
+    missingFactIds?: string[] | null;
+    gapFactIds?: string[] | null;
   }) {
     const raw = redactJudgeRawCapture(
       input.rawOutput ?? '',
@@ -6089,6 +6140,8 @@ export class AiEvalDatasetService {
       rawTruncated: raw.rawTruncated,
       judgeVersion: input.judgeVersion ?? null,
       judgeInputHash: input.judgeInputHash ?? null,
+      missingFactIds: input.missingFactIds ?? null,
+      gapFactIds: input.gapFactIds ?? null,
     };
   }
 

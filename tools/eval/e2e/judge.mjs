@@ -284,9 +284,19 @@ export async function judgeGoldenAgreement({
   expectedDocIds = [],
   citedDocIds = [],
   citedChunkIds = [],
+  requiredFacts = null,
   judgeSpecVersion,
 }) {
-  if (typeof expectedAnswer !== "string" || expectedAnswer.trim().length === 0) {
+  const isV8 = judgeSpecVersion === "v8";
+  const hasRequiredFacts =
+    Array.isArray(requiredFacts) && requiredFacts.length > 0;
+  // v8 判分范围只取 requiredFacts；缺失时与缺 expectedAnswer 同口径处理：
+  // 不发请求，直接 missing_reference，指标侧排除出分母。
+  if (
+    isV8
+      ? !hasRequiredFacts
+      : typeof expectedAnswer !== "string" || expectedAnswer.trim().length === 0
+  ) {
     return {
       applicable: true,
       faithful: null,
@@ -302,7 +312,9 @@ export async function judgeGoldenAgreement({
     const verdict = await admin.judgeFaithfulness({
       question,
       answer,
-      expectedAnswer,
+      ...(isV8
+        ? { requiredFacts }
+        : { expectedAnswer }),
       expectedDocIds,
       citedDocIds,
       citedChunkIds,
@@ -313,12 +325,17 @@ export async function judgeGoldenAgreement({
     const sourceChunks = Number(verdict?.sourceCount ?? 0);
     // v5/v6/v7 的 referenceKind = expected_answer 表示按预期答案判定；
     // v6/v7 响应即使缺 referenceKind 也按正确性口径记账，不能误判为来源判定。
+    const specVersion = verdict?.judgeSpecVersion ?? judgeSpecVersion;
+    const correctnessKind =
+      verdict?.referenceKind === "expected_answer" ||
+      verdict?.referenceKind === "required_facts";
     const sourceBased =
       verdict?.errorKind !== "evidence_unavailable" &&
       (typeof verdict?.referenceKind === "string"
-        ? verdict.referenceKind !== "expected_answer"
-        : verdict?.judgeSpecVersion !== "v6" &&
-          verdict?.judgeSpecVersion !== "v7");
+        ? !correctnessKind
+        : specVersion !== "v6" &&
+          specVersion !== "v7" &&
+          specVersion !== "v8");
     return {
       applicable: true,
       sourceDocIds: unionDocIds(expectedDocIds, citedDocIds),
@@ -545,6 +562,7 @@ export async function judgeKnowledgeCase({
           question,
           answer,
           expectedAnswer: testCase.expectedAnswer ?? null,
+          requiredFacts: testCase.requiredFacts ?? null,
           expectedDocIds: testCase.expectedDocIds,
           citedDocIds: citedDocIdsFor(testCase.expectedDocIds, sources),
           citedChunkIds: citedChunkIdsFor(

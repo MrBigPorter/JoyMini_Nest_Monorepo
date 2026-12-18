@@ -2107,6 +2107,7 @@ model KnowledgeDocument {
   documentChunks        DocumentChunk[]
   sections              DocumentSection[]
   versions              KnowledgeDocumentVersion[]
+  factSets              KnowledgeFactSet[]
 
   /// 唯一约束：同一语言的同一文档只能有一条记录
   @@unique([docId, locale])
@@ -2143,6 +2144,48 @@ model KnowledgeDocumentVersion {
   @@unique([documentId, version])
   @@index([documentId, createdAt])
   @@map("knowledge_document_versions")
+}
+
+/// 文档版本的结构化事实集。状态 ready 才可被运行时引用；
+/// 事实集随文档版本不可变，失败不激活，重复处理幂等。
+model KnowledgeFactSet {
+  id              String    @id @default(cuid()) @db.VarChar(32)
+  documentId      String    @map("document_id") @db.VarChar(32)
+  documentVersion Int       @map("document_version") @db.SmallInt
+  /// pending | ready | failed
+  status          String    @db.VarChar(16)
+  extractorVersion String   @map("extractor_version") @db.VarChar(32)
+  contentHash     String?   @map("content_hash") @db.VarChar(64)
+  error           String?   @db.Text
+  readyAt         DateTime? @map("ready_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  facts    KnowledgeFact[]
+
+  @@unique([documentId, documentVersion], map: "uk_knowledge_fact_sets_doc_version")
+  @@map("knowledge_fact_sets")
+}
+
+/// 单条结构化事实：适用条件/范围 + 结论/数值，来源 chunk 可追溯。
+model KnowledgeFact {
+  id                String   @id @default(cuid()) @db.VarChar(32)
+  factSetId         String   @map("fact_set_id") @db.VarChar(32)
+  /// 稳定标识：同一文档版本内由来源 chunk 与规范化内容确定
+  factId            String   @map("fact_id") @db.VarChar(64)
+  condition         String   @db.Text
+  conclusion        String   @db.Text
+  sourceChunkId     String   @map("source_chunk_id") @db.VarChar(32)
+  sourceSectionPath String?  @map("source_section_path") @db.VarChar(1000)
+  ordinal           Int      @db.SmallInt
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  factSet KnowledgeFactSet @relation(fields: [factSetId], references: [id], onDelete: Cascade)
+
+  @@unique([factSetId, factId], map: "uk_knowledge_facts_set_fact")
+  @@index([factSetId])
+  @@map("knowledge_facts")
 }
 
 model DocumentChunk {
@@ -2681,6 +2724,8 @@ model AiEvalCase {
   expected         Json?
   /// 答案准确性判官的参照；与 expect（任务判分）分开，互不覆盖
   expectedAnswer   String?   @map("expected_answer") @db.Text
+  /// 结构化必答事实（判分范围唯一依据）；旧数据为空
+  requiredFacts    Json?     @map("required_facts")
   metadata         Json?
   sourceFeedbackId String?   @map("source_feedback_id") @db.VarChar(32)
   source           String?   @db.VarChar(16)
@@ -2832,6 +2877,10 @@ model AiEvalJudgeAttempt {
   /// 判官版本（prompt / spec 的组合标识）
   judgeVersion   String?  @map("judge_version") @db.VarChar(64)
   judgeInputHash String?  @map("judge_input_hash") @db.VarChar(64)
+  /// correctness-v4：incomplete 时缺失的契约必答事实 factId
+  missingFactIds Json?    @map("missing_fact_ids")
+  /// correctness-v4：reference_gap 时无知识库出处的必答事实 factId
+  gapFactIds     Json?    @map("gap_fact_ids")
   createdAt      DateTime @default(now()) @map("created_at")
 
   run AiEvalRun @relation(fields: [runId], references: [id], onDelete: Cascade)
@@ -2965,6 +3014,7 @@ model AiEvalCaseVersion {
   tags           Json?
   expected       Json?
   expectedAnswer String?   @map("expected_answer") @db.Text
+  requiredFacts  Json?     @map("required_facts")
   metadata       Json?
   validFrom      DateTime  @map("valid_from")
   validTo        DateTime? @map("valid_to")

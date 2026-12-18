@@ -191,6 +191,7 @@ import { Annotation, messagesStateReducer } from '@langchain/langgraph';
 import { BaseMessage } from '@langchain/core/messages';
 import { LabelItem } from '@api/client/ai-customer/graph/types/agent-types';
 import type { ActionContext } from '@api/client/ai-customer/action-context';
+import type { AnswerPlanTurnMetadata } from '@api/client/ai-customer/knowledge/coverage-gate.service';
 
 // ============================================================
 // Debug Info Types — 完整流水线追踪
@@ -606,6 +607,19 @@ export const AgentState = Annotation.Root({
     reducer: (_a: boolean, b: boolean) => b,
     default: () => false,
   }),
+
+  /**
+   * answerPlan — 本轮知识回答的覆盖闸门元数据（D3）
+   *
+   * 只记录计划与闸门结论，不携带回答正文；收尾写入
+   * trace.metadata.answerPlan，评测按 gateStatus/degradedReason 分账。
+   * 与 maxIterationsReached 同类：每条返回路径必须显式写（含 null），
+   * 否则上一轮的元数据会跨轮残留。
+   */
+  answerPlan: Annotation<AnswerPlanTurnMetadata | null>({
+    reducer: (_a, b) => b ?? null,
+    default: () => null,
+  }),
 });
 
 // ============================================================
@@ -628,10 +642,15 @@ export const AgentState = Annotation.Root({
  */
 export type OrchestratorStateUpdate = Omit<
   Partial<typeof AgentState.State>,
-  'pendingConfirm' | 'promptBinding' | 'promptBindings' | 'maxIterationsReached'
+  | 'pendingConfirm'
+  | 'promptBinding'
+  | 'promptBindings'
+  | 'maxIterationsReached'
+  | 'answerPlan'
 > & {
   pendingConfirm: (typeof AgentState.State)['pendingConfirm'];
   promptBinding: (typeof AgentState.State)['promptBinding'];
   promptBindings: (typeof AgentState.State)['promptBindings'];
   maxIterationsReached: (typeof AgentState.State)['maxIterationsReached'];
+  answerPlan: (typeof AgentState.State)['answerPlan'];
 };

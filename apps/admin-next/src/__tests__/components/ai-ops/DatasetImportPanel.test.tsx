@@ -104,6 +104,14 @@ describe('DatasetImportPanel', () => {
           question: '问',
           answer: '答',
           externalKey: 'k1',
+          expectedAnswer: '参考回答',
+          requiredFacts: [
+            {
+              factId: 'fact-1',
+              factText: '退款 1-3 个工作日内原路退回',
+              sourceRefs: [{ docKey: 'refund-policy' }],
+            },
+          ],
           expect: {},
           tags: [],
         },
@@ -130,6 +138,10 @@ describe('DatasetImportPanel', () => {
       }),
     );
     await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledTimes(3));
+    const exportedBlob = vi.mocked(URL.createObjectURL).mock.calls[2][0] as Blob;
+    const exportedText = await exportedBlob.text();
+    expect(exportedText).toContain('requiredFacts');
+    expect(exportedText).toContain('fact-1');
   });
 
   it('上传 CSV 文件并预校验：展示预计新增/更新/跳过、警告与错误，预校验不写入', async () => {

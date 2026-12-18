@@ -57,6 +57,11 @@ function exportRow(row: Record<string, any>) {
     result.expected = row.expected;
   if (row.expectedAnswer !== undefined && row.expectedAnswer !== null)
     result.expectedAnswer = row.expectedAnswer;
+  if (
+    Array.isArray(row.requiredFacts) &&
+    row.requiredFacts.length > 0
+  )
+    result.requiredFacts = row.requiredFacts;
   if (row.metadata !== undefined && row.metadata !== null)
     result.metadata = row.metadata;
   if (Array.isArray(row.tags) && row.tags.length > 0) result.tags = row.tags;

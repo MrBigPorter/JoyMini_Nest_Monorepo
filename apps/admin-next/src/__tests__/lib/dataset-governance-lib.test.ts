@@ -200,6 +200,14 @@ describe('dataset-governance-lib', () => {
     const parsed = JSON.parse(jsonl.split('\n')[0]);
     expect(parsed).toHaveProperty('question');
     expect(parsed.question).toBe('退款多久能到账？');
+    expect(parsed.requiredFacts?.[0]).toMatchObject({
+      factId: 'fact-refund-time',
+      factText: '退款 1-3 个工作日内原路退回',
+      sourceRefs: [expect.objectContaining({ documentVersionId: 'dv-demo' })],
+    });
+    expect(template.inputSchema.properties?.requiredFacts?.type).toBe(
+      'array',
+    );
     const exported = buildExportFile(
       [{ externalKey: 'k1', question: '问', answer: '答' }],
       'jsonl',

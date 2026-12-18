@@ -2320,6 +2320,7 @@ export const aiQualityApi = {
       expect?: Record<string, any>;
       expected?: string | Record<string, any>;
       expectedAnswer?: string | null;
+      requiredFacts?: unknown;
       metadata?: Record<string, any>;
       tags?: string[];
       /** 前端读到的用例版本；不一致服务端返回 409 */
