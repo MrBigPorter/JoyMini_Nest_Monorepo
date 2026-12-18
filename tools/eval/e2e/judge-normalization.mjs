@@ -3,7 +3,7 @@
  * normalizeJudgeStringList 保持同一口径）。
  *
  * 内部词表：complete / incomplete / incorrect / reference_gap；
- * 外部 DTO 词表：correct / incomplete / incorrect / reference_gap / judge_error；
+ * 外部 DTO 词表：correct / incomplete / incorrect / reference_gap / missing_reference / judge_error；
  * correct 与 complete 等价，入口处统一归一，业务代码不再直接比较字符串。
  */
 
@@ -19,6 +19,7 @@ export const EXTERNAL_ANSWER_VERDICTS = Object.freeze([
   "incomplete",
   "incorrect",
   "reference_gap",
+  "missing_reference",
   "judge_error",
 ]);
 
@@ -71,6 +72,11 @@ export function isJudgeErrorVerdict(raw) {
   return typeof raw === "string" && verdictKey(raw) === "judge_error";
 }
 
+/** 缺参照（未登记 requiredFacts/expectedAnswer）：非回答对错，非判官失败。 */
+export function isMissingReferenceVerdict(raw) {
+  return typeof raw === "string" && verdictKey(raw) === "missing_reference";
+}
+
 /** 内部 canonical verdict → 外部 DTO 值（complete → correct）。 */
 export function toExternalAnswerVerdict(verdict) {
   return verdict === "complete" ? "correct" : verdict;
@@ -79,6 +85,7 @@ export function toExternalAnswerVerdict(verdict) {
 /** 解析外部 DTO 词表（同时容忍内部别名），非法返回 null。 */
 export function normalizeExternalAnswerVerdict(raw) {
   if (isJudgeErrorVerdict(raw)) return "judge_error";
+  if (isMissingReferenceVerdict(raw)) return "missing_reference";
   const verdict = normalizeCorrectnessVerdict(raw);
   return verdict ? toExternalAnswerVerdict(verdict) : null;
 }

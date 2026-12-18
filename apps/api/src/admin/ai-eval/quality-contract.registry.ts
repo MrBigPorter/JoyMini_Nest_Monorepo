@@ -54,7 +54,7 @@ export const SUMMARY_KEYS = {
     'evaluatorStats',
     'judgeModelAgreement',
   ],
-  'answer_accuracy-v4': [
+  'answer_accuracy-v5': [
     'mode',
     'metricFamily',
     'total',
@@ -63,6 +63,7 @@ export const SUMMARY_KEYS = {
     'incorrect',
     'referenceGap',
     'kbGapCount',
+    'missingReference',
     'answerCompleteness',
     'groundedCorrectRate',
     'referenceGapRate',
@@ -82,6 +83,7 @@ export const SUMMARY_KEYS = {
     'answerVerdicts',
     'grounding',
     'datasetFingerprint',
+    'requiredFactsFingerprint',
     'codeVersion',
     'gateMode',
     'judgeSpecVersion',
@@ -89,6 +91,52 @@ export const SUMMARY_KEYS = {
     'datasetVersionId',
     'variableMappingVersionId',
     'baselineRunId',
+    // 基线跨族时只给原因，不给任何差异数字。
+    'baselineIncomparableReason',
+    'baselineAccuracy',
+    'delta',
+    'newFailures',
+    'fixed',
+    'evaluatorStats',
+  ],
+  'answer_accuracy-v4': [
+    'mode',
+    'metricFamily',
+    'total',
+    'correct',
+    'incomplete',
+    'incorrect',
+    'referenceGap',
+    'kbGapCount',
+    'missingReference',
+    'answerCompleteness',
+    'groundedCorrectRate',
+    'referenceGapRate',
+    'judgeError',
+    'accuracy',
+    'judgedCases',
+    'coverage',
+    'judgeErrorRate',
+    'judgeUnavailable',
+    'judgeErrorKinds',
+    'judgeAgreement',
+    'judgeAgreementMeasured',
+    'judgeDisagreement',
+    'judgeModelAgreement',
+    'scope',
+    'selectedCaseCount',
+    'answerVerdicts',
+    'grounding',
+    'datasetFingerprint',
+    'requiredFactsFingerprint',
+    'codeVersion',
+    'gateMode',
+    'judgeSpecVersion',
+    'metricSpecVersion',
+    'datasetVersionId',
+    'variableMappingVersionId',
+    'baselineRunId',
+    'baselineIncomparableReason',
     'baselineAccuracy',
     'delta',
     'newFailures',
@@ -168,7 +216,12 @@ export const ENUM_VALUES = {
   'run.status': ['RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED'],
   'run.mode': ['STORED', 'LIVE', 'EXTERNAL'],
   'run.scope': ['full', 'subset'],
-  'run.metricFamily': ['verdict3', 'answer_accuracy-v3', 'answer_accuracy-v4'],
+  'run.metricFamily': [
+    'verdict3',
+    'answer_accuracy-v3',
+    'answer_accuracy-v4',
+    'answer_accuracy-v5',
+  ],
   // 产出路径：executeRun 收尾时若存在执行失败，写 'live_call'。
   // 新增类别必须先有写入方，否则就是永不出现的幽灵值。
   'run.executionErrorKind': ['live_call'],
@@ -207,7 +260,7 @@ export const PENDING_CONSUMERS = {
 
 /**
  * 指标族 → 版本。第一列是文档里的族版本标签，`summarySpecVersion`
- * 是实际写进 summary.metricSpecVersion 的值（外部由 harness 提供，固定 '3'）。
+ * 是实际写进 summary.metricSpecVersion 的值；各族旧版本保留注册用于历史读取。
  * 两族 MUST NOT 共用同一版本号；改分母口径必须升版本。
  */
 export const METRIC_FAMILIES = {
@@ -215,6 +268,11 @@ export const METRIC_FAMILIES = {
     version: 'verdict3-1',
     summaryFamily: 'verdict3',
     summarySpecVersion: 'verdict3-1',
+  },
+  'answer_accuracy-v5': {
+    version: 'answer_accuracy-v5',
+    summaryFamily: 'answer_accuracy-v5',
+    summarySpecVersion: '7',
   },
   'answer_accuracy-v4': {
     version: 'answer_accuracy-v4',

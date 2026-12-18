@@ -90,6 +90,15 @@ function judgeError(result, kind, reason) {
   };
 }
 
+/** 缺参照（未登记 requiredFacts/expectedAnswer）：不是回答对错，也不是判官失败。 */
+function missingReferenceVerdict(result, reason) {
+  return {
+    ...result,
+    answerVerdict: "missing_reference",
+    reason,
+  };
+}
+
 /** 本维度不判答案准确性（任务完成度 / 安全断言），只记录不并入分母。 */
 function notApplicable(result, reason) {
   return {
@@ -117,6 +126,15 @@ function reasonOf(judge) {
 function answerVerdictOf(base, judged, labels) {
   if (judged.applicable === false) {
     return notApplicable(base, reasonOf(judged) || labels.notApplicable);
+  }
+  if (
+    judged.referenceKind === "missing" ||
+    reasonOf(judged) === "missing_reference"
+  ) {
+    return missingReferenceVerdict(
+      base,
+      reasonOf(judged) || "missing_reference",
+    );
   }
   // 分层结论优先；旧判官只有布尔 faithful，由 verdictOf 归一为 complete/incorrect。
   const verdictKind = verdictOf(judged);
@@ -326,6 +344,7 @@ export function summarizeExternalResults(
     const answerVerdict =
       normalizeExternalAnswerVerdict(item.answerVerdict) ?? item.answerVerdict;
     if (answerVerdict in counts) counts[answerVerdict] += 1;
+    if (answerVerdict === "missing_reference") continue;
     if (!isJudgeErrorVerdict(answerVerdict)) {
       attempted += 1;
       continue;
@@ -358,6 +377,7 @@ export function summarizeExternalResults(
     incorrect: counts.incorrect,
     referenceGap: counts.reference_gap,
     kbGapCount: counts.reference_gap,
+    missingReference: counts.missing_reference,
     answerCompleteness:
       completenessBase > 0 ? round4(counts.correct / completenessBase) : null,
     groundedCorrectRate:
@@ -396,6 +416,7 @@ export function compareSummaryWithRecord(local, record) {
     "incorrect",
     "referenceGap",
     "kbGapCount",
+    "missingReference",
     "answerCompleteness",
     "groundedCorrectRate",
     "referenceGapRate",
@@ -502,6 +523,9 @@ export function buildExternalSnapshot(testCases, { fingerprint, goldenParts = []
       question: truncateQuestion(question),
       expectedDocIds: item.expectedDocIds ?? [],
       ...(item.lang ? { lang: item.lang } : {}),
+      ...(Array.isArray(item.requiredFacts) && item.requiredFacts.length > 0
+        ? { requiredFacts: item.requiredFacts }
+        : {}),
     };
   });
   if (typeof fingerprint !== "function") {
@@ -516,8 +540,14 @@ export function buildExternalSnapshot(testCases, { fingerprint, goldenParts = []
       ...testCases.map((item) => {
         const answer =
           typeof item.expectedAnswer === "string" ? item.expectedAnswer : "";
-        return answer.trim().length > 0
-          ? `${item.id}\u0000${answer}`
+        const parts = [];
+        if (answer.trim().length > 0) parts.push(answer);
+        // 必答事实同样改变参照口径：只改 requiredFacts 时两次运行不可比。
+        if (Array.isArray(item.requiredFacts) && item.requiredFacts.length > 0) {
+          parts.push(`requiredFacts:${JSON.stringify(item.requiredFacts)}`);
+        }
+        return parts.length > 0
+          ? `${item.id}\u0000${parts.join("\u0000")}`
           : item.id;
       }),
     ]),

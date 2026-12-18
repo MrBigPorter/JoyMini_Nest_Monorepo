@@ -192,7 +192,7 @@ export class JudgeRagDto {
 
   @ApiPropertyOptional({
     description:
-      '判官输入规范版本覆盖（v1–v8）。不传时读 EVAL_JUDGE_SPEC，默认 v7；v7 配合 correctness-v3（知识库为唯一权威），v8 配合 correctness-v4（契约必答事实）。',
+      '判官输入规范版本覆盖（v1–v8）。不传时读 EVAL_JUDGE_SPEC；仍无配置时跟随答案事实契约开关（switches.answerFactContractEnabled）：开启默认 v8，关闭默认 v7。v7 配合 correctness-v3（知识库为唯一权威），v8 配合 correctness-v4（契约必答事实）。',
     enum: ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8'],
   })
   @IsOptional()

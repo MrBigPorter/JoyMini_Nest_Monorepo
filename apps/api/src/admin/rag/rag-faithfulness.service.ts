@@ -36,6 +36,7 @@ import {
   resolveJudgeSpecVersion,
 } from './judge-input-spec';
 import { resolveJudgeEvidence } from './judge-evidence';
+import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 
 export type { JudgeSource };
 
@@ -430,9 +431,14 @@ export class RagFaithfulnessService {
   }
 
   async judge(params: FaithfulnessJudgeParams): Promise<FaithfulnessResult> {
+    // 默认口径跟随答案事实契约开关：开启时新调用默认输入 v8 / correctness-v4；
+    // 关闭时保持旧默认 v7 / correctness-v3。显式请求/环境变量始终优先。
+    const switchDefault: JudgeSpecVersion =
+      getAiConfig('switches.answerFactContractEnabled') === true ? 'v8' : 'v7';
     const specVersion = resolveJudgeSpecVersion(
       params.judgeSpecVersion ??
         this.configService.get<string>('EVAL_JUDGE_SPEC'),
+      switchDefault,
     );
     const expectedAnswer =
       typeof params.expectedAnswer === 'string' &&

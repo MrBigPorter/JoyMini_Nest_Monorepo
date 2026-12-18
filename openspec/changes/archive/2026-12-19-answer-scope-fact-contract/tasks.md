@@ -32,27 +32,27 @@
 - [x] 4.3 增加提示词 `correctness-v4` 与配对解析（`v8 ↔ correctness-v4`），判定顺序按 incorrect → reference_gap → incomplete → complete，输出 `missingFactIds`/`gapFactIds`；验证提示词单测与解析单测覆盖四类结论、KB 额外事实不扩大范围、错配失败 [Req: 判官完整度只按契约必答事实判定]
 - [x] 4.4 追加内置 `rag-answer-correctness` v4 预置并设为新运行默认，v1–v3 保持不可变可查、可停用；验证预置单测覆盖空库/重复并发幂等、v4 使用 `correctness-v4`、旧版本不被修改 [Req: 内置判官必须以可追踪的内置版本预置]
 - [x] 4.5 判官结果解析与落库支持 `missingFactIds`/`gapFactIds`，并验证 `requiredFacts` 缺失时调用侧标 `missing_reference`、`reference_gap` 不进准确率分母 [Req: 判官完整度只按契约必答事实判定]
-- [ ] 4.6 更新证据装配逻辑：仅按契约必答事实判完整度，KB 证据保留用于支持/矛盾/额外事实验证，golden 不可用仍按既有 `evidence_unavailable`；验证 `rag-faithfulness.service.spec.ts` 相关用例通过 [Req: 判官完整度只按契约必答事实判定]
+- [x] 4.6 更新证据装配逻辑：仅按契约必答事实判完整度，KB 证据保留用于支持/矛盾/额外事实验证，golden 不可用仍按既有 `evidence_unavailable`；验证 `rag-faithfulness.service.spec.ts` 相关用例通过 [Req: 判官完整度只按契约必答事实判定]
 
 ## 5. 指标 answer_accuracy-v5 与报告分账
 
-- [ ] 5.1 在质量契约注册表新增 `answer_accuracy-v5`（指标规范版本 7），同步服务端接受版本与口径文本，旧族保留注册用于历史读取；验证注册表与服务端版本单测通过 [Req: 答案指标必须按维度分账且版本化]
-- [ ] 5.2 更新指标聚合与比较入口：v5 分维度计算、`reference_gap`/`missing_reference`/`judge_error` 不进准确率分母，新旧族比较拒绝并给原因，历史运行不重算；验证单测覆盖分层分母、跨族拒比、旧运行可读 [Req: 答案指标必须按维度分账且版本化]
-- [ ] 5.3 更新外部 harness 指标族声明与报告输出（`tools/eval/e2e`），并单列 `coverageGate` 的通过/补写/缺项降级/依赖失败计数；验证 harness 单测与报告字段断言覆盖分母与分账 [Req: 答案指标必须按维度分账且版本化]
-- [ ] 5.4 报告展示 `incomplete` 的 `missingFactIds` 与 `reference_gap` 的 `gapFactIds`；验证报告单测断言这些字段可见且不改变 verdict 统计 [Req: 答案准确率必须以预期答案为参照]
-- [ ] 5.5 更新基线登记与比较门槛：要求同指标族且 `requiredFacts` 指纹同源，版本/一致率/判官错误率门槛保持；验证单测覆盖跨族拒绝、指纹不同拒绝、满足条件允许 [Req: 答案准确率必须以预期答案为参照]
+- [x] 5.1 在质量契约注册表新增 `answer_accuracy-v5`（指标规范版本 7），同步服务端接受版本与口径文本，旧族保留注册用于历史读取；验证注册表与服务端版本单测通过 [Req: 答案指标必须按维度分账且版本化]
+- [x] 5.2 更新指标聚合与比较入口：v5 分维度计算、`reference_gap`/`missing_reference`/`judge_error` 不进准确率分母，新旧族比较拒绝并给原因，历史运行不重算；验证单测覆盖分层分母、跨族拒比、旧运行可读 [Req: 答案指标必须按维度分账且版本化]
+- [x] 5.3 更新外部 harness 指标族声明与报告输出（`tools/eval/e2e`），并单列 `coverageGate` 的通过/补写/缺项降级/依赖失败计数；验证 harness 单测与报告字段断言覆盖分母与分账 [Req: 答案指标必须按维度分账且版本化]
+- [x] 5.4 报告展示 `incomplete` 的 `missingFactIds` 与 `reference_gap` 的 `gapFactIds`；验证报告单测断言这些字段可见且不改变 verdict 统计 [Req: 答案准确率必须以预期答案为参照]
+- [x] 5.5 更新基线登记与比较门槛：要求同指标族且 `requiredFacts` 指纹同源，版本/一致率/判官错误率门槛保持；验证单测覆盖跨族拒绝、指纹不同拒绝、满足条件允许 [Req: 答案准确率必须以预期答案为参照]
 
 ## 6. Golden 溯源审计升级
 
-- [ ] 6.1 改造 `tools/eval/e2e/audit-golden-grounding.mjs` 以 `requiredFacts` 为审计对象并对照激活 KB 判定 `kb_grounded`/`kb_gap`，输出缺口清单（caseId、factId、factText、文档/章节）；验证脚本测试覆盖 grounded、gap、重复运行结果一致 [Req: 预期答案目标事实必须可溯源到知识库]
-- [ ] 6.2 增加候选 `requiredFacts` 草案生成选项（从 `expectedAnswer` + KB），输出到独立报告目录且不写 KB/用例/数据集指纹；验证测试断言草案不产生任何写请求且用例与指纹不变 [Req: 预期答案目标事实必须可溯源到知识库]
+- [x] 6.1 改造 `tools/eval/e2e/audit-golden-grounding.mjs` 以 `requiredFacts` 为审计对象并对照激活 KB 判定 `kb_grounded`/`kb_gap`，输出缺口清单（caseId、factId、factText、文档/章节）；验证脚本测试覆盖 grounded、gap、重复运行结果一致 [Req: 预期答案目标事实必须可溯源到知识库]
+- [x] 6.2 增加候选 `requiredFacts` 草案生成选项（从 `expectedAnswer` + KB），输出到独立报告目录且不写 KB/用例/数据集指纹；验证测试断言草案不产生任何写请求且用例与指纹不变 [Req: 预期答案目标事实必须可溯源到知识库]
 
 ## 7. 集成、回填与切换验证
 
-- [ ] 7.1 为当前激活知识文档执行事实抽取回填并输出成功/失败清单；验证回填后激活文档均有 ready 事实集或显式失败记录 [Req: 知识文档必须生成结构化事实集]
-- [ ] 7.2 运行离线回放/集成测试验证生成→闸门→评测闭环：覆盖正常通过、缺项补写、补写仍缺降级、依赖失败分账、judge v4 四类结论；验证测试全绿且 `yarn workspace @lucky/api tsc --noEmit --pretty` 通过 [Req: 回答发布前必须完成事实覆盖校验]
-- [ ] 7.3 为现有知识用例运行 golden 审计并人工确认一批 `requiredFacts`，发布一个新的数据集版本；验证新版本发布校验通过、旧版本哈希不变 [Req: 知识评测用例必须登记结构化必答事实]
-- [ ] 7.4 在默认关闭开关下部署代码并做回滚演练：确认关闭时旧链路与旧指标不变、开启后新运行走 v8/correctness-v4/v5、关闭后可回退且历史 v4/v5 运行可查 [Req: 答案指标必须按维度分账且版本化]
+- [x] 7.1 为当前激活知识文档执行事实抽取回填并输出成功/失败清单；验证回填后激活文档均有 ready 事实集或显式失败记录 [Req: 知识文档必须生成结构化事实集]
+- [x] 7.2 运行离线回放/集成测试验证生成→闸门→评测闭环：覆盖正常通过、缺项补写、补写仍缺降级、依赖失败分账、judge v4 四类结论；验证测试全绿且 `yarn workspace @lucky/api tsc --noEmit --pretty` 通过 [Req: 回答发布前必须完成事实覆盖校验]
+- [x] 7.3 为现有知识用例运行 golden 审计并人工确认一批 `requiredFacts`，发布一个新的数据集版本；验证新版本发布校验通过、旧版本哈希不变 [Req: 知识评测用例必须登记结构化必答事实]
+- [x] 7.4 在默认关闭开关下部署代码并做回滚演练：确认关闭时旧链路与旧指标不变、开启后新运行走 v8/correctness-v4/v5、关闭后可回退且历史 v4/v5 运行可查 [Req: 答案指标必须按维度分账且版本化]
 
 ## Workflow follow-up
 

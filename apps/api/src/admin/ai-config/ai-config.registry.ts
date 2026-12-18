@@ -249,6 +249,20 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     highRisk: true,
     appliesAt: 'runtime',
   }),
+  define({
+    key: 'switches.answerFactContractEnabled',
+    group: 'switches',
+    label: '答案事实契约开关',
+    description:
+      '开启后运行时启用 AnswerPlan 与覆盖闸门，新判官调用在未显式指定版本时默认使用输入 v8 / correctness-v4；关闭时沿用旧回答链路与 v7 / correctness-v3 默认口径。指标族仍按运行自身持久化版本读取，历史运行不重算。',
+    type: 'boolean',
+    defaultValue: false,
+    env: 'AI_ANSWER_FACT_CONTRACT_ENABLED',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: true,
+    appliesAt: 'runtime',
+  }),
 
   // ── 安全 ──────────────────────────────────────────────────
   define({
@@ -595,7 +609,8 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     key: 'ingest.maxPdfPages',
     group: 'ingest',
     label: 'PDF 页数上限',
-    description: '单份 PDF 超过该页数时拒绝入库；解析器读不出页数时放行并记警告。',
+    description:
+      '单份 PDF 超过该页数时拒绝入库；解析器读不出页数时放行并记警告。',
     type: 'number',
     defaultValue: 200,
     min: 10,
@@ -609,8 +624,7 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     key: 'ingest.parseTimeoutMs',
     group: 'ingest',
     label: '解析超时',
-    description:
-      '单次文件解析的最长等待时间；超时按 parse 失败落库，可重试。',
+    description: '单次文件解析的最长等待时间；超时按 parse 失败落库，可重试。',
     type: 'number',
     defaultValue: 30000,
     min: 5000,
@@ -660,7 +674,8 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     description:
       'KYC / 人脸识别 / 证件上传 / 提现引导的预置文案。zh / en 必须同时配置；只描述站内路径，不得索要敏感字段。',
     type: 'json',
-    defaultValue: cloneDefaultSensitiveDomainReplyConfig() as unknown as AiConfigValue,
+    defaultValue:
+      cloneDefaultSensitiveDomainReplyConfig() as unknown as AiConfigValue,
     validate: (raw) =>
       normalizeSensitiveDomainReplyConfig(raw) as AiConfigValidation,
     minRole: ADMIN,

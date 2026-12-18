@@ -61,11 +61,26 @@ export const JUDGE_DEFAULT_BASE_URL = 'https://api.groq.com/openai/v1';
 export const INTERNAL_METRIC_FAMILY = 'verdict3';
 
 /**
- * 外部 harness 的指标族：answer_accuracy-v4（KB 权威口径，指标规范 6）。
- * 同名 key（accuracy / delta / newFailures）与内部 verdict3 及旧 v3 族不可跨族相减，
+ * 外部 harness 的指标族：answer_accuracy-v5（契约必答事实口径，指标规范 7）。
+ * 同名 key（accuracy / delta / newFailures）与内部 verdict3 及旧 v3/v4 族不可跨族相减，
  * 因此两边 summary 都必须带族标识，对比时按族校验。
  */
-export const EXTERNAL_METRIC_FAMILY = 'answer_accuracy-v4';
+export const EXTERNAL_METRIC_FAMILY = 'answer_accuracy-v5';
+
+/** 旧默认指标族：开关关闭回滚时仍可产出（指标规范 6）。 */
+export const EXTERNAL_METRIC_FAMILY_V4 = 'answer_accuracy-v4';
+
+/**
+ * 运行钉住的指标规范版本 → summary 指标族。
+ * 未开启新契约的默认运行钉 6，回退到旧族 v4；其余按当前族 v5。
+ */
+export function externalMetricFamilyForSpecVersion(
+  metricSpecVersion: string | null | undefined,
+): string {
+  return metricSpecVersion === '6'
+    ? EXTERNAL_METRIC_FAMILY_V4
+    : EXTERNAL_METRIC_FAMILY;
+}
 
 /**
  * 内部指标族版本。改分母口径（如 judged 的算法、失败分账规则）必须升版本，

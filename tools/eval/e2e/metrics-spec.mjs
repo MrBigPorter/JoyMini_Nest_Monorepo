@@ -1,5 +1,5 @@
 /**
- * 指标规范的唯一实现（METRIC_SPEC_VERSION = 6）。
+ * 指标规范的唯一实现（METRIC_SPEC_VERSION = 7）。
  *
  * 任何指标含义、分母或排除项的变化都必须提升版本号；文本定义见
  * `METRICS.md`，报告只负责排版，不再内联公式。
@@ -19,6 +19,10 @@
  *     判定分层为 complete / incomplete / incorrect / reference_gap；指标族
  *     `answer_accuracy-v4` 拆出 answerCompleteness、groundedCorrectRate、
  *     kbGapCount、referenceGapRate。v5 及更早的 kbAccuracy 不可直接比较。
+ *   - v7：契约必答事实口径（`judgeSpecVersion = v8`、提示词 `correctness-v4`）；
+ *     指标族 `answer_accuracy-v5` 沿用分层分母，`incomplete` 带 missingFactIds、
+ *     `reference_gap` 带 gapFactIds，coverageGate 通过/补写/降级单列。
+ *     `answer_accuracy-v4` 及更早族不可直接比较，历史运行不重算。
  */
 
 import { cannedReplyCheck } from "./judge.mjs";
@@ -26,7 +30,27 @@ import { CORRECTNESS_VERDICTS, verdictOf } from "./judge-normalization.mjs";
 
 export { CORRECTNESS_VERDICTS, verdictOf } from "./judge-normalization.mjs";
 
-export const METRIC_SPEC_VERSION = 6;
+export const METRIC_SPEC_VERSION = 7;
+
+/** 当前外部答案指标族；与规范版本 7 配对，旧族只读不可比较。 */
+export const METRIC_FAMILY = "answer_accuracy-v5";
+
+/**
+ * 判官输入规范版本 → 默认指标规范版本。
+ * v8 配对当前 v5/spec7；旧判官保持旧默认 answer_accuracy-v4/spec6（回滚口径）。
+ */
+export function metricSpecVersionForJudgeSpec(judgeSpecVersion) {
+  return judgeSpecVersion === "v8" ? String(METRIC_SPEC_VERSION) : "6";
+}
+
+/** 指标规范版本 → summary 指标族；旧族仅用于回滚与历史读取。 */
+export function metricFamilyForMetricSpec(metricSpecVersion) {
+  const version = String(metricSpecVersion ?? "");
+  if (version === String(METRIC_SPEC_VERSION)) return METRIC_FAMILY;
+  if (version === "6") return "answer_accuracy-v4";
+  if (version === "3") return "answer_accuracy-v3";
+  return METRIC_FAMILY;
+}
 
 /** 判官失败类型：只有这些进入 judgeErrorRate 分子。 */
 export const JUDGE_FAILURE_KINDS = [
@@ -126,7 +150,7 @@ export const isApplicableJudged = (judge) =>
   isJudged(judge) && judge.applicable !== false && !judge.errorKind;
 
 /**
- * 答案分层计数与分维度指标（metric spec 6 / answer_accuracy-v4）。
+ * 答案分层计数与分维度指标（metric spec 7 / answer_accuracy-v5，兼容读取 v4）。
  *
  * - answerCompleteness = complete / (complete + incomplete)
  * - groundedCorrectRate = complete / (complete + incomplete + incorrect)
@@ -169,6 +193,36 @@ export function verdictBreakdown(judges) {
     groundedCorrectRate: rate(counts.complete, accuracyDenominator),
     referenceGapRate: rate(referenceGap, gapDenominator),
   };
+}
+
+/**
+ * 运行级覆盖闸门分账（D6）：通过 / 补写 / 缺项降级 / 依赖失败。
+ *
+ * `degraded_missing_facts` 与 `degraded_checker_*` 都单列，
+ * 不混入 answerCompleteness / groundedCorrectRate 分母。
+ * 旧运行没有 answerPlan 元数据时不计数（不伪造 0 失败）。
+ */
+export function coverageGateBreakdown(plans) {
+  const counts = {
+    passed: 0,
+    repaired: 0,
+    degradedMissingFacts: 0,
+    degradedCheckerFailures: 0,
+  };
+  for (const plan of plans ?? []) {
+    const status =
+      typeof plan === "string" ? plan : (plan?.gateStatus ?? null);
+    if (status === "passed") counts.passed += 1;
+    else if (status === "repaired") counts.repaired += 1;
+    else if (status === "degraded_missing_facts") counts.degradedMissingFacts += 1;
+    else if (
+      typeof status === "string" &&
+      status.startsWith("degraded_checker_")
+    ) {
+      counts.degradedCheckerFailures += 1;
+    }
+  }
+  return counts;
 }
 
 /**

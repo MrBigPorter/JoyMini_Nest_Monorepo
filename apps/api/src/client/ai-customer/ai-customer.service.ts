@@ -48,7 +48,9 @@ import { Prisma } from '@prisma/client';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import { QueryRewriteService } from '@api/client/ai-customer/knowledge/query-rewrite.service';
 import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-resolver.service';
+import { CoverageGateService } from '@api/client/ai-customer/knowledge/coverage-gate.service';
 import type { AnswerPlanTurnMetadata } from '@api/client/ai-customer/knowledge/coverage-gate.service';
+import { AnswerPlanService } from '@api/client/ai-customer/knowledge/answer-plan.service';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
 import { AiMemoryService } from '@api/common/ai/ai-memory.service';
 import { AiSummaryService } from '@api/common/ai/ai-summary.service';
@@ -250,6 +252,12 @@ export class AiCustomerService implements OnModuleDestroy {
      */
     @Optional()
     private readonly checkpointMaintenance?: AiCheckpointMaintenanceService,
+    /**
+     * 运行时必答事实计划（可选）：默认关闭开关下不参与回答；
+     * 单测直接 new 时也不注入，保持旧链路。
+     */
+    @Optional()
+    private readonly answerPlanService?: AnswerPlanService,
   ) {}
 
   /**
@@ -293,6 +301,8 @@ export class AiCustomerService implements OnModuleDestroy {
         this.llmConfig,
         this.redisService,
       );
+      // 覆盖闸门与聊天共用同一套 LLM 配置；是否启用由运行时开关控制。
+      const coverageGateService = new CoverageGateService(this.llmConfig);
       this.compiledGraph = buildCustomerGraph(
         this.llmConfig,
         this.registry,
@@ -304,6 +314,8 @@ export class AiCustomerService implements OnModuleDestroy {
         this.redisService,
         checkpointer,
         queryRewriteService,
+        this.answerPlanService,
+        coverageGateService,
       );
     } catch (error) {
       this.logger.error('Failed to compile AiCustomer Graph', error);

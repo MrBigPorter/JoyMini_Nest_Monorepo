@@ -2,7 +2,7 @@
  * 判官正确性结论的唯一词表与归一入口。
  *
  * 内部契约（correctness-v3 / 判官库）用 complete/incomplete/incorrect/reference_gap；
- * 外部评测 DTO 与历史报告用 correct/incomplete/incorrect/reference_gap/judge_error。
+ * 外部评测 DTO 与历史报告用 correct/incomplete/incorrect/reference_gap/judge_error/missing_reference。
  * 两套词表在入口处归一，业务代码只调用这里的判定函数，不再直接比较字符串。
  */
 
@@ -22,6 +22,7 @@ export const EXTERNAL_ANSWER_VERDICTS = [
   'incomplete',
   'incorrect',
   'reference_gap',
+  'missing_reference',
   'judge_error',
 ] as const;
 
@@ -82,6 +83,11 @@ export function isJudgeErrorVerdict(raw: unknown): boolean {
   return typeof raw === 'string' && verdictKey(raw) === 'judge_error';
 }
 
+/** 缺参照（未登记 requiredFacts/expectedAnswer）：非回答对错，非判官失败。 */
+export function isMissingReferenceVerdict(raw: unknown): boolean {
+  return typeof raw === 'string' && verdictKey(raw) === 'missing_reference';
+}
+
 /** 内部 canonical verdict → 外部 DTO 值（complete → correct）。 */
 export function toExternalAnswerVerdict(
   verdict: CorrectnessVerdict,
@@ -94,6 +100,7 @@ export function normalizeExternalAnswerVerdict(
   raw: unknown,
 ): ExternalAnswerVerdict | null {
   if (isJudgeErrorVerdict(raw)) return 'judge_error';
+  if (isMissingReferenceVerdict(raw)) return 'missing_reference';
   const verdict = normalizeCorrectnessVerdict(raw);
   return verdict ? toExternalAnswerVerdict(verdict) : null;
 }

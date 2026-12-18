@@ -104,6 +104,10 @@ export class ExternalEvalCaseSnapshotDto {
   @IsString()
   @MaxLength(8)
   lang?: string;
+
+  /** 结构化必答事实（CASE_REQUIRED_FACTS_V1）；随运行快照保存用于参照指纹。 */
+  @IsOptional()
+  requiredFacts?: unknown;
 }
 
 export class CreateExternalRunDto {

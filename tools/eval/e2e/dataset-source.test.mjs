@@ -272,11 +272,22 @@ test("mapDbCaseToGoldenItem：剥 knowledge: 前缀，字段映射与 JSONL 同�
     query: "退款要多久",
     expectedDocIds: ["refund-policy"],
     expectedAnswer: "7 个工作日",
+    requiredFacts: null,
     domain: "refund",
     lang: "zh",
     sourceType: "golden",
     file: "tools/eval/rag/golden.jsonl",
   });
+
+  const facts = [
+    {
+      factId: "refund-7d",
+      factText: "退款 7 个工作日",
+      sourceRefs: [{ docKey: "refund-policy" }],
+    },
+  ];
+  const withFacts = mapDbCaseToGoldenItem(dbRow({ requiredFacts: facts }));
+  assert.deepEqual(withFacts.requiredFacts, facts);
 
   // 负样本：空 expected 与空白 expectedAnswer 归一
   const negative = mapDbCaseToGoldenItem(
@@ -557,6 +568,28 @@ test("buildGoldenFingerprintParts：使用规范化内容且随答案变化", ()
     ),
   });
   assert.notEqual(changed[0], parts[0]);
+
+  const facts = [
+    {
+      factId: "f1",
+      factText: "事实一",
+      sourceRefs: [{ docKey: "refund-policy" }],
+    },
+  ];
+  const withFacts = buildGoldenFingerprintParts({
+    items: items.slice(0, 2).map((item, index) =>
+      index === 0 ? { ...item, requiredFacts: facts } : item,
+    ),
+  });
+  assert.notEqual(withFacts[0], parts[0]);
+  const changedFacts = buildGoldenFingerprintParts({
+    items: items.slice(0, 2).map((item, index) =>
+      index === 0
+        ? { ...item, requiredFacts: [{ ...facts[0], factText: "事实二" }] }
+        : item,
+    ),
+  });
+  assert.notEqual(changedFacts[0], withFacts[0]);
 });
 
 test("buildDatasetReportFields：报告包含完整 provenance 且不含 degraded", () => {

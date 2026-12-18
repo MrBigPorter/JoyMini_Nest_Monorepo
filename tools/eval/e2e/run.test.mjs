@@ -9,6 +9,7 @@ import {
   judgePromptVersionForSpec,
   maskPhonesInText,
   pickPoolEntry,
+  readAnswerFactContractSwitch,
   runActionCase,
   sanitize,
 } from "./run.mjs";
@@ -129,6 +130,73 @@ test("buildRunMetadata：CI 无 GIT_SHA 用完整 sha；缺门禁配置时默认
   assert.equal(meta.gateMode, "shadow");
   assert.equal(meta.judgeSpecVersion, "v7");
   assert.equal(meta.metricSpecVersion, "6");
+});
+
+test("buildRunMetadata：指标版本随有效判官版本配对，显式 E2E_METRIC_SPEC_VERSION 优先", () => {
+  const override = buildRunMetadata({
+    env: { E2E_METRIC_SPEC_VERSION: "7" },
+    git: { sha: "abc1234", fullSha: "abc1234567890", branch: "b" },
+    readEnv: () => undefined,
+    answerFactContractEnabled: false,
+  });
+  assert.equal(override.judgeSpecVersion, "v7");
+  assert.equal(override.metricSpecVersion, "7");
+});
+
+test("buildRunMetadata：答案事实契约开关开启时默认判官 v8，关闭时仍为 v7", () => {
+  const on = buildRunMetadata({
+    env: {},
+    git: { sha: "abc1234", fullSha: "abc1234567890", branch: "b" },
+    readEnv: () => undefined,
+    answerFactContractEnabled: true,
+  });
+  assert.equal(on.judgeSpecVersion, "v8");
+  assert.equal(on.metricSpecVersion, "7");
+  const off = buildRunMetadata({
+    env: {},
+    git: { sha: "abc1234", fullSha: "abc1234567890", branch: "b" },
+    readEnv: () => undefined,
+    answerFactContractEnabled: false,
+  });
+  assert.equal(off.judgeSpecVersion, "v7");
+  assert.equal(off.metricSpecVersion, "6");
+  const explicit = buildRunMetadata({
+    env: {},
+    git: { sha: "abc1234", fullSha: "abc1234567890", branch: "b" },
+    readEnv: (key) => (key === "EVAL_JUDGE_SPEC" ? "v6" : undefined),
+    answerFactContractEnabled: true,
+  });
+  assert.equal(explicit.judgeSpecVersion, "v6");
+  assert.equal(explicit.metricSpecVersion, "6");
+});
+
+test("readAnswerFactContractSwitch：读取 switches 开关，失败按关闭处理", async () => {
+  const enabled = await readAnswerFactContractSwitch({
+    getAiConfig: async () => ({
+      items: [
+        {
+          key: "switches.answerFactContractEnabled",
+          value: true,
+        },
+      ],
+    }),
+  });
+  assert.equal(enabled, true);
+  const disabled = await readAnswerFactContractSwitch({
+    getAiConfig: async () => ({
+      items: [{ key: "switches.answerFactContractEnabled", value: false }],
+    }),
+  });
+  assert.equal(disabled, false);
+  const failed = await readAnswerFactContractSwitch(
+    {
+      getAiConfig: async () => {
+        throw new Error("boom");
+      },
+    },
+    { warn: () => {} },
+  );
+  assert.equal(failed, false);
 });
 
 test("buildRunMetadata：服务端 health 的 commitSha 优先于本地 GIT_SHA", () => {
@@ -334,6 +402,31 @@ test("buildExternalSnapshot：expectedAnswer 进指纹，缺省时保持旧指�
     { fingerprint, goldenParts: ["golden"] },
   );
   assert.equal(legacy.datasetFingerprint, "golden|knowledge:a");
+
+  const facts = [
+    {
+      factId: "f1",
+      factText: "事实一",
+      sourceRefs: [{ docKey: "refund-policy" }],
+    },
+  ];
+  const baseCase = {
+    id: "knowledge:a",
+    kind: "knowledge",
+    turns: ["q"],
+    expectedDocIds: ["doc-a"],
+  };
+  const withFacts = buildExternalSnapshot(
+    [{ ...baseCase, requiredFacts: facts }],
+    { fingerprint, goldenParts: ["golden"] },
+  );
+  assert.deepEqual(withFacts.cases[0].requiredFacts, facts);
+  assert.notEqual(withFacts.datasetFingerprint, "golden|knowledge:a");
+  const changedFacts = buildExternalSnapshot(
+    [{ ...baseCase, requiredFacts: [{ ...facts[0], factText: "事实二" }] }],
+    { fingerprint, goldenParts: ["golden"] },
+  );
+  assert.notEqual(changedFacts.datasetFingerprint, withFacts.datasetFingerprint);
 });
 
 test("toExternalResult：知识类按 golden 判定映射三态", () => {
@@ -642,13 +735,13 @@ test("judgePromptVersionForSpec：v8 对应 correctness-v4，v7 对应 correctne
 });
 
 test("isResumeCacheCompatible：拒绝旧版本或无版本缓存混入", () => {
-  const expected = { metricSpecVersion: "6", judgeSpecVersion: "v7" };
+  const expected = { metricSpecVersion: "7", judgeSpecVersion: "v7" };
   assert.equal(
     isResumeCacheCompatible(
       {
         status: "ok",
         runVersion: {
-          metricSpecVersion: "6",
+          metricSpecVersion: "7",
           judgeSpecVersion: "v7",
           judgePromptVersion: "correctness-v3",
         },
@@ -680,7 +773,7 @@ test("isResumeCacheCompatible：拒绝旧版本或无版本缓存混入", () => 
       {
         status: "ok",
         runVersion: {
-          metricSpecVersion: "6",
+          metricSpecVersion: "7",
           judgeSpecVersion: "v7",
           judgePromptVersion: "correctness-v2",
         },
@@ -709,7 +802,7 @@ test("isResumeCacheCompatible：拒绝旧版本或无版本缓存混入", () => 
     isResumeCacheCompatible(
       {
         status: "skipped",
-        runVersion: { metricSpecVersion: "6", judgeSpecVersion: "v7" },
+        runVersion: { metricSpecVersion: "7", judgeSpecVersion: "v7" },
       },
       expected,
     ),
@@ -717,8 +810,8 @@ test("isResumeCacheCompatible：拒绝旧版本或无版本缓存混入", () => 
   );
 });
 
-test("HARNESS_METRIC_SPEC_VERSION 跟随指标规范升到 6", () => {
-  assert.equal(HARNESS_METRIC_SPEC_VERSION, "6");
+test("HARNESS_METRIC_SPEC_VERSION 跟随指标规范升到 7", () => {
+  assert.equal(HARNESS_METRIC_SPEC_VERSION, "7");
 });
 
 test("summarizeExternalResults：与服务端同口径，排除 harness/not_applicable", () => {
@@ -738,6 +831,7 @@ test("summarizeExternalResults：与服务端同口径，排除 harness/not_appl
     incorrect: 1,
     referenceGap: 0,
     kbGapCount: 0,
+    missingReference: 0,
     answerCompleteness: 1,
     groundedCorrectRate: 0.5,
     referenceGapRate: 0,
@@ -856,6 +950,7 @@ test("compareSummaryWithRecord：逐字段核对库内 summary", () => {
     incorrect: 0,
     referenceGap: 0,
     kbGapCount: 0,
+    missingReference: 0,
     answerCompleteness: 1,
     groundedCorrectRate: 1,
     referenceGapRate: 0,

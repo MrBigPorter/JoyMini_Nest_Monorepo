@@ -45,7 +45,11 @@ import { extractUserInput } from '@api/client/ai-customer/graph/utils/extract-us
 import { formatMessage } from '@api/client/ai-customer/graph/utils/format-message-preview';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-resolver.service';
-import type { AnswerPlanTurnMetadata } from '@api/client/ai-customer/knowledge/coverage-gate.service';
+import type {
+  AnswerPlanTurnMetadata,
+  CoverageGateService,
+} from '@api/client/ai-customer/knowledge/coverage-gate.service';
+import type { AnswerPlanService } from '@api/client/ai-customer/knowledge/answer-plan.service';
 import {
   RAG_PROMPT,
   RAG_FALLBACK_PROMPT,
@@ -256,6 +260,10 @@ export const createOrchestratorNode =
     getKbVersionNotice?: (userId: string) => Promise<string | null>,
     /** 查询改写（中文 → 英文）；不传则只用原问句检索 */
     queryRewriteService?: QueryRewriteService,
+    /** 运行时必答事实计划；仅当答案事实契约开关开启时传入 handleRagQuery */
+    answerPlanService?: AnswerPlanService,
+    /** 覆盖闸门；仅当答案事实契约开关开启且本轮有计划时生效 */
+    coverageGateService?: CoverageGateService,
   ) =>
   async (state: typeof AgentState.State): Promise<OrchestratorStateUpdate> => {
     // 意图决策耗时从这里开始算（#89 FR-3：进入节点 → 决策完成）
@@ -295,6 +303,17 @@ export const createOrchestratorNode =
      * 防止上一轮的 answerPlan 跨轮残留到 trace。
      */
     let answerPlanMeta: AnswerPlanTurnMetadata | null = null;
+
+    /**
+     * 答案事实契约开关（默认关闭）。关闭时不传 Planner/闸门，handleRagQuery
+     * 的 options 与旧链路逐字一致；热读取配置中心，切换无需重启。
+     */
+    const answerFactContractEnabled =
+      getAiConfig('switches.answerFactContractEnabled') === true;
+    const answerScopeServices =
+      answerFactContractEnabled && answerPlanService && coverageGateService
+        ? { answerPlanService, coverageGateService }
+        : {};
 
     // ── flowState 的真正写入起点 ──
     // 上一轮状态在这里恢复；本轮 Agent 的 updateFlowData/updateFlowStatus
@@ -339,40 +358,39 @@ export const createOrchestratorNode =
      * 只要问句是信息类、知识库有命中，就先走 RAG；命不中保持原闲聊路径，
      * `retrievalMeta` 记为「检索了、0 候选」，与「没检索」可区分。
      */
-    const consultKnowledgeBeforeGeneralChat =
-      async (opts?: {
-        force?: boolean;
-      }): Promise<OrchestratorStateUpdate | null> => {
-        if (!ragRetrievalService) return null;
-        // force：咨询客服渠道类问句无论意图标签和信息题判定如何都要检索一次。
-        // 它们常被分类成 general（分数低/无业务意图），普通兜底不会触发检索。
-        if (!opts?.force) {
-          if (!state.intent || !KNOWLEDGE_CONSULT_INTENTS.has(state.intent)) {
-            return null;
-          }
-          if (!isInformationalQuestion(userInput, semantic)) return null;
-        }
-        try {
-          const result = await handleRagQuery(
-            state,
-            llmConfig,
-            ragRetrievalService,
-            null,
-            { queryRewriteService },
-            nextContextState,
-          );
-          retrievalMeta = { attempted: true, skipReason: null };
-          const sources = result.ragSources ?? [];
-          if (sources.length === 0) return null;
-          return { ...result, ragSources: sources, retrievalMeta };
-        } catch (err: any) {
-          logger.warn(
-            `[orchestrator] general-chat knowledge consult failed: ${err?.message ?? err}`,
-          );
-          retrievalMeta = { attempted: false, skipReason: 'service_error' };
+    const consultKnowledgeBeforeGeneralChat = async (opts?: {
+      force?: boolean;
+    }): Promise<OrchestratorStateUpdate | null> => {
+      if (!ragRetrievalService) return null;
+      // force：咨询客服渠道类问句无论意图标签和信息题判定如何都要检索一次。
+      // 它们常被分类成 general（分数低/无业务意图），普通兜底不会触发检索。
+      if (!opts?.force) {
+        if (!state.intent || !KNOWLEDGE_CONSULT_INTENTS.has(state.intent)) {
           return null;
         }
-      };
+        if (!isInformationalQuestion(userInput, semantic)) return null;
+      }
+      try {
+        const result = await handleRagQuery(
+          state,
+          llmConfig,
+          ragRetrievalService,
+          null,
+          { queryRewriteService, ...answerScopeServices },
+          nextContextState,
+        );
+        retrievalMeta = { attempted: true, skipReason: null };
+        const sources = result.ragSources ?? [];
+        if (sources.length === 0 && !result.transferToHuman) return null;
+        return { ...result, ragSources: sources, retrievalMeta };
+      } catch (err: any) {
+        logger.warn(
+          `[orchestrator] general-chat knowledge consult failed: ${err?.message ?? err}`,
+        );
+        retrievalMeta = { attempted: false, skipReason: 'service_error' };
+        return null;
+      }
+    };
 
     // 结构化对话状态每轮更新：改口覆盖旧实体，旧实体只进 corrections。
     //
@@ -952,9 +970,14 @@ export const createOrchestratorNode =
           {
             queryRewriteService,
             prefetchedResults: prefetched.value,
+            ...answerScopeServices,
           },
           nextContextState,
         );
+        // 覆盖闸门 fail-closed：保留转人工与计划元数据，不再拼接澄清反问。
+        if (ragResult.transferToHuman) {
+          return { ...ragResult, contextState: nextContextState };
+        }
         const lastMessage = ragResult.messages?.[ragResult.messages.length - 1];
         const answer =
           typeof lastMessage?.content === 'string' ? lastMessage.content : '';
@@ -1028,8 +1051,7 @@ export const createOrchestratorNode =
         // 没命中知识才退回只反问（反问问内容不写日志，#89 FR-7）。
         const clarification =
           llmDecision.message ?? 'Could you please clarify your request?';
-        const knowledgeReply =
-          await answerBeforeClarification(clarification);
+        const knowledgeReply = await answerBeforeClarification(clarification);
         if (knowledgeReply) {
           logger.log(
             `[orchestrator] clarification answered from knowledge base: sources=${knowledgeReply.ragSources?.length ?? 0}`,
@@ -1189,7 +1211,11 @@ export const createOrchestratorNode =
                 llmConfig,
                 ragRetrievalService,
                 versionNotice,
-                { queryRewriteService, prefetchedResults },
+                {
+                  queryRewriteService,
+                  prefetchedResults,
+                  ...answerScopeServices,
+                },
                 nextContextState,
               );
               ragSources = result.ragSources ?? [];
@@ -1446,12 +1472,20 @@ export const createOrchestratorNode =
           {
             queryRewriteService,
             prefetchedResults: prefetchedRag ?? undefined,
+            ...answerScopeServices,
           },
           nextContextState,
         );
         const lastMessage = ragResult.messages?.[ragResult.messages.length - 1];
         const ragContent =
           typeof lastMessage?.content === 'string' ? lastMessage.content : '';
+        // 覆盖闸门 fail-closed：即使没有可引用来源，也要把转人工信号带出去。
+        if (ragResult.transferToHuman) {
+          hasTransferRequest = true;
+          directTransferReason =
+            ragResult.transferReason || 'coverage_gate_degraded';
+          answerPlanMeta = ragResult.answerPlan ?? answerPlanMeta;
+        }
         if ((ragResult.ragSources?.length ?? 0) > 0 && ragContent) {
           // 工具事实 + 知识依据同时进入合成，替换会丢掉余额/订单等事实
           const keepAgentOutputs = forcedKnowledgeAvailable && !noUsableFacts;

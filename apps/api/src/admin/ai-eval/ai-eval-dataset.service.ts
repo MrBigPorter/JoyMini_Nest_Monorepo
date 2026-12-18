@@ -77,6 +77,8 @@ import {
 } from './ai-eval-judge.service';
 import {
   EXTERNAL_METRIC_FAMILY,
+  EXTERNAL_METRIC_FAMILY_V4,
+  externalMetricFamilyForSpecVersion,
   INTERNAL_METRIC_FAMILY,
   INTERNAL_METRIC_SPEC_VERSION,
 } from './judge-spec';
@@ -99,7 +101,10 @@ import {
   validateEvalCase,
   validateEvalSchema,
 } from './eval-schema';
-import { hasNonEmptyRequiredFacts } from './required-facts';
+import {
+  hasNonEmptyRequiredFacts,
+  requiredFactsFingerprintOfSnapshot,
+} from './required-facts';
 import {
   CreateExternalRunDto,
   ExternalEvalCaseSnapshotDto,
@@ -537,7 +542,7 @@ export const EVAL_JUDGE_EVIDENCE_RAG = 'EVAL_JUDGE_EVIDENCE_RAG';
  * 与同目录 METRICS.md；本常量只是服务端镜像，新增 harness 测试锁死两者一致。
  * 只有同一版本下的运行才能登记为基线，否则数字不可直接比较。
  */
-export const CURRENT_METRIC_SPEC_VERSION = '6';
+export const CURRENT_METRIC_SPEC_VERSION = '7';
 
 /** 基线准入的判官失败率上限；可用 EVAL_MAX_JUDGE_ERROR_RATE 覆盖。 */
 export const DEFAULT_MAX_JUDGE_ERROR_RATE = 0.02;
@@ -597,6 +602,7 @@ interface RunMetaSnapshot {
   metricSpecVersion: string | null;
   judgeSpecVersion: string | null;
   datasetHash: string | null;
+  requiredFactsFingerprint: string | null;
   datasetVersionId: string | null;
   variableMappingVersionId: string | null;
   startedAt: Date | null;
@@ -703,6 +709,7 @@ interface ExternalDatasetSnapshot {
     question: string;
     expectedDocIds: string[];
     lang?: string;
+    requiredFacts?: unknown;
   }>;
 }
 
@@ -2688,6 +2695,41 @@ export class AiEvalDatasetService {
     }
 
     const summary = (run.summary ?? {}) as Record<string, any>;
+    // 跨指标族的数字分母不同，不能登记到同一基线口径下。
+    // 回滚态允许旧族 v4（规范 6）登记，但族与版本必须成对一致。
+    const runMetricFamily =
+      typeof summary.metricFamily === 'string'
+        ? summary.metricFamily
+        : 'unknown';
+    const knownExternalFamily =
+      runMetricFamily === EXTERNAL_METRIC_FAMILY ||
+      runMetricFamily === EXTERNAL_METRIC_FAMILY_V4;
+    if (!knownExternalFamily) {
+      throw new BadRequestException(
+        `metricFamily ${runMetricFamily} differs from current ` +
+          `${EXTERNAL_METRIC_FAMILY}; cross-family comparison is not allowed ` +
+          'for baseline promotion',
+      );
+    }
+    if (
+      run.metricSpecVersion !== CURRENT_METRIC_SPEC_VERSION &&
+      run.metricSpecVersion !== '6'
+    ) {
+      throw new BadRequestException(
+        `metricSpecVersion ${run.metricSpecVersion} != current ` +
+          `${CURRENT_METRIC_SPEC_VERSION}; results are not comparable`,
+      );
+    }
+    const expectedFamily = externalMetricFamilyForSpecVersion(
+      run.metricSpecVersion,
+    );
+    if (runMetricFamily !== expectedFamily) {
+      throw new BadRequestException(
+        `metricFamily ${runMetricFamily} differs from current ` +
+          `${expectedFamily} for metricSpecVersion ${run.metricSpecVersion}; ` +
+          'cross-family comparison is not allowed for baseline promotion',
+      );
+    }
     // 降级数据产出的运行不能当基线：来源本身可能缺行或过期。
     if (summary.datasetDegraded === true) {
       const reason =
@@ -2741,13 +2783,6 @@ export class AiEvalDatasetService {
         `Cannot promote: missing ${missing.join(', ')}`,
       );
     }
-    if (run.metricSpecVersion !== CURRENT_METRIC_SPEC_VERSION) {
-      throw new BadRequestException(
-        `metricSpecVersion ${run.metricSpecVersion} != current ` +
-          `${CURRENT_METRIC_SPEC_VERSION}; results are not comparable`,
-      );
-    }
-
     // 快照必须与数据集当前基线同源：hash 不同说明用例集变了，
     // 两条 run 的数字不能相减，登记后会把「换了题」读成「变好了/变差了」。
     const snapshotHash =
@@ -2755,8 +2790,25 @@ export class AiEvalDatasetService {
     const currentBaseline = await this.prisma.aiEvalRun.findFirst({
       where: { isBaseline: true, datasetId: run.datasetId },
       orderBy: { finishedAt: 'desc' },
-      select: { id: true, datasetSnapshot: true },
+      select: { id: true, summary: true, datasetSnapshot: true },
     });
+    if (currentBaseline) {
+      const baselineSummary = (currentBaseline.summary ?? {}) as Record<
+        string,
+        any
+      >;
+      const baselineFamily =
+        typeof baselineSummary.metricFamily === 'string'
+          ? baselineSummary.metricFamily
+          : 'unknown';
+      if (baselineFamily !== runMetricFamily) {
+        throw new BadRequestException(
+          `metricFamily ${runMetricFamily} differs from baseline ` +
+            `${baselineFamily}; cross-family comparison is not allowed for ` +
+            'baseline promotion',
+        );
+      }
+    }
     const currentBaselineHash =
       (currentBaseline?.datasetSnapshot as { hash?: unknown } | null)?.hash ??
       null;
@@ -2769,6 +2821,25 @@ export class AiEvalDatasetService {
         `datasetSnapshot.hash ${snapshotHash} differs from baseline ` +
           `${currentBaselineHash}; the case set changed and results are not ` +
           'comparable',
+      );
+    }
+    // 参照事实变化即使题目与 hash 暂未变，准确率也不可直接相减。
+    const runFactsFingerprint = requiredFactsFingerprintOfSnapshot(
+      run.datasetSnapshot,
+    );
+    const baselineFactsFingerprint = requiredFactsFingerprintOfSnapshot(
+      currentBaseline?.datasetSnapshot,
+    );
+    // requiredFacts 是 v5 口径才引入的参照；回滚态旧族 v4 保持原校验行为。
+    if (
+      runMetricFamily === EXTERNAL_METRIC_FAMILY &&
+      currentBaseline &&
+      runFactsFingerprint !== baselineFactsFingerprint
+    ) {
+      throw new BadRequestException(
+        `requiredFacts fingerprint ${runFactsFingerprint ?? 'missing'} ` +
+          `differs from baseline ${baselineFactsFingerprint ?? 'missing'}; ` +
+          'the required facts changed and results are not comparable',
       );
     }
 
@@ -4366,17 +4437,18 @@ export class AiEvalDatasetService {
     };
   }
 
-  /** 运行属于哪个指标族：显式 summary 优先，老数据按 mode 兜底。 */
+  /** 运行属于哪个指标族：显式 summary 优先，老数据按 mode 与指标版本兜底。 */
   private metricFamilyOf(run: {
     summary?: unknown;
     mode?: string | null;
+    metricSpecVersion?: string | null;
   }): string {
     const summary = (run.summary ?? {}) as Record<string, unknown>;
     if (typeof summary.metricFamily === 'string') {
       return summary.metricFamily;
     }
     return run.mode === 'EXTERNAL'
-      ? EXTERNAL_METRIC_FAMILY
+      ? externalMetricFamilyForSpecVersion(run.metricSpecVersion)
       : INTERNAL_METRIC_FAMILY;
   }
 
@@ -4411,6 +4483,9 @@ export class AiEvalDatasetService {
       judgeSpecVersion:
         typeof run.judgeSpecVersion === 'string' ? run.judgeSpecVersion : null,
       datasetHash: typeof hash === 'string' && hash.trim() !== '' ? hash : null,
+      requiredFactsFingerprint: requiredFactsFingerprintOfSnapshot(
+        run.datasetSnapshot,
+      ),
       datasetVersionId:
         typeof run.datasetVersionId === 'string' && run.datasetVersionId.trim()
           ? run.datasetVersionId
@@ -4463,6 +4538,13 @@ export class AiEvalDatasetService {
     if (a.datasetHash && b.datasetHash && a.datasetHash !== b.datasetHash) {
       reasons.push('datasetSnapshot.hash mismatch');
     }
+    if (
+      a.requiredFactsFingerprint &&
+      b.requiredFactsFingerprint &&
+      a.requiredFactsFingerprint !== b.requiredFactsFingerprint
+    ) {
+      reasons.push('requiredFacts fingerprint mismatch');
+    }
     if (a.scope && b.scope && a.scope !== b.scope) {
       reasons.push('scope mismatch');
     }
@@ -4501,7 +4583,7 @@ export class AiEvalDatasetService {
     family: string,
   ): CaseOutcome {
     if (!result || result.judgeErrorKind) return 'undecided';
-    return family === EXTERNAL_METRIC_FAMILY
+    return family.startsWith('answer_accuracy')
       ? outcomeFromAnswerVerdict(result.answerVerdict)
       : outcomeFromVerdict(result.verdict);
   }
@@ -4510,7 +4592,7 @@ export class AiEvalDatasetService {
     result: { verdict?: string | null; answerVerdict?: string | null },
     family: string,
   ): string | null {
-    return family === EXTERNAL_METRIC_FAMILY
+    return family.startsWith('answer_accuracy')
       ? (result.answerVerdict ?? null)
       : (result.verdict ?? null);
   }
@@ -4802,6 +4884,9 @@ export class AiEvalDatasetService {
         question: redactPiiText(item.question) ?? '',
         expectedDocIds: item.expectedDocIds ?? [],
         ...(item.lang ? { lang: item.lang } : {}),
+        ...(item.requiredFacts != null
+          ? { requiredFacts: item.requiredFacts }
+          : {}),
       })),
     };
 
@@ -5097,6 +5182,9 @@ export class AiEvalDatasetService {
                 : undefined) as any,
               tags: (item.kind ? [item.kind] : []) as any,
               source: 'e2e',
+              ...(item.requiredFacts != null
+                ? { requiredFacts: item.requiredFacts as any }
+                : {}),
               metadata: {
                 e2eCaseId: item.caseId,
                 datasetFingerprint: fingerprint,
@@ -5161,6 +5249,7 @@ export class AiEvalDatasetService {
       incomplete: 0,
       incorrect: 0,
       reference_gap: 0,
+      missing_reference: 0,
       judge_error: 0,
     };
     const grounding: Record<string, number> = {};
@@ -5174,6 +5263,10 @@ export class AiEvalDatasetService {
       counts[answerVerdict] += 1;
       const kind = item.grounding ?? 'unknown';
       grounding[kind] = (grounding[kind] ?? 0) + 1;
+      // missing_reference 没有调用判官：不进判官错误率分母，也不进准确率分母。
+      if (answerVerdict === 'missing_reference') {
+        continue;
+      }
       if (!isJudgeErrorVerdict(answerVerdict)) {
         judgeAttempted += 1;
         continue;
@@ -5208,11 +5301,11 @@ export class AiEvalDatasetService {
       agreementRows.length > 0
         ? Number((unanimous / agreementRows.length).toFixed(4))
         : null;
-    // 答案指标族 answer_accuracy-v4（规范版本 6）：
+    // 答案指标族 answer_accuracy-v5（规范版本 7）：
     // - answerCompleteness = correct / (correct + incomplete)
     // - groundedCorrectRate = correct / (correct + incomplete + incorrect)
     // - referenceGapRate = reference_gap / (可判定 + reference_gap)
-    // reference_gap 是 KB 缺口，不是回答错误，也不进模型准确率分母。
+    // reference_gap / missing_reference / judge_error 都不进两个准确率分母。
     const judged = counts.correct + counts.incomplete + counts.incorrect;
     const accuracy =
       judged > 0 ? Number((counts.correct / judged).toFixed(4)) : null;
@@ -5245,16 +5338,22 @@ export class AiEvalDatasetService {
     // 否则如实写 not_computable，不拿重复采样冒充模型间一致。
     const judgeModelAgreement = await this.computeRunAgreement(run.id);
 
+    // 族随运行钉住的指标规范版本走：默认关闭回滚时钉 6 → 旧族 v4；
+    // 开启新契约时钉 7 → v5。两族共用分层分母，但不能互相比较。
+    const metricFamily = externalMetricFamilyForSpecVersion(
+      run.metricSpecVersion,
+    );
     const summary: Record<string, any> = {
       mode: 'EXTERNAL',
       // 族随数字走：消费方按它拒绝跨族相减，不用猜 accuracy 与 passRate 谁是谁。
-      metricFamily: EXTERNAL_METRIC_FAMILY,
+      metricFamily,
       total: results.length,
       correct: counts.correct,
       incomplete: counts.incomplete,
       incorrect: counts.incorrect,
       referenceGap: counts.reference_gap,
       kbGapCount: counts.reference_gap,
+      missingReference: counts.missing_reference,
       answerCompleteness,
       groundedCorrectRate: accuracy,
       referenceGapRate,
@@ -5276,6 +5375,9 @@ export class AiEvalDatasetService {
       answerVerdicts: counts,
       grounding,
       datasetFingerprint: snapshot?.hash ?? null,
+      requiredFactsFingerprint: requiredFactsFingerprintOfSnapshot(
+        run.datasetSnapshot,
+      ),
       codeVersion: run.codeVersion,
       gateMode: run.gateMode,
       judgeSpecVersion: run.judgeSpecVersion,
@@ -5287,46 +5389,82 @@ export class AiEvalDatasetService {
 
     if (!run.baselineRunId) return summary;
 
-    const baseline = await this.loadAnswerBaseline(run.baselineRunId);
-    if (!baseline) return summary;
+    const baselineLookup = await this.loadAnswerBaseline(
+      run.baselineRunId,
+      summary.requiredFactsFingerprint,
+      metricFamily,
+    );
+    if (!baselineLookup) return summary;
+    if ('incomparableReason' in baselineLookup) {
+      return {
+        ...summary,
+        baselineIncomparableReason: baselineLookup.incomparableReason,
+      };
+    }
 
     return {
       ...summary,
-      ...this.buildAnswerComparison(results, baseline),
+      ...this.buildAnswerComparison(results, baselineLookup.baseline),
     };
   }
 
   private async loadAnswerBaseline(
     runId: string,
-  ): Promise<AnswerBaselineSnapshot | null> {
+    currentFactsFingerprint: string | null,
+    metricFamily: string,
+  ): Promise<
+    { baseline: AnswerBaselineSnapshot } | { incomparableReason: string } | null
+  > {
     const baseline = await this.prisma.aiEvalRun.findUnique({
       where: { id: runId },
       select: {
         summary: true,
+        datasetSnapshot: true,
         results: { select: { caseId: true, answerVerdict: true } },
       },
     });
     if (!baseline) return null;
+    const summary = (baseline.summary ?? {}) as Record<string, any>;
+    // 跨族/旧口径对比会拿两套分母相减，统一拒绝并给出可读原因。
+    // 缺 metricFamily 的历史运行无法证明与当前口径同源，按旧口径处理。
+    const baselineFamily =
+      typeof summary.metricFamily === 'string'
+        ? summary.metricFamily
+        : 'unknown';
+    if (baselineFamily !== metricFamily) {
+      const reason = `cross-family comparison: ${metricFamily} vs ${baselineFamily}`;
+      this.logger.warn(
+        `[eval] baseline ${runId}: ${reason}; skip answer comparison`,
+      );
+      return { incomparableReason: reason };
+    }
+    // requiredFacts 是 v5 口径才引入的参照；旧族 v4 保持原比较行为。
+    if (metricFamily === EXTERNAL_METRIC_FAMILY) {
+      const baselineFactsFingerprint = requiredFactsFingerprintOfSnapshot(
+        baseline.datasetSnapshot,
+      );
+      if (currentFactsFingerprint !== baselineFactsFingerprint) {
+        const reason =
+          `requiredFacts fingerprint mismatch: ` +
+          `${currentFactsFingerprint ?? 'unknown'} vs ` +
+          `${baselineFactsFingerprint ?? 'unknown'}; ` +
+          'the required facts changed and results are not comparable';
+        this.logger.warn(
+          `[eval] baseline ${runId}: ${reason}; skip answer comparison`,
+        );
+        return { incomparableReason: reason };
+      }
+    }
     const verdictByCase = new Map<string, string | null>();
     for (const item of baseline.results) {
       verdictByCase.set(item.caseId, item.answerVerdict);
     }
-    const summary = (baseline.summary ?? {}) as Record<string, any>;
-    // 跨族对比会拿两套指标相减（accuracy 减 passRate），宁可不算。
-    // 老 run 没有 metricFamily 字段，但 accuracy 语义从未变过，仍可对比。
-    if (
-      typeof summary.metricFamily === 'string' &&
-      summary.metricFamily !== EXTERNAL_METRIC_FAMILY
-    ) {
-      this.logger.warn(
-        `[eval] baseline ${runId} belongs to metric family ${summary.metricFamily}; ` +
-          'skip cross-family answer comparison',
-      );
-      return null;
-    }
     return {
-      accuracy: typeof summary.accuracy === 'number' ? summary.accuracy : null,
-      verdictByCase,
+      baseline: {
+        accuracy:
+          typeof summary.accuracy === 'number' ? summary.accuracy : null,
+        verdictByCase,
+      },
     };
   }
 

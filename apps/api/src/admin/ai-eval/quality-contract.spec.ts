@@ -1,4 +1,7 @@
-import { AiEvalDatasetService } from './ai-eval-dataset.service';
+import {
+  AiEvalDatasetService,
+  CURRENT_METRIC_SPEC_VERSION,
+} from './ai-eval-dataset.service';
 import { emptyUsageSnapshot } from '@api/common/ai/usage-collector';
 import {
   AUTHORITY_RULES,
@@ -41,8 +44,10 @@ function makeService(): AiEvalDatasetService {
     {
       listForAgreement: jest.fn().mockResolvedValue([]),
     } as any,
-      { publish: jest.fn().mockResolvedValue({ version: { id: 'dv-test' } }) } as any,
-);
+    {
+      publish: jest.fn().mockResolvedValue({ version: { id: 'dv-test' } }),
+    } as any,
+  );
 }
 
 function internalSummary(
@@ -88,7 +93,9 @@ function internalSummary(
   });
 }
 
-async function externalSummary(): Promise<Record<string, any>> {
+async function externalSummary(
+  metricSpecVersion = '7',
+): Promise<Record<string, any>> {
   const service = makeService();
   return (service as any).buildExternalSummary(
     {
@@ -101,7 +108,7 @@ async function externalSummary(): Promise<Record<string, any>> {
       codeVersion: 'sha-abc',
       gateMode: 'shadow',
       judgeSpecVersion: 'task-judge-v2',
-      metricSpecVersion: '6',
+      metricSpecVersion,
       scope: 'full',
     },
     [
@@ -112,6 +119,12 @@ async function externalSummary(): Promise<Record<string, any>> {
         judgeErrorKind: 'timeout',
         grounding: 'unknown',
         reason: 'timeout',
+      },
+      {
+        caseId: 'q3',
+        answerVerdict: 'missing_reference',
+        grounding: 'kb',
+        reason: 'missing_reference',
       },
     ],
   );
@@ -134,7 +147,16 @@ describe('quality-contract 注册表', () => {
 
     it('外部 answer_accuracy 摘要的 key 全部已登记', async () => {
       const summary = await externalSummary();
+      expect(summary.metricFamily).toBe('answer_accuracy-v5');
+      expect(summary.missingReference).toBe(1);
+      expect(summary.accuracy).toBe(1);
+      expect(summaryContractViolations(summary)).toEqual([]);
+    });
+
+    it('回滚口径 spec 6 的 answer_accuracy-v4 摘要 key 也全部已登记', async () => {
+      const summary = await externalSummary('6');
       expect(summary.metricFamily).toBe('answer_accuracy-v4');
+      expect(summary.metricSpecVersion).toBe('6');
       expect(summaryContractViolations(summary)).toEqual([]);
     });
 
@@ -147,7 +169,12 @@ describe('quality-contract 注册表', () => {
 
     it('每个族至少登记一个 key，且两族 key 集合不共用同名口径字段', () => {
       expect(Object.keys(SUMMARY_KEYS).sort()).toEqual(
-        ['answer_accuracy-v3', 'answer_accuracy-v4', 'verdict3'].sort(),
+        [
+          'answer_accuracy-v3',
+          'answer_accuracy-v4',
+          'answer_accuracy-v5',
+          'verdict3',
+        ].sort(),
       );
       for (const keys of Object.values(SUMMARY_KEYS)) {
         expect(keys.length).toBeGreaterThan(0);
@@ -156,6 +183,7 @@ describe('quality-contract 注册表', () => {
       expect(SUMMARY_KEYS.verdict3).toContain('metricFamily');
       expect(SUMMARY_KEYS['answer_accuracy-v3']).toContain('metricFamily');
       expect(SUMMARY_KEYS['answer_accuracy-v4']).toContain('metricFamily');
+      expect(SUMMARY_KEYS['answer_accuracy-v5']).toContain('metricFamily');
     });
   });
 
@@ -173,11 +201,17 @@ describe('quality-contract 注册表', () => {
           ): value is
             | 'verdict3'
             | 'answer_accuracy-v3'
-            | 'answer_accuracy-v4' => value !== null,
+            | 'answer_accuracy-v4'
+            | 'answer_accuracy-v5' => value !== null,
         );
       expect(new Set(runtimeFamilies).size).toBe(runtimeFamilies.length);
       expect(runtimeFamilies.sort()).toEqual(
-        ['answer_accuracy-v3', 'answer_accuracy-v4', 'verdict3'].sort(),
+        [
+          'answer_accuracy-v3',
+          'answer_accuracy-v4',
+          'answer_accuracy-v5',
+          'verdict3',
+        ].sort(),
       );
     });
 
@@ -191,12 +225,51 @@ describe('quality-contract 注册表', () => {
       );
 
       const external = await externalSummary();
-      expect(METRIC_FAMILIES['answer_accuracy-v4'].summaryFamily).toBe(
+      expect(METRIC_FAMILIES['answer_accuracy-v5'].summaryFamily).toBe(
         external.metricFamily,
       );
       expect(external.metricSpecVersion).toBe(
-        METRIC_FAMILIES['answer_accuracy-v4'].summarySpecVersion,
+        METRIC_FAMILIES['answer_accuracy-v5'].summarySpecVersion,
       );
+    });
+
+    it('answer_accuracy-v5 与指标规范版本 7 配对，旧族保留注册可读', () => {
+      expect(METRIC_FAMILIES['answer_accuracy-v5'].summarySpecVersion).toBe(
+        '7',
+      );
+      expect(CURRENT_METRIC_SPEC_VERSION).toBe('7');
+      expect(
+        summaryContractViolations({
+          metricFamily: 'answer_accuracy-v5',
+          metricSpecVersion: '7',
+        }),
+      ).toEqual([]);
+      // 旧族保留注册用于历史读取，不能被新版本覆盖。
+      expect(METRIC_FAMILIES['answer_accuracy-v4'].summarySpecVersion).toBe(
+        '6',
+      );
+      expect(METRIC_FAMILIES['answer_accuracy-v3'].summarySpecVersion).toBe(
+        '3',
+      );
+      expect(
+        summaryContractViolations({
+          metricFamily: 'answer_accuracy-v4',
+          metricSpecVersion: '6',
+        }),
+      ).toEqual([]);
+      expect(
+        summaryContractViolations({
+          metricFamily: 'answer_accuracy-v3',
+          metricSpecVersion: '3',
+        }),
+      ).toEqual([]);
+      // 新族与旧版本号错配必须被判违约。
+      expect(
+        summaryContractViolations({
+          metricFamily: 'answer_accuracy-v5',
+          metricSpecVersion: '6',
+        }),
+      ).toEqual(['metricSpecVersion 6 != registered 7']);
     });
 
     it('缺 metricFamily 的 summary 判失败', () => {
@@ -226,7 +299,8 @@ describe('quality-contract 注册表', () => {
   describe('2.3 状态机无死状态', () => {
     it('非终态至少一条出边，终态没有出边，转移目标都在册', () => {
       for (const [machine, transitions] of Object.entries(STATE_TRANSITIONS)) {
-        const terminal = TERMINAL_STATES[machine as keyof typeof TERMINAL_STATES];
+        const terminal =
+          TERMINAL_STATES[machine as keyof typeof TERMINAL_STATES];
         for (const [state, edges] of Object.entries(transitions)) {
           if ((terminal as readonly string[]).includes(state)) {
             expect({ machine, state, edges }).toEqual({
@@ -250,8 +324,7 @@ describe('quality-contract 注册表', () => {
 
     it('每个状态要么是入口，要么有入边', () => {
       for (const [machine, transitions] of Object.entries(STATE_TRANSITIONS)) {
-        const entry =
-          ENTRY_STATES[machine as keyof typeof ENTRY_STATES] ?? [];
+        const entry = ENTRY_STATES[machine as keyof typeof ENTRY_STATES] ?? [];
         const targets = new Set<string>();
         for (const edges of Object.values(transitions)) {
           for (const edge of edges) targets.add(edge.to);
@@ -285,14 +358,11 @@ describe('quality-contract 注册表', () => {
     });
 
     it('FIXED_PENDING_VERIFY 由运行结果自动推进到 CLOSED 或打回', () => {
-      const edges =
-        STATE_TRANSITIONS.regressionStatus.FIXED_PENDING_VERIFY;
+      const edges = STATE_TRANSITIONS.regressionStatus.FIXED_PENDING_VERIFY;
       const autoTargets = edges
         .filter((edge) => edge.trigger === 'auto')
         .map((edge) => edge.to);
-      expect(autoTargets).toEqual(
-        expect.arrayContaining(['CLOSED', 'OPEN']),
-      );
+      expect(autoTargets).toEqual(expect.arrayContaining(['CLOSED', 'OPEN']));
       // 不能只剩人工推进：至少一条自动出边指向终态。
       expect(autoTargets).toContain('CLOSED');
     });
@@ -349,9 +419,7 @@ describe('quality-contract 注册表', () => {
           metricFamily: 'answer_accuracy-v3',
           metricSpecVersion: '3',
         }),
-      ).toEqual([
-        'cross-family comparison: verdict3 vs answer_accuracy-v3',
-      ]);
+      ).toEqual(['cross-family comparison: verdict3 vs answer_accuracy-v3']);
       expect(
         comparabilityIssues(base, { ...base, metricSpecVersion: 'verdict3-2' }),
       ).toEqual(['metricSpecVersion mismatch']);
@@ -361,13 +429,24 @@ describe('quality-contract 注册表', () => {
           datasetSnapshot: { hash: 'fp-2' },
         }),
       ).toEqual(['datasetSnapshot.hash mismatch']);
-      expect(
-        comparabilityIssues(base, { ...base, scope: 'subset' }),
-      ).toEqual(['scope mismatch']);
+      expect(comparabilityIssues(base, { ...base, scope: 'subset' })).toEqual([
+        'scope mismatch',
+      ]);
     });
   });
 
   describe('2.5 幽灵值清理与登记', () => {
+    it('答案判定枚举登记 missing_reference，供 v5 分层分账', () => {
+      expect(ENUM_VALUES['result.answerVerdict']).toEqual([
+        'correct',
+        'incomplete',
+        'incorrect',
+        'reference_gap',
+        'missing_reference',
+        'judge_error',
+      ]);
+    });
+
     it('运行级执行失败类别只登记实际产出值', () => {
       // 产出路径：executeRun 在 COMPLETED/CANCELLED 收尾时写 'live_call'。
       // 没有第二个写入方，登记表必须与写入值一一对应。

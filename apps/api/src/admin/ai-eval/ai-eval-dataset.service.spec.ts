@@ -1756,14 +1756,15 @@ describe('AiEvalDatasetService', () => {
             {
               question: '缺 sourceRefs',
               answer: '旧答案',
-              requiredFacts: [{ factId: 'f1', factText: '文本', sourceRefs: [] }],
+              requiredFacts: [
+                { factId: 'f1', factText: '文本', sourceRefs: [] },
+              ],
             },
           ],
         }),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(prisma3.aiEvalCase.createMany).not.toHaveBeenCalled();
     });
-
   });
 
   describe('幂等导入', () => {
@@ -1855,7 +1856,11 @@ describe('AiEvalDatasetService', () => {
     it('导入写入 requiredFacts，旧用例未传时保留已有 requiredFacts', async () => {
       const { service, prisma } = makeService();
       const facts = [
-        { factId: 'f1', factText: '7 天无理由退款', sourceRefs: [{ docKey: 'refund-policy' }] },
+        {
+          factId: 'f1',
+          factText: '7 天无理由退款',
+          sourceRefs: [{ docKey: 'refund-policy' }],
+        },
       ];
       wireImport(prisma);
 
@@ -4673,6 +4678,9 @@ describe('AiEvalDatasetService · getRunDiff 可比性与抖动', () => {
       judgeNondeterminismLikely: true,
       lowSample: true,
     });
+    // 历史 v4 运行只读可查，不因新指标族存在而被重算或回写。
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+    expect(prisma.aiEvalRun.updateMany).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -4714,6 +4722,84 @@ describe('AiEvalDatasetService · getRunDiff 可比性与抖动', () => {
       expect(diff.classes).toBeNull();
     },
   );
+
+  it('v5 与历史 v4 比较拒绝相减并给可读原因，两端元数据仍可读', async () => {
+    const { service, prisma } = makeService();
+    stubRuns(
+      prisma,
+      {
+        summary: { metricFamily: 'answer_accuracy-v5', metricSpecVersion: '7' },
+        results: [extResult('c1', 'incorrect')],
+      },
+      {
+        summary: { metricFamily: 'answer_accuracy-v4', metricSpecVersion: '6' },
+        results: [extResult('c1', 'correct')],
+      },
+    );
+
+    const diff = await service.getRunDiff('run-3');
+
+    expect(diff.comparable).toBe(false);
+    expect(diff.incomparableReasons).toEqual([
+      'cross-family comparison: answer_accuracy-v5 vs answer_accuracy-v4',
+    ]);
+    expect(diff.drift).toBeNull();
+    expect(diff.counts).toBeNull();
+    expect(diff.classes).toBeNull();
+    expect(diff.metricFamily).toBe('answer_accuracy-v5');
+    expect(diff.runs.current).toMatchObject({
+      id: 'run-3',
+      metricFamily: 'answer_accuracy-v5',
+      metricSpecVersion: '7',
+    });
+    expect(diff.runs.baseline).toMatchObject({
+      id: 'run-2',
+      metricFamily: 'answer_accuracy-v4',
+      metricSpecVersion: '6',
+    });
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+    expect(prisma.aiEvalRun.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('requiredFacts 指纹不同拒绝相减并给可读原因', async () => {
+    const { service, prisma } = makeService();
+    const snapshot = (text: string) => ({
+      hash: 'fp-1',
+      cases: [
+        {
+          caseId: 'c1',
+          requiredFacts: [
+            {
+              factId: 'f1',
+              factText: text,
+              sourceRefs: [{ docKey: 'refund-policy' }],
+            },
+          ],
+        },
+      ],
+    });
+    stubRuns(
+      prisma,
+      {
+        datasetSnapshot: snapshot('新口径'),
+        results: [extResult('c1', 'incorrect')],
+      },
+      {
+        datasetSnapshot: snapshot('旧口径'),
+        results: [extResult('c1', 'correct')],
+      },
+    );
+
+    const diff = await service.getRunDiff('run-3');
+
+    expect(diff.comparable).toBe(false);
+    expect(diff.incomparableReasons).toContain(
+      'requiredFacts fingerprint mismatch',
+    );
+    expect(diff.drift).toBeNull();
+    expect(diff.counts).toBeNull();
+    expect(diff.classes).toBeNull();
+  });
 
   it('元数据缺失只降级为警告，仍给差异数字', async () => {
     const { service, prisma } = makeService();
@@ -5351,7 +5437,6 @@ describe('getRunEvidence 版本清单接线', () => {
       },
     ]);
   });
-
 });
 
 describe('AiEvalDatasetService · LIVE 评测用户来源', () => {

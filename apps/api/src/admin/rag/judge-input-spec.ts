@@ -49,7 +49,10 @@ export type JudgeSpecVersion =
   | 'v7'
   | 'v8';
 
-export function resolveJudgeSpecVersion(raw?: string | null): JudgeSpecVersion {
+export function resolveJudgeSpecVersion(
+  raw?: string | null,
+  fallback: JudgeSpecVersion = JUDGE_INPUT_SPEC_VERSION,
+): JudgeSpecVersion {
   const value = String(raw ?? '')
     .trim()
     .toLowerCase();
@@ -65,7 +68,7 @@ export function resolveJudgeSpecVersion(raw?: string | null): JudgeSpecVersion {
   ) {
     return value;
   }
-  return 'v7';
+  return fallback;
 }
 
 export const JUDGE_MAX_SOURCE_CHARS = 2000;
@@ -218,10 +221,7 @@ interface ScoredSource {
 interface JudgeSourceSelection {
   sources: JudgeSource[];
   usedChars: number;
-  truncation: Pick<
-    JudgeInputTruncation,
-    'truncatedSources' | 'droppedSources'
-  >;
+  truncation: Pick<JudgeInputTruncation, 'truncatedSources' | 'droppedSources'>;
 }
 
 function selectJudgeSourcesInternal(
@@ -317,10 +317,7 @@ function buildV1Input({ question, answer, sources = [] }: JudgeInputOptions) {
     if (totalSourceChars >= JUDGE_MAX_TOTAL_SOURCE_CHARS) return;
     const remaining = JUDGE_MAX_TOTAL_SOURCE_CHARS - totalSourceChars;
     const raw = String(source.content ?? '');
-    const content = raw.slice(
-      0,
-      Math.min(JUDGE_MAX_SOURCE_CHARS, remaining),
-    );
+    const content = raw.slice(0, Math.min(JUDGE_MAX_SOURCE_CHARS, remaining));
     if (content.length < raw.length) truncatedSources += 1;
     totalSourceChars += content.length;
     included += 1;
@@ -373,11 +370,7 @@ function buildV2Input({ question, answer, sources = [] }: JudgeInputOptions) {
  * 与 Langfuse correctness 模板一致（query + output + ground_truth）；
  * sources 一律忽略，避免同一段知识既当「参照物」又当「依据」。
  */
-function buildV5Input({
-  question,
-  answer,
-  expectedAnswer,
-}: JudgeInputOptions) {
+function buildV5Input({ question, answer, expectedAnswer }: JudgeInputOptions) {
   const redactedAnswer = redactForJudge(answer);
   const redactedExpected = redactForJudge(expectedAnswer);
   return {
@@ -501,8 +494,7 @@ function buildV6Input(options: JudgeInputOptions): {
         redactedExpected.length > JUDGE_MAX_EXPECTED_ANSWER_CHARS,
       goldenSources: golden.length,
       citedSources: cited.length,
-      truncatedGoldenSources:
-        goldenSelection.truncation.truncatedSources,
+      truncatedGoldenSources: goldenSelection.truncation.truncatedSources,
       droppedGoldenSources: goldenSelection.truncation.droppedSources,
       truncatedCitedSources: citedSelection.truncation.truncatedSources,
       droppedCitedSources: citedSelection.truncation.droppedSources,
@@ -537,10 +529,7 @@ export function renderRequiredFactsForJudge(
         if (typeof fact.factText === 'string' && fact.factText.trim()) {
           lines.push(`  Fact: ${redactForJudge(fact.factText)}`);
         }
-      } else if (
-        typeof fact.factText === 'string' &&
-        fact.factText.trim()
-      ) {
+      } else if (typeof fact.factText === 'string' && fact.factText.trim()) {
         lines.push(`  Fact: ${redactForJudge(fact.factText)}`);
       }
       const refs = Array.isArray(fact.sourceRefs) ? fact.sourceRefs : [];
@@ -663,8 +652,7 @@ function buildV8Input(options: JudgeInputOptions): {
       answerTruncated: redactedAnswer.length > JUDGE_MAX_ANSWER_CHARS,
       goldenSources: golden.length,
       citedSources: cited.length,
-      truncatedGoldenSources:
-        goldenSelection.truncation.truncatedSources,
+      truncatedGoldenSources: goldenSelection.truncation.truncatedSources,
       droppedGoldenSources: goldenSelection.truncation.droppedSources,
       truncatedCitedSources: citedSelection.truncation.truncatedSources,
       droppedCitedSources: citedSelection.truncation.droppedSources,
@@ -680,12 +668,14 @@ export function hashJudgeInput(input: string): string {
  * v7 与 v6 送审文本逐字相同，但版本标识必须可区分：v7 哈希带版本前缀，
  * 旧 v1–v6 哈希保持原算法不变，历史 `judgeInputHash` 可重放。
  */
-function judgeInputHashFor(specVersion: JudgeSpecVersion, input: string): string {
+function judgeInputHashFor(
+  specVersion: JudgeSpecVersion,
+  input: string,
+): string {
   if (specVersion === 'v7') return hashJudgeInput(`v7\n${input}`);
   if (specVersion === 'v8') return hashJudgeInput(`v8\n${input}`);
   return hashJudgeInput(input);
 }
-
 
 /** 变量映射结构非法。服务层转成 400，不把内部错误直接暴露给调用方。 */
 export class JudgeMappingValidationError extends Error {
@@ -726,7 +716,9 @@ export function normalizeVariableMapping(
   }
   const variables = raw.variables;
   if (!Array.isArray(variables) || variables.length === 0) {
-    throw new JudgeMappingValidationError('变量映射必须包含非空 variables 数组');
+    throw new JudgeMappingValidationError(
+      '变量映射必须包含非空 variables 数组',
+    );
   }
   const seen = new Set<string>();
   const rawSpecVersion = raw.specVersion;
@@ -776,9 +768,7 @@ export function normalizeVariableMapping(
           : String(item.jsonSelector).trim() || undefined;
       const required = item.required;
       if (typeof required !== 'boolean') {
-        throw new JudgeMappingValidationError(
-          `${label}.required 必须是布尔值`,
-        );
+        throw new JudgeMappingValidationError(`${label}.required 必须是布尔值`);
       }
       return {
         templateVariable,

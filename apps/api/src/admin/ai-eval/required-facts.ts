@@ -1,4 +1,5 @@
 import type { EvalCaseIssue } from './eval-schema';
+import { hashCanonical } from './eval-canonical-json';
 
 /**
  * 结构化必答事实（CASE_REQUIRED_FACTS_V1）：
@@ -276,4 +277,32 @@ export function isKnowledgeEvalCase(row: {
 
 export function hasNonEmptyRequiredFacts(value: unknown): boolean {
   return Array.isArray(value) && value.length > 0;
+}
+
+/**
+ * 运行快照里的 requiredFacts 指纹：按 caseId 排序后对规范化事实做 canonical hash。
+ * 快照缺 cases（历史/脏数据）时返回 null，交给调用方按「无法证明同源」处理；
+ * 没有登记 requiredFacts 的用例按空数组参与，保证旧运行之间指纹可比。
+ */
+export function requiredFactsFingerprintOfSnapshot(
+  snapshot: unknown,
+): string | null {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return null;
+  }
+  const cases = (snapshot as { cases?: unknown }).cases;
+  if (!Array.isArray(cases)) return null;
+  const normalized = cases
+    .map((item) => {
+      const record =
+        item && typeof item === 'object' && !Array.isArray(item)
+          ? (item as Record<string, unknown>)
+          : {};
+      return {
+        caseId: typeof record.caseId === 'string' ? record.caseId : '',
+        requiredFacts: canonicalRequiredFacts(record.requiredFacts) ?? [],
+      };
+    })
+    .sort((a, b) => a.caseId.localeCompare(b.caseId));
+  return hashCanonical(normalized);
 }

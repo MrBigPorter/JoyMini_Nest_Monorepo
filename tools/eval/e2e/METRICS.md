@@ -1,4 +1,4 @@
-# 评测指标规范（METRIC_SPEC_VERSION = 6）
+# 评测指标规范（METRIC_SPEC_VERSION = 7）
 
 > 本文件是评测口径的唯一文本来源。任何指标含义、分母或排除项的变化，都必须同时提升 `METRIC_SPEC_VERSION`，否则历史结果不得与新结果直接比较。
 >
@@ -7,8 +7,9 @@
 >
 > 判官口径由两个版本共同决定：`judgeSpecVersion`（输入规范：给哪些文档、预算、脱敏）与
 > `judgePromptVersion`（提示词）。两者任一不同，答案指标不得直接跨轮比较；
-> 指标族 `answer_accuracy-v4`（规范版本 6）与旧族 `answer_accuracy-v3` / `kbAccuracy`
-> **不可直接比较**。离线重判报告头会同时打印这两个版本。
+> 当前指标族为 `answer_accuracy-v5`（规范版本 7），与旧族 `answer_accuracy-v4`（规范版本 6）、
+> `answer_accuracy-v3` / `kbAccuracy` **不可直接比较**；旧族保留注册用于历史读取。
+> 离线重判报告头会同时打印这两个版本。
 
 ## 1. 指标定义
 
@@ -33,6 +34,10 @@
 > 组外文档仍视为未命中/无关引用。属于数据集注解口径，不改变指标定义。
 
 ### 1.1 答案正确性的判官输入与参照（v6：知识库唯一权威）
+
+> 规范版本 7（`answer_accuracy-v5`）起，参照改为用例 `requiredFacts`，判官输入与提示词为
+> `judgeSpecVersion = v8` / `correctness-v4`，见版本历史 v7 行；以下定义沿用其证据角色、
+> 分层结论与排除项。
 
 知识库文档是答案正确性判定的唯一权威；`expectedAnswer` 降级为问题级参考与目标事实，
 不再压过知识库。判官输入在分角色证据之上输出分层结论：`complete / incomplete / incorrect / reference_gap`。
@@ -80,8 +85,8 @@
 
 内部 run（控制台启动、服务端判官，不走 harness）用另一族指标，族名 `verdict3`，
 版本 `verdict3-1`，写在 summary 的 `metricFamily` / `metricSpecVersion` 上。
-本节只做跨族对照；外部 `answer_accuracy-v4`（当前规范版本为 6，即第 1 节
-`METRIC_SPEC_VERSION = 6`；历史外部运行可能仍是 `answer_accuracy-v3`）的口径与版本见第 1 节。
+本节只做跨族对照；外部 `answer_accuracy-v5`（当前规范版本为 7，即第 1 节
+`METRIC_SPEC_VERSION = 7`；历史外部运行可能是 `answer_accuracy-v4` 或 `answer_accuracy-v3`）的口径与版本见第 1 节。
 
 | 指标 | 分子 | 分母 | 说明 |
 | --- | --- | --- | --- |
@@ -95,7 +100,7 @@
 | `failureCategory` | —（枚举） | — | 整单失败归因：`enqueue` \| `budget` \| `unhandled` \| `heartbeat` \| `judge_unavailable` |
 
 内部单次采样：`judgeSampleCount = 1`，结论随运行留存，不做多数聚合；
-外部 `answer_accuracy-v4` 的重复采样与 `judgeAgreement`（第 2.1 节）只适用于该外部指标族。
+外部 `answer_accuracy-v5` 的重复采样与 `judgeAgreement`（第 2.1 节）只适用于该外部指标族。
 
 **跨族禁止相减。** `delta` / `newFailures` / `fixed` 只在同一族内计算：
 外部 run 的 `accuracy` 与内部 run 的 `passRate` 不是同一个数，同名 key 不得互相顶替。
@@ -211,6 +216,7 @@ summary 显式声明了异族基线时，服务端跳过对比（不产出 delta
 | v5 | 正确性判官改为证据感知：判官输入升级为 `judgeSpecVersion = v6`（`QUESTION / ANSWER / EXPECTED_ANSWER / REFERENCE_SOURCES / CITED_SOURCES`，golden 优先占预算、cited 精确 chunk 补充），提示词 `correctness-v2`；`expectedAnswer` 仍是唯一 ground truth，证据不能推翻预期答案；新增判官失败分类 `evidence_unavailable`（golden 请求但证据不可用，零模型调用）与 `network`；`REJUDGE_VERSION` 升为 `v5`。v4 及更早的 `kbAccuracy` 基线（含 metric 4 生产基线）与新口径**不可直接比较**，需用 `rejudge.mjs` 离线重判后再对照。 |
 | v6 | 权威关系翻转：知识库为唯一权威，`expectedAnswer` 降级为问题级参考/目标事实。新增 `judgeSpecVersion = v7`（复用 v6 格式与预算，独立版本/hash）、提示词 `correctness-v3` 与内置 `rag-answer-correctness` v3；正确性输出分层结论 `complete / incomplete / incorrect / reference_gap`（`incomplete` 不判 `incorrect`、不置 `faithful=false`；`reference_gap` 是成功判定）。新指标族 `answer_accuracy-v4`：`answerCompleteness`、`groundedCorrectRate`、独立 `faithfulness`、`kbGapCount` / `referenceGapRate`；`reference_gap`、`missing_reference`、`judge_error` 不进两个准确率分母。新增离线 golden 溯源审计脚本，输出 `kb_grounded` / `kb_gap` 清单而不改知识库文档或用例。旧族 `answer_accuracy-v3` / `kbAccuracy` 与新口径**不可直接比较**，历史运行不重算不混比。 |
 | v6（归一补齐） | 口径不变，补齐词表与字段归一：verdict 大小写/空白/别名统一解析（`correct → complete`、`reference gap → reference_gap`），未知 verdict 记录 `verdictWarning`；判官列表字段统一 trim/去空/去重/截断 10；服务端与 harness 共用同一归一规则；旧 `answerAccuracy` 修正不再并入 `incomplete` 并标记 `@deprecated`，新报告使用 `verdictBreakdown`。 |
+| v7 | 契约必答事实口径：判官输入 `judgeSpecVersion = v8`（`REQUIRED_FACTS` 替代 `EXPECTED_ANSWER`，KB 证据仍用于支持/矛盾/额外事实验证）、提示词 `correctness-v4`；新指标族 `answer_accuracy-v5`，沿用分层分母（`answerCompleteness = complete / (complete + incomplete)`、`groundedCorrectRate = complete / (complete + incomplete + incorrect)`、`referenceGapRate = reference_gap / 可判定用例`），`reference_gap` / `missing_reference` / `judge_error` 不进两个准确率分母；`incomplete` 报告展示 `missingFactIds`、`reference_gap` 展示 `gapFactIds`；运行级 `coverageGate` 按通过/补写/缺项降级/依赖失败单列，依赖失败不计回答质量。旧族 `answer_accuracy-v4`（规范版本 6）与 `answer_accuracy-v3` / `kbAccuracy` 与新口径**不可直接比较**，历史运行不重算不改写。 |
 
 ## 6. 版本一致性检查
 

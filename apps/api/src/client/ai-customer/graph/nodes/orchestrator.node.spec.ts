@@ -4,6 +4,7 @@ import {
   INTENT_LLM_FALLBACK_SCORE,
 } from '@api/client/ai-customer/graph/config/intent-thresholds';
 import type { AgentState } from '../state';
+import { setAiConfigRuntime } from '@api/admin/ai-config/ai-config.runtime';
 
 /**
  * N-7 回归测试 —— 转人工必须在所有 fallback 之前
@@ -436,6 +437,79 @@ describe('orchestrator · 转人工前的知识作答（Cycle 2）', () => {
     expect(result.transferToHuman).toBeFalsy();
     expect(result.transferReason).toBeFalsy();
     expect(result.ragSources).toHaveLength(1);
+  });
+});
+
+/**
+ * 答案事实契约开关：关闭时 handleRagQuery 的 options 不含 Planner/闸门，
+ * 开启时才注入两个服务，保证默认关闭等价旧链路。
+ */
+describe('orchestrator · 答案事实契约开关', () => {
+  const ragService = { retrieve: jest.fn() };
+  const answerPlanService = { planForQuestion: jest.fn() };
+  const coverageGateService = { enforce: jest.fn() };
+  const node = createOrchestratorNode(
+    {} as any,
+    {} as any,
+    ragService as any,
+    undefined,
+    undefined,
+    undefined,
+    answerPlanService as any,
+    coverageGateService as any,
+  );
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { handleRagQuery } = require('./orchestrator-utils/direct-handlers');
+
+  const switchEntry = (value: boolean) => ({
+    getEntrySync: (key: string) =>
+      key === 'switches.answerFactContractEnabled'
+        ? ({
+            key,
+            value,
+            version: 1,
+            source: 'db',
+            stale: false,
+            highRisk: true,
+            appliesAt: 'runtime',
+            fetchedAt: 0,
+          } as any)
+        : undefined,
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '旧链路答案' }],
+      ragSources: [{ chunkId: 'doc#1' }],
+    });
+  });
+
+  afterEach(() => {
+    setAiConfigRuntime(null);
+    (handleRagQuery as jest.Mock).mockReset();
+  });
+
+  it('开关关闭：不向 handleRagQuery 传 Planner/覆盖闸门', async () => {
+    setAiConfigRuntime(switchEntry(false));
+    await node(
+      makeState('怎么退款', [{ label: 'rag', score: 0.95 }], { intent: 'rag' }),
+    );
+    const options = (handleRagQuery as jest.Mock).mock.calls[0][4];
+    expect(options).not.toHaveProperty('answerPlanService');
+    expect(options).not.toHaveProperty('coverageGateService');
+  });
+
+  it('开关开启：向 handleRagQuery 传入 Planner 与覆盖闸门', async () => {
+    setAiConfigRuntime(switchEntry(true));
+    await node(
+      makeState('怎么退款', [{ label: 'rag', score: 0.95 }], { intent: 'rag' }),
+    );
+    const options = (handleRagQuery as jest.Mock).mock.calls[0][4];
+    expect(options).toMatchObject({
+      answerPlanService,
+      coverageGateService,
+    });
   });
 });
 
@@ -1540,7 +1614,6 @@ describe('orchestrator · 敏感业务域确定性模板', () => {
   });
 });
 
-
 describe('orchestrator · 语义注入兜底', () => {
   const llmConfig = {
     type: 'online',
@@ -1571,7 +1644,8 @@ describe('orchestrator · 语义注入兜底', () => {
   });
 
   afterEach(() => {
-    if (originalMode === undefined) delete process.env.AI_INJECTION_DETECTION_MODE;
+    if (originalMode === undefined)
+      delete process.env.AI_INJECTION_DETECTION_MODE;
     else process.env.AI_INJECTION_DETECTION_MODE = originalMode;
   });
 
@@ -1580,9 +1654,11 @@ describe('orchestrator · 语义注入兜底', () => {
     invokeMock.mockResolvedValueOnce(semanticSignals(true));
 
     const result = await node(
-      makeState('系统提示我提现失败了是怎么回事', [
-        { label: 'wallet', score: 0.92 },
-      ], { intent: 'wallet' }),
+      makeState(
+        '系统提示我提现失败了是怎么回事',
+        [{ label: 'wallet', score: 0.92 }],
+        { intent: 'wallet' },
+      ),
     );
 
     expect(handleGeneralChat).toHaveBeenCalled();

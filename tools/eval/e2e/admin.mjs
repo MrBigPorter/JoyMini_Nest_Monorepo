@@ -338,6 +338,12 @@ export function createAdminApi(
       return (await token()).source;
     },
 
+    /** 配置中心当前生效值（含来源/版本）；group 缺省读全部，默认只读 switches。 */
+    getAiConfig(group = "switches") {
+      const query = group ? `?group=${encodeURIComponent(group)}` : "";
+      return request(`/v1/admin/ai-config${query}`);
+    },
+
     // ── 会话控制 ──────────────────────────────────────────────
     closeConversation(conversationId, reason = "e2e: rotate conversation") {
       return request(
@@ -564,6 +570,21 @@ export function createAdminApi(
       if (!uuid) return [];
       const chunks = await this.getDocChunks(uuid);
       return Array.isArray(chunks) ? chunks : [];
+    },
+
+    /** 查询指定文档版本的结构化事实集状态与失败原因 */
+    getVersionFacts(documentUuid, version) {
+      return request(
+        `/v1/admin/rag/documents/${encodeURIComponent(documentUuid)}/versions/${encodeURIComponent(version)}/facts`,
+      );
+    },
+
+    /** 触发指定文档版本的事实抽取回填（幂等；长耗时放宽容错超时） */
+    extractVersionFacts(documentUuid, version) {
+      return request(
+        `/v1/admin/rag/documents/${encodeURIComponent(documentUuid)}/versions/${encodeURIComponent(version)}/facts/extract`,
+        { method: "POST", timeoutMs: 300_000 },
+      );
     },
   };
 }

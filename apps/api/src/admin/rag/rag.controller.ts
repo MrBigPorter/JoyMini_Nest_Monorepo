@@ -488,6 +488,32 @@ export class RagController {
     return this.knowledgeFactService.getVersionFacts(id, version);
   }
 
+  /**
+   * 事实抽取回填：对指定文档版本触发一次结构化事实集抽取。
+   * 幂等：已有 ready 事实集直接复用；失败会落 failed 与原因供查询。
+   */
+  @Post(':id/versions/:version/facts/extract')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_PROCESS,
+    targetParam: 'id',
+  })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Extract/backfill structured fact set for a document version',
+  })
+  @ApiParam({ name: 'id', description: 'Document ID' })
+  @ApiParam({ name: 'version', description: 'Snapshot version' })
+  async extractVersionFacts(
+    @Param('id') id: string,
+    @Param('version', ParseIntPipe) version: number,
+  ) {
+    // 先确认文档存在且未删除，避免为无效 id 创建孤儿事实集。
+    await this.ragService.getById(id);
+    return this.knowledgeFactService.extractForVersion(id, version);
+  }
+
   @Get(':id/versions/:version/diff')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
   @ApiOperation({

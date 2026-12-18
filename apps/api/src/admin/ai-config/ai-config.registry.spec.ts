@@ -400,6 +400,22 @@ describe('ai-config.registry', () => {
     expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'env' });
   });
 
+  it('答案事实契约开关默认关闭、热生效，可用 env 兜底', () => {
+    const def = defOf('switches.answerFactContractEnabled');
+    expect(def.type).toBe('boolean');
+    expect(def.defaultValue).toBe(false);
+    expect(def.highRisk).toBe(true);
+    expect(def.appliesAt).toBe('runtime');
+    expect(def.env).toBe('AI_ANSWER_FACT_CONTRACT_ENABLED');
+    expect(validateAiConfigValue(def, 'true')).toEqual({
+      ok: true,
+      value: true,
+    });
+
+    process.env.AI_ANSWER_FACT_CONTRACT_ENABLED = 'true';
+    expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'env' });
+  });
+
   it('检查点保留期默认 90 天、范围 7–365，可用 env 兜底', () => {
     const def = defOf('checkpoints.retentionDays');
     expect(def.type).toBe('number');

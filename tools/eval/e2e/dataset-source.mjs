@@ -161,11 +161,15 @@ export function mapDbCaseToGoldenItem(row) {
     typeof row?.expectedAnswer === "string" && row.expectedAnswer.trim()
       ? row.expectedAnswer
       : null;
+  const requiredFacts = Array.isArray(row?.requiredFacts)
+    ? row.requiredFacts
+    : null;
   return {
     id,
     query: typeof row?.question === "string" ? row.question : "",
     expectedDocIds,
     expectedAnswer,
+    requiredFacts,
     domain: typeof meta.domain === "string" ? meta.domain : "unknown",
     lang: typeof meta.lang === "string" ? meta.lang : "mixed",
     sourceType: typeof meta.sourceType === "string" ? meta.sourceType : "golden",
@@ -395,6 +399,9 @@ export function buildGoldenFingerprintParts({ items = [] } = {}) {
           query: item.query,
           expectedDocIds: item.expectedDocIds ?? [],
           expectedAnswer: item.expectedAnswer ?? null,
+          ...(Array.isArray(item.requiredFacts) && item.requiredFacts.length > 0
+            ? { requiredFacts: item.requiredFacts }
+            : {}),
           domain: item.domain,
           lang: item.lang,
           sourceType: item.sourceType,

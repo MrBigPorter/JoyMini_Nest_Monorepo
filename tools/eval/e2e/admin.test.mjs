@@ -152,6 +152,43 @@ test("createAdminApi.simulateUserTurn：调用用户模拟端点并透传输入"
   });
 });
 
+test("createAdminApi.extractVersionFacts / getVersionFacts：路径与方法", async () => {
+  await withEnv({ E2E_ADMIN_TOKEN: "preset-token" }, async () => {
+    const calls = [];
+    const admin = createAdminApi(config, {
+      logger: quietLogger,
+      fetchImpl: async (url, options) => {
+        calls.push({ url, options });
+        return jsonResponse({
+          code: 10000,
+          data: {
+            status: "ready",
+            factSetId: "fs-1",
+            reused: false,
+            factCount: 2,
+          },
+        });
+      },
+    });
+
+    const extracted = await admin.extractVersionFacts("doc uuid", 2);
+    assert.equal(extracted.status, "ready");
+    assert.match(
+      calls[0].url,
+      /\/v1\/admin\/rag\/documents\/doc%20uuid\/versions\/2\/facts\/extract$/,
+    );
+    assert.equal(calls[0].options.method, "POST");
+
+    const facts = await admin.getVersionFacts("doc-uuid", 3);
+    assert.equal(facts.factCount, 2);
+    assert.match(
+      calls[1].url,
+      /\/v1\/admin\/rag\/documents\/doc-uuid\/versions\/3\/facts$/,
+    );
+    assert.equal(calls[1].options.method, "GET");
+  });
+});
+
 test("decodeTokenRole：解出 JWT 声明的角色，非法令牌返回 null", () => {
   const makeToken = (payload) =>
     [

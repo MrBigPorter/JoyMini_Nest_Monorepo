@@ -39,10 +39,16 @@ describe('judge-input-spec', () => {
     expect(resolveJudgeSpecVersion('v8')).toBe('v8');
   });
 
+  it('版本号：可指定兜底版本，显式值仍优先', () => {
+    expect(resolveJudgeSpecVersion(undefined, 'v8')).toBe('v8');
+    expect(resolveJudgeSpecVersion('garbage', 'v8')).toBe('v8');
+    expect(resolveJudgeSpecVersion('v6', 'v8')).toBe('v6');
+  });
+
   it('resolveJudgeChunkIds：去重、忽略空值、按上限截断', () => {
-    expect(
-      resolveJudgeChunkIds(['c1', 'c1', '', 'c2', null as never]),
-    ).toEqual(['c1', 'c2']);
+    expect(resolveJudgeChunkIds(['c1', 'c1', '', 'c2', null as never])).toEqual(
+      ['c1', 'c2'],
+    );
     expect(resolveJudgeChunkIds(['c1', 'c2', 'c3'], 2)).toEqual(['c1', 'c2']);
   });
 
@@ -131,7 +137,9 @@ describe('judge-input-spec', () => {
       question: '退款多久到账？',
       answer: '一般 3–5 个工作日。',
       expectedAnswer: '退款审核通过后 3–5 个工作日到账。',
-      sources: [{ docId: 'refund', title: 'Refund', content: '文档正文不应出现' }],
+      sources: [
+        { docId: 'refund', title: 'Refund', content: '文档正文不应出现' },
+      ],
       specVersion: 'v5',
     });
 
@@ -330,9 +338,7 @@ describe('judge-input-spec', () => {
         chunkId: `g${i}`,
         content: String(i).repeat(2000),
       })),
-      citedSources: [
-        { docId: 'c1', chunkId: 'c1', content: 'c'.repeat(100) },
-      ],
+      citedSources: [{ docId: 'c1', chunkId: 'c1', content: 'c'.repeat(100) }],
       specVersion: 'v6',
     });
 
@@ -412,13 +418,10 @@ describe('judge-input-spec 变量映射', () => {
         expectedAnswer,
         specVersion: 'v5',
       });
-      const mapped = buildJudgeInputFromMapping(
-        BUILTIN_JUDGE_INPUT_MAPPING,
-        {
-          case: { question, expectedAnswer },
-          result: { answer },
-        },
-      );
+      const mapped = buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING, {
+        case: { question, expectedAnswer },
+        result: { answer },
+      });
       if (mapped.judgeInputHash === legacy.judgeInputHash) matched += 1;
       else mismatched.push(String(row.id));
     }
@@ -585,7 +588,6 @@ describe('judge-input-spec 变量映射', () => {
     ).toThrow(/EXPECTED_ANSWER/);
   });
 });
-
 
 describe('judge-input-spec v8 · REQUIRED_FACTS 判分范围', () => {
   const requiredFacts = [
@@ -801,7 +803,9 @@ describe('judge-input-spec v8 · 内置映射 judge-input-v8', () => {
     expect(isV8JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V7)).toBe(false);
     expect(isV7JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V7)).toBe(true);
     expect(isV6JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V6)).toBe(true);
-    expect(isEvidenceJudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING)).toBe(false);
+    expect(isEvidenceJudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING)).toBe(
+      false,
+    );
     const v7 = buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V7, {
       case: { question: 'q', expectedAnswer: 'e' },
       result: { answer: 'a', referenceSources, citedSources },

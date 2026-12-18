@@ -13,7 +13,11 @@ import { AuditLogService } from '@api/common/audit/audit-log.service';
 import { parseAuditDetails } from '@api/common/audit/audit-log.util';
 import { hashCanonical } from './eval-canonical-json';
 import { ComparableCase, diffCaseSets, CaseSetDiff } from './eval-case-diff';
-import { EXTERNAL_METRIC_FAMILY, INTERNAL_METRIC_FAMILY } from './judge-spec';
+import {
+  EXTERNAL_METRIC_FAMILY,
+  externalMetricFamilyForSpecVersion,
+  INTERNAL_METRIC_FAMILY,
+} from './judge-spec';
 import {
   hasNonEmptyRequiredFacts,
   isKnowledgeEvalCase,
@@ -401,7 +405,9 @@ export class EvalDatasetVersionService {
       stringOrNull(run.metricFamily) ??
       stringOrNull(summary.metricFamily) ??
       (run.mode === 'EXTERNAL'
-        ? EXTERNAL_METRIC_FAMILY
+        ? externalMetricFamilyForSpecVersion(
+            stringOrNull(run.metricSpecVersion),
+          )
         : INTERNAL_METRIC_FAMILY);
     const isExternal =
       metricFamily === EXTERNAL_METRIC_FAMILY ||

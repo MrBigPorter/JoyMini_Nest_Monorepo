@@ -194,3 +194,41 @@ describe('RagController judge expectedAnswer 透传', () => {
     );
   });
 });
+
+describe('RagController 事实抽取回填', () => {
+  it('仅 SUPER_ADMIN / ADMIN 可触发，先校验文档存在再委托抽取', async () => {
+    const getById = jest.fn().mockResolvedValue({ id: 'doc-1' });
+    const extractForVersion = jest.fn().mockResolvedValue({
+      status: 'ready',
+      factSetId: 'fs-1',
+      reused: false,
+      factCount: 2,
+    });
+    const controller = new RagController(
+      { getById } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { extractForVersion } as never,
+    );
+
+    await expect(controller.extractVersionFacts('doc-1', 2)).resolves.toEqual({
+      status: 'ready',
+      factSetId: 'fs-1',
+      reused: false,
+      factCount: 2,
+    });
+    expect(getById).toHaveBeenCalledWith('doc-1');
+    expect(extractForVersion).toHaveBeenCalledWith('doc-1', 2);
+    expect(
+      Reflect.getMetadata(
+        ROLES_KEY,
+        RagController.prototype.extractVersionFacts,
+      ),
+    ).toEqual([Role.SUPER_ADMIN, Role.ADMIN]);
+  });
+});

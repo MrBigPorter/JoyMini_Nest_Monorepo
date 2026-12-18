@@ -726,3 +726,250 @@ test("renderSummary：报告头展示用户模拟模型与 prompt 版本，未�
   );
   assert.ok(render(null).includes("- 用户模拟模型：未调用"));
 });
+
+test("summarize + renderSummary：answer_accuracy-v5 声明与 coverageGate 分账不混入准确率分母", () => {
+  const meta = {
+    startedAt: "2026-12-19T10:00:00Z",
+    finishedAt: "2026-12-19T10:30:00Z",
+    apiBaseUrl: "http://localhost:3000/api",
+    businessId: "simulation_support_v1",
+    trafficSource: "e2e_acceptance_v1",
+    gitSha: "abc1234",
+    branch: "feat/x",
+    accountCount: 12,
+    concurrency: 4,
+    datasetFingerprint: "deadbeef1234",
+    chatModel: "deepseek-chat",
+    judgeModel: "deepseek-chat",
+  };
+  const completeJudge = {
+    verdict: "complete",
+    faithful: true,
+    judgePromptVersion: "correctness-v4",
+  };
+  const missingJudge = {
+    faithful: null,
+    reason: "missing_reference",
+    errorKind: "not_applicable",
+    referenceKind: "missing",
+    judgePromptVersion: "correctness-v4",
+  };
+  const withPlan = (id, gateStatus, goldenAgreement) =>
+    knowledgeCase({
+      id,
+      answerPlan: { gateStatus },
+      judge: {
+        answered: true,
+        faithfulness: null,
+        goldenAgreement,
+        retrieval: { hitAt1: true, hitAt3: true, citedDocIds: ["d"] },
+        language: { pass: true, skipped: false },
+      },
+    });
+  const cases = [
+    withPlan("k-pass", "passed", completeJudge),
+    withPlan("k-repair", "repaired", completeJudge),
+    withPlan("k-missing", "degraded_missing_facts", missingJudge),
+    withPlan("k-unavail", "degraded_checker_unavailable", missingJudge),
+    withPlan("k-timeout", "degraded_checker_timeout", missingJudge),
+    withPlan("k-ratelimit", "degraded_checker_rate_limited", missingJudge),
+    knowledgeCase({
+      id: "k-old",
+      // 旧运行没有 answerPlan 元数据，不伪造覆盖闸门计数，也不进准确率分母。
+      judge: {
+        answered: true,
+        faithfulness: null,
+        goldenAgreement: {
+          applicable: false,
+          faithful: null,
+          reason: "legacy_no_plan",
+        },
+        retrieval: { hitAt1: true, hitAt3: true, citedDocIds: ["d"] },
+        language: { pass: true, skipped: false },
+      },
+    }),
+  ];
+
+  const summary = summarize(cases);
+  assert.equal(summary.metricSpecVersion, 7);
+  assert.equal(summary.metricFamily, "answer_accuracy-v5");
+  assert.deepEqual(summary.coverageGate, {
+    passed: 1,
+    repaired: 1,
+    degradedMissingFacts: 1,
+    degradedCheckerFailures: 3,
+  });
+  // 闸门降级与缺参照不进准确率分母：只有 2 条 complete 参与。
+  assert.equal(summary.knowledge.verdictCounts.complete, 2);
+  assert.equal(summary.knowledge.missingReference, 4);
+  assert.equal(summary.knowledge.answerCompleteness.successes, 2);
+  assert.equal(summary.knowledge.answerCompleteness.total, 2);
+  assert.equal(summary.knowledge.groundedCorrectRate.successes, 2);
+  assert.equal(summary.knowledge.groundedCorrectRate.total, 2);
+
+  const text = renderSummary({
+    meta,
+    fixtures: { log: [], blockers: [] },
+    stats: { requests: 10, throttled: 0, retries: 0 },
+    cases,
+  });
+  assert.match(
+    text,
+    /指标口径：`METRIC_SPEC_VERSION = 7`（指标族 `answer_accuracy-v5`/,
+  );
+  assert.match(
+    text,
+    /覆盖闸门 · 通过 \/ 补写 \/ 缺项降级 \/ 依赖失败 \| 1 \/ 1 \/ 1 \/ 3/,
+  );
+  assert.match(text, /`answer_accuracy-v5`（规范版本 7）/);
+  assert.match(text, /覆盖闸门分账/);
+});
+
+test("summarize + renderSummary：回滚口径 spec 6 回退 answer_accuracy-v4 与旧判官文案", () => {
+  const meta = {
+    startedAt: "2026-12-19T10:00:00Z",
+    finishedAt: "2026-12-19T10:30:00Z",
+    apiBaseUrl: "http://localhost:3000/api",
+    businessId: "simulation_support_v1",
+    trafficSource: "e2e_acceptance_v1",
+    gitSha: "abc1234",
+    branch: "feat/x",
+    accountCount: 12,
+    concurrency: 4,
+    datasetFingerprint: "deadbeef1234",
+    chatModel: "deepseek-chat",
+    judgeModel: "deepseek-chat",
+    judgeSpecVersion: "v7",
+    judgePromptVersion: "correctness-v3",
+    metricSpecVersion: "6",
+  };
+  const cases = [
+    knowledgeCase({
+      id: "k-rollback",
+      judge: {
+        answered: true,
+        faithfulness: null,
+        goldenAgreement: {
+          verdict: "complete",
+          faithful: true,
+          judgePromptVersion: "correctness-v3",
+        },
+        retrieval: { hitAt1: true, hitAt3: true, citedDocIds: ["d"] },
+        language: { pass: true, skipped: false },
+      },
+    }),
+  ];
+
+  const summary = summarize(cases, { metricSpecVersion: "6" });
+  assert.equal(summary.metricSpecVersion, "6");
+  assert.equal(summary.metricFamily, "answer_accuracy-v4");
+
+  const text = renderSummary({
+    meta,
+    fixtures: { log: [], blockers: [] },
+    stats: { requests: 1, throttled: 0, retries: 0 },
+    cases,
+  });
+  assert.match(
+    text,
+    /指标口径：`METRIC_SPEC_VERSION = 6`（指标族 `answer_accuracy-v4`/,
+  );
+  assert.match(text, /`answer_accuracy-v4`（规范版本 6）/);
+  assert.match(text, /按 v7 \/ correctness-v3 输出/);
+  assert.match(text, /不与旧族 `answer_accuracy-v3` 直接比较/);
+  assert.ok(!text.includes("answer_accuracy-v5"));
+});
+
+test("summarize + renderSummary：incomplete 展示 missingFactIds、reference_gap 展示 gapFactIds 且不改变 verdict 统计", () => {
+  const meta = {
+    startedAt: "2026-12-19T10:00:00Z",
+    finishedAt: "2026-12-19T10:30:00Z",
+    apiBaseUrl: "http://localhost:3000/api",
+    businessId: "simulation_support_v1",
+    trafficSource: "e2e_acceptance_v1",
+    gitSha: "abc1234",
+    branch: "feat/x",
+    accountCount: 12,
+    concurrency: 4,
+    datasetFingerprint: "deadbeef1234",
+    chatModel: "deepseek-chat",
+    judgeModel: "deepseek-chat",
+  };
+  const withJudge = (id, goldenAgreement) =>
+    knowledgeCase({
+      id,
+      judge: {
+        answered: true,
+        faithfulness: { faithful: true },
+        goldenAgreement: {
+          applicable: true,
+          judgePromptVersion: "correctness-v4",
+          ...goldenAgreement,
+        },
+        retrieval: { hitAt1: true, hitAt3: true, citedDocIds: ["d"] },
+        language: { pass: true, skipped: false },
+      },
+    });
+  const cases = [
+    withJudge("k-complete", {
+      verdict: "complete",
+      faithful: true,
+      missingFactIds: [],
+      gapFactIds: [],
+    }),
+    withJudge("k-incomplete", {
+      verdict: "incomplete",
+      faithful: true,
+      // 归一化去空白、去空项、去重，只保留契约必答事实 ID。
+      missingFactIds: [" f-refund-time ", "f-refund-time", "", "f-refund-fee"],
+      gapFactIds: [],
+    }),
+    withJudge("k-gap", {
+      verdict: "reference_gap",
+      faithful: true,
+      missingFactIds: [],
+      gapFactIds: ["return_path"],
+    }),
+  ];
+
+  const summary = summarize(cases);
+  // verdict 统计与分母不因展示字段改变。
+  assert.deepEqual(summary.knowledge.verdictCounts, {
+    complete: 1,
+    incomplete: 1,
+    incorrect: 0,
+    reference_gap: 1,
+  });
+  assert.equal(summary.knowledge.answerCompleteness.successes, 1);
+  assert.equal(summary.knowledge.answerCompleteness.total, 2);
+  assert.equal(summary.knowledge.groundedCorrectRate.successes, 1);
+  assert.equal(summary.knowledge.groundedCorrectRate.total, 2);
+  assert.equal(summary.knowledge.kbGapCount, 1);
+  assert.equal(summary.knowledge.referenceGapRate.successes, 1);
+  assert.equal(summary.knowledge.referenceGapRate.total, 3);
+
+  assert.equal(summary.knowledge.incomplete.total, 1);
+  assert.deepEqual(summary.knowledge.incomplete.missingFactIds, [
+    { id: "k-incomplete", missingFactIds: ["f-refund-time", "f-refund-fee"] },
+  ]);
+  assert.equal(summary.knowledge.kbGaps.total, 1);
+  assert.deepEqual(summary.knowledge.kbGaps.gapFactIds, [
+    { id: "k-gap", gapFactIds: ["return_path"] },
+  ]);
+
+  const text = renderSummary({
+    meta,
+    fixtures: { log: [], blockers: [] },
+    stats: { requests: 10, throttled: 0, retries: 0 },
+    cases,
+  });
+  assert.match(
+    text,
+    /`k-incomplete` 缺失必答事实（missingFactIds）：f-refund-time、f-refund-fee/,
+  );
+  assert.match(text, /`k-gap` KB 缺口事实（gapFactIds）：return_path/);
+  assert.match(
+    text,
+    /知识问答 · verdict 分层（complete \/ incomplete \/ incorrect \/ reference_gap） \| 1 \/ 1 \/ 0 \/ 1/,
+  );
+});

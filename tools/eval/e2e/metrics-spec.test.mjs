@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   answerAccuracy,
   answeredRate,
+  coverageGateBreakdown,
   hasRepeatEvidence,
   hitAt3Rate,
   isApplicableJudged,
@@ -13,7 +14,10 @@ import {
   judgeErrorKinds,
   judgeModelAgreement,
   judgeErrorRate,
+  METRIC_FAMILY,
   METRIC_SPEC_VERSION,
+  metricFamilyForMetricSpec,
+  metricSpecVersionForJudgeSpec,
   p95Latency,
   ungroundedRisk,
   verdictBreakdown,
@@ -47,8 +51,8 @@ const missingReference = {
   referenceKind: "missing",
 };
 
-test("版本号固定为 6", () => {
-  assert.equal(METRIC_SPEC_VERSION, 6);
+test("版本号固定为 7", () => {
+  assert.equal(METRIC_SPEC_VERSION, 7);
 });
 
 test("v5：evidence_unavailable/network 算判官失败，不进准确率分母", () => {
@@ -355,4 +359,73 @@ test("ungroundedRisk：只算知识类里 grounding=none 且发布事实断言�
     ]),
     1,
   );
+});
+
+test("v5 分层分母：reference_gap / missing_reference / judge_error 不进准确率分母", () => {
+  const incomplete = { verdict: "incomplete", faithful: null };
+  const referenceGap = { verdict: "reference_gap", faithful: null };
+  const breakdown = verdictBreakdown([
+    correct,
+    incomplete,
+    incorrect,
+    referenceGap,
+    missingReference,
+    judgeFailure("timeout"),
+  ]);
+  assert.equal(breakdown.judged, 3);
+  assert.equal(breakdown.complete, 1);
+  assert.equal(breakdown.incomplete, 1);
+  assert.equal(breakdown.incorrect, 1);
+  assert.equal(breakdown.referenceGap, 1);
+  assert.equal(breakdown.kbGapCount, 1);
+  assert.equal(breakdown.missingReference, 1);
+  assert.equal(breakdown.judgeErrors, 1);
+  assert.equal(breakdown.answerCompleteness.successes, 1);
+  assert.equal(breakdown.answerCompleteness.total, 2); // complete + incomplete
+  assert.equal(breakdown.groundedCorrectRate.successes, 1);
+  assert.equal(breakdown.groundedCorrectRate.total, 3); // complete + incomplete + incorrect
+  assert.equal(breakdown.referenceGapRate.successes, 1);
+  assert.equal(breakdown.referenceGapRate.total, 4); // 3 judged + reference_gap
+  // missing_reference / judge_error 不进任何准确率分母。
+  assert.deepEqual(breakdown.verdictCounts, {
+    complete: 1,
+    incomplete: 1,
+    incorrect: 1,
+    reference_gap: 1,
+  });
+});
+
+test("METRIC_FAMILY 与规范版本 7 配对", () => {
+  assert.equal(METRIC_FAMILY, "answer_accuracy-v5");
+  assert.equal(METRIC_SPEC_VERSION, 7);
+});
+
+test("metricSpecVersionForJudgeSpec / metricFamilyForMetricSpec：v8 走 v5/7，旧判官回滚 v4/6", () => {
+  assert.equal(metricSpecVersionForJudgeSpec("v8"), "7");
+  assert.equal(metricSpecVersionForJudgeSpec("v7"), "6");
+  assert.equal(metricSpecVersionForJudgeSpec("v1"), "6");
+  assert.equal(metricFamilyForMetricSpec("7"), "answer_accuracy-v5");
+  assert.equal(metricFamilyForMetricSpec(7), "answer_accuracy-v5");
+  assert.equal(metricFamilyForMetricSpec("6"), "answer_accuracy-v4");
+  assert.equal(metricFamilyForMetricSpec("3"), "answer_accuracy-v3");
+});
+
+test("coverageGateBreakdown：通过/补写/缺项降级/依赖失败分账", () => {
+  const counts = coverageGateBreakdown([
+    { gateStatus: "passed" },
+    "repaired",
+    { gateStatus: "repaired" },
+    { gateStatus: "degraded_missing_facts" },
+    { gateStatus: "degraded_checker_unavailable" },
+    { gateStatus: "degraded_checker_timeout" },
+    { gateStatus: "degraded_checker_rate_limited" },
+    null,
+    { gateStatus: "unknown_status" },
+  ]);
+  assert.deepEqual(counts, {
+    passed: 1,
+    repaired: 2,
+    degradedMissingFacts: 1,
+    degradedCheckerFailures: 3,
+  });
 });

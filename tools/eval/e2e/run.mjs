@@ -77,8 +77,8 @@ import {
   collectMessageIds,
   loadGrounding,
 } from "./traces.mjs";
+import { metricSpecVersionForJudgeSpec } from "./metrics-spec.mjs";
 import {
-  HARNESS_METRIC_SPEC_VERSION,
   buildExternalSnapshot,
   buildKnowledgeCreateFields,
   buildKnowledgeIngestFields,
@@ -159,22 +159,46 @@ function gitInfo() {
  * - codeVersion：服务端 health 的 commitSha 优先（部署真值），其次
  *   `GIT_SHA`（CI 里没有 .git 也能记），最后本地 git sha
  * - gateMode：发布门禁当前模式（shadow 时数字与 enforce 不可直接对比）
- * - judgeSpecVersion：判官输入规范版本（v7 起默认，KB 为唯一权威；v1–v6 仅历史对照用）
- * - metricSpecVersion：指标定义版本（当前为 6，见 METRICS.md）
+ * - judgeSpecVersion：判官输入规范版本（默认 v7；答案事实契约开关开启时默认 v8）
+ * - metricSpecVersion：指标定义版本（见 METRICS.md；v8 默认 7，旧判官默认 6）
  */
 export function buildRunMetadata({
   env = process.env,
   git = gitInfo(),
   readEnv = readBackendEnv,
   serverCommitSha = null,
+  answerFactContractEnabled = false,
 } = {}) {
+  const judgeSpecVersion =
+    readEnv("EVAL_JUDGE_SPEC") || (answerFactContractEnabled ? "v8" : "v7");
   return {
     codeVersion:
       serverCommitSha || env.GIT_SHA || git.fullSha || git.sha || "unknown",
     gateMode: readEnv("AI_GROUNDING_GATE") || "shadow",
-    judgeSpecVersion: readEnv("EVAL_JUDGE_SPEC") || "v7",
-    metricSpecVersion: env.E2E_METRIC_SPEC_VERSION || HARNESS_METRIC_SPEC_VERSION,
+    judgeSpecVersion,
+    metricSpecVersion:
+      env.E2E_METRIC_SPEC_VERSION ||
+      metricSpecVersionForJudgeSpec(judgeSpecVersion),
   };
+}
+
+/**
+ * 读取答案事实契约开关（默认关闭）。读取失败按关闭处理，
+ * 与后端「配置读取异常走注册表默认值」的保守口径一致。
+ */
+export async function readAnswerFactContractSwitch(admin, logger = console) {
+  try {
+    const data = await admin.getAiConfig("switches");
+    const entry = (data?.items ?? []).find(
+      (item) => item?.key === "switches.answerFactContractEnabled",
+    );
+    return entry?.value === true;
+  } catch (error) {
+    logger?.warn?.(
+      `读取答案事实契约开关失败，按关闭处理：${error?.message ?? error}`,
+    );
+    return false;
+  }
 }
 
 /** v7 起正确性提示词与输入规范版本配对；旧版本保持可重放。 */
@@ -1110,7 +1134,15 @@ export async function main(env = process.env) {
     );
   }
 
-  const runMetadata = buildRunMetadata({ env, serverCommitSha });
+  const answerFactContractEnabled = await readAnswerFactContractSwitch(
+    admin,
+    logger,
+  );
+  const runMetadata = buildRunMetadata({
+    env,
+    serverCommitSha,
+    answerFactContractEnabled,
+  });
   runtime.judgeSpecVersion = runMetadata.judgeSpecVersion;
   const resumeExpectedVersion = {
     judgeSpecVersion: runMetadata.judgeSpecVersion,

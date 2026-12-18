@@ -8,6 +8,7 @@ import {
 } from './rag-faithfulness.service';
 import { JUDGE_RAW_OUTPUT_LIMIT } from '@api/common/ai/judge-raw-output';
 import { structuredOutputEnabled } from '@api/common/ai/judge-structured-output';
+import { setAiConfigRuntime } from '@api/admin/ai-config/ai-config.runtime';
 
 jest.mock('meilisearch', () => ({ Meilisearch: class {} }));
 jest.mock('p-limit', () => ({
@@ -856,6 +857,70 @@ describe('RagFaithfulnessService', () => {
     });
   });
 
+  describe('答案事实契约开关决定默认判官版本', () => {
+    const switchEntry = (value: boolean) => ({
+      getEntrySync: (key: string) =>
+        key === 'switches.answerFactContractEnabled'
+          ? ({
+              key,
+              value,
+              version: 1,
+              source: 'db',
+              stale: false,
+              highRisk: true,
+              appliesAt: 'runtime',
+              fetchedAt: 0,
+            } as any)
+          : undefined,
+    });
+
+    afterEach(() => {
+      setAiConfigRuntime(null);
+    });
+
+    it('开关开启且未显式指定版本：默认 v8 / correctness-v4', async () => {
+      setAiConfigRuntime(switchEntry(true));
+      const { service, chainInvoke } = makeService({ repeatsEnv: 1 });
+      const result = await service.judge({
+        question: '退款多久到账？',
+        answer: '3–5 个工作日。',
+        requiredFacts: [
+          {
+            factId: 'refund_timing',
+            factText: '退款审核通过后 3–5 个工作日到账',
+          },
+        ],
+      });
+      expect(chainInvoke).toHaveBeenCalledTimes(1);
+      expect(result.judgeSpecVersion).toBe('v8');
+      expect(result.judgePromptVersion).toBe('correctness-v4');
+    });
+
+    it('开关关闭且未显式指定版本：仍默认 v7 / correctness-v3', async () => {
+      setAiConfigRuntime(switchEntry(false));
+      const { service } = makeService({ repeatsEnv: 1 });
+      const result = await service.judge({
+        question: '退款多久到账？',
+        answer: '3–5 个工作日。',
+        expectedAnswer: '退款审核通过后 3–5 个工作日到账。',
+      });
+      expect(result.judgeSpecVersion).toBe('v7');
+      expect(result.judgePromptVersion).toBe(CORRECTNESS_V3_PROMPT_VERSION);
+    });
+
+    it('显式请求版本优先于开关默认值', async () => {
+      setAiConfigRuntime(switchEntry(true));
+      const { service } = makeService({ repeatsEnv: 1 });
+      const result = await service.judge({
+        question: '退款多久到账？',
+        answer: '3–5 个工作日。',
+        expectedAnswer: '退款审核通过后 3–5 个工作日到账。',
+        judgeSpecVersion: 'v6',
+      });
+      expect(result.judgeSpecVersion).toBe('v6');
+    });
+  });
+
   describe('v7 KB 唯一权威正确性（默认口径，兼容 v6）', () => {
     it('默认 v7 装配 golden/cited 角色证据并按 correctness-v3 调用', async () => {
       const { service, rag, chainInvoke } = makeService({
@@ -1379,6 +1444,63 @@ describe('RagFaithfulnessService', () => {
       expect(result.faithful).toBeNull();
       expect(result.missingFactIds).toEqual(['refund_timing']);
       expect(result.judgeSuccessfulAttempts).toBe(1);
+    });
+
+    it('v8 契约事实 + KB 证据装配：golden 不可用仍 evidence_unavailable，零模型调用', async () => {
+      const { service, chainInvoke } = makeService({
+        spec: 'v8',
+        repeatsEnv: 1,
+      });
+
+      const result = await service.judge({
+        question: 'q',
+        answer: 'a',
+        requiredFacts: [
+          { factId: 'refund_timing', factText: '3–5 个工作日', sourceRefs: [] },
+        ],
+        expectedDocIds: ['missing-golden'],
+        citedDocIds: ['some-cited'],
+      });
+
+      expect(chainInvoke).not.toHaveBeenCalled();
+      expect(result.faithful).toBeNull();
+      expect(result.errorKind).toBe('evidence_unavailable');
+      expect(result.error).toBe('golden_evidence_unavailable');
+      expect(result.judgeSpecVersion).toBe('v8');
+      expect(result.judgePromptVersion).toBe('correctness-v4');
+      expect(result.referenceKind).toBe('required_facts');
+      expect(result.evidenceRoles).toEqual({ golden: 0, cited: 0 });
+    });
+
+    it('v8 无 golden 请求时只送 cited 精确 chunk，缺失只计数不阻断', async () => {
+      const { service, chainInvoke } = makeService({
+        spec: 'v8',
+        repeatsEnv: 1,
+        chunksById: {
+          c1: [{ docId: 'refund', chunkId: 'c1', content: '精确 chunk' }],
+        },
+      });
+
+      const result = await service.judge({
+        question: 'q',
+        answer: 'a',
+        requiredFacts: [
+          { factId: 'refund_timing', factText: '3–5 个工作日', sourceRefs: [] },
+        ],
+        citedChunkIds: ['c1', 'c-missing'],
+      });
+
+      expect(chainInvoke).toHaveBeenCalledTimes(1);
+      const input = chainInvoke.mock.calls[0][0] as { input: string };
+      expect(input.input).toContain('REQUIRED_FACTS:');
+      expect(input.input).not.toContain('EXPECTED_ANSWER:');
+      expect(input.input).not.toContain('REFERENCE_SOURCES:');
+      expect(input.input).toContain('CITED_SOURCES:');
+      expect(input.input).toContain('[CITED docId=refund chunkId=c1]');
+      expect(result.evidenceRoles).toEqual({ golden: 0, cited: 1 });
+      expect(result.missingCitedSources).toBe(1);
+      expect(result.referenceKind).toBe('required_facts');
+      expect(result.judgePromptVersion).toBe('correctness-v4');
     });
 
     it('v8 reference_gap 保留 gapFactIds，不算回答错误', async () => {
