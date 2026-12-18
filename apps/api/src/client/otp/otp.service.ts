@@ -110,20 +110,29 @@ export class OtpService {
     });
 
     try {
-      await this.sms.send(p, code);
+      const result = await this.sms.send(p, code);
+      await this.prisma.smsVerificationCode.update({
+        where: { id: record.id },
+        data: {
+          sendStatus: SEND_STATUS.SENT,
+          smsProvider: result?.provider ?? null,
+          smsMessageId: result?.messageId ?? null,
+          sendResult: result?.status ?? null,
+        },
+      });
     } catch (err) {
       // 发送失败：如实记录，不假装成功
       await this.prisma.smsVerificationCode.update({
         where: { id: record.id },
-        data: { sendStatus: SEND_STATUS.FAILED },
+        data: {
+          sendStatus: SEND_STATUS.FAILED,
+          sendResult: String(
+            err instanceof Error ? err.message : (err ?? 'unknown'),
+          ).slice(0, 200),
+        },
       });
       throw err;
     }
-
-    await this.prisma.smsVerificationCode.update({
-      where: { id: record.id },
-      data: { sendStatus: SEND_STATUS.SENT },
-    });
 
     if (useFixedCode) {
       return { devCode: code, fixed: true };

@@ -42,6 +42,43 @@ describe('SMS provider 选择', () => {
       }),
     ).toBe('fixed');
   });
+
+  it('SMS_PROVIDER=semaphore → semaphore（生产允许）', () => {
+    expect(
+      resolveSmsProviderKind({
+        NODE_ENV: 'production',
+        SMS_PROVIDER: 'semaphore',
+      }),
+    ).toBe('semaphore');
+  });
+
+  it('SMS_PROVIDER=semaphore 与 OTP_PROVIDER=fixed 冲突 → 启动失败', () => {
+    expect(() =>
+      resolveSmsProviderKind({
+        NODE_ENV: 'production',
+        SMS_PROVIDER: 'semaphore',
+        OTP_PROVIDER: 'fixed',
+      }),
+    ).toThrow(/cannot be combined/);
+  });
+
+  it('SMS_PROVIDER=console 在生产被拒绝', () => {
+    expect(() =>
+      resolveSmsProviderKind({
+        NODE_ENV: 'production',
+        SMS_PROVIDER: 'console',
+      }),
+    ).toThrow(/not allowed in production/);
+  });
+
+  it('未知 SMS_PROVIDER → 启动失败', () => {
+    expect(() =>
+      resolveSmsProviderKind({
+        NODE_ENV: 'production',
+        SMS_PROVIDER: 'twilio',
+      }),
+    ).toThrow(/Unsupported SMS_PROVIDER/);
+  });
 });
 
 describe('OtpService · 固定验证码模式', () => {
@@ -66,7 +103,11 @@ describe('OtpService · 固定验证码模式', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
-    const sms = { send: jest.fn().mockResolvedValue(undefined) };
+    const sms = {
+      send: jest
+        .fn()
+        .mockResolvedValue({ provider: 'fixed', status: 'logged' }),
+    };
     const config = {
       get: jest.fn((key: string) => process.env[key]),
     };

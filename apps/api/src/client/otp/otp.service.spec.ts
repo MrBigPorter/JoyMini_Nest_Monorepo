@@ -11,7 +11,13 @@ function makeService(configValues: Record<string, string | undefined> = {}) {
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
   };
-  const sms = { send: jest.fn(async () => undefined) };
+  const sms = {
+    send: jest.fn(async () => ({
+      provider: 'test',
+      messageId: 'msg-1',
+      status: 'Pending',
+    })),
+  };
   const config = {
     get: jest.fn((key: string) => configValues[key]),
   };
@@ -59,7 +65,29 @@ describe('OtpService.request · 尝试预算', () => {
 
     expect(prisma.smsVerificationCode.update).toHaveBeenCalledWith({
       where: { id: 'rec-1' },
-      data: { sendStatus: SEND_STATUS.FAILED },
+      data: {
+        sendStatus: SEND_STATUS.FAILED,
+        sendResult: 'sms down',
+      },
+    });
+  });
+
+  it('发送成功时记录供应商、消息 ID 与受理状态', async () => {
+    const { service, prisma } = makeService();
+
+    await service.request({
+      phone: '09171234567',
+      codeType: CODE_TYPE.WITHDRAW,
+    });
+
+    expect(prisma.smsVerificationCode.update).toHaveBeenCalledWith({
+      where: { id: 'rec-1' },
+      data: {
+        sendStatus: SEND_STATUS.SENT,
+        smsProvider: 'test',
+        smsMessageId: 'msg-1',
+        sendResult: 'Pending',
+      },
     });
   });
 });
