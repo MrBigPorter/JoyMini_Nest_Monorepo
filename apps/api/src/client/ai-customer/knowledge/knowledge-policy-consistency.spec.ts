@@ -285,6 +285,7 @@ describe('订单与售后政策接地（P4b）', () => {
   const orderTroubleshooting = readKnowledgeDoc(
     'order/order-troubleshooting.en.md',
   );
+  const contactSupport = readKnowledgeDoc('common/contact-support.en.md');
   const orderDocs = [
     orderManagement,
     refundPolicy,
@@ -332,6 +333,10 @@ describe('订单与售后政策接地（P4b）', () => {
     expect(orderTroubleshooting).toContain('order-management.en.md');
     expect(orderTroubleshooting).toContain('refund-policy.en.md');
     expect(orderTroubleshooting).toContain('return-shipping-faq.en.md');
+    expect(contactSupport).not.toMatch(/My Orders → Cancel/i);
+    expect(contactSupport).toMatch(
+      /Cancel order \| No self-service cancel.*contact support/i,
+    );
   });
 
   it('订单售后文档不写死未实现承诺、固定时效或动态数值', () => {

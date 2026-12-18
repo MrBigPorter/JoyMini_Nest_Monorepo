@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { StringOutputParser } from '@langchain/core/output_parsers';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
 import {
@@ -55,8 +56,9 @@ const COVERAGE_CHECK_PROMPT = ChatPromptTemplate.fromMessages([
       '- "not_covered": the draft answer omits the fact, contradicts it, or only vaguely hints at it.',
       'Evaluate each fact independently.',
       'The draft answer may include additional facts supported by the knowledge base; extra facts are allowed and MUST NOT affect coverage.',
-      'Output ONLY valid JSON with this exact shape, and include every factId exactly once:',
-      '{{"verdicts":[{{"factId":"<factId>","status":"covered"|"not_covered"}}]}}',
+      'Output ONLY valid JSON with this exact shape, and include every short fact label exactly once:',
+      '{{"verdicts":[{{"factId":"F1","status":"covered"|"not_covered"}}]}}',
+      'Use the bracketed short label (e.g. F1, F2) from the Required Facts Plan as factId; do NOT copy any long identifier.',
       'No markdown, no code fences, no explanation.',
     ].join('\n'),
   ],
@@ -71,6 +73,7 @@ const COVERAGE_CHECK_PROMPT = ChatPromptTemplate.fromMessages([
       '',
       '## Draft Answer',
       '{answer}',
+      '{retryDirective}',
     ].join('\n'),
   ],
 ]);
@@ -98,6 +101,43 @@ function expectedFactIds(
     return plan.factIds;
   }
   return (plan.facts ?? []).map((fact: AnswerPlanFact) => fact.factId);
+}
+
+interface CoverageFactAlias {
+  alias: string;
+  factId: string;
+  fact?: AnswerPlanFact;
+}
+
+/**
+ * 校验器提示词中的短别名（F1、F2…），避免模型抄写 64 位 factId 出错。
+ * 解析时再映射回真实 factId，对外结果结构保持不变。
+ */
+export function buildCoverageFactAliases(
+  plan: Pick<AnswerPlan, 'factIds' | 'facts'>,
+): CoverageFactAlias[] {
+  const factsById = new Map(
+    (plan.facts ?? []).map((fact) => [fact.factId, fact]),
+  );
+  return expectedFactIds(plan).map((factId, index) => ({
+    alias: `F${index + 1}`,
+    factId,
+    fact: factsById.get(factId),
+  }));
+}
+
+export function renderCoverageFactsWithAliases(
+  plan: Pick<AnswerPlan, 'factIds' | 'facts'>,
+): string {
+  return buildCoverageFactAliases(plan)
+    .map(({ alias, fact }) => {
+      if (!fact) return `- [${alias}]`;
+      return (
+        `- [${alias}] Condition: ${fact.condition} | Conclusion: ${fact.conclusion}` +
+        (fact.sourceSectionPath ? ` | section: ${fact.sourceSectionPath}` : '')
+      );
+    })
+    .join('\n');
 }
 
 /**
@@ -132,6 +172,9 @@ export function parseCoverageCheckOutput(
   }
 
   const expectedSet = new Set(expected);
+  const aliasToFactId = new Map(
+    buildCoverageFactAliases(plan).map((entry) => [entry.alias, entry.factId]),
+  );
   const statusByFactId = new Map<string, CoverageFactStatus>();
 
   for (const item of verdictsRaw) {
@@ -145,7 +188,10 @@ export function parseCoverageCheckOutput(
     if (typeof factId !== 'string' || !factId.trim()) {
       return { ok: false, reason: 'verdict factId must be a non-empty string' };
     }
-    if (!expectedSet.has(factId)) {
+    const resolvedFactId =
+      aliasToFactId.get(factId) ??
+      (expectedSet.has(factId) ? factId : undefined);
+    if (!resolvedFactId) {
       return { ok: false, reason: `unknown factId: ${factId}` };
     }
     if (status !== 'covered' && status !== 'not_covered') {
@@ -154,10 +200,10 @@ export function parseCoverageCheckOutput(
         reason: `invalid status for ${factId}: ${String(status)}`,
       };
     }
-    if (statusByFactId.has(factId)) {
+    if (statusByFactId.has(resolvedFactId)) {
       return { ok: false, reason: `duplicate factId: ${factId}` };
     }
-    statusByFactId.set(factId, status);
+    statusByFactId.set(resolvedFactId, status);
   }
 
   for (const factId of expected) {
@@ -236,6 +282,7 @@ export interface CoverageCheckModelInput {
   requiredFacts: string;
   question: string;
   answer: string;
+  retryDirective?: string;
 }
 
 export interface CoverageRepairModelInput {
@@ -360,6 +407,7 @@ export function buildAnswerPlanTurnMetadata(
 }
 
 export class CoverageGateService {
+  private readonly logger = new Logger(CoverageGateService.name);
   private readonly runModel: (
     input: CoverageCheckModelInput,
   ) => Promise<string>;
@@ -399,19 +447,35 @@ export class CoverageGateService {
     question: string;
     answer: string;
   }): Promise<CoverageCheckResult> {
-    const raw = await this.runModel({
-      requiredFacts: renderCoverageFacts(input.plan),
-      question: input.question,
-      answer: input.answer,
-    });
-    const parsed = parseCoverageCheckOutput(raw, input.plan);
-    if (!parsed.ok) {
-      throw new CoverageCheckError(
-        'malformed_output',
-        `coverage checker returned malformed output: ${parsed.reason}`,
+    const requiredFacts = renderCoverageFactsWithAliases(input.plan);
+    const retryDirective =
+      'Your previous output was not valid JSON. Return ONLY the strict JSON object described above, with every short fact label exactly once and no extra text.';
+    let lastReason = 'unknown parse failure';
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const raw = await this.runModel({
+        requiredFacts,
+        question: input.question,
+        answer: input.answer,
+        retryDirective: attempt === 0 ? '' : retryDirective,
+      });
+      const parsed = parseCoverageCheckOutput(raw, input.plan);
+      if (parsed.ok) return parsed.result;
+      lastReason = parsed.reason;
+      const rawText = String(raw ?? '');
+      const snippet =
+        rawText.length > 500
+          ? `${rawText.slice(0, 500)}…(len=${rawText.length})`
+          : rawText;
+      this.logger.warn(
+        `coverage checker malformed output (attempt ${attempt + 1}/2): ${parsed.reason}; expectedFacts=${expectedFactIds(input.plan).length}; raw=${JSON.stringify(snippet)}`,
       );
     }
-    return parsed.result;
+
+    throw new CoverageCheckError(
+      'malformed_output',
+      `coverage checker returned malformed output: ${lastReason}`,
+    );
   }
 
   async repairMissingFacts(input: {

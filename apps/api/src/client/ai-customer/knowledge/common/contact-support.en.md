@@ -39,7 +39,7 @@ When contacting support, please have the following ready:
 | Issue | Where to Go |
 |:------|:------------|
 | Track order | My Orders → Select order |
-| Cancel order | My Orders → Cancel (before shipped) |
+| Cancel order | No self-service cancel in the App; contact support with your order number |
 | Request return | My Orders → Request Return |
 | Change address | My Orders → Edit Address (before shipped) |
 | Reset password | Login → Forgot Password |

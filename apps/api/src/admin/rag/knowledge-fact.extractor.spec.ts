@@ -138,6 +138,46 @@ describe('KnowledgeFactExtractor', () => {
     });
   });
 
+  it('接受单个 chunk 超过 12 条原子事实', async () => {
+    const facts = Array.from({ length: 13 }, (_, index) => ({
+      condition: `status ${index + 1}`,
+      conclusion: `status ${index + 1} means value ${index + 1}`,
+      sourceChunkId: 'c1',
+    }));
+    const extractor = new KnowledgeFactExtractor({
+      generateText: jest.fn().mockResolvedValue(JSON.stringify({ facts })),
+    } as never);
+    const result = await extractor.extract(chunks);
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.facts.length).toBe(13);
+  });
+
+  it('批次解析失败时重试一次并在有效输出后成功', async () => {
+    const generateText = jest
+      .fn()
+      .mockResolvedValueOnce('{"facts": [{"condition":"cut')
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          facts: [
+            {
+              condition: 'bank withdrawal',
+              conclusion: 'fee is 15 PHP',
+              sourceChunkId: 'c1',
+            },
+          ],
+        }),
+      );
+    const extractor = new KnowledgeFactExtractor({
+      generateText,
+    } as never);
+    const result = await extractor.extract(chunks);
+    expect(result.ok).toBe(true);
+    expect(generateText).toHaveBeenCalledTimes(2);
+    expect(generateText.mock.calls[0][1]).toMatchObject({
+      maxOutputTokens: 4096,
+    });
+  });
+
   it('超长 chunk 不截断，直接失败并说明原因', () => {
     const planned = planFactBatches([
       { ...chunks[0], content: 'x'.repeat(9000) },

@@ -68,6 +68,26 @@ describe('parseCoverageCheckOutput', () => {
     expect(parsed.ok).toBe(false);
   });
 
+  it('接受校验器短别名并映射回真实 factId', () => {
+    const parsed = parseCoverageCheckOutput(
+      JSON.stringify({
+        verdicts: [
+          { factId: 'F2', status: 'not_covered' },
+          { factId: 'F1', status: 'covered' },
+        ],
+      }),
+      PLAN,
+    );
+
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.result.verdicts).toEqual([
+      { factId: 'f-refund-time', status: 'covered' },
+      { factId: 'f-refund-fee', status: 'not_covered' },
+    ]);
+    expect(parsed.result.missingFactIds).toEqual(['f-refund-fee']);
+  });
+
   it('拒绝缺失、未知、重复与非法状态的判定', () => {
     expect(
       parseCoverageCheckOutput(
@@ -143,11 +163,75 @@ describe('CoverageGateService', () => {
     });
     expect(runModel).toHaveBeenCalledTimes(1);
     const input = runModel.mock.calls[0][0];
-    expect(input.requiredFacts).toContain('[f-refund-time]');
+    expect(input.requiredFacts).toContain('[F1] Condition: 退款审核通过后');
+    expect(input.requiredFacts).toContain('[F2] Condition: 银行转账退款');
+    expect(input.requiredFacts).not.toContain('f-refund-time');
     expect(input.requiredFacts).toContain('退款审核通过后');
     expect(input.requiredFacts).toContain('1-3 个工作日原路退回');
     expect(input.question).toBe('退款多久到账，手续费多少？');
     expect(input.answer).toContain('手续费为 0');
+  });
+
+  it('长 factId 不进入校验提示词，短别名结果仍返回真实 factId', async () => {
+    const longIds = ['a'.repeat(64), 'b'.repeat(64)];
+    const longPlan: Pick<AnswerPlan, 'factIds' | 'facts'> = {
+      factIds: longIds,
+      facts: PLAN.facts.map((fact, index) => ({
+        ...fact,
+        factId: longIds[index],
+      })),
+    };
+    const runModel = jest.fn(async (_input: CoverageCheckModelInput) =>
+      JSON.stringify({
+        verdicts: [
+          { factId: 'F1', status: 'covered' },
+          { factId: 'F2', status: 'not_covered' },
+        ],
+      }),
+    );
+    const service = new CoverageGateService(llmConfig, { runModel });
+
+    const result = await service.check({
+      plan: longPlan,
+      question: '退款多久到账，手续费多少？',
+      answer: '退款审核通过后 1-3 个工作日原路退回。',
+    });
+
+    expect(runModel.mock.calls[0][0].requiredFacts).toContain('[F1]');
+    expect(runModel.mock.calls[0][0].requiredFacts).not.toContain(longIds[0]);
+    expect(result.verdicts).toEqual([
+      { factId: longIds[0], status: 'covered' },
+      { factId: longIds[1], status: 'not_covered' },
+    ]);
+    expect(result.missingFactIds).toEqual([longIds[1]]);
+  });
+
+  it('首次畸形输出时重试一次，重试成功则返回结果', async () => {
+    const runModel = jest
+      .fn()
+      .mockResolvedValueOnce('not valid json')
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          verdicts: [
+            { factId: 'F1', status: 'covered' },
+            { factId: 'F2', status: 'covered' },
+          ],
+        }),
+      );
+    const service = new CoverageGateService(llmConfig, { runModel });
+
+    const result = await service.check({
+      plan: PLAN,
+      question: '退款多久到账，手续费多少？',
+      answer: '退款审核通过后 1-3 个工作日原路退回，银行转账退款手续费为 0。',
+    });
+
+    expect(runModel).toHaveBeenCalledTimes(2);
+    expect(runModel.mock.calls[0][0].retryDirective).toBe('');
+    expect(runModel.mock.calls[1][0].retryDirective).toContain(
+      'not valid JSON',
+    );
+    expect(result.missingFactIds).toEqual([]);
   });
 
   it('部分缺失：missingFactIds 只列未覆盖的 factId', async () => {
@@ -188,6 +272,7 @@ describe('CoverageGateService', () => {
       name: 'CoverageCheckError',
       code: 'malformed_output',
     });
+    expect(runModel).toHaveBeenCalledTimes(2);
 
     try {
       await service.check({
