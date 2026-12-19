@@ -170,3 +170,52 @@ test("toExternalResult：缺参照记 missing_reference，不进准确率与判�
   assert.equal(summary.judgeErrorRate, 0.2);
   assert.equal(summary.coverage, 0.5);
 });
+
+test("toExternalResult 上送检索证据，供知识质量有效性采集", () => {
+  const result = toExternalResult(
+    knowledgeItem({
+      rounds: [
+        {
+          latencyMs: 120,
+          reply: {
+            sources: [
+              {
+                chunkId: "chunk-1",
+                documentId: "doc-1",
+                docId: "refund-policy",
+                title: "退款政策",
+                domain: "order",
+                score: 0.91234,
+              },
+            ],
+          },
+        },
+      ],
+      judge: {
+        goldenAgreement: { faithful: true, reason: "ok" },
+        grounding: { kind: "kb", ragSourceCount: 2 },
+      },
+    }),
+  );
+
+  assert.deepEqual(result.retrievalEvidence, {
+    attempted: true,
+    skipReason: null,
+    timedOut: false,
+    hitCount: 2,
+    chunks: [
+      {
+        chunkId: "chunk-1",
+        documentId: "doc-1",
+        title: "退款政策",
+        domain: "order",
+        score: 0.9123,
+      },
+    ],
+  });
+});
+
+test("没有 reply 的知识用例不上送检索证据", () => {
+  const result = toExternalResult(knowledgeItem());
+  assert.equal("retrievalEvidence" in result, false);
+});

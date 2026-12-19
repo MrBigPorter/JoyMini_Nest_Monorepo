@@ -58,6 +58,7 @@ import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retri
 import { CorpusFingerprintService } from '@api/common/knowledge/corpus-fingerprint.service';
 import { KnowledgeFactService } from './knowledge-fact.service';
 import { RagFaithfulnessService } from './rag-faithfulness.service';
+import { ReviewQualityDto } from './dto/review-quality.dto';
 import {
   RagDocResponseDto,
   RagDocListResponseDto,
@@ -176,6 +177,39 @@ export class RagController {
   @ApiOperation({ summary: 'Get quality statistics overview' })
   async getQualityStats() {
     return this.ragService.getQualityStats();
+  }
+
+  @Post(':id/quality/recompute')
+  @HttpCode(HttpStatus.OK)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_QUALITY_RECOMPUTE,
+    targetParam: 'id',
+  })
+  @ApiOperation({ summary: 'Recompute parse quality checks for current document' })
+  async recomputeQuality(
+    @Param('id') id: string,
+    @CurrentUserId() actorId?: string,
+  ) {
+    return this.ragService.recomputeQuality(id, actorId);
+  }
+
+  @Post(':id/quality/review')
+  @HttpCode(HttpStatus.OK)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_QUALITY_REVIEW,
+    targetParam: 'id',
+  })
+  @ApiOperation({ summary: 'Mark current document version as quality-reviewed' })
+  async reviewQuality(
+    @Param('id') id: string,
+    @Body() dto: ReviewQualityDto,
+    @CurrentUserId() actorId?: string,
+  ) {
+    return this.ragService.reviewQuality(id, actorId, dto?.note);
   }
 
   @Get('meta/domains')

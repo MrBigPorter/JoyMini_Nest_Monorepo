@@ -74,12 +74,44 @@ export class TraceService {
     if (!Number.isFinite(days) || days <= 0) return;
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     try {
+      // 评测结果通过 traceId 回链 trace（无外键）：仍在被引用的 trace 不能删，
+      // 否则评测详情里的链路入口会悬空。其他 trace 正常按保留期清理。
+      const referenced = await this.prisma.aiEvalResult
+        .findMany({
+          where: { traceId: { not: null } },
+          select: { traceId: true },
+          distinct: ['traceId'],
+        })
+        .catch(() => [] as Array<{ traceId: string | null }>);
+      const keepTraceIds = (Array.isArray(referenced) ? referenced : [])
+        .map((row) => row?.traceId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
       // 只清理链路上的 LLM 分数；HUMAN 分数是运营记录，长期保留。
       const scores = await this.prisma.aiScore.deleteMany({
-        where: { createdAt: { lt: cutoff }, source: 'LLM' },
+        where:
+          keepTraceIds.length > 0
+            ? {
+                createdAt: { lt: cutoff },
+                source: 'LLM',
+                OR: [
+                  { traceId: null },
+                  { traceId: { notIn: keepTraceIds } },
+                ],
+              }
+            : { createdAt: { lt: cutoff }, source: 'LLM' },
       });
       const traces = await this.prisma.aiTrace.deleteMany({
-        where: { createdAt: { lt: cutoff } },
+        where:
+          keepTraceIds.length > 0
+            ? {
+                createdAt: { lt: cutoff },
+                OR: [
+                  { source: { not: 'evaluation' } },
+                  { id: { notIn: keepTraceIds } },
+                ],
+              }
+            : { createdAt: { lt: cutoff } },
       });
       if (scores.count > 0 || traces.count > 0) {
         this.logger.log(

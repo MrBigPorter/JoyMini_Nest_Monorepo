@@ -265,6 +265,55 @@ export class ExternalJudgeAttemptDto {
   gapFactIds?: string[];
 }
 
+/** 外部运行回传的检索证据：只存归因元数据，不存正文。 */
+export class ExternalRetrievalEvidenceChunkDto {
+  @IsString()
+  @MaxLength(64)
+  chunkId!: string;
+
+  @IsString()
+  @MaxLength(64)
+  documentId!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  title?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  domain?: string;
+
+  @IsNumber()
+  score!: number;
+}
+
+export class ExternalRetrievalEvidenceDto {
+  @IsBoolean()
+  attempted!: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  skipReason?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  timedOut?: boolean;
+
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  hitCount!: number;
+
+  @IsArray()
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => ExternalRetrievalEvidenceChunkDto)
+  chunks!: ExternalRetrievalEvidenceChunkDto[];
+}
+
 export class ExternalEvalResultDto {
   /** 快照中声明的 caseId（不是数据库主键） */
   @IsString()
@@ -345,6 +394,15 @@ export class ExternalEvalResultDto {
   @IsInt()
   @Min(0)
   latencyMs?: number;
+
+  /**
+   * 本轮回答的检索证据（来源列表/是否检索），供知识质量有效性采集。
+   * 旧客户端不传即不落库；没有证据的用例不进入有效性分母。
+   */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ExternalRetrievalEvidenceDto)
+  retrievalEvidence?: ExternalRetrievalEvidenceDto;
 }
 
 export class IngestExternalResultsDto {

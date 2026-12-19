@@ -282,10 +282,47 @@ function attemptsOf(item) {
   };
 }
 
+const RETRIEVAL_EVIDENCE_KINDS = new Set(["knowledge", "negative", "multi"]);
+const MAX_RETRIEVAL_EVIDENCE_CHUNKS = 10;
+
+/**
+ * 把本轮的检索现场压成检索证据随结果上送：
+ * 知识质量页据此统计检索命中（前 3 条来源）与引用正确（引用来源），
+ * 没有证据的用例不进分母。只存归因元数据，不存正文。
+ */
+export function retrievalEvidenceOf(item) {
+  if (!RETRIEVAL_EVIDENCE_KINDS.has(item?.kind)) return null;
+  const last = lastRound(item);
+  if (!last?.reply) return null;
+  const sources = Array.isArray(last.reply.sources) ? last.reply.sources : [];
+  const ragSourceCount = Number(item?.judge?.grounding?.ragSourceCount);
+  const hitCount =
+    Number.isFinite(ragSourceCount) && ragSourceCount > 0
+      ? Math.max(ragSourceCount, sources.length)
+      : sources.length;
+  return {
+    attempted: true,
+    skipReason: null,
+    timedOut: false,
+    hitCount,
+    chunks: sources.slice(0, MAX_RETRIEVAL_EVIDENCE_CHUNKS).map((source) => {
+      const score = Number(source?.score);
+      return {
+        chunkId: String(source?.chunkId ?? ""),
+        documentId: String(source?.documentId ?? source?.docId ?? ""),
+        title: String(source?.title ?? ""),
+        domain: String(source?.domain ?? ""),
+        score: Number.isFinite(score) ? Number(score.toFixed(4)) : 0,
+      };
+    }),
+  };
+}
+
 export function toExternalResult(item) {
   const last = lastRound(item);
   const grounding =
     item?.judge?.grounding?.kind ?? item?.grounding?.kind ?? "unknown";
+  const retrievalEvidence = retrievalEvidenceOf(item);
   const base = {
     caseId: item.id,
     grounding,
@@ -295,6 +332,7 @@ export function toExternalResult(item) {
       ? { latencyMs: Math.max(0, Math.round(last.latencyMs)) }
       : {}),
     ...agreementOf(item),
+    ...(retrievalEvidence ? { retrievalEvidence } : {}),
   };
 
   if (item.status === "skipped") {

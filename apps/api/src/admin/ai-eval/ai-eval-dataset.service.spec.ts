@@ -424,8 +424,15 @@ describe('AiEvalDatasetService', () => {
       expect.any(String),
       false,
       expect.stringContaining('eval-run-1-c1'),
-      // 用量采集器随调用传入（task 5.1 / 5.2）。
-      { usageCollector: expect.objectContaining({ role: 'chat' }) },
+      // 用量采集器与评测 trace 上下文随调用传入。
+      {
+        usageCollector: expect.objectContaining({ role: 'chat' }),
+        trace: {
+          conversationId: expect.stringContaining('eval-run-1-c1'),
+          source: 'evaluation',
+          metadata: { evalRunId: 'run-1', evalCaseId: 'c1' },
+        },
+      },
     );
     expect(judge.judge).toHaveBeenCalledWith({
       question: '怎么退款',
@@ -440,6 +447,25 @@ describe('AiEvalDatasetService', () => {
       mode: 'LIVE',
       total: 1,
       solved: 1,
+    });
+  });
+
+  it('LIVE 把 testChat 返回的 traceId 写进结果与 AiScore', async () => {
+    const { service, prisma, judge, aiCustomer } = makeService();
+    const cases = [makeCase('c1', '怎么退款', '旧的历史回答')];
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeRun('LIVE', cases));
+    aiCustomer.testChat.mockResolvedValue({
+      agentOutput: '实时回答：请点申请退款',
+      traceId: 'trace-eval-1',
+    });
+    judge.judge.mockResolvedValue(verdictOf('solved'));
+
+    await (service as any).executeRun('run-1');
+
+    const result = prisma.aiEvalResult.create.mock.calls[0][0].data;
+    expect(result.traceId).toBe('trace-eval-1');
+    expect(prisma.aiScore.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ traceId: 'trace-eval-1' }),
     });
   });
 
@@ -486,6 +512,22 @@ describe('AiEvalDatasetService', () => {
     expect(JSON.stringify(result.retrievalEvidence)).not.toContain(
       '正文预览不应落进证据',
     );
+  });
+
+  it('LIVE 失败且 testChat 已落 trace 时结果仍回链 traceId', async () => {
+    const { service, prisma, aiCustomer } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      makeRun('LIVE', [makeCase('c1', '会失败的问题', '历史回答')]),
+    );
+    const err = new Error('provider down') as Error & { traceId?: string };
+    err.traceId = 'trace-live-error-1';
+    aiCustomer.testChat.mockRejectedValue(err);
+
+    await (service as any).executeRun('run-1');
+
+    const result = prisma.aiEvalResult.create.mock.calls[0][0].data;
+    expect(result.verdict).toBeNull();
+    expect(result.traceId).toBe('trace-live-error-1');
   });
 
   it('LIVE 单条执行失败单独记账，不污染回答准确性', async () => {

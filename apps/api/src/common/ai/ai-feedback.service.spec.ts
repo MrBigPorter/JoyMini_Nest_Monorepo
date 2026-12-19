@@ -319,7 +319,7 @@ describe('AiFeedbackService（ai-quality-loop 4.x）', () => {
     expect(result.list[0].transferReason).toBe('explicit_request');
   });
 
-  it('列表上下文：Prisma 调用次数与页大小无关且 ≤5', async () => {
+  it('列表上下文：Prisma 调用次数与页大小无关且 ≤6（含流量口径 1 次）', async () => {
     const { service, prisma } = createService();
     const rowsFor = (count: number) =>
       Array.from({ length: count }, (_, index) => ({
@@ -341,9 +341,130 @@ describe('AiFeedbackService（ai-quality-loop 4.x）', () => {
     await service.list({ page: 1, pageSize: 100 });
     const hundredRowsCalls = prismaCallCount(prisma) - before;
 
-    expect(tenRowsCalls).toBeLessThanOrEqual(5);
+    expect(tenRowsCalls).toBeLessThanOrEqual(6);
     expect(hundredRowsCalls).toBe(tenRowsCalls);
     expect(prisma.$queryRawUnsafe).toHaveBeenCalledTimes(2);
+  });
+
+  it('默认流量口径 business：排除 acceptance 会话的反馈', async () => {
+    const { service, prisma } = createService();
+    prisma.conversation.findMany.mockResolvedValueOnce([
+      { id: 'conv-accept-1' },
+    ]);
+
+    await service.list({ page: 1, pageSize: 20 });
+
+    expect(prisma.conversation.findMany).toHaveBeenCalledWith({
+      where: {
+        aiMetadata: {
+          path: ['trafficSource'],
+          equals: 'e2e_acceptance_v1',
+        },
+      },
+      select: { id: true },
+    });
+    const where = prisma.aiAnswerFeedback.findMany.mock.calls[0][0].where;
+    expect(where.conversationId).toEqual({
+      notIn: ['conv-accept-1'],
+    });
+  });
+
+  it('traffic=all 不做会话过滤，traffic=acceptance/sim/real 各自过滤正确', async () => {
+    {
+      const { service, prisma } = createService();
+      await service.list({ traffic: 'all' });
+      expect(prisma.conversation.findMany).not.toHaveBeenCalled();
+      expect(
+        prisma.aiAnswerFeedback.findMany.mock.calls[0][0].where.conversationId,
+      ).toBeUndefined();
+    }
+    {
+      const { service, prisma } = createService();
+      prisma.conversation.findMany.mockResolvedValueOnce([
+        { id: 'conv-accept-1' },
+      ]);
+      await service.list({ traffic: 'acceptance' });
+      expect(
+        prisma.aiAnswerFeedback.findMany.mock.calls[0][0].where.conversationId,
+      ).toEqual({ in: ['conv-accept-1'] });
+    }
+    {
+      const { service, prisma } = createService();
+      prisma.conversation.findMany.mockResolvedValueOnce([{ id: 'conv-sim-1' }]);
+      await service.list({ traffic: 'sim' });
+      expect(prisma.conversation.findMany).toHaveBeenCalledWith({
+        where: {
+          aiMetadata: {
+            path: ['trafficSource'],
+            equals: 'simulation_support_v1',
+          },
+        },
+        select: { id: true },
+      });
+      expect(
+        prisma.aiAnswerFeedback.findMany.mock.calls[0][0].where.conversationId,
+      ).toEqual({ in: ['conv-sim-1'] });
+    }
+    {
+      const { service, prisma } = createService();
+      prisma.conversation.findMany.mockResolvedValueOnce([
+        { id: 'conv-sim-1' },
+        { id: 'conv-accept-1' },
+      ]);
+      await service.list({ traffic: 'real' });
+      const trafficCall = prisma.conversation.findMany.mock.calls[0][0];
+      expect(trafficCall.where.OR).toHaveLength(2);
+      expect(
+        prisma.aiAnswerFeedback.findMany.mock.calls[0][0].where.conversationId,
+      ).toEqual({ notIn: ['conv-sim-1', 'conv-accept-1'] });
+    }
+  });
+
+  it('list 返回每行 trafficKind，summary 应用同一 traffic 口径', async () => {
+    const { service, prisma } = createService();
+    const row = {
+      id: 'fb-1',
+      conversationId: 'conv-1',
+      messageId: null,
+      input: null,
+      source: 'implicit',
+      createdAt: new Date('2026-12-01T00:00:00Z'),
+    };
+    prisma.aiAnswerFeedback.findMany.mockResolvedValueOnce([row]);
+    prisma.conversation.findMany
+      // 第 1 次：流量口径查询（默认 business 查 acceptance）
+      .mockResolvedValueOnce([])
+      // 第 2 次：富化页面行的会话上下文
+      .mockResolvedValueOnce([
+        {
+          id: 'conv-1',
+          transferReason: null,
+          handlerId: null,
+          aiMetadata: { trafficSource: 'simulation_support_v1' },
+        },
+      ]);
+
+    const result = await service.list({});
+
+    expect(result.traffic).toBe('business');
+    expect(result.list[0]).toMatchObject({ trafficKind: 'sim' });
+
+    const summary = await service.summary({ traffic: 'sim' });
+    expect(summary.traffic).toBe('sim');
+    // summary 的 6 个查询都带 conversationId in [sim ids]（这里 mock 返回空数组）；
+    // pending/signals 走 AND 组合，其余计数/分组直接带在顶层。
+    // 第 1 次 count 是 list 内的分页总数，summary 的计数从第 2 次开始
+    const countCalls = prisma.aiAnswerFeedback.count.mock.calls.slice(1);
+    expect(countCalls[0][0].where.conversationId).toEqual({ in: [] });
+    expect(countCalls[1][0].where.AND).toEqual(
+      expect.arrayContaining([{ conversationId: { in: [] } }]),
+    );
+    expect(countCalls[2][0].where.AND).toEqual(
+      expect.arrayContaining([{ conversationId: { in: [] } }]),
+    );
+    for (const call of prisma.aiAnswerFeedback.groupBy.mock.calls) {
+      expect(call[0].where.conversationId).toEqual({ in: [] });
+    }
   });
 
   it('summary 返回待处理与归因分布', async () => {

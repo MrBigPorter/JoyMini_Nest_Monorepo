@@ -38,6 +38,8 @@ const mockStartRun = vi.hoisted(() => vi.fn());
 const mockCancelRun = vi.hoisted(() => vi.fn());
 const mockRagSearch = vi.hoisted(() => vi.fn());
 const mockQualityStats = vi.hoisted(() => vi.fn());
+const mockRecomputeQuality = vi.hoisted(() => vi.fn());
+const mockReviewQuality = vi.hoisted(() => vi.fn());
 const mockGetChunksDiff = vi.hoisted(() => vi.fn());
 const mockCanTriage = vi.hoisted(() => vi.fn(() => true));
 const mockKbStatus = vi.hoisted(() => vi.fn());
@@ -93,6 +95,8 @@ vi.mock('@/api', () => ({
   },
   knowledgeApi: {
     qualityStats: (...args: unknown[]) => mockQualityStats(...args),
+    recomputeQuality: (...args: unknown[]) => mockRecomputeQuality(...args),
+    reviewQuality: (...args: unknown[]) => mockReviewQuality(...args),
     getChunksDiff: (...args: unknown[]) => mockGetChunksDiff(...args),
   },
 }));
@@ -104,6 +108,8 @@ vi.mock('@/api/http', () => ({
 vi.mock('@/lib/ai-ops-permissions', () => ({
   useAiOpsRole: () => mockRole.current,
   canTriageFeedback: () => mockCanTriage(),
+  canManageKnowledge: (role: string) =>
+    role === 'SUPER_ADMIN' || role === 'ADMIN',
 }));
 
 vi.mock('@/store/useAuthStore', () => ({
@@ -671,6 +677,21 @@ describe('AiQualityPage', () => {
     ).toEqual(['TODO', 'SIGNAL', 'ALL']);
   });
 
+  it('默认请求业务口径，可从 URL 切换流量口径并同时传给 summary 与 list', () => {
+    (useSearchParams as any).mockReturnValue(
+      new URLSearchParams('traffic=acceptance'),
+    );
+
+    render(<AiQualityPage />);
+
+    expect(mockGetFeedbackList).toHaveBeenCalledWith(
+      expect.objectContaining({ traffic: 'acceptance' }),
+    );
+    expect(mockGetFeedbackSummary).toHaveBeenCalledWith(
+      expect.objectContaining({ traffic: 'acceptance' }),
+    );
+  });
+
   it('does not send the ALL sentinel to the feedback list endpoint', () => {
     (useSearchParams as any).mockReturnValue(new URLSearchParams('queue=ALL'));
 
@@ -715,7 +736,10 @@ describe('AiQualityPage', () => {
     expect(mockGetFeedbackList).toHaveBeenCalledWith(
       expect.objectContaining(expected),
     );
-    expect(mockGetFeedbackSummary).toHaveBeenCalledWith(expected);
+    expect(mockGetFeedbackSummary).toHaveBeenCalledWith({
+      ...expected,
+      traffic: 'business',
+    });
   });
 
   it('KPI cards link to the matching filtered list', () => {
@@ -3590,7 +3614,7 @@ describe('AiQualityPage', () => {
     openTab('知识质量');
 
     expect(screen.getByText('文档总数')).toBeTruthy();
-    expect(screen.getByText('待复核')).toBeTruthy();
+    expect(screen.getByText('待复核文档')).toBeTruthy();
     expect(screen.getByText('优秀')).toBeTruthy();
     expect(screen.getByText('良好')).toBeTruthy();
     expect(screen.getByText('一般')).toBeTruthy();
@@ -3796,6 +3820,115 @@ describe('AiQualityPage', () => {
       expect(screen.queryByText('0%')).toBeNull();
       expect(screen.queryByText('有效性 0')).toBeNull();
       expect(screen.getByText(/检索命中与引用正确率尚未采集/)).toBeTruthy();
+    });
+
+    it('有效性已采集时展示检索命中、引用正确率与样本数', () => {
+      mockUseRequest.mockReturnValue(
+        makeUseRequest({
+          ...stats,
+          parseQuality: { collected: 0, passed: 0, failed: 0, notCollected: 1 },
+          effectiveness: {
+            status: 'collected',
+            collected: true,
+            note: '基于最近一次已完成评测（run run-1，样本 3 条）',
+            runId: 'run-1',
+            sampleCount: 3,
+            retrievalHits: 2,
+            retrievalHitRate: 0.6667,
+            citationCorrect: 1,
+            citationCorrectRate: 0.3333,
+          },
+          recentFlags: [],
+          recentUpdated: [],
+        }),
+      );
+      render(<AiQualityPage />);
+      openTab('知识质量');
+
+      expect(screen.getByText('检索命中 66.7%')).toBeTruthy();
+      expect(screen.getByText('引用正确 33.3%')).toBeTruthy();
+      expect(screen.getByText('样本 3 条')).toBeTruthy();
+      expect(screen.queryByText('未采集')).toBeNull();
+    });
+
+    it('待复核文档给有写权限的角色提供重算与标记已复核入口', async () => {
+      mockRecomputeQuality.mockResolvedValue({});
+      mockReviewQuality.mockResolvedValue({});
+      renderKnowledgeTab();
+
+      const row = screen
+        .getByText('生效 v2 · 最新 v3')
+        .closest('tr') as HTMLElement;
+      expect(within(row).getByText('待复核')).toBeTruthy();
+
+      fireEvent.click(within(row).getByRole('button', { name: '重算' }));
+      await waitFor(() =>
+        expect(mockRecomputeQuality).toHaveBeenCalledWith('doc-1'),
+      );
+      expect(
+        await screen.findByText(/已按当前正文重算四项解析检查/),
+      ).toBeTruthy();
+
+      fireEvent.click(within(row).getByRole('button', { name: '标记已复核' }));
+      await waitFor(() =>
+        expect(mockReviewQuality).toHaveBeenCalledWith('doc-1'),
+      );
+    });
+
+    it('重算遇到版本冲突时展示后端提示', async () => {
+      mockRecomputeQuality.mockRejectedValue(
+        new Error('文档正文已更新，请刷新后重试'),
+      );
+      renderKnowledgeTab();
+
+      const row = screen
+        .getByText('生效 v2 · 最新 v3')
+        .closest('tr') as HTMLElement;
+      fireEvent.click(within(row).getByRole('button', { name: '重算' }));
+
+      expect(
+        await screen.findByText('文档正文已更新，请刷新后重试'),
+      ).toBeTruthy();
+    });
+
+    it('只读角色不显示重算与标记已复核按钮', () => {
+      mockRole.current = 'VIEWER';
+      renderKnowledgeTab();
+
+      expect(screen.queryByRole('button', { name: '重算' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '标记已复核' })).toBeNull();
+      expect(screen.getAllByText('待复核').length).toBeGreaterThan(0);
+    });
+
+    it('已复核文档展示已复核状态', () => {
+      mockUseRequest.mockReturnValue(
+        makeUseRequest({
+          ...stats,
+          reviewed: 1,
+          recentFlags: [],
+          recentUpdated: [
+            {
+              documentId: 'doc-1',
+              title: '退换货政策',
+              score: 75,
+              flags: null,
+              activeVersion: 2,
+              version: 2,
+              updatedAt: '2026-01-03T00:00:00.000Z',
+              parseChecks,
+              reviewed: true,
+              reviewedAt: '2026-01-04T00:00:00.000Z',
+              reviewedBy: 'admin-1',
+              reviewNote: '已人工核对',
+            },
+          ],
+        }),
+      );
+      render(<AiQualityPage />);
+      openTab('知识质量');
+
+      expect(screen.getByText('已复核')).toBeTruthy();
+      expect(screen.queryByText('待复核')).toBeNull();
     });
 
     it('检索调试展示 rerank 与相关性门卫结论', async () => {

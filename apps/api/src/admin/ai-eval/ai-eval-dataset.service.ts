@@ -673,7 +673,15 @@ export interface LiveAiRunner {
     userId: string,
     debug?: boolean,
     sessionId?: string,
-    options?: { usageCollector?: LlmUsageCollector },
+    options?: {
+      usageCollector?: LlmUsageCollector;
+      trace?: {
+        conversationId: string;
+        triggerMessageId?: string | null;
+        source?: string;
+        metadata?: Record<string, any>;
+      };
+    },
   ): Promise<{
     agentOutput: string;
     pendingConfirm?: Record<string, any> | null;
@@ -681,6 +689,8 @@ export interface LiveAiRunner {
     sources?: RagCitation[];
     /** 本轮检索元信息；老实现可能不返回，按 null 处理 */
     retrievalMeta?: RetrievalMeta | null;
+    /** 本轮 trace 落库后的 id；未开启/写入失败时为 null */
+    traceId?: string | null;
   }>;
 }
 
@@ -5038,6 +5048,25 @@ export class AiEvalDatasetService {
         reason: item.reason,
         traceId: item.traceId ?? null,
         latencyMs: item.latencyMs ?? null,
+        ...(item.retrievalEvidence
+          ? {
+              retrievalEvidence: {
+                attempted: item.retrievalEvidence.attempted,
+                skipReason: item.retrievalEvidence.skipReason ?? null,
+                timedOut: item.retrievalEvidence.timedOut === true,
+                hitCount: item.retrievalEvidence.hitCount,
+                chunks: item.retrievalEvidence.chunks.map((chunk) => ({
+                  chunkId: chunk.chunkId,
+                  documentId: chunk.documentId,
+                  title: chunk.title ?? '',
+                  domain: chunk.domain ?? '',
+                  score: Number.isFinite(chunk.score)
+                    ? Number(chunk.score.toFixed(4))
+                    : 0,
+                })),
+              } as Prisma.InputJsonValue,
+            }
+          : {}),
       };
     });
 
@@ -5625,11 +5654,14 @@ export class AiEvalDatasetService {
               live.sources,
               live.retrievalMeta,
             ) as unknown as Prisma.InputJsonValue;
-            // eval 不再伪造 traceId：testChat 不写 trace，留 null 比悬空 id 诚实。
-            traceId = null;
+            // 评测链路 trace 以 source=evaluation 落库，result.trace_id 回链到它；
+            // 写入失败（TraceService 兜底返回 null）时如实留 null，不伪造 id。
+            traceId = live.traceId ?? null;
           } catch (err: any) {
             // 单条用例的 AI 故障不拖垮整次评测：执行错误单独记账并继续下一条。
             liveError = String(err?.message ?? err).slice(0, 200);
+            // testChat 在失败前若已落 trace，会把 traceId 挂在错误上。
+            if (typeof err?.traceId === 'string') traceId = err.traceId;
             this.logger.warn(
               `[eval] live case ${item.id} failed in run ${runId}: ${liveError}`,
             );
@@ -6588,7 +6620,8 @@ export class AiEvalDatasetService {
 
   /**
    * 实时评测适配器：走真实 AI 客服 graph（testChat），不复用 SSE/落库链路。
-   * 每条用例独立 thread，避免上下文互相污染；testChat 不写 trace，结果 traceId 留空。
+   * 每条用例独立 thread，避免上下文互相污染；trace 以 source=evaluation 落库，
+   * 返回 traceId 供 ai_eval_results.trace_id 回链。
    */
   private async runLiveCase(
     runId: string,
@@ -6600,6 +6633,7 @@ export class AiEvalDatasetService {
     pendingConfirm: Record<string, any> | null;
     sources: RagCitation[];
     retrievalMeta: RetrievalMeta | null;
+    traceId: string | null;
   }> {
     const userId = resolveLiveEvalUserId();
     if (!userId) {
@@ -6611,12 +6645,22 @@ export class AiEvalDatasetService {
     const result = await runWithContext({ userId }, () =>
       this.aiCustomer.testChat(question, userId, false, sessionId, {
         usageCollector,
+        trace: {
+          // ai_trace.conversationId 是 VarChar(64)，sessionId 可能超长，截断后仍按 run/case 唯一。
+          conversationId: sessionId.slice(0, 64),
+          source: 'evaluation',
+          metadata: { evalRunId: runId, evalCaseId: caseId },
+        },
       }),
     );
     const answer =
       typeof result?.agentOutput === 'string' ? result.agentOutput : '';
     if (!answer.trim()) {
-      throw new Error('live AI returned an empty answer');
+      const err = new Error('live AI returned an empty answer') as Error & {
+        traceId?: string | null;
+      };
+      err.traceId = result?.traceId ?? null;
+      throw err;
     }
     return {
       answer,
@@ -6624,6 +6668,7 @@ export class AiEvalDatasetService {
       // 检索证据随回答一起带出：失败归因需要知道「有没有查库、命中几条」。
       sources: result?.sources ?? [],
       retrievalMeta: result?.retrievalMeta ?? null,
+      traceId: result?.traceId ?? null,
     };
   }
 

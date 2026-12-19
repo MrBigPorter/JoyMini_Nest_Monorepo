@@ -2072,6 +2072,14 @@ model KnowledgeDocument {
   qualityFlags          String?                    @map("quality_flags") @db.VarChar(200)
   /// 解析质量四项检查明细快照；null=未采集（旧数据），页面显示「未采集」而非 0
   parseChecks           Json?                      @map("parse_checks")
+  /// 人工复核时间；null=未复核。复核绑定 version，正文更新后自动失效
+  qualityReviewedAt     DateTime?                  @map("quality_reviewed_at")
+  /// 复核人（管理员 id）
+  qualityReviewedBy     String?                    @map("quality_reviewed_by") @db.VarChar(32)
+  /// 被复核的文档版本；与 version 不一致说明正文已更新，复核结论失效
+  qualityReviewedVersion Int?                      @map("quality_reviewed_version") @db.SmallInt
+  /// 复核备注（可选，截断 500）
+  qualityReviewNote     String?                    @map("quality_review_note") @db.VarChar(500)
   /// 版本号（每次更新 +1）
   version               Int                        @default(1) @map("version") @db.SmallInt
   /// 当前对外服务的版本。新版本 chunk 写入后，只有 activeVersion 那一版被检索。

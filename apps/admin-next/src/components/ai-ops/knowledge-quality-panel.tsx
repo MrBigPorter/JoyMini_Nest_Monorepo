@@ -10,8 +10,13 @@ import { isLocalAdmin } from '@/api/http';
 import { PageHeader } from '@/components/scaffold/PageHeader';
 import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { useAuthStore } from '@/store/useAuthStore';
-import { canTriageFeedback, useAiOpsRole } from '@/lib/ai-ops-permissions';
+import {
+  canManageKnowledge,
+  canTriageFeedback,
+  useAiOpsRole,
+} from '@/lib/ai-ops-permissions';
 import { defaultTabForRole } from '@/lib/ai-ops-role-view';
+import { formatDateTime } from '@/lib/datetime';
 import {
   formatKnownCount,
   resolveRenderState,
@@ -200,12 +205,43 @@ export function RagPanel() {
     id: string;
     title: string;
   } | null>(null);
+  const [actionError, setActionError] = useState('');
+  const [actionInfo, setActionInfo] = useState('');
+  const [pendingAction, setPendingAction] = useState<{
+    id: string;
+    kind: 'recompute' | 'review';
+  } | null>(null);
+  const role = useAiOpsRole();
+  const canWrite = canManageKnowledge(role);
   const {
     data: stats,
     loading: statsLoading,
     error: statsError,
     refresh: refreshStats,
   } = useRequest(() => knowledgeApi.qualityStats());
+
+  const runQualityAction = async (
+    documentId: string,
+    kind: 'recompute' | 'review',
+  ) => {
+    setPendingAction({ id: documentId, kind });
+    setActionError('');
+    setActionInfo('');
+    try {
+      if (kind === 'recompute') {
+        await knowledgeApi.recomputeQuality(documentId);
+        setActionInfo('已按当前正文重算四项解析检查，原复核标记已清除。');
+      } else {
+        await knowledgeApi.reviewQuality(documentId);
+        setActionInfo('已标记当前版本为已复核；正文更新后复核会自动失效。');
+      }
+      refreshStats();
+    } catch (err: any) {
+      setActionError(err?.message ?? '操作失败，请重试');
+    } finally {
+      setPendingAction(null);
+    }
+  };
 
   const search = async () => {
     if (!query.trim()) return;
@@ -233,14 +269,14 @@ export function RagPanel() {
   const cards = [
     ['文档总数', stats?.total],
     ['有标记', stats?.flagged],
-    ['待复核', stats?.needReview],
+    ['待复核文档', stats?.needReview],
     ['优秀', byScore?.excellent],
     ['良好', byScore?.good],
     ['一般', byScore?.fair],
     ['可疑', byScore?.suspicious],
   ] as const;
   // 解析质量与有效性单独一组：解析只统计有明细快照的文档，
-  // 有效性还没有采集链路——两者都不能混进上面的评分分档。
+  // 有效性来自已完成的评测检索证据——两者都不能混进上面的评分分档。
   const parseCards = [
     ['解析通过', parseQuality?.passed],
     ['解析未通过', parseQuality?.failed],
@@ -248,6 +284,80 @@ export function RagPanel() {
   ] as const;
   const recentFlags = stats?.recentFlags ?? [];
   const recentUpdated = stats?.recentUpdated ?? [];
+  const effectiveness = stats?.effectiveness;
+  const effectivenessCollected = effectiveness?.collected === true;
+  const percentText = (value?: number | null) =>
+    typeof value === 'number' ? `${(value * 100).toFixed(1)}%` : '—';
+  const reviewState = (row: {
+    reviewed?: boolean;
+    reviewedAt?: string | null;
+    reviewedBy?: string | null;
+    reviewNote?: string | null;
+  }) =>
+    row.reviewed ? (
+      <span
+        className="rounded border border-emerald-200 px-1 text-xs text-emerald-700 dark:border-emerald-500/30 dark:text-emerald-300"
+        title={[
+          row.reviewedBy,
+          row.reviewedAt ? formatDateTime(row.reviewedAt) : null,
+          row.reviewNote,
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      >
+        已复核
+      </span>
+    ) : (
+      <span className="rounded border border-amber-200 px-1 text-xs text-amber-700 dark:border-amber-500/30 dark:text-amber-300">
+        待复核
+      </span>
+    );
+  const rowActions = (documentId: string) => {
+    const recomputing =
+      pendingAction?.id === documentId && pendingAction.kind === 'recompute';
+    const reviewing =
+      pendingAction?.id === documentId && pendingAction.kind === 'review';
+    const busy = pendingAction?.id === documentId;
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="text-primary-600 hover:underline"
+          onClick={() =>
+            setDiffDoc({
+              id: documentId,
+              title:
+                recentUpdated.find((d) => d.documentId === documentId)?.title ??
+                recentFlags.find((d) => d.documentId === documentId)?.title ??
+                documentId,
+            })
+          }
+        >
+          新旧分块
+        </button>
+        {canWrite ? (
+          <>
+            <button
+              type="button"
+              className="text-primary-600 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={busy}
+              onClick={() => void runQualityAction(documentId, 'recompute')}
+            >
+              {recomputing ? '重算中…' : '重算'}
+            </button>
+            <button
+              type="button"
+              className="text-primary-600 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={busy}
+              onClick={() => void runQualityAction(documentId, 'review')}
+            >
+              {reviewing ? '标记中…' : '标记已复核'}
+            </button>
+          </>
+        ) : null}
+      </div>
+    );
+  };
   const results: any[] = result?.results ?? [];
   const debug = result?.debug as
     | {
@@ -276,6 +386,17 @@ export function RagPanel() {
           onRetry={refreshStats}
         />
       ) : null}
+      {actionError ? (
+        <AiErrorBanner
+          message={actionError}
+          onRetry={() => setActionError('')}
+        />
+      ) : null}
+      {actionInfo ? (
+        <div className="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 dark:border-green-500/30 dark:bg-green-500/10 dark:text-green-300">
+          {actionInfo}
+        </div>
+      ) : null}
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {parseCards.map(([label, value]) => (
@@ -291,9 +412,23 @@ export function RagPanel() {
         ))}
         <div className="rounded-xl border p-3 dark:border-white/10">
           <div className="text-xs text-gray-500">有效性</div>
-          <div className="text-lg font-semibold">
-            {stats ? '未采集' : statsLoading ? '加载中…' : '未知'}
-          </div>
+          {stats && effectivenessCollected ? (
+            <div className="space-y-0.5 text-sm font-semibold">
+              <div>检索命中 {percentText(effectiveness?.retrievalHitRate)}</div>
+              <div>
+                引用正确 {percentText(effectiveness?.citationCorrectRate)}
+              </div>
+              {typeof effectiveness?.sampleCount === 'number' ? (
+                <div className="text-xs font-normal text-gray-500">
+                  样本 {effectiveness.sampleCount} 条
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="text-lg font-semibold">
+              {stats ? '未采集' : statsLoading ? '加载中…' : '未知'}
+            </div>
+          )}
         </div>
       </div>
 
@@ -338,6 +473,7 @@ export function RagPanel() {
                   '解析检查',
                   '版本',
                   '更新时间',
+                  '复核',
                   '操作',
                 ].map((h) => (
                   <th key={h} className="px-3 py-2">
@@ -350,7 +486,7 @@ export function RagPanel() {
               {statsLoading ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={8}
                     className="px-3 py-6 text-center text-gray-400"
                   >
                     加载中…
@@ -359,7 +495,7 @@ export function RagPanel() {
               ) : statsError ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={8}
                     className="px-3 py-6 text-center text-red-500"
                   >
                     加载失败
@@ -368,7 +504,7 @@ export function RagPanel() {
               ) : recentUpdated.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={8}
                     className="px-3 py-6 text-center text-gray-400"
                   >
                     暂无更新记录
@@ -424,21 +560,10 @@ export function RagPanel() {
                       生效 v{doc.activeVersion} · 最新 v{doc.version}
                     </td>
                     <td className="px-3 py-2">
-                      {doc.updatedAt
-                        ? new Date(doc.updatedAt).toLocaleString()
-                        : '-'}
+                      {formatDateTime(doc.updatedAt)}
                     </td>
-                    <td className="px-3 py-2">
-                      <button
-                        type="button"
-                        className="text-primary-600 hover:underline"
-                        onClick={() =>
-                          setDiffDoc({ id: doc.documentId, title: doc.title })
-                        }
-                      >
-                        新旧分块
-                      </button>
-                    </td>
+                    <td className="px-3 py-2">{reviewState(doc)}</td>
+                    <td className="px-3 py-2">{rowActions(doc.documentId)}</td>
                   </tr>
                 ))
               )}
@@ -455,18 +580,20 @@ export function RagPanel() {
           <table className="min-w-full text-sm">
             <thead className="bg-gray-50 text-left dark:bg-white/5">
               <tr>
-                {['文档', '评分', '标记', '上传时间', '操作'].map((h) => (
-                  <th key={h} className="px-3 py-2">
-                    {h}
-                  </th>
-                ))}
+                {['文档', '评分', '标记', '复核', '上传时间', '操作'].map(
+                  (h) => (
+                    <th key={h} className="px-3 py-2">
+                      {h}
+                    </th>
+                  ),
+                )}
               </tr>
             </thead>
             <tbody>
               {statsLoading ? (
                 <tr>
                   <td
-                    colSpan={5}
+                    colSpan={6}
                     className="px-3 py-6 text-center text-gray-400"
                   >
                     加载中…
@@ -475,7 +602,7 @@ export function RagPanel() {
               ) : statsError ? (
                 <tr>
                   <td
-                    colSpan={5}
+                    colSpan={6}
                     className="px-3 py-6 text-center text-red-500"
                   >
                     加载失败
@@ -484,7 +611,7 @@ export function RagPanel() {
               ) : recentFlags.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={5}
+                    colSpan={6}
                     className="px-3 py-6 text-center text-gray-400"
                   >
                     暂无标记文档
@@ -503,22 +630,11 @@ export function RagPanel() {
                     <td className="px-3 py-2 text-gray-600 dark:text-gray-300">
                       {flag.flags ?? '-'}
                     </td>
+                    <td className="px-3 py-2">{reviewState(flag)}</td>
                     <td className="px-3 py-2">
-                      {flag.parsedAt
-                        ? new Date(flag.parsedAt).toLocaleString()
-                        : '-'}
+                      {formatDateTime(flag.parsedAt)}
                     </td>
-                    <td className="px-3 py-2">
-                      <button
-                        type="button"
-                        className="text-primary-600 hover:underline"
-                        onClick={() =>
-                          setDiffDoc({ id: flag.documentId, title: flag.title })
-                        }
-                      >
-                        新旧分块
-                      </button>
-                    </td>
+                    <td className="px-3 py-2">{rowActions(flag.documentId)}</td>
                   </tr>
                 ))
               )}

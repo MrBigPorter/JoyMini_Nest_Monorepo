@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { isDatasetFrozen } from '@api/common/ai/eval-dataset-governance';
 import { AuditLogService } from '@api/common/audit/audit-log.service';
@@ -16,6 +17,11 @@ import {
   type FeedbackFailureKind,
   type FeedbackSignal,
 } from '@api/common/ai/feedback-triage';
+import {
+  ACCEPTANCE_TRAFFIC,
+  SIMULATION_TRAFFIC,
+  trafficKindOf,
+} from '@api/common/ai/traffic-source';
 
 // 兼容既有调用方：DTO 与测试仍从这里导入常量/函数。
 export { deriveExplicit, deriveImplicit, FEEDBACK_FAILURE_KINDS };
@@ -62,9 +68,39 @@ const REVIEW_STATUS_TO_RESOLUTION: Record<string, FeedbackResolution> = {
 
 export type FeedbackQueue = 'TODO' | 'SIGNAL';
 
+/**
+ * 质量队列的流量口径：
+ * - business（默认）：业务口径 = 真实 + 模拟，排除验收流量；
+ * - all：全部（含验收）；
+ * - real：仅真实业务流量（排除模拟与验收）；
+ * - sim：仅模拟客服流量；
+ * - acceptance：仅端到端验收流量。
+ */
+export type FeedbackTraffic =
+  | 'all'
+  | 'business'
+  | 'real'
+  | 'sim'
+  | 'acceptance';
+
+export const FEEDBACK_TRAFFICS = [
+  'all',
+  'business',
+  'real',
+  'sim',
+  'acceptance',
+] as const;
+
 export interface FeedbackRange {
   from?: string;
   to?: string;
+  traffic?: FeedbackTraffic;
+}
+
+function normalizeFeedbackTraffic(raw: unknown): FeedbackTraffic {
+  return (FEEDBACK_TRAFFICS as readonly string[]).includes(raw as string)
+    ? (raw as FeedbackTraffic)
+    : 'business';
 }
 
 /** 日期参数按 UTC 日界处理；完整 ISO 时间也兼容。 */
@@ -315,6 +351,55 @@ export class AiFeedbackService {
     return prev?.content?.slice(0, 2000) ?? null;
   }
 
+  /**
+   * 把流量口径翻译成反馈表的 conversationId 过滤条件。
+   * 反馈表与会话表无外键，只能先取会话 id 再 in/notIn；验收/模拟会话量很小。
+   */
+  private async buildTrafficWhere(
+    rawTraffic?: string,
+  ): Promise<{ traffic: FeedbackTraffic; where: Record<string, unknown> | null }> {
+    const traffic = normalizeFeedbackTraffic(rawTraffic);
+    if (traffic === 'all') return { traffic, where: null };
+
+    let conversationWhere: Prisma.ConversationWhereInput;
+    let mode: 'in' | 'notIn';
+    switch (traffic) {
+      case 'acceptance':
+        conversationWhere = ACCEPTANCE_TRAFFIC;
+        mode = 'in';
+        break;
+      case 'sim':
+        conversationWhere = SIMULATION_TRAFFIC;
+        mode = 'in';
+        break;
+      case 'real':
+        conversationWhere = {
+          OR: [SIMULATION_TRAFFIC, ACCEPTANCE_TRAFFIC],
+        };
+        mode = 'notIn';
+        break;
+      case 'business':
+      default:
+        conversationWhere = ACCEPTANCE_TRAFFIC;
+        mode = 'notIn';
+        break;
+    }
+
+    const rows = await this.prisma.conversation.findMany({
+      where: conversationWhere,
+      select: { id: true },
+    });
+    const ids = (Array.isArray(rows) ? rows : [])
+      .map((row) => row?.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
+    if (mode === 'in') {
+      return { traffic, where: { conversationId: { in: ids } } };
+    }
+    if (ids.length === 0) return { traffic, where: null };
+    return { traffic, where: { conversationId: { notIn: ids } } };
+  }
+
   async list(params: {
     source?: FeedbackSource;
     signal?: FeedbackSignal;
@@ -323,6 +408,7 @@ export class AiFeedbackService {
     failureKind?: FeedbackFailureKind;
     resolution?: FeedbackResolution;
     queue?: FeedbackQueue;
+    traffic?: FeedbackTraffic;
     from?: string;
     to?: string;
     page?: number;
@@ -331,6 +417,9 @@ export class AiFeedbackService {
     const page = Math.max(1, params.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, params.pageSize ?? 20));
     const createdAt = buildCreatedAtRange(params);
+    const { traffic, where: trafficWhere } = await this.buildTrafficWhere(
+      params.traffic,
+    );
     const queueWhere =
       params.queue === 'TODO'
         ? actionableFeedbackWhere()
@@ -345,6 +434,7 @@ export class AiFeedbackService {
       ...(params.failureKind ? { failureKind: params.failureKind } : {}),
       ...(params.resolution ? { resolution: params.resolution } : {}),
       ...(createdAt ? { createdAt } : {}),
+      ...(trafficWhere ?? {}),
       ...(queueWhere ? { AND: [queueWhere] } : {}),
     };
 
@@ -365,7 +455,12 @@ export class AiFeedbackService {
     const conversations = conversationIds.length
       ? await this.prisma.conversation.findMany({
           where: { id: { in: conversationIds } },
-          select: { id: true, transferReason: true, handlerId: true },
+          select: {
+            id: true,
+            transferReason: true,
+            handlerId: true,
+            aiMetadata: true,
+          },
         })
       : [];
     const conversationMap = new Map(
@@ -387,11 +482,15 @@ export class AiFeedbackService {
             conversationMap.get(row.conversationId)?.transferReason ??
             metadataReason,
           handlerId: conversationMap.get(row.conversationId)?.handlerId ?? null,
+          trafficKind: trafficKindOf(
+            conversationMap.get(row.conversationId)?.aiMetadata,
+          ),
         };
       }),
       total,
       page,
       pageSize,
+      traffic,
     };
   }
 
@@ -502,13 +601,25 @@ export class AiFeedbackService {
   /** 运营首页/质量待办的分组计数。 */
   async summary(query: FeedbackRange = {}) {
     const createdAt = buildCreatedAtRange(query);
-    const base = createdAt ? { createdAt } : {};
+    const { traffic, where: trafficWhere } = await this.buildTrafficWhere(
+      query.traffic,
+    );
+    const base = {
+      ...(createdAt ? { createdAt } : {}),
+      ...(trafficWhere ?? {}),
+    };
     const actionable = actionableFeedbackWhere();
     const signal = signalFeedbackWhere();
-    const pendingWhere = createdAt
-      ? { AND: [{ createdAt }, actionable] }
-      : actionable;
-    const signalWhere = createdAt ? { AND: [{ createdAt }, signal] } : signal;
+    const scopeFilters = [
+      ...(createdAt ? [createdAt] : []),
+      ...(trafficWhere ? [trafficWhere] : []),
+    ];
+    const pendingWhere =
+      scopeFilters.length > 0
+        ? { AND: [actionable, ...scopeFilters] }
+        : actionable;
+    const signalWhere =
+      scopeFilters.length > 0 ? { AND: [signal, ...scopeFilters] } : signal;
 
     const [
       total,
@@ -542,6 +653,7 @@ export class AiFeedbackService {
       total,
       pending,
       signals,
+      traffic,
       byFailureKind: byFailureKind.map((row) => ({
         failureKind: row.failureKind,
         count: row._count.id,

@@ -62,11 +62,23 @@ export interface QualityStats {
     failed: number;
     notCollected: number;
   };
-  /** 有效性（检索命中与引用正确）尚未采集，不伪造 0 或百分比。 */
+  /** 已复核文档数（复核版本=当前 version）。 */
+  reviewed: number;
+  /**
+   * 有效性：从已完成评测运行（LIVE / EXTERNAL）的结果里采集，样本来自
+   * 「有期望文档且有检索证据」的用例。没有可用样本时如实标未采集。
+   */
   effectiveness: {
-    status: 'pendingMetric';
-    collected: false;
+    status: 'pendingMetric' | 'collected';
+    collected: boolean;
     note: string;
+    runId?: string;
+    runFinishedAt?: Date | null;
+    sampleCount?: number;
+    retrievalHits?: number;
+    retrievalHitRate?: number | null;
+    citationCorrect?: number;
+    citationCorrectRate?: number | null;
   };
   recentFlags: Array<{
     documentId: string;
@@ -74,6 +86,10 @@ export interface QualityStats {
     score: number | null;
     flags: string | null;
     parsedAt: Date;
+    reviewed: boolean;
+    reviewedAt: Date | null;
+    reviewedBy: string | null;
+    reviewNote: string | null;
   }>;
   /**
    * 最近更新文档：不论有没有质量标记都列出来。
@@ -91,6 +107,10 @@ export interface QualityStats {
     version: number;
     parseChecks: ParseChecksSnapshot | null;
     updatedAt: Date;
+    reviewed: boolean;
+    reviewedAt: Date | null;
+    reviewedBy: string | null;
+    reviewNote: string | null;
   }>;
 }
 
@@ -112,14 +132,14 @@ export class RagService {
   ) {}
 
   /** 直接建/改文档时也跑同一套解析质量检查，避免分数只在上传时更新。 */
-  private qualityFields(content: string): {
+  private qualityFields(content: string, fileSizeBytes?: number): {
     qualityScore: number;
     qualityFlags: string | null;
     parseChecks: Prisma.InputJsonValue;
   } {
     const result = this.ragQualityService.check(
       content,
-      Buffer.byteLength(content, 'utf8'),
+      fileSizeBytes ?? Buffer.byteLength(content, 'utf8'),
     );
     return {
       qualityScore: result.overallScore,
@@ -483,6 +503,10 @@ export class RagService {
         updatedAt: true,
         activeVersion: true,
         version: true,
+        qualityReviewedAt: true,
+        qualityReviewedBy: true,
+        qualityReviewedVersion: true,
+        qualityReviewNote: true,
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -495,9 +519,14 @@ export class RagService {
       score: number | null;
       flags: string | null;
       parsedAt: Date;
+      reviewed: boolean;
+      reviewedAt: Date | null;
+      reviewedBy: string | null;
+      reviewNote: string | null;
     }> = [];
     let flagged = 0;
-    let flaggedHighScore = 0;
+    let needReview = 0;
+    let reviewed = 0;
 
     // 解析质量只统计有四项检查明细快照的文档：没有快照就如实算「未采集」，
     // 不能拿 qualityScore 反推 passed，也不能把缺失当成 0。
@@ -508,15 +537,25 @@ export class RagService {
       notCollected: 0,
     };
 
+    const isReviewed = (doc: (typeof docs)[number]) =>
+      doc.qualityReviewedAt != null &&
+      doc.qualityReviewedVersion != null &&
+      doc.qualityReviewedVersion === doc.version;
+
     for (const doc of docs) {
       const score = doc.qualityScore;
+      const reviewedNow = isReviewed(doc);
+      if (reviewedNow) reviewed += 1;
 
       if (doc.qualityFlags) {
         flagged += 1;
-        if (score === null || score === undefined || score >= 70) {
-          flaggedHighScore += 1;
-        }
       }
+      // 与旧口径等价：suspicious/fair（<70）或有标记且高分/未评分。
+      const needsAttention =
+        (score !== null && score !== undefined && score < 70) ||
+        (Boolean(doc.qualityFlags) &&
+          (score === null || score === undefined || score >= 70));
+      if (needsAttention && !reviewedNow) needReview += 1;
 
       const snapshot = this.parseChecksOf(doc.parseChecks);
       if (snapshot === null) {
@@ -545,12 +584,13 @@ export class RagService {
           score: doc.qualityScore,
           flags: doc.qualityFlags,
           parsedAt: doc.createdAt,
+          reviewed: reviewedNow,
+          reviewedAt: reviewedNow ? doc.qualityReviewedAt : null,
+          reviewedBy: reviewedNow ? doc.qualityReviewedBy : null,
+          reviewNote: reviewedNow ? doc.qualityReviewNote : null,
         });
       }
     }
-
-    // 有标记的文档即使分数 >=70 也要人看一眼；避免“待复核 0、标记 5 篇”。
-    const needReview = byScore.suspicious + byScore.fair + flaggedHighScore;
 
     const recentUpdated = [...docs]
       .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
@@ -564,23 +604,201 @@ export class RagService {
         version: doc.version,
         parseChecks: this.parseChecksOf(doc.parseChecks),
         updatedAt: doc.updatedAt,
+        reviewed: isReviewed(doc),
+        reviewedAt: isReviewed(doc) ? doc.qualityReviewedAt : null,
+        reviewedBy: isReviewed(doc) ? doc.qualityReviewedBy : null,
+        reviewNote: isReviewed(doc) ? doc.qualityReviewNote : null,
       }));
+
+    const effectiveness = await this.collectEffectiveness();
 
     return {
       total,
       needReview,
       flagged,
+      reviewed,
       byScore,
       parseQuality,
-      // 有效性（检索命中、引用正确）还没有采集链路，明确标出来而不是给个假 0 分。
-      effectiveness: {
-        status: 'pendingMetric',
-        collected: false,
-        note: '检索命中与引用正确率尚未采集，不参与评分。',
-      },
+      effectiveness,
       recentFlags,
       recentUpdated,
     };
+  }
+
+  /**
+   * 从最近完成的评测运行采集有效性：
+   * - 样本：带期望文档（case.expected / metadata.expectedDocIds）且结果行有
+   *   retrievalEvidence 的用例；
+   * - 检索命中：期望文档出现在前 3 条检索来源；
+   * - 引用正确：期望文档出现在引用来源中（来源=回答下发的 meta.sources）。
+   * 没有任何可用样本时返回 pendingMetric，不伪造 0。
+   */
+  private async collectEffectiveness(): Promise<QualityStats['effectiveness']> {
+    const pending: QualityStats['effectiveness'] = {
+      status: 'pendingMetric',
+      collected: false,
+      note: '检索命中与引用正确率尚未采集，不参与评分。',
+    };
+    const delegate = (this.prisma as { aiEvalRun?: { findMany?: Function } })
+      .aiEvalRun;
+    if (!delegate?.findMany) return pending;
+
+    let runs: any[] = [];
+    try {
+      runs = await this.prisma.aiEvalRun.findMany({
+        where: {
+          status: 'COMPLETED',
+          mode: { in: ['LIVE', 'EXTERNAL'] },
+        },
+        orderBy: [{ finishedAt: 'desc' }, { startedAt: 'desc' }],
+        take: 5,
+        select: {
+          id: true,
+          finishedAt: true,
+          startedAt: true,
+          results: {
+            select: {
+              retrievalEvidence: true,
+              case: { select: { expected: true, metadata: true } },
+            },
+          },
+        },
+      });
+    } catch (err: any) {
+      this.logger.warn(
+        `[quality] effectiveness collection failed: ${err?.message ?? err}`,
+      );
+      return {
+        status: 'pendingMetric',
+        collected: false,
+        note: '评测结果读取失败，检索命中与引用正确率暂按未采集展示。',
+      };
+    }
+
+    for (const run of Array.isArray(runs) ? runs : []) {
+      let sampleCount = 0;
+      let retrievalHits = 0;
+      let citationCorrect = 0;
+      for (const row of Array.isArray(run?.results) ? run.results : []) {
+        const expected = this.expectedDocIdsOfCase(
+          row?.case?.expected,
+          row?.case?.metadata,
+        );
+        if (expected.length === 0) continue;
+        const evidence = row?.retrievalEvidence;
+        if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) {
+          continue;
+        }
+        const rawChunks = (evidence as { chunks?: unknown }).chunks;
+        if (!Array.isArray(rawChunks)) continue;
+        const chunks = rawChunks.filter(
+          (chunk): chunk is { documentId?: unknown } =>
+            Boolean(chunk) && typeof chunk === 'object',
+        );
+        const expectedSet = new Set(expected);
+        const docIds = chunks.map((chunk) =>
+          typeof chunk.documentId === 'string' ? chunk.documentId : '',
+        );
+        sampleCount += 1;
+        if (docIds.slice(0, 3).some((docId) => expectedSet.has(docId))) {
+          retrievalHits += 1;
+        }
+        if (docIds.some((docId) => expectedSet.has(docId))) {
+          citationCorrect += 1;
+        }
+      }
+      if (sampleCount === 0) continue;
+      const rate = (hits: number) => Number((hits / sampleCount).toFixed(4));
+      return {
+        status: 'collected',
+        collected: true,
+        note:
+          `基于最近一次已完成评测（run ${run.id}，样本 ${sampleCount} 条）：` +
+          '检索命中=期望文档进入前 3 条检索来源；引用正确=期望文档出现在引用来源中。',
+        runId: run.id,
+        runFinishedAt: run.finishedAt ?? run.startedAt ?? null,
+        sampleCount,
+        retrievalHits,
+        retrievalHitRate: rate(retrievalHits),
+        citationCorrect,
+        citationCorrectRate: rate(citationCorrect),
+      };
+    }
+    return pending;
+  }
+
+  private expectedDocIdsOfCase(expected: unknown, metadata: unknown): string[] {
+    const source = Array.isArray(expected)
+      ? expected
+      : metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+        ? (metadata as { expectedDocIds?: unknown }).expectedDocIds
+        : [];
+    return (Array.isArray(source) ? source : []).filter(
+      (docId): docId is string =>
+        typeof docId === 'string' && docId.trim().length > 0,
+    );
+  }
+
+  /** 对当前正文重跑四项解析质量检查，并清除旧的复核标记（结果变了要人重新看）。 */
+  async recomputeQuality(documentId: string, actorId?: string) {
+    const doc = await this.getById(documentId);
+    const fields = this.qualityFields(doc.content, doc.fileSize ?? undefined);
+    const { count } = await this.prisma.knowledgeDocument.updateMany({
+      where: { id: documentId, version: doc.version, deletedAt: null },
+      data: {
+        ...fields,
+        qualityReviewedAt: null,
+        qualityReviewedBy: null,
+        qualityReviewedVersion: null,
+        qualityReviewNote: null,
+      },
+    });
+    if (count !== 1) {
+      throw new ConflictException('文档正文已更新，请刷新后重试');
+    }
+    const updated = await this.prisma.knowledgeDocument.findUniqueOrThrow({
+      where: { id: documentId },
+    });
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KNOWLEDGE,
+      action: AUDIT_ACTION.KNOWLEDGE_QUALITY_RECOMPUTE,
+      target: doc.id,
+      from: `${doc.qualityScore ?? 'unchecked'}:${doc.qualityFlags ?? ''}`,
+      to: `${fields.qualityScore}:${fields.qualityFlags ?? ''}`,
+      actorId,
+    });
+    return updated;
+  }
+
+  /** 标记当前版本已人工复核；绑定 version，正文更新后复核自动失效。 */
+  async reviewQuality(documentId: string, actorId?: string, note?: string) {
+    const doc = await this.getById(documentId);
+    const cleanNote = note?.trim() ? note.trim().slice(0, 500) : null;
+    const reviewedAt = new Date();
+    const { count } = await this.prisma.knowledgeDocument.updateMany({
+      where: { id: documentId, version: doc.version, deletedAt: null },
+      data: {
+        qualityReviewedAt: reviewedAt,
+        qualityReviewedBy: actorId ?? null,
+        qualityReviewedVersion: doc.version,
+        qualityReviewNote: cleanNote,
+      },
+    });
+    if (count !== 1) {
+      throw new ConflictException('文档正文已更新，请刷新后重试');
+    }
+    const updated = await this.prisma.knowledgeDocument.findUniqueOrThrow({
+      where: { id: documentId },
+    });
+    await this.auditLog.record({
+      module: AUDIT_MODULE.KNOWLEDGE,
+      action: AUDIT_ACTION.KNOWLEDGE_QUALITY_REVIEW,
+      target: doc.id,
+      from: `v${doc.version}`,
+      to: cleanNote ? `reviewed:${cleanNote}` : 'reviewed',
+      actorId,
+    });
+    return updated;
   }
 
   /**

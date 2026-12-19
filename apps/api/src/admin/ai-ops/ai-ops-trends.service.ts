@@ -49,7 +49,7 @@ const METRIC_LABELS: Record<string, string> = {
   feedback_model_error: '模型错误',
   feedback_service_error: '服务故障',
   feedback_unexpected_transfer: '误转人工',
-  feedback_pending: '待处理反馈',
+  feedback_pending: '待分诊反馈',
   sla_waiting_peak: '排队峰值',
   sla_breached_ratio: 'SLA 超时分钟占比',
   sla_longest_wait: '最长等待（秒）',

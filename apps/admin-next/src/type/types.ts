@@ -1409,6 +1409,8 @@ export interface AiFeedbackItem {
   traceId?: string | null;
   transferReason?: string | null;
   handlerId?: string | null;
+  /** 会话流量分类；旧后端没有该字段时按未知处理 */
+  trafficKind?: 'real' | 'sim' | 'acceptance';
   createdAt: string;
 }
 
@@ -1647,6 +1649,8 @@ export interface AiFeedbackSummary {
   pending: number;
   /** 系统信号数；旧后端没有该字段时前端按 0 处理。 */
   signals?: number;
+  /** 本汇总使用的流量口径；旧后端没有该字段时按业务口径处理 */
+  traffic?: 'business' | 'real' | 'sim' | 'acceptance' | 'all';
   byFailureKind: Array<{ failureKind: string | null; count: number }>;
   byResolution: Array<{ resolution: string | null; count: number }>;
   /** 分诊状态计数；旧后端没有该字段时按未采集处理 */
@@ -1662,6 +1666,8 @@ export interface QueryAiFeedbackParams {
   resolution?: string;
   /** TODO = 需要人判断；SIGNAL = 系统信号；不传 = 全部 */
   queue?: 'TODO' | 'SIGNAL';
+  /** 流量口径；后端缺省 business（排除验收流量） */
+  traffic?: 'business' | 'real' | 'sim' | 'acceptance' | 'all';
   from?: string;
   to?: string;
   page?: number;

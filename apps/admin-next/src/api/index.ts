@@ -1347,11 +1347,23 @@ export const knowledgeApi = {
         failed: number;
         notCollected: number;
       };
-      /** 有效性（检索命中与引用正确）尚未采集，不伪造 0 或百分比。 */
+      /** 已复核文档数（复核版本 = 当前版本）。 */
+      reviewed: number;
+      /**
+       * 有效性：来自最近一次已完成评测（LIVE / EXTERNAL）的检索证据。
+       * 没有可用样本时如实标未采集，不伪造 0 或百分比。
+       */
       effectiveness: {
-        status: 'pendingMetric';
+        status: 'pendingMetric' | 'collected';
         collected: boolean;
         note: string;
+        runId?: string;
+        runFinishedAt?: string | null;
+        sampleCount?: number;
+        retrievalHits?: number;
+        retrievalHitRate?: number | null;
+        citationCorrect?: number;
+        citationCorrectRate?: number | null;
       };
       recentFlags: Array<{
         documentId: string;
@@ -1359,6 +1371,10 @@ export const knowledgeApi = {
         score: number | null;
         flags: string | null;
         parsedAt: string;
+        reviewed?: boolean;
+        reviewedAt?: string | null;
+        reviewedBy?: string | null;
+        reviewNote?: string | null;
       }>;
       recentUpdated: Array<{
         documentId: string;
@@ -1377,8 +1393,23 @@ export const knowledgeApi = {
           >
         > | null;
         updatedAt: string;
+        reviewed?: boolean;
+        reviewedAt?: string | null;
+        reviewedBy?: string | null;
+        reviewNote?: string | null;
       }>;
     }>('/v1/admin/rag/documents/quality-stats'),
+
+  /** 对当前正文重跑四项解析质量检查（清除旧复核标记） */
+  recomputeQuality: (documentId: string) =>
+    http.post(`/v1/admin/rag/documents/${documentId}/quality/recompute`, {}),
+
+  /** 标记当前版本已人工复核；正文更新后复核自动失效 */
+  reviewQuality: (documentId: string, data?: { note?: string }) =>
+    http.post(
+      `/v1/admin/rag/documents/${documentId}/quality/review`,
+      data ?? {},
+    ),
 
   /** Get dual-source diff for a document (pdf-parse vs Unstructured) */
   getDiff: (documentId: string) =>

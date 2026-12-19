@@ -19,6 +19,7 @@ describe('ai-ops-quality-filters', () => {
       resolution: 'OPEN',
       signal: 'abandoned',
       queue: 'TODO',
+      traffic: 'business',
       from: '',
       to: '',
     });
@@ -55,6 +56,7 @@ describe('ai-ops-quality-filters', () => {
       resolution: '',
       signal: '',
       queue: 'TODO',
+      traffic: 'business',
       from: '',
       to: '',
     });
@@ -111,6 +113,7 @@ describe('ai-ops-quality-filters', () => {
         resolution: '',
         signal: '',
         queue: 'TODO',
+        traffic: 'business',
         from: '',
         to: '',
       }),
@@ -122,6 +125,7 @@ describe('ai-ops-quality-filters', () => {
         resolution: '',
         signal: '',
         queue: 'TODO',
+        traffic: 'business',
         from: '',
         to: '',
       }),
@@ -133,10 +137,44 @@ describe('ai-ops-quality-filters', () => {
         resolution: '',
         signal: '',
         queue: 'ALL',
+        traffic: 'business',
         from: '',
         to: '',
       }),
     ).toBe(true);
+  });
+
+  it('流量口径默认 business；显式选测试/验收流量才算筛选并保留在链接里', () => {
+    expect(parseFeedbackFilters('').traffic).toBe('business');
+    expect(parseFeedbackFilters('?traffic=sim').traffic).toBe('sim');
+    expect(parseFeedbackFilters('?traffic=BOGUS').traffic).toBe('business');
+    expect(buildQualityHref({ traffic: 'acceptance' })).toBe(
+      '/ai-ops/quality?traffic=acceptance',
+    );
+    expect(
+      hasFeedbackFilters({
+        reviewStatus: '',
+        failureKind: '',
+        resolution: '',
+        signal: '',
+        queue: 'TODO',
+        traffic: 'real',
+        from: '',
+        to: '',
+      }),
+    ).toBe(true);
+    expect(
+      hasFeedbackFilters({
+        reviewStatus: '',
+        failureKind: '',
+        resolution: '',
+        signal: '',
+        queue: 'TODO',
+        traffic: 'business',
+        from: '',
+        to: '',
+      }),
+    ).toBe(false);
   });
 });
 

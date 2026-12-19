@@ -95,4 +95,6 @@ export interface TestChatResult {
   pendingConfirm?: Record<string, any> | null;
   /** debug=true 时返回完整流水线追踪数据 */
   debug?: DebugInfo;
+  /** 传入 trace 选项且写入成功时的链路 id（评测结果 trace_id 回链用） */
+  traceId?: string | null;
 }

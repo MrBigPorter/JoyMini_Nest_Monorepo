@@ -397,7 +397,7 @@ export function OpsTrendSection() {
               stacked
             />
             <TrendCard
-              title="待处理反馈（积压）"
+              title="待分诊反馈（积压）"
               hint="截至快照执行时仍为 PENDING"
               rows={rows}
               keys={pending.map((item) => item.key)}

@@ -1,4 +1,5 @@
 'use client';
+import { formatDateTime } from '@/lib/datetime';
 
 import React, {
   useCallback,
@@ -1325,7 +1326,7 @@ export function KnowledgeBaseClient() {
                               className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
                               title={`审核基于 v${auditedVersion}，当前已是 v${doc.version}${
                                 doc.auditResult?.auditedAt
-                                  ? `（审核时间 ${new Date(doc.auditResult.auditedAt).toLocaleString()}）`
+                                  ? `（审核时间 ${formatDateTime(doc.auditResult.auditedAt)}）`
                                   : ''
                               }`}
                             >

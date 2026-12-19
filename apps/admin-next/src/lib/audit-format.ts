@@ -38,9 +38,11 @@ const STATUS_VALUE_LABELS: Record<string, string> = {
   ARCHIVED: '已归档',
   MUTED: '免打扰',
   DELETED: '已删除',
+  // 安全事件 NEW 才是「待处理」；反馈队列 PENDING 统一叫「待分诊」，
+  // 反馈处理结论 OPEN 叫「未处理」，避免同一句里两个「待处理」表不同东西。
   NEW: '待处理',
-  PENDING: '待处理',
-  OPEN: '待处理',
+  PENDING: '待分诊',
+  OPEN: '未处理',
   REVIEWED: '已复核',
   NO_ISSUE: '无问题',
   FALSE_POSITIVE: '误报',

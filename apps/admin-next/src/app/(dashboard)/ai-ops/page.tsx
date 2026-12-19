@@ -9,6 +9,7 @@ import { EffectStrip } from '@/components/ai-ops/effect-strip';
 import { RhythmCards } from '@/components/ai-ops/rhythm-cards';
 import { getVisibleRoutes } from '@/routes';
 import { useAiOpsRole } from '@/lib/ai-ops-permissions';
+import { formatDateTime } from '@/lib/datetime';
 import type {
   AiFailedJob,
   AiFeedbackSummary,
@@ -49,7 +50,7 @@ function formatDataTime(value?: string | null): string | null {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleString();
+  return formatDateTime(value);
 }
 
 /**
@@ -318,7 +319,7 @@ export default function AiOpsOverviewPage() {
   if (feedbackReady && (pendingFeedback ?? 0) > 0) {
     attentionRows.push({
       key: 'pending-feedback',
-      label: '待处理反馈',
+      label: '待分诊反馈',
       description: '尚未分诊的用户反馈队列',
       count: pendingFeedback ?? 0,
       href: `/ai-ops/quality?queue=TODO&from=${today}&to=${today}`,
@@ -364,7 +365,7 @@ export default function AiOpsOverviewPage() {
       <PageHeader title="今日运营" />
 
       <div className="text-xs text-gray-500">
-        数据截止：{new Date().toLocaleString()}（页面每 15–60 秒刷新）
+        数据截止：{formatDateTime(new Date().toISOString())}（页面每 15–60 秒刷新）
       </div>
 
       <EffectStrip />
@@ -505,7 +506,7 @@ export default function AiOpsOverviewPage() {
         </div>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
           <AnomalyCard
-            label="待处理反馈"
+            label="待分诊反馈"
             value={pendingFeedback}
             error={feedbackError}
             updatedAt={feedbackDataAt}

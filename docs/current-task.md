@@ -1,6 +1,6 @@
 # Current Task — 两周补齐计划（生产化 + 岗位就绪）
 
-> 更新: 2026-12-19（当前分支 `feat/evidence-aware-correctness-judge` 相对 `main` 有 21 个本地提交，已归档 `kb-authority-eval-contract`、`answer-scope-fact-contract`、`injection-detection-normalization` 及 12-18 政策治理系列，待推送合并；`main` 仍为 `d1411837`；N-20、本地 dev `human_support` 残留、质量待办页口径、评测 trace 缺口等仍未闭环，见下方「未完成」）
+> 更新: 2026-12-19（当前分支 `feat/evidence-aware-correctness-judge` 相对 `main` 有 21 个本地提交，已归档 `kb-authority-eval-contract`、`answer-scope-fact-contract`、`injection-detection-normalization` 及 12-18 政策治理系列，待推送合并；`main` 仍为 `d1411837`；本地 dev `human_support` 残留等仍未闭环；质量待办页口径与评测 trace 缺口已在本分支修复（未提交），见下方「未完成」）
 > 依据: [#85 生产化差距审计](./AI-joymini/85-生产化差距审计与企业上线清单.md)、[#86 岗位匹配度与路线图](./AI-joymini/86-岗位匹配度评估与两周补齐路线图.md)
 > 规则治理入口: [#137 电商规则真源与知识库分层总纲](./AI-joymini/137-电商规则真源与知识库分层总纲.md)（P0–P5 已完成，政策矩阵、change 索引、治理固化与残余风险）
 > 当前得分: **≈79 / 100**（2026-11-20 按 #86 §10 逐维重评）
@@ -53,11 +53,10 @@
 
 | 项 | 状态 | 卡点 / 下一步 |
 |---|---|---|
-| N-20：公开群白名单 | 未实现 | [events.gateway.ts:555-610](../apps/api/src/common/events/events.gateway.ts#L555-L610) 的 `join_chat` 仍只放行会话成员、本人私有房间和管理端 SUPPORT 会话；若存在「未登录游客浏览公开群」场景需补白名单 |
 | 本地 dev 库 `human_support` 残留 | 待清理 | 清理命令已随 PR #84 合入；本地 dev 库实测 `intent_examples` 30 条 + `intent_example_configs` 1 条仍在（未执行 `--apply`），`intent_domains` 0 条；2026-12-19 未重新查库 |
 | 真实短信供应商 | 已实现待合并 | 本分支 `5ea3eaad` 已迁移 Semaphore SMS 供应商与发送结果落库；`main`/生产仍是固定测试码 + `UnconfiguredSmsProvider`。需合并部署并确认是否替换「永久测试码」决策 |
-| 质量待办页读法/口径遗留 | 部分未修 | 已修（2026-12-19 代码复核）：默认队列 `DEFAULT_FEEDBACK_QUEUE='TODO'`（[ai-ops-quality-filters.ts:49](../apps/admin-next/src/lib/ai-ops-quality-filters.ts#L49)）、`parse_checks` 已写入（`rag.service.ts:128`、`rag-sync.service.ts:546`、`rag-document-version.service.ts:159`）。未修：「待处理」同词不同义；时间仍用 `toLocaleString()` 显示英文格式（[feedback-panel.tsx:1223](../apps/admin-next/src/components/ai-ops/feedback-panel.tsx#L1223)、[knowledge-quality-panel.tsx:428](../apps/admin-next/src/components/ai-ops/knowledge-quality-panel.tsx#L428)/`508`）；知识质量有效性无采集链路、待复核无重算/复核入口；测试流量混进质量队列无口径 |
-| 评测 trace 缺口 | 未修 | [134 §13.8](./AI-joymini/134-AI对话质量bug清单.md)：工具 span 不落返回 payload、LLM span 不落输入 prompt/上下文、`ai_eval_results.trace_id` 全为 NULL；当前分支未见修复代码 |
+| 质量待办页读法/口径遗留 | 已修（未提交） | 2026-12-19：时间统一走 `formatDateTime`；审计/队列文案区分 `NEW=待处理`、`PENDING=待分诊`、`OPEN=未处理`；知识质量有效性改为从最近一次已完成 LIVE/EXTERNAL 评测采集检索命中/引用正确率（external-sync 上送 `retrievalEvidence`）；待复核新增「重算」「标记已复核」入口（`POST /v1/admin/rag/documents/:id/quality/recompute|review`，绑定版本、冲突 409）；反馈队列默认 `business`（排除验收流量），支持 `real/sim/acceptance/all` 筛选并展示流量列。此前已修：默认队列 `TODO`、`parse_checks` 已写入 |
+| 评测 trace 缺口 | 已修（未提交） | 2026-12-19：[134 §13.8](./AI-joymini/134-AI对话质量bug清单.md) 三项已补：工具 span 落返回 payload 摘要、LLM span 落输入 prompt/上下文摘要、LIVE 评测 `traceId` 写入 `ai_eval_results.trace_id`；trace 清理保留被评测引用的 trace/score |
 | 评测放行遗留 | 待完成 | [134 §13.7](./AI-joymini/134-AI对话质量bug清单.md)：判官人工盲标 ≥20% 待完成、实时变异检查未执行、`action:update_address` 与部分 read 用例仍 `flaky`；AIQ-001（假货处罚）KB 文案已对齐但业务口径仍记待拍板/待全量复跑确认 |
 | 确认卡观察 1：同会话历史文案导致不调用写工具 | 未验收 | 当前 `prompt-policy` 已禁止单独文字确认、要求直接调用写工具，但没有针对该模型行为的回归记录 |
 

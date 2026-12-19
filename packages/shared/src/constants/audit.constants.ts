@@ -52,6 +52,8 @@ export const AUDIT_ACTION = {
   KNOWLEDGE_ROLLBACK: "rollback",
   KNOWLEDGE_UPDATE_CONTENT: "update-content",
   KNOWLEDGE_PROCESS: "process",
+  KNOWLEDGE_QUALITY_RECOMPUTE: "quality-recompute",
+  KNOWLEDGE_QUALITY_REVIEW: "quality-review",
   // KB 候选
   KB_CANDIDATE_REVIEW: "review",
   KB_CANDIDATE_BATCH_APPROVE: "batch-approve",

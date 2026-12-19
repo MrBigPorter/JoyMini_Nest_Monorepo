@@ -38,6 +38,18 @@ export type FeedbackSignal = (typeof SIGNAL_VALUES)[number];
 export const QUEUE_VALUES = ['ALL', 'TODO', 'SIGNAL'] as const;
 export type FeedbackQueue = (typeof QUEUE_VALUES)[number];
 
+export const FEEDBACK_TRAFFIC_VALUES = [
+  'business',
+  'real',
+  'sim',
+  'acceptance',
+  'all',
+] as const;
+export type FeedbackTraffic = (typeof FEEDBACK_TRAFFIC_VALUES)[number];
+
+/** 默认业务口径（real + sim，排除验收流量）；测试/验收流量要显式选择才进队列。 */
+export const DEFAULT_FEEDBACK_TRAFFIC: FeedbackTraffic = 'business';
+
 /**
  * 质量页是「待分诊」工作台：URL 不带 `queue` 时默认落在待办队列，
  * 这样 KPI「待分诊」= `summary.pending` = 列表总数（同一 actionable 口径）。
@@ -55,6 +67,8 @@ export interface FeedbackFilters {
   signal: '' | FeedbackSignal;
   /** 解析结果永远有值（缺省 TODO）；`''` 只用于「清除筛选」删除 URL key。 */
   queue: '' | FeedbackQueue;
+  /** 解析结果永远有值（缺省 business）；`''` 只用于「清除筛选」删除 URL key。 */
+  traffic: '' | FeedbackTraffic;
   from: string;
   to: string;
 }
@@ -65,6 +79,7 @@ export const EMPTY_FEEDBACK_FILTERS: FeedbackFilters = {
   resolution: '',
   signal: '',
   queue: DEFAULT_FEEDBACK_QUEUE,
+  traffic: DEFAULT_FEEDBACK_TRAFFIC,
   from: '',
   to: '',
 };
@@ -136,6 +151,7 @@ function pick<T extends readonly string[]>(
 export function parseFeedbackFilters(search: string): FeedbackFilters {
   const params = new URLSearchParams(search);
   const queue = pick(QUEUE_VALUES, params.get('queue'));
+  const traffic = pick(FEEDBACK_TRAFFIC_VALUES, params.get('traffic'));
   return {
     reviewStatus: pick(
       REVIEW_STATUS_VALUES,
@@ -155,6 +171,8 @@ export function parseFeedbackFilters(search: string): FeedbackFilters {
     ) as FeedbackFilters['signal'],
     // 缺失/非法都退回默认待办队列；只有显式 `queue=ALL` 才是全量。
     queue: queue || DEFAULT_FEEDBACK_QUEUE,
+    // 缺失/非法都退回业务口径；测试/验收流量需显式选择。
+    traffic: traffic || DEFAULT_FEEDBACK_TRAFFIC,
     from: parseDate(params.get('from')),
     to: parseDate(params.get('to')),
   };
@@ -172,6 +190,7 @@ export function applyFeedbackFilters(
     'resolution',
     'signal',
     'queue',
+    'traffic',
     'from',
     'to',
   ] as const) {
@@ -192,6 +211,7 @@ export function buildQualityHref(filters: Partial<FeedbackFilters>): string {
     'resolution',
     'signal',
     'queue',
+    'traffic',
     'from',
     'to',
   ] as const) {
@@ -208,8 +228,9 @@ export function hasFeedbackFilters(filters: FeedbackFilters): boolean {
     filters.failureKind ||
     filters.resolution ||
     filters.signal ||
-    // 默认待办队列不算筛选条件，「清除筛选」后应回到默认待办。
+    // 默认待办队列与默认业务口径不算筛选条件，「清除筛选」后应回到默认。
     filters.queue !== DEFAULT_FEEDBACK_QUEUE ||
+    filters.traffic !== DEFAULT_FEEDBACK_TRAFFIC ||
     filters.from ||
     filters.to,
   );

@@ -405,9 +405,9 @@ export const TERMS = {
     notThis: ['基线'],
   },
   pending: {
-    term: '待处理',
+    term: '待分诊',
     meaning: 'reviewStatus = PENDING',
-    notThis: ['已认领但未处理', '所有未关闭的反馈'],
+    notThis: ['已认领但未处理', '所有未关闭的反馈', '安全事件待处理'],
   },
   currentVersion: {
     term: '当前版本',
