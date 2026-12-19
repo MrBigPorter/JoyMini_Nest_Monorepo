@@ -1,7 +1,7 @@
 # 128 — 检索 specific 路径与文档归并 SDD
 
 > 状态：已实现并本地验证（2026-12-11）；OpenSpec change `rag-retrieval-specific-path` 已归档（`openspec/changes/archive/2026-12-11-rag-retrieval-specific-path/`），delta 已同步主 spec `openspec/specs/ai-customer/rag-retrieval/spec.md`
-> 关联：计划 `/Users/porter/.claude/plans/eager-swinging-tide.md` 的 Change 2；Change 1 见 [#127](./127-知识库章节级入库-SDD.md)，Change 3（broad 文档模式）、Change 4（入库健壮性）未开工
+> 关联：计划 `/Users/porter/.claude/plans/eager-swinging-tide.md` 的 Change 2；Change 1 见 [#127](./127-知识库章节级入库-SDD.md)，Change 3 见 [#129](./129-泛问题文档模式-SDD.md)，Change 4（入库健壮性）已随 `c7488fc7` 实现并归档（`openspec/changes/archive/2026-12-11-rag-ingest-robustness/`）
 
 ---
 
