@@ -160,7 +160,7 @@ make stop-extra
 | Meilisearch | joymini-meilisearch | 7700 | ~100MB |
 | Admin | 宿主机进程（`make start-admin`） | 4001 | ~300MB |
 | Blog | frontend-blog | 3002 | ~300MB |
-| Infinity | joymini-infinity | 7997 | 仅 prod |
+| Infinity | joymini-infinity | 7997 | 仅 prod；本地开发经 `https://api.joyminis.com/infinity` 远程调用 embedding |
 
 ---
 

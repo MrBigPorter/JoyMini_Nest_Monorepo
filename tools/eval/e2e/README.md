@@ -21,12 +21,14 @@ node -v                # ≥ 20（用全局 fetch / AbortSignal.timeout）
 yarn install           # socket.io-client 等
 ```
 
-**Embedding 口径前提**：后端必须以 bge-m3（InfinityProvider）生成 embedding，即配置
-`INFINITY_EMBEDDING_BASE_URL` + `INFINITY_EMBEDDING_MODEL`（本地可指向 Ollama 的
-`http://localhost:11434/v1` + `bge-m3`，服务器可指向 `http://joymini-infinity:7997`
-或 `https://api.joyminis.com/infinity`）。`JINA_API_KEY` 只用于 rerank。缺少
-`INFINITY_EMBEDDING_BASE_URL` 时 `generateEmbedding()` 返回 null（检索退化到 BM25/RRF，
-不会回退到 Jina embedding），此时意图分类/Hit@3/grounding 等指标不可与 bge-m3 基线比较。
+**Embedding 口径前提**：Embedding 由 API 远程 HTTP 调用线上 Infinity（InfinityProvider，
+bge-m3，1024 维），本地不需要运行 embedding 模型/容器。本地后端配置：
+`INFINITY_EMBEDDING_BASE_URL=https://api.joyminis.com/infinity` +
+`INFINITY_EMBEDDING_MODEL=BAAI/bge-m3`（线上 nginx 将 `/infinity/` 转发到生产
+`joymini-infinity:7997`；生产容器内直连 `http://joymini-infinity:7997`）。
+`JINA_API_KEY` 只用于 rerank（`jina-reranker-v3`）。缺少 `INFINITY_EMBEDDING_BASE_URL`
+时 `generateEmbedding()` 返回 null（检索退化到 BM25/RRF，不会回退到 Jina embedding），
+此时意图分类/Hit@3/grounding 等指标不可与 bge-m3 基线比较。
 
 后端必须是 `NODE_ENV=development`：手机 OTP 走固定码。固定码从后端容器的
 `OTP_FIXED_CODE` / `OTP_DEV_CODE` 读取（未设置时退回 `999999`），也可以用

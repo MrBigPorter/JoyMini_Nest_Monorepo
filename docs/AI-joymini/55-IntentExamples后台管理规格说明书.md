@@ -48,7 +48,7 @@ flowchart LR
 ### 1.3 技术约束
 
 - `intent_examples` 表同时被 `ensureSeeded()` 的 TS hash 机制管理
-- 例句需要生成 1024 维 embedding 向量（通过 Ollama bge-m3）
+- 例句需要生成 1024 维 embedding 向量（通过线上 InfinityProvider bge-m3 远程 API）
 - 分类时使用 pgvector `<=>` 余弦距离运算符
 - `ensureSeeded()` 在每次 `classify()` 调用时都会执行（快路径：仅查 hash）
 

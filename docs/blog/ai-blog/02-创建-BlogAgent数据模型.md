@@ -29,7 +29,7 @@ Agent 需要知识来源和记忆能力：
 | 决策 | 选项 | 选择 | 理由 |
 |------|------|------|------|
 | 向量存储 | pgvector vs Pinecone/Weaviate | **pgvector** | 与 PostgreSQL 同库，无需额外基础设施 |
-| 嵌入模型 | 本地 vs API | **AiService.generateEmbedding** | 复用现有嵌入能力，mxbai-embed-large |
+| 嵌入模型 | 本地 vs API | **AiService.generateEmbedding** | 复用现有嵌入能力，线上 InfinityProvider bge-m3（远程 HTTP，1024 维） |
 | 日志存储 | Prisma vs 独立日志系统 | **Prisma** | 与现有数据模型一致，查询方便 |
 | 知识库粒度 | 整篇文档 vs 分段 | **分段 + 元数据** | 提高检索精度，支持局部更新 |
 | **KnowledgeDocument 是否存文章** | 存 vs 不存 | **不存文章** | KnowledgeDocument 是人工策展知识库（policy/faq/translation_rule/agent_guide），不自动同步文章内容。文章向量搜索由独立的 ArticleEmbedding 模型负责。|
@@ -63,8 +63,8 @@ model KnowledgeDocument {
   content     String   @db.Text
   // 内容摘要（用于搜索摘要显示）
   summary     String?
-  // 向量嵌入（dimension=768，mxbai-embed-large 输出）
-  embedding   Unsupported("vector(768)")?
+  // 向量嵌入（dimension=1024，InfinityProvider bge-m3 输出）
+  embedding   Unsupported("vector(1024)")?
   // 元数据（JSON，可存来源、作者、版本等）
   metadata    Json?
   // 支持的语言（JSON array, e.g. ["zh","en"]）
@@ -93,8 +93,8 @@ model ArticleEmbedding {
   locale      String   @default("zh")
   // 内容哈希（用于检测内容变更，避免重复生成）
   contentHash String
-  // 向量嵌入（dimension=768，mxbai-embed-large 输出）
-  embedding   Unsupported("vector(768)")?
+  // 向量嵌入（dimension=1024，InfinityProvider bge-m3 输出）
+  embedding   Unsupported("vector(1024)")?
   // 版本号（递增，文章每次更新后生成新版本）
   version     Int      @default(1)
   // 分段索引（文章过长时分段嵌入，0=全文/标题级）
@@ -149,7 +149,7 @@ model AgentInteraction {
 ```
 
 **设计决策**：
-- `vector(768)` 与 `mxbai-embed-large` 嵌入维度一致
+- `vector(1024)` 与 InfinityProvider bge-m3 嵌入维度一致
 - 使用 `Unsupported` 类型避免 Prisma Migrate 对 pgvector 的原生限制
 - `ArticleEmbedding` 独立于 `KnowledgeDocument`：前者同步文章内容用于语义搜索，后者是人工策展知识库
 - `contentHash` 用于增量更新：文章内容未变时不重新生成嵌入
