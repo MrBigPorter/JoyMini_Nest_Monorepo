@@ -1,6 +1,6 @@
 # Current Task — 两周补齐计划（生产化 + 岗位就绪）
 
-> 更新: 2026-12-19（当前分支 `feat/evidence-aware-correctness-judge` 相对 `main` 有 29 个本地提交，已归档 `kb-authority-eval-contract`、`answer-scope-fact-contract`、`injection-detection-normalization` 及 12-18 政策治理系列，待推送合并；`main` 仍为 `d1411837`；质量待办页口径与评测 trace 缺口已在本分支修复并提交 `8d49cf15`，本地定向 e2e 3 项已验证；实时变异检查与确认卡观察 1 已 PASS、本地 `human_support` 已确认 0 行；浏览器级页面冒烟 5 页完成，并修复首页反馈汇总日期窗 500（`7ec3ec6c`）；已删除本地变异 run 并修复知识质量有效性期望文档 key/ID 匹配，基线 run 检索命中与引用正确 3/3（100%）；本地验证遗留见下方「未完成」）
+> 更新: 2026-12-19（当前分支 `feat/evidence-aware-correctness-judge` 相对 `main` 有 30 个本地提交，已归档 `kb-authority-eval-contract`、`answer-scope-fact-contract`、`injection-detection-normalization` 及 12-18 政策治理系列，待推送合并；`main` 仍为 `d1411837`；质量待办页口径与评测 trace 缺口已在本分支修复并提交 `8d49cf15`，本地定向 e2e 3 项已验证；实时变异检查与确认卡观察 1 已 PASS、本地 `human_support` 已确认 0 行；浏览器级页面冒烟 5 页完成，并修复首页反馈汇总日期窗 500（`7ec3ec6c`）；已删除本地变异 run 并修复知识质量有效性期望文档 key/ID 匹配，基线 run 检索命中与引用正确 3/3（100%）；本地验证遗留见下方「未完成」）
 > 依据: [#85 生产化差距审计](./AI-joymini/85-生产化差距审计与企业上线清单.md)、[#86 岗位匹配度与路线图](./AI-joymini/86-岗位匹配度评估与两周补齐路线图.md)
 > 规则治理入口: [#137 电商规则真源与知识库分层总纲](./AI-joymini/137-电商规则真源与知识库分层总纲.md)（P0–P5 已完成，政策矩阵、change 索引、治理固化与残余风险）
 > 当前得分: **≈79 / 100**（2026-11-20 按 #86 §10 逐维重评）
@@ -14,10 +14,10 @@
 
 ---
 
-## 当前进度（2026-12-19）：分支累计 29 个本地提交，多个 change 已本地归档，待推送合并；PR #84/#86/#90/#92/#93 已合并
+## 当前进度（2026-12-19）：分支累计 30 个本地提交，多个 change 已本地归档，待推送合并；PR #84/#86/#90/#92/#93 已合并
 
 > 状态源：`openspec list` + `openspec/changes/archive/`。本节只记「现在还剩什么、卡在哪」。
-> 当前 `main` = `d1411837`，`main` 工作区干净，无 open PR。当前开发分支 `feat/evidence-aware-correctness-judge`（相对 `main` 有 29 个本地提交，未推送）在 `kb-authority-eval-contract` 之后又完成并本地归档：`evidence-aware-correctness-judge`、`answer-scope-fact-contract`（判官输入 v8 / `correctness-v4` / `answer_accuracy-v5`，默认关闭，回滚演练见归档 `acceptance.md`）、`injection-detection-normalization`（中文同义改写规则扩展），以及 12-18 政策真源系列（`promotion-pricing-policy`、`kb-policy-consistency`、`kb-policy-governance`、`orders-checkout-preview`、`order-after-sales-policy`、`wallet-policy-grounding`、`lucky-vip-policy-grounding`）；另有 N-19（`e4a03cb1`）、Semaphore 短信（`5ea3eaad`）、非余额支付退款缺口（`c5ce515b`/`1032deb5`）、事实抽取失败/覆盖别名/取消订单口径（`59b7ad2d`）等修复。MVP-3/4/5 所在的 `feat/ai-ops-operations-loop` 提交 `594ccac9`/`3acb54ab` 已随 PR #90（`b40310fd`）合入 `main`；PR #84（`e11a10cc`）已合并。最近一次成功的 Deploy Backend 为 PR #93（`96be76f1`，2026-12-13）；推送 `d1411837` 触发的 run `49868359290` 核对时为 in_progress。
+> 当前 `main` = `d1411837`，`main` 工作区干净，无 open PR。当前开发分支 `feat/evidence-aware-correctness-judge`（相对 `main` 有 30 个本地提交，未推送）在 `kb-authority-eval-contract` 之后又完成并本地归档：`evidence-aware-correctness-judge`、`answer-scope-fact-contract`（判官输入 v8 / `correctness-v4` / `answer_accuracy-v5`，默认关闭，回滚演练见归档 `acceptance.md`）、`injection-detection-normalization`（中文同义改写规则扩展），以及 12-18 政策真源系列（`promotion-pricing-policy`、`kb-policy-consistency`、`kb-policy-governance`、`orders-checkout-preview`、`order-after-sales-policy`、`wallet-policy-grounding`、`lucky-vip-policy-grounding`）；另有 N-19（`e4a03cb1`）、Semaphore 短信（`5ea3eaad`）、非余额支付退款缺口（`c5ce515b`/`1032deb5`）、事实抽取失败/覆盖别名/取消订单口径（`59b7ad2d`）等修复。MVP-3/4/5 所在的 `feat/ai-ops-operations-loop` 提交 `594ccac9`/`3acb54ab` 已随 PR #90（`b40310fd`）合入 `main`；PR #84（`e11a10cc`）已合并。最近一次成功的 Deploy Backend 为 PR #93（`96be76f1`，2026-12-13）；推送 `d1411837` 触发的 run `49868359290` 核对时为 in_progress。
 
 ### 当前分支已完成（2026-12-19，本地已归档，待推送合并）
 
@@ -59,7 +59,7 @@
 | 评测 trace 缺口 | 已修（`8d49cf15`），本地 LIVE e2e 通过 | 2026-12-19：[134 §13.8](./AI-joymini/134-AI对话质量bug清单.md) 三项已补：工具 span 落返回 payload 摘要、LLM span 落输入 prompt/上下文摘要、LIVE 评测 `traceId` 写入 `ai_eval_results.trace_id`；trace 清理保留被评测引用的 trace/score。e2e：临时数据集 2 条知识用例 LIVE run `cmxu0qj5e001gw7ccvlbw9btb` COMPLETED，2/2 `trace_id` 非空、`retrieval_evidence` 3 chunks 含期望文档，对应 `ai_spans` 的 LLM `input` 与 `getUserOrders` tool `input/output` 均非空；临时数据集已 API 删除（run 无删除接口，仍留本地 dev 库）；本地 effectiveness 当前指向基线 run `cmxu10izj000ew7s2uzuwb9nx`（样本 3 条，检索命中 3/3、引用正确 3/3；变异 run 已从本地 dev 库删除，文档 key/ID 匹配修复后单测 53/53、tsc 0、真实接口复核 100%）；单元测试 API 215 suites/3102、harness 280、admin-next 102 files/830 通过 |
 | 评测放行遗留 | 部分完成（实时变异已 PASS） | 2026-12-19 实时关检索变异 PASS：固定 3 题知识子集基线 run `cmxu10izj000ew7s2uzuwb9nx`（complete 3/3、Hit@3 3/3、KB 引用 3/3）→ 变异 `retrieval.relevanceFloor=1` + `cjkVectorAnchor=1` 后 run `cmxu10yu2003dw7s2p9soicc3`（Hit@3 0/3、KB 引用 0/3、无依据 3、complete 0；grounded 分母 0/0），跑完已 reset 回 default v0；记录写入 `tools/eval/mutation/checklist.md`。仍待：[134 §13.7](./AI-joymini/134-AI对话质量bug清单.md) 判官人工盲标 ≥20%、AIQ-001 业务口径拍板与全量复跑、`action:update_address` 与部分 read 用例 `flaky` 观察 |
 | 确认卡观察 1：同会话历史文案导致不调用写工具 | 已验收（2026-12-19） | 2026-12-19 同会话连续 3 轮「领取 AIQFI10 优惠券」均返回 `pendingConfirm.action=redeem_code`（`params.code=AIQFI10`），未出现只回文字不出卡；新会话对照组同样出卡；回归期间未执行写操作（fixture `user_coupons` 仍 1 条）。注意：本地 dev 库已 seed `aiq_fixture_user_01` 测试夹具（`yarn workspace @lucky/api seed:ai-eval-fixture`） |
-| 本地验证遗留（2026-12-19 冒烟后） | 部分待决定（①②③ 仅本地 dev；④ 已处理） | ① 本地 dev 库留 LIVE 冒烟 run `cmxu0qj5e001gw7ccvlbw9btb`（无删除接口）；② 已 seed 评测夹具 `aiq_fixture_user_01`（幂等，无清理 CLI）；③ 启动 promptHash 漂移告警：`rag-answer-correctness` v2/v3 旧行与代码常量不一致，种子按不可变契约不覆盖；④ 已处理：变异 run `cmxu10yu2003dw7s2p9soicc3` 及 3 条结果已从本地 dev 库删除；修复 `collectEffectiveness` 期望文档 key 经 `knowledge_documents.doc_id` 解析成文档 ID 后，知识质量有效性对基线 run `cmxu10izj000ew7s2uzuwb9nx` 显示样本 3、检索命中 3/3、引用正确 3/3（100%） |
+| 本地验证遗留（2026-12-19 冒烟后） | 部分待决定（②③ 仅本地 dev；①④ 已处理） | ① 已处理：LIVE 冒烟 run `cmxu0qj5e001gw7ccvlbw9btb` 及其 2 条结果、2 条判官尝试已从本地 dev 库删除（无基线引用、0 条 scores）；② 已 seed 评测夹具 `aiq_fixture_user_01`（幂等，无清理 CLI，建议保留供任务评测复用）；③ 启动 promptHash 漂移告警：`rag-answer-correctness` v2/v3 旧行与代码常量不一致，种子按不可变契约不覆盖，接受告警或另开变更按版本号追加；④ 已处理：变异 run `cmxu10yu2003dw7s2p9soicc3` 及 3 条结果已从本地 dev 库删除；修复 `collectEffectiveness` 期望文档 key 经 `knowledge_documents.doc_id` 解析成文档 ID 后，知识质量有效性对基线 run `cmxu10izj000ew7s2uzuwb9nx` 显示样本 3、检索命中 3/3、引用正确 3/3（100%） |
 
 ### 已解决（2026-12-19 核对）
 
