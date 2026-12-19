@@ -967,6 +967,9 @@ model WithdrawOrder {
   channelCode       String?   @map("channel_code") @db.VarChar(50)
   user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  // 注意：迁移 20261219150000_withdraw_single_active_order 维护部分唯一索引
+  // withdraw_orders_one_active_per_user_idx（user_id WHERE withdraw_status IN (1,2,3)）。
+  // Prisma schema 无法声明部分唯一索引，禁止在后续 schema/migration 中删除。
   @@index([userId])
   @@index([withdrawNo])
   @@index([withdrawStatus])
