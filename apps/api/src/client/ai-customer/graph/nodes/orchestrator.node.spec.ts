@@ -448,6 +448,7 @@ describe('orchestrator · 答案事实契约开关', () => {
   const ragService = { retrieve: jest.fn() };
   const answerPlanService = { planForQuestion: jest.fn() };
   const coverageGateService = { enforce: jest.fn() };
+  const answerPlanRelevanceFilter = { filterRelevantFacts: jest.fn() };
   const node = createOrchestratorNode(
     {} as any,
     {} as any,
@@ -457,6 +458,7 @@ describe('orchestrator · 答案事实契约开关', () => {
     undefined,
     answerPlanService as any,
     coverageGateService as any,
+    answerPlanRelevanceFilter as any,
   );
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { handleRagQuery } = require('./orchestrator-utils/direct-handlers');
@@ -498,6 +500,7 @@ describe('orchestrator · 答案事实契约开关', () => {
     const options = (handleRagQuery as jest.Mock).mock.calls[0][4];
     expect(options).not.toHaveProperty('answerPlanService');
     expect(options).not.toHaveProperty('coverageGateService');
+    expect(options).not.toHaveProperty('answerPlanRelevanceFilter');
   });
 
   it('开关开启：向 handleRagQuery 传入 Planner 与覆盖闸门', async () => {
@@ -509,6 +512,7 @@ describe('orchestrator · 答案事实契约开关', () => {
     expect(options).toMatchObject({
       answerPlanService,
       coverageGateService,
+      answerPlanRelevanceFilter,
     });
   });
 });

@@ -49,7 +49,7 @@ import type {
   AnswerPlanTurnMetadata,
   CoverageGateService,
 } from '@api/client/ai-customer/knowledge/coverage-gate.service';
-import type { AnswerPlanService } from '@api/client/ai-customer/knowledge/answer-plan.service';
+import type { AnswerPlanService, AnswerPlanRelevanceFilter } from '@api/client/ai-customer/knowledge/answer-plan.service';
 import {
   RAG_PROMPT,
   RAG_FALLBACK_PROMPT,
@@ -264,6 +264,8 @@ export const createOrchestratorNode =
     answerPlanService?: AnswerPlanService,
     /** 覆盖闸门；仅当答案事实契约开关开启且本轮有计划时生效 */
     coverageGateService?: CoverageGateService,
+    /** 候选事实问题相关性筛选器；仅当答案事实契约开关开启时注入 */
+    answerPlanRelevanceFilter?: AnswerPlanRelevanceFilter,
   ) =>
   async (state: typeof AgentState.State): Promise<OrchestratorStateUpdate> => {
     // 意图决策耗时从这里开始算（#89 FR-3：进入节点 → 决策完成）
@@ -312,7 +314,13 @@ export const createOrchestratorNode =
       getAiConfig('switches.answerFactContractEnabled') === true;
     const answerScopeServices =
       answerFactContractEnabled && answerPlanService && coverageGateService
-        ? { answerPlanService, coverageGateService }
+        ? {
+            answerPlanService,
+            coverageGateService,
+            ...(answerPlanRelevanceFilter
+              ? { answerPlanRelevanceFilter }
+              : {}),
+          }
         : {};
 
     // ── flowState 的真正写入起点 ──

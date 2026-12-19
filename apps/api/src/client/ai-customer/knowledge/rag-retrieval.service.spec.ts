@@ -10,6 +10,7 @@ import {
   RagRetrievalService,
 } from './rag-retrieval.service';
 import { setAiConfigRuntime } from '@api/admin/ai-config/ai-config.runtime';
+import { safeEstimateText } from '../graph/utils/context-manager';
 
 /**
  * Task 5：检索必须只看「当前对外版本」。
@@ -615,12 +616,14 @@ describe('RagRetrievalService 文档归并', () => {
     chunkIndex?: number;
     charStart?: number;
     charEnd?: number;
+    headingPath?: string;
   }) => ({
     chunkId: input.id,
     chunkIndex: input.chunkIndex ?? 0,
     content: input.content,
     sectionId: input.sectionId,
     sectionIndex: input.sectionIndex,
+    headingPath: input.headingPath,
     charStart: input.charStart,
     charEnd: input.charEnd,
     documentId: input.documentId,
@@ -748,7 +751,11 @@ describe('RagRetrievalService 文档归并', () => {
       }),
     ]);
     service.prisma.documentSection.findMany.mockResolvedValue([
-      { id: 'sec_1', content: sectionContent },
+      {
+        id: 'sec_1',
+        content: sectionContent,
+        headingPath: '退款 > 流程',
+      },
     ]);
 
     const { results, debug } = await service.retrieveDetailed('退款', {
@@ -758,6 +765,12 @@ describe('RagRetrievalService 文档归并', () => {
     expect(results).toHaveLength(1);
     expect(results[0].content).toBe(sectionContent);
     expect(results[0].score).toBe(0.9);
+    expect(results[0].matchedChunkIds?.slice().sort()).toEqual([
+      'c1',
+      'c2',
+      'c3',
+    ]);
+    expect(results[0].includedSections).toEqual(['退款 > 流程']);
     expect(debug.groups).toBe(1);
   });
 
@@ -831,13 +844,20 @@ describe('RagRetrievalService 文档归并', () => {
       }),
     ]);
     service.prisma.documentSection.findMany.mockResolvedValue([
-      { id: 'sec_1', content: sectionContent },
+      {
+        id: 'sec_1',
+        content: sectionContent,
+        headingPath: '退款 > 流程',
+      },
     ]);
 
     const { results } = await service.retrieveDetailed('退款', { topK: 3 });
 
     expect(results).toHaveLength(1);
     expect(results[0].content).toBe(`${'A'.repeat(100)}\n…\n${'C'.repeat(20)}`);
+    expect(results[0].matchedChunkIds?.slice().sort()).toEqual(['c1', 'c2']);
+    // 仅部分还原的章节不能进入 includedSections，事实计划只按分块承诺。
+    expect(results[0].includedSections).toBeUndefined();
   });
 
   it('无 sectionId 的历史分块按顺序拼接', async () => {
@@ -2506,15 +2526,34 @@ describe('RagRetrievalService 长文档章节扩展', () => {
     content,
   });
 
+  const semanticRow = (
+    id: string,
+    index: number,
+    title: string,
+    content: string,
+    similarity: number,
+  ) => ({
+    id,
+    document_id: 'doc-a',
+    section_index: index,
+    heading_path: `订单 > ${title}`,
+    title,
+    content,
+    similarity,
+  });
+
   const build = (opts?: {
     chunks?: any[];
     sections?: any[];
     sectionRows?: (() => Promise<any[]>) | any[];
+    semanticRows?: any[];
     config?: Record<string, unknown>;
   }) => {
     const sections = opts?.sections ?? [];
     const prisma = {
-      $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+      $queryRawUnsafe: jest
+        .fn()
+        .mockImplementation(async () => opts?.semanticRows ?? []),
       knowledgeDocument: {
         findMany: jest
           .fn()
@@ -2572,10 +2611,285 @@ describe('RagRetrievalService 长文档章节扩展', () => {
     setAiConfigRuntime(null);
   });
 
-  it('配置默认：扩展开启，单文档预算 800 token', () => {
+  it('配置默认：扩展开启，单文档预算 800 token，语义扩选开启', () => {
     const { service } = build();
     expect((service as any).sectionExpansionEnabled()).toBe(true);
     expect((service as any).sectionExpansionMaxTokens()).toBe(800);
+    expect((service as any).sectionExpansionSemanticEnabled()).toBe(true);
+    expect((service as any).sectionExpansionSemanticThreshold()).toBe(0.45);
+    expect((service as any).sectionExpansionSemanticSectionMaxTokens()).toBe(
+      700,
+    );
+    expect((service as any).sectionExpansionSemanticDocMaxTokens()).toBe(2000);
+    expect((service as any).sectionExpansionSemanticTotalMaxTokens()).toBe(
+      2500,
+    );
+  });
+
+  it('语义扩选：按摘要向量补回未命中整节并标记直通', async () => {
+    const { service, aiService, prisma } = build({
+      semanticRows: [
+        semanticRow('s1', 0, '收到错误商品', '错货处理流程', 0.9),
+        semanticRow('s2', 1, '退款时效', '退货审核 24 小时内完成', 0.7),
+        semanticRow('s3', 2, '配送说明', '配送范围仅限本地', 0.1),
+      ],
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(aiService.generateEmbedding).toHaveBeenCalledWith(
+      '退款时效',
+      expect.objectContaining({ task: 'retrieval.query' }),
+    );
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalled();
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].content).toContain('退货审核 24 小时内完成');
+    expect(results[0].content).not.toContain('配送范围仅限本地');
+    expect(results[0].preassembled).toBe(true);
+    expect(results[0].includedSections).toEqual(['订单 > 退款时效']);
+    expect(debug.sectionExpansion).toEqual([
+      {
+        docId: 'doc-a',
+        included: ['订单 > 退款时效'],
+        omitted: [],
+        strategy: 'semantic',
+      },
+    ]);
+  });
+
+  it('语义扩选：命中整节与补入章节合并进入 includedSections', async () => {
+    const { service } = build({
+      chunks: [
+        chunk('c1', 0.9, {
+          content: '错货处理流程',
+          sectionId: 's1',
+          sectionIndex: 0,
+          headingPath: '订单 > 收到错误商品',
+        }),
+      ],
+      sections: [section('s1', 0, '收到错误商品', '错货处理流程')],
+      semanticRows: [
+        semanticRow('s1', 0, '收到错误商品', '错货处理流程', 0.9),
+        semanticRow('s2', 1, '退款时效', '退货审核 24 小时内完成', 0.7),
+      ],
+    });
+
+    const { results } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].matchedChunkIds).toEqual(['c-c1']);
+    expect(results[0].includedSections).toEqual([
+      '订单 > 收到错误商品',
+      '订单 > 退款时效',
+    ]);
+  });
+
+  it('语义扩选：低于阈值不补章节，也不回退词面噪声', async () => {
+    const { service } = build({
+      sections: [
+        section('s1', 0, '收到错误商品', '错货处理流程'),
+        section('s2', 1, '退款时效', '退款 退款 退款'),
+      ],
+      semanticRows: [
+        semanticRow('s1', 0, '收到错误商品', '错货处理流程', 0.9),
+        semanticRow('s2', 1, '退款时效', '退款 退款 退款', 0.2),
+      ],
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].content).not.toContain('### 退款时效');
+    expect(results[0].preassembled).toBeUndefined();
+    expect(debug.sectionExpansion).toEqual([]);
+  });
+
+  it('语义扩选失败：embedding 不可用时回退词面扩展', async () => {
+    const { service, aiService } = build({
+      sections: [
+        section('s1', 0, '收到错误商品', '错货处理流程'),
+        section('s2', 1, '退款时效', '退货审核 24 小时内完成'),
+      ],
+    });
+    aiService.generateEmbedding.mockResolvedValue(null);
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].preassembled).toBeUndefined();
+    expect(results[0].includedSections).toEqual([
+      '订单 > 收到错误商品',
+      '订单 > 退款时效',
+    ]);
+    expect(debug.sectionExpansion?.[0].strategy).toBeUndefined();
+  });
+
+  it('语义扩选失败：摘要相似度查询异常时回退词面扩展', async () => {
+    const { service, prisma } = build({
+      sections: [
+        section('s1', 0, '收到错误商品', '错货处理流程'),
+        section('s2', 1, '退款时效', '退货审核 24 小时内完成'),
+      ],
+    });
+    prisma.$queryRawUnsafe.mockRejectedValue(new Error('vector query down'));
+
+    const { results } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].preassembled).toBeUndefined();
+  });
+
+  it('语义扩选：超单节上限整节省略并记录，命中节不重复', async () => {
+    const longContent = '很长的章节'.repeat(20);
+    const { service } = build({
+      semanticRows: [
+        semanticRow('s1', 0, '收到错误商品', '错货处理流程', 0.9),
+        semanticRow('s2', 1, '退款到账', longContent, 0.8),
+        semanticRow('s3', 2, '退款时效', '退货审核 24 小时内完成', 0.7),
+      ],
+      config: {
+        'retrieval.sectionExpansion.semanticSectionMaxTokens': 20,
+      },
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款', {
+      topK: 2,
+    });
+
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].content).not.toContain(longContent);
+    expect(debug.sectionExpansion).toEqual([
+      {
+        docId: 'doc-a',
+        included: ['订单 > 退款时效'],
+        omitted: ['订单 > 退款到账'],
+        strategy: 'semantic',
+      },
+    ]);
+  });
+
+  it('语义扩选：原文已超总预算仍可补入符合条件的未命中章节', async () => {
+    const longOriginal = '原文内容'.repeat(1000);
+    const { service } = build({
+      chunks: [chunk('c1', 0.9, { content: longOriginal })],
+      sections: [section('s2', 1, '退款时效', '退货审核 24 小时内完成')],
+      semanticRows: [
+        semanticRow('s2', 1, '退款时效', '退货审核 24 小时内完成', 0.7),
+      ],
+      config: {
+        'retrieval.sectionExpansion.semanticDocMaxTokens': 10000,
+      },
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].preassembled).toBe(true);
+    expect(debug.sectionExpansion).toEqual([
+      {
+        docId: 'doc-a',
+        included: ['订单 > 退款时效'],
+        omitted: [],
+        strategy: 'semantic',
+      },
+    ]);
+  });
+
+  it('语义扩选：新增章节合计超总预算 → 保留先装入章节，后续整节省略并记录', async () => {
+    const block = '退款时效说明'.repeat(10);
+    const oneBlockTokens = safeEstimateText(
+      `\n\n### 退款时效\n${block}`,
+    ).tokens;
+    const { service } = build({
+      sections: [
+        section('s2', 1, '退款时效', block),
+        section('s3', 2, '退款到账', block),
+      ],
+      semanticRows: [
+        semanticRow('s2', 1, '退款时效', block, 0.8),
+        semanticRow('s3', 2, '退款到账', block, 0.7),
+      ],
+      config: {
+        'retrieval.sectionExpansion.semanticTotalMaxTokens':
+          oneBlockTokens + Math.floor(oneBlockTokens / 2),
+      },
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款', {
+      topK: 2,
+    });
+
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].content).not.toContain('### 退款到账');
+    expect(debug.sectionExpansion).toEqual([
+      {
+        docId: 'doc-a',
+        included: ['订单 > 退款时效'],
+        omitted: ['订单 > 退款到账'],
+        strategy: 'semantic',
+      },
+    ]);
+  });
+
+  it('语义扩选：原文加新增超单文档上限 → 整节省略并输出 omitted', async () => {
+    const { service } = build({
+      chunks: [chunk('c1', 0.9, { content: '原文内容'.repeat(50) })],
+      sections: [section('s2', 1, '退款时效', '退货审核 24 小时内完成')],
+      semanticRows: [
+        semanticRow('s2', 1, '退款时效', '退货审核 24 小时内完成', 0.7),
+      ],
+      config: {
+        'retrieval.sectionExpansion.semanticDocMaxTokens': 20,
+      },
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款', {
+      topK: 2,
+    });
+
+    expect(results[0].content).not.toContain('### 退款时效');
+    expect(results[0].preassembled).toBeUndefined();
+    expect(results[0].includedSections).toBeUndefined();
+    expect(debug.sectionExpansion).toEqual([
+      {
+        docId: 'doc-a',
+        included: [],
+        omitted: ['订单 > 退款时效'],
+        strategy: 'semantic',
+      },
+    ]);
+  });
+
+  it('关闭语义扩选 → 回退旧词面扩展', async () => {
+    const { service, aiService } = build({
+      sections: [
+        section('s1', 0, '收到错误商品', '错货处理流程'),
+        section('s2', 1, '退款时效', '退货审核 24 小时内完成'),
+      ],
+      semanticRows: [
+        semanticRow('s1', 0, '收到错误商品', '错货处理流程', 0.9),
+        semanticRow('s2', 1, '退款时效', '退货审核 24 小时内完成', 0.7),
+      ],
+      config: { 'retrieval.sectionExpansion.semanticEnabled': false },
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(aiService.generateEmbedding).not.toHaveBeenCalled();
+    expect(results[0].content).toContain('### 退款时效');
+    expect(debug.sectionExpansion?.[0].strategy).toBeUndefined();
   });
 
   it('长文档命中 1 节 → 补充相关未命中节，命中节不重复', async () => {

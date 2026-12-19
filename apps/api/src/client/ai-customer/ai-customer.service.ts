@@ -49,6 +49,7 @@ import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retri
 import { QueryRewriteService } from '@api/client/ai-customer/knowledge/query-rewrite.service';
 import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-resolver.service';
 import { CoverageGateService } from '@api/client/ai-customer/knowledge/coverage-gate.service';
+import { AnswerPlanRelevanceFilterService } from '@api/client/ai-customer/knowledge/answer-plan-relevance-filter.service';
 import type { AnswerPlanTurnMetadata } from '@api/client/ai-customer/knowledge/coverage-gate.service';
 import { AnswerPlanService } from '@api/client/ai-customer/knowledge/answer-plan.service';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
@@ -308,6 +309,9 @@ export class AiCustomerService implements OnModuleDestroy {
       );
       // 覆盖闸门与聊天共用同一套 LLM 配置；是否启用由运行时开关控制。
       const coverageGateService = new CoverageGateService(this.llmConfig);
+      const answerPlanRelevanceFilter = new AnswerPlanRelevanceFilterService(
+        this.llmConfig,
+      );
       this.compiledGraph = buildCustomerGraph(
         this.llmConfig,
         this.registry,
@@ -321,6 +325,7 @@ export class AiCustomerService implements OnModuleDestroy {
         queryRewriteService,
         this.answerPlanService,
         coverageGateService,
+        answerPlanRelevanceFilter,
       );
     } catch (error) {
       this.logger.error('Failed to compile AiCustomer Graph', error);

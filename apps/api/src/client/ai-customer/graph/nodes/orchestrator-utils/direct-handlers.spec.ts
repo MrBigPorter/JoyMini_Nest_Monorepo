@@ -341,7 +341,9 @@ describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
 
   const makeOptions = (overrides: Record<string, any> = {}) => {
     const ragService = { retrieve: jest.fn(async () => [chunk]) };
-    const answerPlanService = { planForQuestion: jest.fn(async () => plan) };
+    const answerPlanService = {
+      planForQuestion: jest.fn(async (): Promise<any> => plan),
+    };
     const gate = new CoverageGateService({} as any, {
       runModel: jest.fn(async () => coveredVerdicts),
       runRepair: jest.fn(async ({ draftAnswer }: any) => draftAnswer),
@@ -397,6 +399,75 @@ describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
     });
     expect(result.transferToHuman).toBeUndefined();
     expect(result.ragSources).toHaveLength(1);
+  });
+
+  it('把交付章节/分块与相关性筛选器传给 Planner；筛选降级走旧 prompt 且不调用闸门', async () => {
+    const relevanceFilter = { filterRelevantFacts: jest.fn() };
+    const deliveredResult = {
+      ...chunk,
+      matchedChunkIds: ['chunk-1', 'chunk-2'],
+      includedSections: ['Shipping Policy > Delivery'],
+    };
+    const { ragService, answerPlanService, gate, options } = makeOptions({
+      prefetchedResults: [deliveredResult],
+      answerPlanRelevanceFilter: relevanceFilter,
+    });
+    const enforceSpy = jest.spyOn(gate, 'enforce');
+    answerPlanService.planForQuestion.mockResolvedValueOnce(null);
+
+    const result = await handleRagQuery(
+      state(),
+      {} as any,
+      ragService as any,
+      null,
+      options,
+    );
+
+    expect(answerPlanService.planForQuestion).toHaveBeenCalledWith({
+      question: '退款多久到账',
+      retrievedHits: [
+        {
+          chunkId: 'chunk-1',
+          documentId: 'doc-1',
+          resultKind: undefined,
+          includedSections: ['Shipping Policy > Delivery'],
+          chunkIds: ['chunk-1', 'chunk-2'],
+        },
+      ],
+      relevanceFilter,
+    });
+    expect(enforceSpy).not.toHaveBeenCalled();
+    expect(result.answerPlan).toBeNull();
+    expect(result.transferToHuman).toBeUndefined();
+    const calls = invokeMock.mock.calls as any[];
+    const rendered = JSON.stringify(calls[calls.length - 1]?.[0]);
+    expect(rendered).not.toContain('Required Facts Plan');
+  });
+
+  it('未完整交付的命中不会传给 planner', async () => {
+    const huge = { ...chunk, preassembled: true, content: 'x'.repeat(50_000) };
+    const relevanceFilter = { filterRelevantFacts: jest.fn() };
+    const { ragService, answerPlanService, gate, options } = makeOptions({
+      prefetchedResults: [huge],
+      answerPlanRelevanceFilter: relevanceFilter,
+    });
+    const enforceSpy = jest.spyOn(gate, 'enforce');
+    answerPlanService.planForQuestion.mockResolvedValueOnce(null);
+
+    await handleRagQuery(
+      state(),
+      {} as any,
+      ragService as any,
+      null,
+      options,
+    );
+
+    expect(answerPlanService.planForQuestion).toHaveBeenCalledWith({
+      question: '退款多久到账',
+      retrievedHits: [],
+      relevanceFilter,
+    });
+    expect(enforceSpy).not.toHaveBeenCalled();
   });
 
   it('补写后仍缺项与校验依赖超时可通过降级原因和缺失事实区分', async () => {

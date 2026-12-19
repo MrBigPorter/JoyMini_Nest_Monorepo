@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { sha256 } from '@api/common/crypto.util';
 
@@ -32,7 +32,27 @@ export interface AnswerPlanRetrievalHit {
   chunkId: string;
   documentId: string;
   resultKind?: 'chunk' | 'document';
+  /** 同文档分组结果中实际命中的分块（部分章节只按分块承诺事实）。 */
+  chunkIds?: string[];
+  /** 实际完整进入提示词的章节路径（不含仅部分还原的章节）。 */
   includedSections?: string[];
+}
+
+export type AnswerPlanFilterFact = Pick<
+  AnswerPlanFact,
+  'factId' | 'condition' | 'conclusion' | 'sourceSectionPath'
+>;
+
+export type AnswerPlanFilterResult =
+  | { ok: true; facts: AnswerPlanFilterFact[] }
+  | { ok: false; reason: string };
+
+/** 相关问题筛选器抽象，由编排层注入；未注入时保留原有候选事实行为。 */
+export interface AnswerPlanRelevanceFilter {
+  filterRelevantFacts(input: {
+    question: string;
+    candidates: AnswerPlanFilterFact[];
+  }): Promise<AnswerPlanFilterResult>;
 }
 
 export interface ActiveFactSetRow {
@@ -51,9 +71,12 @@ export interface ActiveFactSetRow {
 /**
  * 纯函数：从激活版本的 ready 事实集中，按检索命中筛选本轮事实。
  *
- * - chunk 形态：fact.sourceChunkId 必须命中本轮 chunkId；
- * - document 形态（broad 整篇装配）：命中文档且在 includedSections 内
- *   （无 includedSections 时取该文档全部 ready 事实）。
+ * - 分块范围：fact.sourceChunkId 命中本轮 chunkId / chunkIds（包含分组内
+ *   全部实际命中分块；部分还原章节只承诺这些分块中的事实）；
+ * - 完整章节范围：任意形态命中携带的 includedSections 按
+ *   fact.sourceSectionPath 匹配（分组整节还原、语义/词面扩选章节）；
+ * - document 形态（broad）：includedSections 为空时表示该文档整篇装配，
+ *   取全部 ready 事实；非空时仅按章节路径匹配；
  * - 无命中返回空数组，由调用方走既有 no_evidence 降级。
  */
 export function selectAnswerPlanFacts(
@@ -63,39 +86,61 @@ export function selectAnswerPlanFacts(
   if (hits.length === 0 || activeFactSets.length === 0) return [];
 
   const hitChunkIds = new Set<string>();
-  const broadDocSections = new Map<string, Set<string>>();
-  const chunkDocIds = new Set<string>();
+  const includedDocSections = new Map<string, Set<string>>();
+  const broadAllDocIds = new Set<string>();
+  const hitDocIds = new Set<string>();
 
   for (const hit of hits) {
     if (!hit?.documentId) continue;
+    hitDocIds.add(hit.documentId);
+
     if (hit.resultKind === 'document') {
-      const existing = broadDocSections.get(hit.documentId) ?? new Set();
+      const sections = (hit.includedSections ?? [])
+        .filter(
+          (section): section is string =>
+            typeof section === 'string' && section.trim().length > 0,
+        )
+        .map((section) => section.trim());
+      if (sections.length === 0) {
+        broadAllDocIds.add(hit.documentId);
+      } else {
+        const existing =
+          includedDocSections.get(hit.documentId) ?? new Set<string>();
+        for (const section of sections) existing.add(section);
+        includedDocSections.set(hit.documentId, existing);
+      }
+    } else {
+      if (hit.chunkId) hitChunkIds.add(hit.chunkId);
+      for (const id of hit.chunkIds ?? []) {
+        if (typeof id === 'string' && id.length > 0) hitChunkIds.add(id);
+      }
+      const existing =
+        includedDocSections.get(hit.documentId) ?? new Set<string>();
       for (const section of hit.includedSections ?? []) {
         if (typeof section === 'string' && section.trim()) {
           existing.add(section.trim());
         }
       }
-      broadDocSections.set(hit.documentId, existing);
-    } else {
-      if (hit.chunkId) hitChunkIds.add(hit.chunkId);
-      chunkDocIds.add(hit.documentId);
+      if (existing.size > 0) {
+        includedDocSections.set(hit.documentId, existing);
+      }
     }
   }
 
   const picked: AnswerPlanFact[] = [];
   for (const factSet of activeFactSets) {
-    const broad = broadDocSections.get(factSet.documentId);
-    const isChunkDoc = chunkDocIds.has(factSet.documentId);
-    if (!broad && !isChunkDoc) continue;
+    const sections = includedDocSections.get(factSet.documentId);
+    const broadAll = broadAllDocIds.has(factSet.documentId);
+    const isHitDoc = hitDocIds.has(factSet.documentId);
+    if (!sections && !broadAll && !isHitDoc) continue;
 
     for (const fact of factSet.facts ?? []) {
       const chunkHit = hitChunkIds.has(fact.sourceChunkId);
-      const broadHit =
-        !!broad &&
-        (broad.size === 0 ||
-          (fact.sourceSectionPath != null &&
-            broad.has(fact.sourceSectionPath.trim())));
-      if (!chunkHit && !broadHit) continue;
+      const sectionHit =
+        !!sections &&
+        fact.sourceSectionPath != null &&
+        sections.has(fact.sourceSectionPath.trim());
+      if (!chunkHit && !sectionHit && !broadAll) continue;
       picked.push({
         factId: fact.factId,
         documentId: factSet.documentId,
@@ -161,11 +206,14 @@ function knowledgeVersionIdFor(factSets: ActiveFactSetRow[]): string {
 
 @Injectable()
 export class AnswerPlanService {
+  private readonly logger = new Logger(AnswerPlanService.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   async planForQuestion(input: {
     question: string;
     retrievedHits: AnswerPlanRetrievalHit[];
+    relevanceFilter?: AnswerPlanRelevanceFilter;
   }): Promise<AnswerPlan | null> {
     const question = typeof input?.question === 'string' ? input.question : '';
     const hits = Array.isArray(input?.retrievedHits) ? input.retrievedHits : [];
@@ -224,8 +272,52 @@ export class AnswerPlanService {
     );
     if (activeFactSets.length === 0) return null;
 
-    const facts = selectAnswerPlanFacts(hits, activeFactSets);
-    if (facts.length === 0) return null;
+    const candidateFacts = selectAnswerPlanFacts(hits, activeFactSets);
+    if (candidateFacts.length === 0) return null;
+
+    let facts = candidateFacts;
+    if (input.relevanceFilter) {
+      try {
+        const filtered = await input.relevanceFilter.filterRelevantFacts({
+          question,
+          candidates: candidateFacts,
+        });
+        if (!filtered.ok) {
+          this.logger.warn(
+            `[answer-plan] relevance filter degraded, skip plan: ${filtered.reason}`,
+          );
+          return null;
+        }
+        const candidateById = new Map(
+          candidateFacts.map((fact) => [fact.factId, fact]),
+        );
+        const selectedIds = new Set<string>();
+        for (const fact of filtered.facts ?? []) {
+          const factId = fact?.factId;
+          if (
+            typeof factId !== 'string' ||
+            !candidateById.has(factId) ||
+            selectedIds.has(factId)
+          ) {
+            this.logger.warn(
+              '[answer-plan] relevance filter returned invalid fact membership, skip plan',
+            );
+            return null;
+          }
+          selectedIds.add(factId);
+        }
+        if (selectedIds.size === 0) return null;
+        facts = candidateFacts.filter((fact) =>
+          selectedIds.has(fact.factId),
+        );
+      } catch (err: any) {
+        this.logger.warn(
+          `[answer-plan] relevance filter failed, skip plan: ${err?.message ?? err}`,
+        );
+        return null;
+      }
+    }
+
     return buildAnswerPlan({
       question,
       knowledgeVersionId: knowledgeVersionIdFor(activeFactSets),

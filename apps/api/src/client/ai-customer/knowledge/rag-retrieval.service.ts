@@ -114,15 +114,30 @@ export interface RetrievedChunk {
    * 装配层据此跳过按条数均分。
    */
   resultKind?: 'chunk' | 'document';
-  /** broad 模式实际装入的章节 headingPath */
+  /**
+   * 实际完整装入结果内容的章节 headingPath：
+   * - broad 模式：选中的整节章节；
+   * - 分组命中：覆盖所在章节不少于 60% 而取章节全文的章节；
+   * - 章节扩展：预算内整节追加的章节。
+   */
   includedSections?: string[];
-  /** broad 模式因预算放不下而整节省略的 headingPath */
+  /** 因预算放不下而整节省略的 headingPath（broad / 章节扩展） */
   omittedSections?: string[];
+  /**
+   * 组内全部命中分块 id（归并时记录，供事实计划按分块/章节匹配；
+   * 不进入 prompt 文本）。
+   */
+  matchedChunkIds?: string[];
   /**
    * 组内全部命中分块所属的章节 id（归并时内部记录，供章节扩展判重；
    * 不进入 prompt 文本）。
    */
   matchedSectionIds?: string[];
+  /**
+   * 检索层已按章节预算装配完成（语义章节扩展选中了整节）。
+   * 装配层据此直通，避免把刚补回的整节再次截断。
+   */
+  preassembled?: boolean;
 }
 
 /**
@@ -154,11 +169,24 @@ interface BroadDocumentGroup {
   sections: SectionCandidate[];
 }
 
+/** 语义章节扩选候选：当前对外版本章节 + 查询向量相似度 */
+interface SemanticSectionRow {
+  id: string;
+  documentId: string;
+  sectionIndex: number;
+  headingPath: string;
+  title: string;
+  content: string;
+  similarity: number;
+}
+
 /** 单篇文档的章节扩展结果（调试用，不含正文） */
 export interface SectionExpansionDebug {
   docId: string;
   included: string[];
   omitted: string[];
+  /** 语义扩选批次标记；旧词面扩展不写该字段，保持原有调试形状。 */
+  strategy?: 'semantic';
 }
 
 /** 关键词/标题保底入选的单篇文档（调试用） */
@@ -888,11 +916,19 @@ export class RagRetrievalService {
       const matchedSectionIds = [
         ...new Set(ordered.map((chunk) => chunk.sectionId).filter(Boolean)),
       ] as string[];
+      const matchedChunkIds = ordered
+        .map((chunk) => chunk.chunkId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+      const assembled = this.assembleGroupContent(ordered, sections);
       grouped.push({
         ...top,
-        content: this.assembleGroupContent(ordered, sections),
+        content: assembled.content,
         score: top.score,
         matchedSectionIds,
+        ...(matchedChunkIds.length > 0 ? { matchedChunkIds } : {}),
+        ...(assembled.includedSections.length > 0
+          ? { includedSections: assembled.includedSections }
+          : {}),
       });
     }
 
@@ -904,7 +940,7 @@ export class RagRetrievalService {
   /** 批量取章节正文；Prisma delegate 缺失或查询失败时退回按分块拼接。 */
   private async fetchSections(
     chunks: RetrievedChunk[],
-  ): Promise<Map<string, { content: string }>> {
+  ): Promise<Map<string, { content: string; headingPath?: string }>> {
     const sectionIds = [
       ...new Set(chunks.map((c) => c.sectionId).filter(Boolean)),
     ] as string[];
@@ -919,12 +955,17 @@ export class RagRetrievalService {
     }
 
     try {
-      const rows: Array<{ id: string; content: string }> =
+      const rows: Array<{ id: string; content: string; headingPath?: string }> =
         await delegate.findMany({
           where: { id: { in: sectionIds } },
-          select: { id: true, content: true },
+          select: { id: true, content: true, headingPath: true },
         });
-      return new Map(rows.map((row) => [row.id, { content: row.content }]));
+      return new Map(
+        rows.map((row) => [
+          row.id,
+          { content: row.content, headingPath: row.headingPath },
+        ]),
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       this.logger.warn(
@@ -968,7 +1009,7 @@ export class RagRetrievalService {
     }
 
     const documentIds = [...new Set(targets.map((doc) => doc.documentId))];
-    // 原问句与改写变体都参与章节匹配：中文问句本身往往匹配不上英文
+    // 原问句与改写变体都参与词面兜底匹配：中文问句本身往往匹配不上英文
     // summary/正文，改写后的英文问法才能把 Shipping Timeline 等章节找回。
     const tokens = Array.from(
       new Set(
@@ -1024,72 +1065,203 @@ export class RagRetrievalService {
 
       const patched = new Map<
         string,
-        { content: string; entry: SectionExpansionDebug }
+        {
+          content: string;
+          preassembled?: boolean;
+          includedSections?: string[];
+        }
       >();
-      for (const doc of targets) {
-        if (budgetTokens <= 0) break;
-        const sections = sectionsByDocument.get(doc.documentId) ?? [];
-        if (sections.length === 0) continue;
-        const matched = new Set(doc.matchedSectionIds ?? []);
-        if (sections.every((section) => matched.has(section.id))) continue;
+      const debugEntries = new Map<string, SectionExpansionDebug>();
 
-        const docTitleText = `${doc.title ?? ''} ${
-          (sections[0]?.headingPath ?? '').split(/\s*>\s*/)[0] ?? ''
-        }`;
-        const ranked = sections
-          .filter((section) => !matched.has(section.id))
-          .map((section) => ({
-            section,
-            score: this.sectionRelevance(tokens, section, docTitleText),
-          }))
-          .filter((item) => item.score > 0)
-          .sort(
-            (a, b) =>
-              b.score - a.score ||
-              a.section.sectionIndex - b.section.sectionIndex,
-          );
-        if (ranked.length === 0) continue;
+      const semanticByDoc = this.sectionExpansionSemanticEnabled()
+        ? await this.fetchSemanticSectionsByDocument(query, documentIds)
+        : null;
 
-        // 单文档补充预算：按相关度降序整节追加，放不下整节省略。
-        let remaining = budgetTokens;
-        const included: string[] = [];
-        const omitted: string[] = [];
-        const parts: string[] = [];
-        for (const { section } of ranked) {
-          const heading = section.headingPath || section.title;
-          const sectionTokens =
-            safeEstimateText(section.content || heading).tokens + 4;
-          if (sectionTokens > remaining) {
-            omitted.push(heading);
+      if (semanticByDoc) {
+        const threshold = this.sectionExpansionSemanticThreshold();
+        const sectionCap = this.sectionExpansionSemanticSectionMaxTokens();
+        const docCap = this.sectionExpansionSemanticDocMaxTokens();
+        const totalBudget = this.sectionExpansionSemanticTotalMaxTokens();
+        const contents = new Map(
+          targets.map((doc) => [doc.documentId, doc.content ?? '']),
+        );
+        const docHeader = (doc: RetrievedChunk) =>
+          `## ${doc.title} (domain: ${doc.domain}, priority: ${doc.priority})\n`;
+        let usedExpansionTokens = 0;
+
+        for (const doc of targets) {
+          const semanticRows = semanticByDoc.get(doc.documentId);
+          if (!semanticRows) {
+            // 个别文档没有摘要向量时，仍保留旧的词面兜底，不整体丢失扩展能力。
+            if (budgetTokens <= 0) continue;
+            const lexical = this.selectLexicalExpansion({
+              doc,
+              sections: sectionsByDocument.get(doc.documentId) ?? [],
+              tokens,
+              budgetTokens,
+            });
+            if (!lexical) continue;
+            contents.set(doc.documentId, lexical.content);
+            patched.set(doc.documentId, {
+              content: lexical.content,
+              includedSections: [
+                ...new Set([
+                  ...(doc.includedSections ?? []),
+                  ...lexical.included,
+                ]),
+              ],
+            });
+            debugEntries.set(doc.documentId, {
+              docId: doc.documentId,
+              included: lexical.included,
+              omitted: lexical.omitted,
+            });
             continue;
           }
-          remaining -= sectionTokens;
-          included.push(heading);
-          parts.push(
-            `### ${heading.replace(/^(.+?)\s*>\s*/, '')}\n${section.content}`,
-          );
-        }
-        if (included.length === 0) continue;
 
-        patched.set(doc.documentId, {
-          content: [doc.content, parts.join('\n\n…\n\n')].join('\n\n…\n\n'),
-          entry: { docId: doc.documentId, included, omitted },
-        });
+          const originalContent = doc.content ?? '';
+          const matched = new Set(doc.matchedSectionIds ?? []);
+          const aboveThreshold = semanticRows
+            .filter(
+              (row) => !matched.has(row.id) && row.similarity >= threshold,
+            )
+            .sort(
+              (a, b) =>
+                b.similarity - a.similarity || a.sectionIndex - b.sectionIndex,
+            );
+          const omitted: string[] = [];
+          const accepted: Array<{
+            sectionIndex: number;
+            headingPath: string;
+            block: string;
+          }> = [];
+
+          for (const row of aboveThreshold) {
+            const heading = row.headingPath || row.title;
+            const sectionTokens = safeEstimateText(
+              `## ${row.title}\n${row.content}`,
+            ).tokens;
+            if (sectionTokens > sectionCap) {
+              omitted.push(heading);
+              continue;
+            }
+            const headingTail = heading.replace(/^(.+?)\s*>\s*/, '');
+            const block = `### ${headingTail}\n${row.content}`;
+            const previous = contents.get(doc.documentId) ?? originalContent;
+            const prospective = previous ? `${previous}\n\n${block}` : block;
+            if (
+              safeEstimateText(`${docHeader(doc)}${prospective}`).tokens >
+              docCap
+            ) {
+              omitted.push(heading);
+              continue;
+            }
+            const addedTokens = safeEstimateText(`\n\n${block}`).tokens;
+            if (usedExpansionTokens + addedTokens > totalBudget) {
+              omitted.push(heading);
+              continue;
+            }
+            usedExpansionTokens += addedTokens;
+            contents.set(doc.documentId, prospective);
+            accepted.push({
+              sectionIndex: row.sectionIndex,
+              headingPath: heading,
+              block,
+            });
+          }
+
+          if (accepted.length === 0) {
+            if (omitted.length > 0) {
+              debugEntries.set(doc.documentId, {
+                docId: doc.documentId,
+                included: [],
+                omitted,
+                strategy: 'semantic',
+              });
+            }
+            continue;
+          }
+          const sorted = [...accepted].sort(
+            (a, b) => a.sectionIndex - b.sectionIndex,
+          );
+          const finalContent = [
+            originalContent,
+            ...sorted.map((item) => item.block),
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+          contents.set(doc.documentId, finalContent);
+          patched.set(doc.documentId, {
+            content: finalContent,
+            preassembled: true,
+            includedSections: [
+              ...new Set([
+                ...(doc.includedSections ?? []),
+                ...sorted.map((item) => item.headingPath),
+              ]),
+            ],
+          });
+          debugEntries.set(doc.documentId, {
+            docId: doc.documentId,
+            included: sorted.map((item) => item.headingPath),
+            omitted,
+            strategy: 'semantic',
+          });
+        }
+      } else {
+        for (const doc of targets) {
+          if (budgetTokens <= 0) break;
+          const lexical = this.selectLexicalExpansion({
+            doc,
+            sections: sectionsByDocument.get(doc.documentId) ?? [],
+            tokens,
+            budgetTokens,
+          });
+          if (!lexical) continue;
+          patched.set(doc.documentId, {
+            content: lexical.content,
+            includedSections: [
+              ...new Set([
+                ...(doc.includedSections ?? []),
+                ...lexical.included,
+              ]),
+            ],
+          });
+          debugEntries.set(doc.documentId, {
+            docId: doc.documentId,
+            included: lexical.included,
+            omitted: lexical.omitted,
+          });
+        }
       }
 
-      if (patched.size === 0) return { results: documents, debug: [] };
-
       const debug = targets
-        .map((doc) => patched.get(doc.documentId)?.entry)
+        .map((doc) => debugEntries.get(doc.documentId))
         .filter((entry): entry is SectionExpansionDebug => !!entry);
+      if (debug.length === 0) return { results: documents, debug: [] };
+
       this.logger.log(
-        `[section-expansion] expanded ${debug.length} document(s): ` +
-          debug.map((d) => `${d.docId}(+${d.included.length})`).join(', '),
+        `[section-expansion] processed ${debug.length} document(s): ` +
+          debug
+            .map(
+              (d) => `${d.docId}(+${d.included.length},-${d.omitted.length})`,
+            )
+            .join(', '),
       );
+      if (patched.size === 0) return { results: documents, debug };
       return {
         results: documents.map((doc) => {
           const hit = patched.get(doc.documentId);
-          return hit ? { ...doc, content: hit.content } : doc;
+          return hit
+            ? {
+                ...doc,
+                content: hit.content,
+                ...(hit.preassembled ? { preassembled: true } : {}),
+                ...(hit.includedSections && hit.includedSections.length > 0
+                  ? { includedSections: hit.includedSections }
+                  : {}),
+              }
+            : doc;
         }),
         debug,
       };
@@ -1100,6 +1272,142 @@ export class RagRetrievalService {
       );
       return { results: documents, debug: [] };
     }
+  }
+
+  /**
+   * 语义章节候选：用查询向量对比当前对外版本章节的 summary_embedding。
+   * 任何失败（embedding 不可用/SQL 异常/没有向量化章节）返回 null，
+   * 调用方回退到原词面章节扩展，不报错也不丢已入选文档。
+   */
+  private async fetchSemanticSectionsByDocument(
+    query: string,
+    documentIds: string[],
+  ): Promise<Map<string, SemanticSectionRow[]> | null> {
+    try {
+      const vec = await this.aiService.generateEmbedding(query, {
+        task: 'retrieval.query',
+      });
+      if (!vec || vec.length === 0) {
+        this.logger.warn(
+          '[section-expansion] semantic embedding unavailable, falling back to lexical',
+        );
+        return null;
+      }
+
+      const vectorStr = `[${vec.join(',')}]`;
+      const rows = await this.prisma.$queryRawUnsafe<
+        Array<Record<string, any>>
+      >(
+        `
+        SELECT
+          ds.id               AS id,
+          ds.document_id      AS document_id,
+          ds.section_index    AS section_index,
+          ds.heading_path     AS heading_path,
+          ds.title            AS title,
+          ds.content          AS content,
+          1 - (ds.summary_embedding <=> $1::vector) AS similarity
+        FROM document_sections ds
+        JOIN knowledge_documents kd ON kd.id = ds.document_id
+        WHERE ds.summary_embedding IS NOT NULL
+          AND kd.is_active = true
+          AND kd.deleted_at IS NULL
+          AND ds.document_version = kd.active_version
+          AND kd.id = ANY($2::varchar[])
+        `,
+        vectorStr,
+        documentIds,
+      );
+      if (!Array.isArray(rows) || rows.length === 0) return null;
+
+      const byDoc = new Map<string, SemanticSectionRow[]>();
+      for (const row of rows) {
+        const similarity = Number(row.similarity);
+        const documentId = String(row.document_id ?? '');
+        if (!Number.isFinite(similarity) || !documentId) continue;
+        const list = byDoc.get(documentId) ?? [];
+        list.push({
+          id: String(row.id),
+          documentId,
+          sectionIndex: Number(row.section_index ?? 0),
+          headingPath: row.heading_path ?? '',
+          title: row.title ?? '',
+          content: row.content ?? '',
+          similarity,
+        });
+        byDoc.set(documentId, list);
+      }
+      return byDoc.size > 0 ? byDoc : null;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(
+        `[section-expansion] semantic selection unavailable, falling back to lexical: ${message}`,
+      );
+      return null;
+    }
+  }
+
+  /** 旧的词面章节扩展：单文档按词面相关度整节追加，受单文档预算约束。 */
+  private selectLexicalExpansion(input: {
+    doc: RetrievedChunk;
+    sections: Array<{
+      id: string;
+      sectionIndex: number;
+      headingPath: string;
+      title: string;
+      summary: string | null;
+      content: string;
+    }>;
+    tokens: string[];
+    budgetTokens: number;
+  }): { content: string; included: string[]; omitted: string[] } | null {
+    const { doc, sections, tokens, budgetTokens } = input;
+    if (sections.length === 0) return null;
+    const matched = new Set(doc.matchedSectionIds ?? []);
+    if (sections.every((section) => matched.has(section.id))) return null;
+
+    const docTitleText = `${doc.title ?? ''} ${
+      (sections[0]?.headingPath ?? '').split(/\s*>\s*/)[0] ?? ''
+    }`;
+    const ranked = sections
+      .filter((section) => !matched.has(section.id))
+      .map((section) => ({
+        section,
+        score: this.sectionRelevance(tokens, section, docTitleText),
+      }))
+      .filter((item) => item.score > 0)
+      .sort(
+        (a, b) =>
+          b.score - a.score || a.section.sectionIndex - b.section.sectionIndex,
+      );
+    if (ranked.length === 0) return null;
+
+    // 单文档补充预算：按相关度降序整节追加，放不下整节省略。
+    let remaining = budgetTokens;
+    const included: string[] = [];
+    const omitted: string[] = [];
+    const parts: string[] = [];
+    for (const { section } of ranked) {
+      const heading = section.headingPath || section.title;
+      const sectionTokens =
+        safeEstimateText(section.content || heading).tokens + 4;
+      if (sectionTokens > remaining) {
+        omitted.push(heading);
+        continue;
+      }
+      remaining -= sectionTokens;
+      included.push(heading);
+      parts.push(
+        `### ${heading.replace(/^(.+?)\s*>\s*/, '')}\n${section.content}`,
+      );
+    }
+    if (included.length === 0) return null;
+
+    return {
+      content: [doc.content, parts.join('\n\n…\n\n')].join('\n\n…\n\n'),
+      included,
+      omitted,
+    };
   }
 
   /**
@@ -1356,10 +1664,11 @@ export class RagRetrievalService {
    */
   private assembleGroupContent(
     ordered: RetrievedChunk[],
-    sections: Map<string, { content: string }>,
-  ): string {
+    sections: Map<string, { content: string; headingPath?: string }>,
+  ): { content: string; includedSections: string[] } {
     const parts: string[] = [];
     const emittedSections = new Set<string>();
+    const includedSections: string[] = [];
     const byRelevance = [...ordered].sort(
       (a, b) => b.score - a.score || compareRetrievalOrder(a, b),
     );
@@ -1375,13 +1684,18 @@ export class RagRetrievalService {
         const sectionChunks = ordered.filter(
           (c) => c.sectionId === chunk.sectionId,
         );
-        parts.push(this.restoreSection(section.content, sectionChunks));
+        const restored = this.restoreSection(section.content, sectionChunks);
+        parts.push(restored.content);
+        const headingPath = section.headingPath ?? chunk.headingPath;
+        if (restored.full && headingPath && !includedSections.includes(headingPath)) {
+          includedSections.push(headingPath);
+        }
         continue;
       }
       parts.push(chunk.content);
     }
 
-    return parts.join('\n\n…\n\n');
+    return { content: parts.join('\n\n…\n\n'), includedSections };
   }
 
   /**
@@ -1391,15 +1705,20 @@ export class RagRetrievalService {
   private restoreSection(
     sectionContent: string,
     chunks: RetrievedChunk[],
-  ): string {
-    if (!sectionContent) return chunks.map((c) => c.content).join('\n…\n');
+  ): { content: string; full: boolean } {
+    if (!sectionContent) {
+      return {
+        content: chunks.map((c) => c.content).join('\n…\n'),
+        full: false,
+      };
+    }
 
     const coveredChars = chunks.reduce(
       (sum, chunk) => sum + chunk.content.length,
       0,
     );
     if (coveredChars / sectionContent.length >= 0.6) {
-      return sectionContent;
+      return { content: sectionContent, full: true };
     }
 
     const ranges = chunks
@@ -1416,7 +1735,10 @@ export class RagRetrievalService {
       .sort((a, b) => a.start - b.start);
 
     if (ranges.length === 0) {
-      return chunks.map((chunk) => chunk.content).join('\n…\n');
+      return {
+        content: chunks.map((chunk) => chunk.content).join('\n…\n'),
+        full: false,
+      };
     }
 
     const merged: Array<{ start: number; end: number }> = [];
@@ -1429,9 +1751,12 @@ export class RagRetrievalService {
       }
     }
 
-    return merged
-      .map((range) => sectionContent.slice(range.start, range.end))
-      .join('\n…\n');
+    return {
+      content: merged
+        .map((range) => sectionContent.slice(range.start, range.end))
+        .join('\n…\n'),
+      full: false,
+    };
   }
 
   // ===========================================================================
@@ -1459,7 +1784,7 @@ export class RagRetrievalService {
       });
       if (!vec || vec.length === 0) {
         this.logger.warn(
-          '[vectorSearch] generateEmbedding returned null (Ollama down?)',
+          '[vectorSearch] generateEmbedding returned null (Infinity bge-m3 unavailable; set INFINITY_EMBEDDING_BASE_URL)',
         );
         return [];
       }
@@ -2238,6 +2563,55 @@ export class RagRetrievalService {
       return Math.max(0, Math.floor(configured));
     }
     return 800;
+  }
+
+  /** 语义章节扩选开关：默认开启；关闭或 embedding 不可用时回退词面扩展。 */
+  private sectionExpansionSemanticEnabled(): boolean {
+    return getAiConfig('retrieval.sectionExpansion.semanticEnabled') !== false;
+  }
+
+  /** 语义章节相似度阈值：默认 0.45，范围 0–1。 */
+  private sectionExpansionSemanticThreshold(): number {
+    const configured = getAiConfig(
+      'retrieval.sectionExpansion.semanticThreshold',
+    );
+    if (typeof configured === 'number' && Number.isFinite(configured)) {
+      return Math.min(1, Math.max(0, configured));
+    }
+    return 0.45;
+  }
+
+  /** 语义扩选单节 token 上限：默认 700。 */
+  private sectionExpansionSemanticSectionMaxTokens(): number {
+    const configured = getAiConfig(
+      'retrieval.sectionExpansion.semanticSectionMaxTokens',
+    );
+    if (typeof configured === 'number' && Number.isFinite(configured)) {
+      return Math.max(0, Math.floor(configured));
+    }
+    return 700;
+  }
+
+  /** 语义扩选单文档总 token 上限：默认 2000。 */
+  private sectionExpansionSemanticDocMaxTokens(): number {
+    const configured = getAiConfig(
+      'retrieval.sectionExpansion.semanticDocMaxTokens',
+    );
+    if (typeof configured === 'number' && Number.isFinite(configured)) {
+      return Math.max(0, Math.floor(configured));
+    }
+    return 2000;
+  }
+
+  /** 语义扩选整轮「新增补充章节」token 上限：默认 2500；原文档内容不计入此预算。 */
+  private sectionExpansionSemanticTotalMaxTokens(): number {
+    const configured = getAiConfig(
+      'retrieval.sectionExpansion.semanticTotalMaxTokens',
+    );
+    if (typeof configured === 'number' && Number.isFinite(configured)) {
+      return Math.max(0, Math.floor(configured));
+    }
+    return 2500;
   }
 
   /** 关键词/标题保底入选开关：默认开启，关闭后回退到纯 topK。 */

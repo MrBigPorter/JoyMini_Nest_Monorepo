@@ -33,6 +33,7 @@ import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service'
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import type { QueryRewriteService } from '@api/client/ai-customer/knowledge/query-rewrite.service';
 import type { AnswerPlanService } from '@api/client/ai-customer/knowledge/answer-plan.service';
+import type { AnswerPlanRelevanceFilter } from '@api/client/ai-customer/knowledge/answer-plan.service';
 import type { CoverageGateService } from '@api/client/ai-customer/knowledge/coverage-gate.service';
 import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-resolver.service';
 import { takeKbVersionNotice } from '@api/client/ai-customer/knowledge/kb-version-notice';
@@ -157,6 +158,8 @@ export function buildCustomerGraph(
   answerPlanService?: AnswerPlanService,
   /** 覆盖闸门；仅在答案事实契约开关开启且本轮有计划时使用 */
   coverageGateService?: CoverageGateService,
+  /** 候选事实问题相关性筛选器；仅在答案事实契约开关开启时使用 */
+  answerPlanRelevanceFilter?: AnswerPlanRelevanceFilter,
 ) {
   const workflow = new StateGraph(AgentState)
 
@@ -182,6 +185,7 @@ export function buildCustomerGraph(
         queryRewriteService,
         answerPlanService,
         coverageGateService,
+        answerPlanRelevanceFilter,
       ),
     )
 

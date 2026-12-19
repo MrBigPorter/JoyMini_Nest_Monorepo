@@ -258,7 +258,7 @@
 
 ### Requirement: 检索候选必须按文档归并后截断
 
-重排后系统 SHALL 按文档分组，组内按章节顺序排列；组内被选中的分块覆盖所在章节不少于 60% token 时 SHALL 取章节全文，否则 SHALL 按字符区间拼接并显式标记缺口；组分数 MUST 取组内最高分；系统 SHALL 先按组分数取前 `topK` 个文档作为保底，当 rerank 成功、门卫接受且 `retrieval.lexicalGuarantee.enabled` 未关闭时，SHALL 从门卫后未入选文档中按原问句与改写变体词项匹配文档 `title` / `keywords`，按词项在候选池中的区分度加权（泛词权重低于罕见词）且关键词命中优先于标题命中排序，最多补入 `retrieval.lexicalGuarantee.maxExtra`（默认 1，范围 0–2）篇文档；门卫整体拒绝、无候选或 rerank 不可用时 MUST NOT 产生保底结果；最终结果 MUST 受现有上下文 token 预算约束，MUST NOT 让同一文档占据多个结果位。对已入选文档，系统 SHALL 在单文档补充上限与该文档内容预算内，纳入同文档中与问题相关但未被召回的章节；章节匹配 SHALL 使用原问句与改写变体分词之后的并集，对英文词项做轻量词形归一，并同时检查章节标题、标题路径、摘要与正文，标题/路径/摘要命中的权重 MUST 高于正文命中；章节区分 MUST NOT 依赖 `headingPath` 首段的文档标题，命中只在文档标题中出现的单个主题词、或只命中单个摘要/正文词项时 MUST NOT 触发整节扩展，必须命中非文档标题的章节标题/子路径或至少命中 2 个不同词项；补充与省略 MUST 在检索调试信息中可观察；无相关未命中章节、章节摘要缺失或章节读取失败时 MUST 保持仅还原命中章节的行为，MUST NOT 报错、MUST NOT 丢文档、MUST NOT 切断章节或表格。
+重排后系统 SHALL 按文档分组，组内按章节顺序排列；组内被选中的分块覆盖所在章节不少于 60% token 时 SHALL 取章节全文，否则 SHALL 按字符区间拼接并显式标记缺口；组分数 MUST 取组内最高分；系统 SHALL 先按组分数取前 `topK` 个文档作为保底，当 rerank 成功、门卫接受且 `retrieval.lexicalGuarantee.enabled` 未关闭时，SHALL 从门卫后未入选文档中按原问句与改写变体词项匹配文档 `title` / `keywords`，按词项在候选池中的区分度加权（泛词权重低于罕见词）且关键词命中优先于标题命中排序，最多补入 `retrieval.lexicalGuarantee.maxExtra`（默认 1，范围 0–2）篇文档；门卫整体拒绝、无候选或 rerank 不可用时 MUST NOT 产生保底结果；最终结果 MUST 受现有上下文 token 预算约束，MUST NOT 让同一文档占据多个结果位。对已入选文档，系统 SHALL 在章节开启（`retrieval.sectionExpansion.enabled` 未关闭）时纳入同文档中与问题相关但未被召回的章节：默认（`retrieval.sectionExpansion.semanticEnabled` 未关闭）使用查询向量与当前对外版本章节摘要向量的余弦相似度选择未命中章节，相似度不低于 `retrieval.sectionExpansion.semanticThreshold`（默认 0.45）且单节估算不超过 `retrieval.sectionExpansion.semanticSectionMaxTokens`（默认 700）的章节按相似度降序、按文档顺序贪心装入，单文档装配后不超过 `retrieval.sectionExpansion.semanticDocMaxTokens`（默认 2000），整轮新增补充章节合计不超过 `retrieval.sectionExpansion.semanticTotalMaxTokens`（默认 2500，原文档内容不计入该上限、仍受上下文装配预算约束），超限章节 MUST 整节省略并记录 `omitted`，输出章节 MUST 按 `sectionIndex` 排序；语义扩选成功时 MUST NOT 再混入词面扩展噪声，且扩选结果 MUST 标记为已装配并在上下文装配层直通、MUST NOT 被二次截断。语义扩选关闭、查询向量不可用、相似度查询失败或目标文档没有摘要向量时 SHALL 回退到词面章节扩展：使用原问句与改写变体分词之后的并集，对英文词项做轻量词形归一，并同时检查章节标题、标题路径、摘要与正文，标题/路径/摘要命中的权重 MUST 高于正文命中；章节区分 MUST NOT 依赖 `headingPath` 首段的文档标题，命中只在文档标题中出现的单个主题词、或只命中单个摘要/正文词项时 MUST NOT 触发整节扩展，必须命中非文档标题的章节标题/子路径或至少命中 2 个不同词项。补充与省略 MUST 在检索调试信息中可观察，语义扩选记录 `strategy=semantic`；无相关未命中章节、章节摘要缺失或章节读取失败时 MUST 保持仅还原命中章节的行为，MUST NOT 报错、MUST NOT 丢文档、MUST NOT 切断章节或表格。
 
 #### Scenario: 同文档多段合并
 
@@ -294,6 +294,26 @@
 
 - **WHEN** 已入选的长文档只命中 1 个章节，同文档另有与问题相关但未被召回的章节
 - **THEN** 结果在该文档预算内包含这些章节，检索调试信息记录补充与省略的章节清单
+
+#### Scenario: 语义章节扩选按摘要向量补回未命中章节
+
+- **WHEN** 语义扩选开启且当前对外版本的未命中章节摘要向量与查询向量余弦相似度不低于阈值
+- **THEN** 结果按相似度降序、按文档顺序贪心纳入章节，输出按 `sectionIndex` 排序，调试信息记录 `strategy=semantic` 的补充与省略清单，结果携带已装配标记
+
+#### Scenario: 语义章节低于阈值不混入词面噪声
+
+- **WHEN** 未命中章节的查询相似度低于阈值，即使正文含查询词
+- **THEN** 该章节不被追加，且不回退词面扩展补入噪声章节
+
+#### Scenario: 语义章节扩选关闭或不可用时回退词面扩展
+
+- **WHEN** `retrieval.sectionExpansion.semanticEnabled` 为 `false`，或查询向量不可用、相似度查询失败、目标文档没有摘要向量
+- **THEN** 回退到词面章节扩展，结果与关闭语义扩选前的行为一致
+
+#### Scenario: 语义扩选超预算整节省略
+
+- **WHEN** 语义候选章节超过单节上限、单文档上限或整轮总预算
+- **THEN** 放不下的章节整体省略并记录，不切断章节或表格
 
 #### Scenario: 变体与词形归一回补章节
 
@@ -346,7 +366,7 @@
 
 ### Requirement: RAG 结果装配必须按内容预算且不得切半张表
 
-系统 SHALL 为每条结果先扣除固定展示开销，再按 `min(内容 token, 公平份额)` 分配内容预算；该公平份额规则 MUST 作用于 specific 路径。broad 路径 MUST 按每篇文档的独立预算装配整节内容，超预算的章节主体整节省略并记录，MUST NOT 切分章节或表格；截断 MUST 优先落在章节边界，其次落在表格行边界；MUST NOT 静默截断而不标记，MUST NOT 按结果条数均分把长文档截成固定等分。
+系统 SHALL 为每条结果先扣除固定展示开销，再按 `min(内容 token, 公平份额)` 分配内容预算；该公平份额规则 MUST 作用于 specific 路径。broad 路径 MUST 按每篇文档的独立预算装配整节内容，超预算的章节主体整节省略并记录，MUST NOT 切分章节或表格；语义章节扩选结果 MUST 在检索层完成装配并直通上下文装配层，MUST NOT 被二次截断，且其余未装配片段仍须在剩余预算内按公平份额截断。截断 MUST 优先落在章节边界，其次落在表格行边界；MUST NOT 静默截断而不标记，MUST NOT 按结果条数均分把长文档截成固定等分。
 
 #### Scenario: 单篇长文档
 
@@ -367,6 +387,11 @@
 
 - **WHEN** broad 模式下选中的文档章节总和超过文档预算
 - **THEN** 系统按 aspect 优先级整节保留或整节省略，并在 omitted 中列出未包含章节，不输出被截断的半个章节
+
+#### Scenario: 语义章节扩选结果直通
+
+- **WHEN** 检索结果携带语义章节扩选已装配标记（`preassembled=true`）
+- **THEN** 上下文装配层完整保留其正文，不按公平份额再次截断；同轮普通片段仍受剩余预算约束
 
 ### Requirement: 索引设置必须幂等收敛
 

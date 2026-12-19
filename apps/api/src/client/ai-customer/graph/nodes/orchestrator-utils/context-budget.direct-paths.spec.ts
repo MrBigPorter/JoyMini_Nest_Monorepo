@@ -11,6 +11,7 @@ import { safeEstimateText } from '@api/client/ai-customer/graph/utils/context-ma
 import {
   buildGeneralChatContext,
   buildRagDocuments,
+  buildRagDocumentsDetailed,
   handleRagQuery,
   prepareRagContext,
 } from './direct-handlers';
@@ -156,9 +157,11 @@ describe('handleRagQuery · chunk 截断', () => {
   });
 
   it('表格能完整放下时保留整表', () => {
-    const table = ['| Ground | Penalty |', '| --- | --- |', '| Spam | Ban |'].join(
-      '\n',
-    );
+    const table = [
+      '| Ground | Penalty |',
+      '| --- | --- |',
+      '| Spam | Ban |',
+    ].join('\n');
     const content = `Intro paragraph.\n\n${table}`;
 
     const documents = buildRagDocuments([{ ...chunk, content } as any]);
@@ -199,10 +202,9 @@ describe('handleRagQuery · chunk 截断', () => {
       (_, i) => `Paragraph ${i} ${'word '.repeat(60)}`,
     ).join('\n\n');
 
-    const prepared = prepareRagContext(
-      state([human('多久发货')], ''),
-      [{ ...chunk, content: paragraphs } as any],
-    );
+    const prepared = prepareRagContext(state([human('多久发货')], ''), [
+      { ...chunk, content: paragraphs } as any,
+    ]);
 
     expect(prepared.report.segments.turn).toBeGreaterThan(
       CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.turn,
@@ -371,5 +373,131 @@ describe('handleRagQuery · broad 文档结果直通', () => {
 
     expect(documents).toContain('DOC body');
     expect(documents).toContain('…[truncated]');
+  });
+
+  it('语义章节扩选结果（preassembled）不再二次截断', () => {
+    const body = `SEMANTIC ${'s'.repeat(5000)}`;
+
+    const documents = buildRagDocuments([
+      {
+        ...chunk,
+        chunkId: 'c-semantic',
+        content: body,
+        preassembled: true,
+      } as any,
+    ]);
+
+    expect(documents).toContain(body);
+    expect(documents).not.toContain('…[truncated]');
+  });
+
+  it('语义章节扩选结果与普通 chunk 混合时，普通 chunk 仍受剩余预算约束', () => {
+    const documents = buildRagDocuments([
+      {
+        ...chunk,
+        chunkId: 'c-semantic',
+        content: 'SEMANTIC body',
+        preassembled: true,
+      } as any,
+      { ...chunk, chunkId: 'c-long', content: 'z'.repeat(20_000) } as any,
+    ]);
+
+    expect(documents).toContain('SEMANTIC body');
+    expect(documents).toContain('…[truncated]');
+  });
+});
+
+describe('RAG 交付命中对齐', () => {
+  it('只报告正文未被截断的结果，并携带分组命中范围', () => {
+    const delivered = {
+      ...chunk,
+      chunkId: 'chunk-short',
+      matchedChunkIds: ['chunk-short', 'chunk-extra'],
+      includedSections: ['Shipping Policy > Delivery'],
+    };
+    const truncated = {
+      ...chunk,
+      chunkId: 'chunk-long',
+      content: 'x'.repeat(20_000),
+    };
+
+    const detailed = buildRagDocumentsDetailed(
+      [delivered, truncated] as any,
+      null,
+      500,
+    );
+
+    expect(detailed.text).toContain('…[truncated]');
+    expect(detailed.deliveredHits).toEqual([
+      {
+        chunkId: 'chunk-short',
+        documentId: 'doc-1',
+        resultKind: undefined,
+        includedSections: ['Shipping Policy > Delivery'],
+        chunkIds: ['chunk-short', 'chunk-extra'],
+      },
+    ]);
+  });
+
+  it('broad 与 preassembled 直通结果都报告交付', () => {
+    const detailed = buildRagDocumentsDetailed(
+      [
+        {
+          ...chunk,
+          chunkId: 'doc:doc-1',
+          resultKind: 'document',
+          includedSections: ['Shipping Policy > Delivery'],
+          content: 'd'.repeat(5000),
+        },
+        {
+          ...chunk,
+          chunkId: 'chunk-semantic',
+          preassembled: true,
+          includedSections: ['Shipping Policy > Timeline'],
+          content: 's'.repeat(5000),
+        },
+      ] as any,
+      null,
+      200,
+    );
+
+    expect(detailed.deliveredHits.map((hit) => hit.chunkId)).toEqual([
+      'doc:doc-1',
+      'chunk-semantic',
+    ]);
+  });
+
+  it('turn 段被上下文预算截断时清空 deliveredHits', () => {
+    const prepared = prepareRagContext(
+      state([human('多久发货')], ''),
+      [
+        {
+          ...chunk,
+          chunkId: 'chunk-preassembled',
+          preassembled: true,
+          includedSections: ['Shipping Policy > Delivery'],
+          content: 's'.repeat(50_000),
+        },
+      ] as any,
+    );
+
+    expect(prepared.documents).toContain('…[truncated]');
+    expect(prepared.report.trimmedSegments).toBeGreaterThan(0);
+    expect(prepared.deliveredHits).toEqual([]);
+  });
+
+  it('turn 段未截断时保留 deliveredHits', () => {
+    const prepared = prepareRagContext(state([human('多久发货')], ''), [
+      chunk as any,
+    ]);
+
+    expect(prepared.deliveredHits).toEqual([
+      {
+        chunkId: 'chunk-1',
+        documentId: 'doc-1',
+        resultKind: undefined,
+        includedSections: undefined,
+      },
+    ]);
   });
 });

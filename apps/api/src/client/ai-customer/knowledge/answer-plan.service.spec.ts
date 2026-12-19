@@ -92,6 +92,55 @@ describe('AnswerPlanService', () => {
     );
   });
 
+  it('同一文档的 chunkIds 与完整章节并集进入候选事实', () => {
+    const facts = selectAnswerPlanFacts(
+      [
+        {
+          chunkId: 'chunk-refund',
+          chunkIds: ['chunk-fee'],
+          documentId: 'doc-refund',
+          resultKind: 'chunk',
+          includedSections: ['Refund > Timing'],
+        },
+      ],
+      ACTIVE_FACT_SETS,
+    );
+    expect(facts.map((fact) => fact.factId)).toEqual([
+      'f-refund-time',
+      'f-refund-fee',
+    ]);
+  });
+
+  it('部分章节只按 chunkIds 匹配，不包含缺口分块事实', () => {
+    const facts = selectAnswerPlanFacts(
+      [
+        {
+          chunkId: 'chunk-refund',
+          chunkIds: ['chunk-refund'],
+          documentId: 'doc-refund',
+          resultKind: 'chunk',
+        },
+      ],
+      ACTIVE_FACT_SETS,
+    );
+    expect(facts.map((fact) => fact.factId)).toEqual(['f-refund-time']);
+  });
+
+  it('非 document 形态的 includedSections 也按完整章节路径匹配', () => {
+    const facts = selectAnswerPlanFacts(
+      [
+        {
+          chunkId: 'chunk-unmatched',
+          documentId: 'doc-refund',
+          resultKind: 'chunk',
+          includedSections: ['Refund > Fees'],
+        },
+      ],
+      ACTIVE_FACT_SETS,
+    );
+    expect(facts.map((fact) => fact.factId)).toEqual(['f-refund-fee']);
+  });
+
   it('broad 文档命中按 includedSections 筛选事实', () => {
     const facts = selectAnswerPlanFacts(
       [
@@ -105,6 +154,81 @@ describe('AnswerPlanService', () => {
       ACTIVE_FACT_SETS,
     );
     expect(facts.map((fact) => fact.factId)).toEqual(['f-refund-time']);
+  });
+
+  it('注入相关性筛选器时只保留选中事实并保持候选顺序', async () => {
+    const { service } = makeService();
+    const filterRelevantFacts = jest.fn(async ({ candidates }: any) => ({
+      ok: true as const,
+      facts: candidates
+        .filter((fact: any) => fact.factId === 'f-refund-fee')
+        .map((fact: any) => ({
+          factId: fact.factId,
+          condition: fact.condition,
+          conclusion: fact.conclusion,
+          sourceSectionPath: fact.sourceSectionPath,
+        })),
+    }));
+
+    const plan = await service.planForQuestion({
+      question: '退款手续费多少？',
+      retrievedHits: [
+        {
+          chunkId: 'chunk-refund',
+          chunkIds: ['chunk-fee'],
+          documentId: 'doc-refund',
+          resultKind: 'chunk',
+          includedSections: ['Refund > Timing'],
+        },
+      ],
+      relevanceFilter: { filterRelevantFacts } as any,
+    });
+
+    expect(filterRelevantFacts).toHaveBeenCalledWith({
+      question: '退款手续费多少？',
+      candidates: [
+        expect.objectContaining({ factId: 'f-refund-time' }),
+        expect.objectContaining({ factId: 'f-refund-fee' }),
+      ],
+    });
+    expect(plan?.factIds).toEqual(['f-refund-fee']);
+    expect(plan?.facts.map((fact) => fact.factId)).toEqual(['f-refund-fee']);
+  });
+
+  it('相关性筛选降级、空选择、抛出或返回外部事实时都不生成计划', async () => {
+    const hit = {
+      chunkId: 'chunk-refund',
+      documentId: 'doc-refund',
+      resultKind: 'chunk' as const,
+    };
+    const cases = [
+      { filterRelevantFacts: jest.fn(async () => ({ ok: false, reason: 'timeout' })) },
+      { filterRelevantFacts: jest.fn(async () => ({ ok: true, facts: [] })) },
+      { filterRelevantFacts: jest.fn(async () => { throw new Error('boom'); }) },
+      {
+        filterRelevantFacts: jest.fn(async () => ({
+          ok: true,
+          facts: [
+            {
+              factId: 'f-not-a-candidate',
+              condition: 'x',
+              conclusion: 'y',
+              sourceSectionPath: null,
+            },
+          ],
+        })),
+      },
+    ];
+
+    for (const relevanceFilter of cases) {
+      const { service } = makeService();
+      const plan = await service.planForQuestion({
+        question: '退款多久到账？',
+        retrievedHits: [hit],
+        relevanceFilter: relevanceFilter as any,
+      });
+      expect(plan).toBeNull();
+    }
   });
 
   it('无 ready 事实集时返回 null，走既有降级不生成伪计划', async () => {

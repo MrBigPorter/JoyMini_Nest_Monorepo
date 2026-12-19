@@ -15,6 +15,8 @@ import type { RetrievedChunk } from '@api/client/ai-customer/knowledge/rag-retri
 import type { QueryRewriteService } from '@api/client/ai-customer/knowledge/query-rewrite.service';
 import type {
   AnswerPlan,
+  AnswerPlanRelevanceFilter,
+  AnswerPlanRetrievalHit,
   AnswerPlanService,
 } from '@api/client/ai-customer/knowledge/answer-plan.service';
 import {
@@ -158,6 +160,8 @@ export interface RagQueryOptions {
   answerPlan?: AnswerPlan | null;
   /** 运行时 Planner；显式传入 answerPlan 时不调用。默认未注入，保持旧链路 */
   answerPlanService?: AnswerPlanService;
+  /** 候选事实的问题相关性筛选器；仅注入 Planner 时使用 */
+  answerPlanRelevanceFilter?: AnswerPlanRelevanceFilter;
   /** 覆盖闸门；仅当本轮有计划时运行。默认未注入，保持旧链路 */
   coverageGateService?: CoverageGateService;
 }
@@ -170,12 +174,23 @@ export interface RagQueryOptions {
  * 否则一篇 2,000 token 的文档和一篇 200 token 的文档各拿同样份额，短的那份
  * 会白白浪费，长的那份继续被切。
  */
-export function buildRagDocuments(
+export interface RagDocumentsDetailed {
+  text: string;
+  /** 仅包含正文未被预算截断、实际完整进入提示词的结果。 */
+  deliveredHits: AnswerPlanRetrievalHit[];
+}
+
+/**
+ * 构建 RAG 文档段，并同时报告实际完整交付的检索结果。
+ * 泛问/broad 与检索层预装配结果直通；chunk 结果被截断时不报告交付，
+ * 避免事实计划要求提示词里已经不存在的事实。
+ */
+export function buildRagDocumentsDetailed(
   results: RetrievedChunk[],
   versionNotice?: string | null,
   tokenBudget: number = CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.turn,
-): string {
-  if (results.length === 0) return '';
+): RagDocumentsDetailed {
+  if (results.length === 0) return { text: '', deliveredHits: [] };
 
   const turnBudget = tokenBudget;
   const separator = '\n\n---\n\n';
@@ -183,10 +198,13 @@ export function buildRagDocuments(
     (r: any) =>
       `## ${r.title} (domain: ${r.domain}, priority: ${r.priority})\n`,
   );
-  // broad 文档结果已在检索层按 broadBudgetTokens 装配完成：
-  // 它已只包含选中的整节并标注 omitted，这里不再二次均分或截断。
-  const documentResults = results.filter((r) => r.resultKind === 'document');
-  const chunkResults = results.filter((r) => r.resultKind !== 'document');
+  // broad 文档结果已在检索层按 broadBudgetTokens 装配完成；
+  // 语义章节扩选结果也已在检索层按章节预算装配完成。
+  // 两类结果都直通，这里不再二次均分或截断，避免刚补回的整节被切掉。
+  const isPreassembled = (r: any) =>
+    r.resultKind === 'document' || r.preassembled === true;
+  const documentResults = results.filter(isPreassembled);
+  const chunkResults = results.filter((r) => !isPreassembled(r));
   const documentTokens = documentResults.reduce(
     (sum, r) => sum + safeEstimateText(r.content ?? '').tokens,
     0,
@@ -204,21 +222,47 @@ export function buildRagDocuments(
   const chunkAvailable = Math.max(0, available - documentTokens);
   const chunkBudgets = distributeChunkBudget(chunkResults, chunkAvailable);
 
+  const deliveredHits: AnswerPlanRetrievalHit[] = [];
   const blocks = results.map((r: any, index: number) => {
     const content = r.content ?? '';
-    if (r.resultKind === 'document') {
+    if (isPreassembled(r)) {
       // 直通：整节/整表不能在中途被切断。
+      deliveredHits.push(toDeliveredHit(r));
       return `${headers[index]}${content}`;
     }
     const bodyBudget = Math.max(
       1,
       Math.min(safeEstimateText(content).tokens, chunkBudgets.get(r) ?? 1),
     );
-    const body = truncateRagTextToTokenBudget(content, bodyBudget).text;
-    return `${headers[index]}${body}`;
+    const truncated = truncateRagTextToTokenBudget(content, bodyBudget);
+    if (!truncated.truncated) deliveredHits.push(toDeliveredHit(r));
+    return `${headers[index]}${truncated.text}`;
   });
 
-  return [versionNotice ?? null, ...blocks].filter(Boolean).join(separator);
+  return {
+    text: [versionNotice ?? null, ...blocks].filter(Boolean).join(separator),
+    deliveredHits,
+  };
+}
+
+function toDeliveredHit(r: any): AnswerPlanRetrievalHit {
+  return {
+    chunkId: r.chunkId,
+    documentId: r.documentId,
+    resultKind: r.resultKind,
+    includedSections: r.includedSections,
+    ...(Array.isArray(r.matchedChunkIds) && r.matchedChunkIds.length > 0
+      ? { chunkIds: r.matchedChunkIds }
+      : {}),
+  };
+}
+
+export function buildRagDocuments(
+  results: RetrievedChunk[],
+  versionNotice?: string | null,
+  tokenBudget: number = CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.turn,
+): string {
+  return buildRagDocumentsDetailed(results, versionNotice, tokenBudget).text;
 }
 
 /**
@@ -268,6 +312,8 @@ export function prepareRagContext(
   memory: string;
   summary: string;
   report: ContextBudgetReport;
+  /** 实际完整进入 turn 段的结果；turn 段被截断时清空。 */
+  deliveredHits: AnswerPlanRetrievalHit[];
 } {
   const profile = CONTEXT_BUDGET_PROFILES.rag;
   const taskContent = formatContextSummary(contextState, state.pendingConfirm);
@@ -289,6 +335,7 @@ export function prepareRagContext(
     profile.segmentBudgets.turn,
     effectiveBudget - nonTurnTokens,
   );
+  const built = buildRagDocumentsDetailed(results, versionNotice, turnBudget);
   const fitted = fitTextSegments({
     path: 'rag',
     profile: {
@@ -301,18 +348,20 @@ export function prepareRagContext(
       { kind: 'summary', content: summaryContent },
       {
         kind: 'turn',
-        content: buildRagDocuments(results, versionNotice, turnBudget),
+        content: built.text,
       },
     ],
   });
+  const turnContent =
+    fitted.segments.find((segment) => segment.kind === 'turn')?.content ?? '';
   return {
-    documents:
-      fitted.segments.find((segment) => segment.kind === 'turn')?.content ?? '',
+    documents: turnContent,
     memory:
       fitted.segments.find((segment) => segment.kind === 'memory')?.content ??
       '',
     summary: joinContextSegments(fitted.segments),
     report: fitted.report,
+    deliveredHits: turnContent === built.text ? built.deliveredHits : [],
   };
 }
 
@@ -439,12 +488,10 @@ export async function handleRagQuery(
     plan = await options.answerPlanService
       .planForQuestion({
         question: userInput,
-        retrievedHits: results.map((r: any) => ({
-          chunkId: r.chunkId,
-          documentId: r.documentId,
-          resultKind: r.resultKind,
-          includedSections: r.includedSections,
-        })),
+        retrievedHits: prepared.deliveredHits,
+        ...(options.answerPlanRelevanceFilter
+          ? { relevanceFilter: options.answerPlanRelevanceFilter }
+          : {}),
       })
       .catch((err: any) => {
         logger.warn(
@@ -455,9 +502,7 @@ export async function handleRagQuery(
   }
 
   const model = createLlmFromConfig(llmConfig, { temperature: 0 });
-  const chain = buildRagPrompt(plan)
-    .pipe(model)
-    .pipe(new StringOutputParser());
+  const chain = buildRagPrompt(plan).pipe(model).pipe(new StringOutputParser());
   const draft = await chain.invoke({
     input: userInput,
     documents: prepared.documents,
