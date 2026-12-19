@@ -77,7 +77,7 @@ Change 1 把入库单元改成 section + 子 chunk 后，检索侧仍是旧形�
 
 ## 8. 验证结果
 
-本地 Docker（db/redis/meili/backend，Jina embedding + rerank），详见归档目录 `verification.md`：
+本地 Docker（db/redis/meili/backend；当时验证环境为 Jina embedding + rerank，属历史记录——现行口径为 InfinityProvider bge-m3 embedding + Jina reranker，Jina embedding 回退已移除），详见归档目录 `verification.md`：
 
 - `ano ang rules ng platform?`：全文命中 40（改造前 0），每层 40、合并池 59 进重排，groups 16，首条 platform-rules。
 - 6 题正样本全部首条命中（platform-rules ×4、coupon-rules、refund-policy）；`ano ang weather bukas?` 返回空，门卫 `below_floor` 拦下。

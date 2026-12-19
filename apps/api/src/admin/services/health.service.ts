@@ -21,19 +21,18 @@ export class HealthService {
   ) {}
 
   async checkAll(): Promise<ServiceHealth[]> {
-    const [jina, deepseekLlm, unstructured, meilisearch] =
-      await Promise.all([
-        this.checkJina(),
-        this.checkDeepSeekLLM(),
-        this.checkUnstructured(),
-        this.checkMeilisearch(),
-      ]);
+    const [jina, deepseekLlm, unstructured, meilisearch] = await Promise.all([
+      this.checkJina(),
+      this.checkDeepSeekLLM(),
+      this.checkUnstructured(),
+      this.checkMeilisearch(),
+    ]);
     return [jina, deepseekLlm, unstructured, meilisearch];
   }
 
   /**
    * 检查 Jina AI 线上服务
-   * 用于: Embedding + Reranker
+   * 用于: Reranker（jina-reranker-v3）；embedding 由 InfinityProvider(bge-m3) 负责
    * URL: https://api.jina.ai
    */
   private async checkJina(): Promise<ServiceHealth> {
@@ -43,14 +42,18 @@ export class HealthService {
         name: 'jina',
         available: false,
         label: 'Jina AI',
-        description: 'Embedding + Reranker',
+        description: 'Reranker',
         details: { error: 'JINA_API_KEY not configured' },
       };
     }
     try {
       const res = await axios.post(
-        'https://api.jina.ai/v1/embeddings',
-        { model: 'jina-embeddings-v3', input: 'health check', dimensions: 1 },
+        'https://api.jina.ai/v1/rerank',
+        {
+          model: 'jina-reranker-v3',
+          query: 'health check',
+          documents: ['ok'],
+        },
         {
           headers: {
             Authorization: `Bearer ${apiKey}`,
@@ -59,12 +62,12 @@ export class HealthService {
           timeout: 10000,
         },
       );
-      const ok = !!res.data?.data?.[0]?.embedding;
+      const ok = Array.isArray(res.data?.results);
       return {
         name: 'jina',
         available: ok,
         label: 'Jina AI',
-        description: 'Embedding + Reranker',
+        description: 'Reranker',
         details: {
           status: ok ? 'healthy' : 'unexpected_response',
           apiKeySuffix: apiKey.slice(-4),
@@ -75,7 +78,7 @@ export class HealthService {
         name: 'jina',
         available: false,
         label: 'Jina AI',
-        description: 'Embedding + Reranker',
+        description: 'Reranker',
         details: { error: err.message, hint: 'check JINA_API_KEY' },
       };
     }

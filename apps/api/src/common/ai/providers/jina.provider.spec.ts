@@ -15,40 +15,15 @@ function createProvider(): JinaProvider {
   return new JinaProvider(config as any);
 }
 
-describe('JinaProvider transient retry', () => {
+describe('JinaProvider rerank', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  it('retries once on a network error and returns the embedding', async () => {
-    mockedAxios.post
-      .mockRejectedValueOnce(
-        Object.assign(new Error('fetch failed'), { code: 'ERR_NETWORK' }),
-      )
-      .mockResolvedValueOnce({
-        data: {
-          data: [{ embedding: [0.1, 0.2, 0.3] }],
-          usage: { total_tokens: 7 },
-        },
-      });
-
+  it('does not expose embedding capability (rerank only)', () => {
     const provider = createProvider();
-    const embedding = await provider.generateEmbedding('退货政策');
 
-    expect(embedding).toEqual([0.1, 0.2, 0.3]);
-    expect(mockedAxios.post.mock.calls.length).toBe(2);
-  });
-
-  it('does not retry a 4xx response', async () => {
-    mockedAxios.post.mockRejectedValue(
-      Object.assign(new Error('bad request'), { response: { status: 400 } }),
-    );
-
-    const provider = createProvider();
-    const embedding = await provider.generateEmbedding('退货政策');
-
-    expect(embedding).toBeNull();
-    expect(mockedAxios.post.mock.calls.length).toBe(1);
+    expect((provider as any).generateEmbedding).toBeUndefined();
   });
 
   it('retries a rerank call once before falling back to the caller', async () => {

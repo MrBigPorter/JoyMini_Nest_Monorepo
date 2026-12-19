@@ -5,9 +5,9 @@ import { GroqProvider } from './providers/groq.provider';
 import { DeepSeekProvider } from './providers/deepseek.provider';
 import { OllamaProvider } from './providers/ollama.provider';
 import { JinaProvider } from './providers/jina.provider';
-// Lightweight Embeddings — 免费线上 bge-m3（目前不用，Jina + Infinity 已覆盖）
+// Lightweight Embeddings — 未启用（embedding 唯一正式路径是 InfinityProvider bge-m3）
 // import { LightweightEmbeddingsProvider } from './providers/lightweight-embeddings.provider';
-// Infinity — 本地 bge-m3 embedding（与 Jina 共存：Infinity 做 embedding，Jina 做 reranker）
+// Infinity — bge-m3 embedding 唯一入口；Jina 只做 reranker，不做 embedding 回退
 import { InfinityProvider } from './providers/infinity.provider';
 import { AutoReplyService } from './auto-reply/auto-reply.service';
 import { CommentClassifier } from './auto-reply/comment-classifier';

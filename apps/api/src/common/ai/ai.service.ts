@@ -117,8 +117,8 @@ export class AiService implements OnModuleInit {
     this.providers = [
       this.geminiProvider,
       this.groqProvider,
-      this.infinityProvider,  // 放 Jina 前面：embedding 走本地 bge-m3
-      this.jinaProvider,      // reranker 继续走 Jina 线上 API
+      this.infinityProvider, // embedding 唯一入口：bge-m3（不跨 provider 回退）
+      this.jinaProvider, // rerank only：Jina 线上 API
       this.ollamaProvider,
       this.deepSeekProvider,
     ];
@@ -645,14 +645,19 @@ Return JSON format:
   }
 
   /**
-   * Generate vector embedding for the given text.
+   * Generate bge-m3 embedding (1024-d) for the given text.
    *
-   * Phase 1: Uses Ollama provider's generateEmbedding() method.
-   * Phase 2: May use OpenAI text-embedding-3-small or pgvector.
+   * Embedding is served ONLY by InfinityProvider. All stored
+   * intent_examples / document_chunks vectors are in the bge-m3 space, so we
+   * intentionally do NOT fall back to another provider (Jina / Ollama /
+   * DeepSeek use incompatible vector spaces and would silently corrupt
+   * intent classification and RAG retrieval).
    *
-   * Returns a float array (768d for mxbai-embed-large, 1536d for text-embedding-3-small)
-   * or null if no embedding-capable provider is available.
+   * Returns null when InfinityProvider is not configured or fails; callers
+   * degrade to keyword/RRF paths.
    */
+  private embeddingUnavailableWarned = false;
+
   async generateEmbedding(
     text: string,
     options?: { task?: string },
@@ -664,34 +669,31 @@ Return JSON format:
       return null;
     }
 
-    // Dynamic discovery + fallback chain. Infinity 排在 Jina 前面（本地 bge-m3 更快），
-    // 但 Infinity 不可用时必须退到下一个 provider；否则一次连接失败就让整题向量层为 0。
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-    const embeddingProviders = (this.providers as any[]).filter(
-      (p: any) => typeof p.generateEmbedding === 'function' && p.isAvailable(),
-    );
-
-    if (embeddingProviders.length === 0) {
-      this.logger.warn('No embedding-capable provider available');
+    if (!this.infinityProvider || !this.infinityProvider.isAvailable()) {
+      if (!this.embeddingUnavailableWarned) {
+        this.embeddingUnavailableWarned = true;
+        this.logger.warn(
+          'Embedding skipped: InfinityProvider (bge-m3) unavailable — set INFINITY_EMBEDDING_BASE_URL; no cross-provider fallback',
+        );
+      }
       return null;
     }
 
-    for (const provider of embeddingProviders) {
-      try {
-        const embedding = await provider.generateEmbedding(text, options);
-        if (Array.isArray(embedding) && embedding.length > 0) {
-          return embedding as number[];
-        }
-        this.logger.warn(
-          `Embedding provider ${provider.name} returned empty, trying next`,
-        );
-      } catch (e: unknown) {
-        const msg = e instanceof Error ? e.message : 'Unknown error';
-        this.logger.error(`Embedding generation failed (${provider.name}): ${msg}`);
+    try {
+      const embedding = await this.infinityProvider.generateEmbedding(
+        text,
+        options,
+      );
+      if (Array.isArray(embedding) && embedding.length > 0) {
+        return embedding;
       }
+      this.logger.warn('Embedding provider infinity returned empty result');
+      return null;
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Unknown error';
+      this.logger.error(`Embedding generation failed (infinity): ${msg}`);
+      return null;
     }
-
-    return null;
   }
 
   /**
@@ -725,7 +727,10 @@ Return JSON format:
       this.logger.log(
         `[rerank] provider=${rerankProvider.name} results=${results?.length ?? 0}`,
       );
-      return results as Array<{ index: number; relevance_score: number }> | null;
+      return results as Array<{
+        index: number;
+        relevance_score: number;
+      }> | null;
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Unknown error';
       this.logger.error(`Rerank failed: ${msg}`);
