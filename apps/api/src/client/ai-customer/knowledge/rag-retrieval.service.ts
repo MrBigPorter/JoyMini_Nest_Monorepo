@@ -159,6 +159,22 @@ export interface SectionExpansionDebug {
   omitted: string[];
 }
 
+/** 关键词/标题保底入选的单篇文档（调试用） */
+export interface SelectionGuaranteedDebug {
+  docId: string;
+  matchedTokens: string[];
+  source: 'keyword' | 'title';
+}
+
+/** 最终入选结果（调试用）：区分 topK 保底与词面保底 */
+export interface RetrievalSelectionDebug {
+  topK: number;
+  /** 门卫接受后的候选文档数 */
+  candidates: number;
+  guaranteed: SelectionGuaranteedDebug[];
+  dropped: number;
+}
+
 /** 分层召回明细：每层按返回顺序去重后的 docId，以及该层原始命中数 */
 export interface RetrievalLayerDebug {
   count: number;
@@ -225,6 +241,8 @@ export interface RetrievalDebug {
    * 执行但没有补充时为空数组。
    */
   sectionExpansion: SectionExpansionDebug[] | null;
+  /** 最终入选明细：topK 保底 + 关键词/标题命中保底 */
+  selection: RetrievalSelectionDebug | null;
 }
 
 export interface RetrievalOptions {
@@ -624,10 +642,23 @@ export class RagRetrievalService {
         meiliResults.length > 0,
       topVectorScore,
     );
-    // 按组最高分截断到 topK 个文档，同一文档不占多个结果位。
-    merged = gate.results.slice(0, topK);
-    // 章节扩展放在门卫与 topK 之后，避免未命中章节的词影响词面锚点判定。
-    const expansion = await this.expandSelectedDocuments(query, merged);
+    // 最终入选：topK 保底 + 关键词/标题命中的词面保底。
+    // 纯 rank 硬切会把候选池里排名靠后的正确文档丢掉；词面保底只在
+    // 门卫接受且 rerank 成功时生效，避免绕过拒答语义。
+    const selection = this.selectFinalDocuments({
+      query,
+      queryVariants,
+      gate,
+      rerankUsed: rerankOutcome.used,
+      topK,
+    });
+    merged = selection.results;
+    // 章节扩展放在门卫与最终入选之后，避免未命中章节的词影响词面锚点判定。
+    const expansion = await this.expandSelectedDocuments(
+      query,
+      merged,
+      queryVariants,
+    );
     merged = expansion.results;
     const gateThreshold = gate.lexicalMinScore;
     const groups = grouped.length;
@@ -669,6 +700,7 @@ export class RagRetrievalService {
         blocked: gate.blocked,
         reason: gate.reason,
       },
+      selection: selection.debug,
       latencyMs: Date.now() - startedAt,
     });
 
@@ -688,6 +720,7 @@ export class RagRetrievalService {
         topScoreBeforeRerank: topScore,
         rerank: useRerank,
         sectionExpansion: expansion.debug,
+        selection: selection.debug,
         relevanceGate: {
           applied: gate.applied,
           threshold: gateThreshold,
@@ -717,6 +750,7 @@ export class RagRetrievalService {
     relevanceGate?: RetrievalDebug['relevanceGate'];
     broad?: RetrievalDebug['broad'];
     sectionExpansion?: SectionExpansionDebug[] | null;
+    selection?: RetrievalDebug['selection'];
   }): RetrievalDebug {
     const {
       mode,
@@ -734,6 +768,7 @@ export class RagRetrievalService {
       relevanceGate = null,
       broad,
       sectionExpansion = null,
+      selection = null,
     } = input;
     const layer = (chunks: RetrievedChunk[]) => ({
       count: chunks.length,
@@ -767,6 +802,7 @@ export class RagRetrievalService {
       rerank,
       relevanceGate,
       sectionExpansion,
+      selection,
       ...(broad ? { broad } : {}),
     };
   }
@@ -906,6 +942,7 @@ export class RagRetrievalService {
   private async expandSelectedDocuments(
     query: string,
     documents: RetrievedChunk[],
+    queryVariants?: string[],
   ): Promise<{ results: RetrievedChunk[]; debug: SectionExpansionDebug[] }> {
     if (!this.sectionExpansionEnabled()) {
       return { results: documents, debug: [] };
@@ -928,7 +965,15 @@ export class RagRetrievalService {
     }
 
     const documentIds = [...new Set(targets.map((doc) => doc.documentId))];
-    const tokens = this.tokenize(query);
+    // 原问句与改写变体都参与章节匹配：中文问句本身往往匹配不上英文
+    // summary/正文，改写后的英文问法才能把 Shipping Timeline 等章节找回。
+    const tokens = Array.from(
+      new Set(
+        buildQueryList(query, queryVariants)
+          .flatMap((candidate) => this.tokenize(candidate))
+          .map((token) => this.normalizeMatchToken(token)),
+      ),
+    );
     const budgetTokens = this.sectionExpansionMaxTokens();
 
     try {
@@ -985,11 +1030,14 @@ export class RagRetrievalService {
         const matched = new Set(doc.matchedSectionIds ?? []);
         if (sections.every((section) => matched.has(section.id))) continue;
 
+        const docTitleText = `${doc.title ?? ''} ${
+          (sections[0]?.headingPath ?? '').split(/\s*>\s*/)[0] ?? ''
+        }`;
         const ranked = sections
           .filter((section) => !matched.has(section.id))
           .map((section) => ({
             section,
-            score: this.sectionRelevance(tokens, section),
+            score: this.sectionRelevance(tokens, section, docTitleText),
           }))
           .filter((item) => item.score > 0)
           .sort(
@@ -1052,26 +1100,239 @@ export class RagRetrievalService {
   }
 
   /**
-   * 章节相关度：查询词项在标题 / 标题路径 / 摘要中的命中数。
-   * 只做词面匹配，不调用 embedding；摘要缺失时只看标题字段。
+   * 章节相关度：查询词项在章节标题 / 子标题路径 / 摘要中的命中权重高于正文。
+   * 只做词面匹配，不调用 embedding；摘要缺失时只看标题与正文。
+   *
+   * 过滤两类噪声（只靠文档级主题词或单个泛化摘要词命中）：
+   * - headingPath 首段是文档标题，几乎每个章节都重复，不能单独作为命中依据；
+   * - 只命中 1 个词项且该词项出现在文档标题中（或只命中摘要里的单个词）时，
+   *   容易把无关章节整节追加进上下文、挤占 turn token 预算。
+   * 因此要求：命中非文档标题词项的章节标题/子路径，或至少命中 2 个不同词项。
    */
   private sectionRelevance(
     tokens: string[],
-    section: { title: string; headingPath: string; summary: string | null },
+    section: {
+      title: string;
+      headingPath: string;
+      summary: string | null;
+      content?: string | null;
+    },
+    docTitleText = '',
   ): number {
     if (tokens.length === 0) return 0;
-    const haystack = `${section.title} ${section.headingPath} ${
-      section.summary ?? ''
-    }`.toLowerCase();
+    const pathSegments = (section.headingPath ?? '')
+      .split(/\s*>\s*/)
+      .filter(Boolean);
+    const headingTail =
+      pathSegments.length > 1 ? pathSegments.slice(1).join(' ') : '';
+    const header = `${section.title ?? ''} ${headingTail}`.trim();
+    const summary = section.summary ?? '';
+    const content = section.content ?? '';
+    const matchedTokens = new Set<string>();
+    let nonTopicHeaderHit = false;
     let score = 0;
     for (const token of tokens) {
-      if (!/^[a-z0-9]+$/.test(token)) {
-        if (haystack.includes(token)) score += 1;
-        continue;
+      if (this.textContainsMatchToken(header, token)) {
+        score += 2;
+        matchedTokens.add(token);
+        if (
+          !docTitleText.trim() ||
+          !this.textContainsMatchToken(docTitleText, token)
+        ) {
+          nonTopicHeaderHit = true;
+        }
+      } else if (this.textContainsMatchToken(summary, token)) {
+        score += 2;
+        matchedTokens.add(token);
+      } else if (this.textContainsMatchToken(content, token)) {
+        score += 1;
+        matchedTokens.add(token);
       }
-      if (new RegExp(`\\b${token}\\b`).test(haystack)) score += 1;
     }
+    if (matchedTokens.size === 0) return 0;
+    if (!nonTopicHeaderHit && matchedTokens.size < 2) return 0;
     return score;
+  }
+
+  /**
+   * 轻量词形归一：仅用于词面匹配（章节扩展 / 关键词保底），
+   * 不改动全局 tokenize 输出，避免影响召回层 SQL 与 Meilisearch 查询。
+   */
+  private normalizeMatchToken(token: string): string {
+    const aliases: Record<string, string> = {
+      shipped: 'ship',
+      shipping: 'ship',
+      shipment: 'ship',
+      shipments: 'ship',
+      ships: 'ship',
+      delivered: 'deliver',
+      delivery: 'deliver',
+      deliveries: 'deliver',
+      delivering: 'deliver',
+      days: 'day',
+      tracking: 'track',
+      tracked: 'track',
+      packages: 'package',
+      orders: 'order',
+      cancelled: 'cancel',
+      canceled: 'cancel',
+      cancelling: 'cancel',
+      canceling: 'cancel',
+      refunded: 'refund',
+      refunds: 'refund',
+      payments: 'payment',
+      returns: 'return',
+      returned: 'return',
+      arrived: 'arrive',
+      arrives: 'arrive',
+      received: 'receive',
+      receives: 'receive',
+    };
+    const alias = aliases[token];
+    if (alias) return alias;
+    if (token.length > 4 && token.endsWith('ies')) {
+      return `${token.slice(0, -3)}y`;
+    }
+    if (
+      token.length > 4 &&
+      token.endsWith('s') &&
+      !token.endsWith('ss') &&
+      !token.endsWith('us') &&
+      !token.endsWith('is')
+    ) {
+      return token.slice(0, -1);
+    }
+    return token;
+  }
+
+  /** 单个词项是否出现在文本中：CJK 用包含，拉丁词按词边界并做词形归一。 */
+  private textContainsMatchToken(text: string, token: string): boolean {
+    const lower = (text ?? '').toLowerCase();
+    if (!/^[a-z0-9]+$/.test(token)) {
+      return lower.includes(token);
+    }
+    const words = lower.match(/[a-z0-9]+/g) ?? [];
+    return words.some((word) => this.normalizeMatchToken(word) === token);
+  }
+
+  /**
+   * 最终入选：topK 保底 + 关键词/标题命中的词面保底。
+   *
+   * 仅在门卫接受且 rerank 成功时启用保底：门卫整体拒绝时仍返回空结果，
+   * 不绕过拒答语义；关闭开关时完全回到旧的 slice(0, topK) 行为。
+   */
+  private selectFinalDocuments(input: {
+    query: string;
+    queryVariants?: string[];
+    gate: { applied: boolean; results: RetrievedChunk[] };
+    rerankUsed: boolean;
+    topK: number;
+  }): { results: RetrievedChunk[]; debug: RetrievalSelectionDebug } {
+    const { query, queryVariants, gate, rerankUsed, topK } = input;
+    const postGate = gate.results;
+    const selected = postGate.slice(0, topK);
+    const selectedIds = new Set(selected.map((doc) => doc.documentId));
+    const guaranteed: SelectionGuaranteedDebug[] = [];
+    const extraDocs: RetrievedChunk[] = [];
+
+    const enabled =
+      this.lexicalGuaranteeEnabled() &&
+      rerankUsed &&
+      gate.applied &&
+      postGate.length > 0;
+    const maxExtra = enabled ? this.lexicalGuaranteeMaxExtra() : 0;
+
+    if (maxExtra > 0) {
+      const tokens = Array.from(
+        new Set(
+          buildQueryList(query, queryVariants)
+            .flatMap((candidate) => this.tokenize(candidate))
+            .map((token) => this.normalizeMatchToken(token)),
+        ),
+      );
+      const metadataText = (doc: RetrievedChunk) =>
+        `${doc.title ?? ''} ${(doc.keywords ?? []).join(' ')}`;
+      // 只有 topK 完全没有词面锚点时才有必要保底：topK 已经有一篇文档
+      // 在标题/关键词上命中问句（哪怕只是泛词），再补第 k+1 篇往往只是
+      // 相关但次要的文档，会挤占 buildRagDocuments 的共享 turn 预算，
+      // 把主文档后段章节截掉，反而丢答案。候选命中必须补上 topK 缺失的
+      // 词面信号，而不是重复已有信号。
+      const selectedHasLexicalAnchor = selected.some((doc) =>
+        tokens.some((token) =>
+          this.textContainsMatchToken(metadataText(doc), token),
+        ),
+      );
+      if (tokens.length > 0 && !selectedHasLexicalAnchor) {
+        // 词项越罕见，命中的区分度越高：order / 订单 这类泛词在多个
+        // 候选文档的关键词里都出现，不能和 shipping / 发货 同权。
+        const tokenWeights = new Map<string, number>();
+        for (const token of tokens) {
+          const df = postGate.reduce(
+            (count, doc) =>
+              count +
+              (this.textContainsMatchToken(metadataText(doc), token) ? 1 : 0),
+            0,
+          );
+          tokenWeights.set(token, 1 / Math.max(1, df));
+        }
+        const weightOf = (hits: string[]) =>
+          hits.reduce((sum, token) => sum + (tokenWeights.get(token) ?? 1), 0);
+        const candidates = postGate
+          .slice(topK)
+          .filter((doc) => !selectedIds.has(doc.documentId))
+          .map((doc, index) => {
+            const keywordHits = tokens.filter((token) =>
+              this.textContainsMatchToken(
+                (doc.keywords ?? []).join(' '),
+                token,
+              ),
+            );
+            const titleHits = tokens.filter(
+              (token) =>
+                !keywordHits.includes(token) &&
+                this.textContainsMatchToken(doc.title ?? '', token),
+            );
+            const keywordWeight = weightOf(keywordHits);
+            const titleWeight = weightOf(titleHits);
+            return {
+              doc,
+              index,
+              keywordHits,
+              titleHits,
+              // 关键词命中优先于纯标题命中（权重 2:1）。
+              strength: keywordWeight * 2 + titleWeight,
+              keywordWeight,
+            };
+          })
+          .filter((item) => item.strength > 0)
+          .sort(
+            (a, b) =>
+              b.strength - a.strength ||
+              b.keywordWeight - a.keywordWeight ||
+              a.index - b.index,
+          );
+
+        for (const item of candidates.slice(0, maxExtra)) {
+          extraDocs.push(item.doc);
+          guaranteed.push({
+            docId: item.doc.docId,
+            matchedTokens: [...item.keywordHits, ...item.titleHits],
+            source: item.keywordHits.length > 0 ? 'keyword' : 'title',
+          });
+        }
+      }
+    }
+
+    const results = [...selected, ...extraDocs];
+    return {
+      results,
+      debug: {
+        topK,
+        candidates: postGate.length,
+        guaranteed,
+        dropped: Math.max(0, postGate.length - results.length),
+      },
+    };
   }
 
   /** 组内按**命中分数**降序拼装，命中节永远排在最前。
@@ -1814,10 +2075,13 @@ export class RagRetrievalService {
       return { results: chunks, used: false, timedOut: false };
     }
 
-    // 标题与章节路径给 reranker 更多上下文：单看 500 字碎片，
-    // 同一文档里的相似小节很难区分。
+    // 标题、章节路径与文档关键词给 reranker 更多上下文：单看 500 字碎片，
+    // 同一文档里的相似小节很难区分；文档级 keywords 承载了人工标注的
+    // 问法词（如 shipping / delivery / 发货），能补上正文未出现的同义词。
     const documents = chunks.map((c) =>
-      [c.title, c.headingPath, c.content].filter(Boolean).join('\n'),
+      [c.title, c.headingPath, (c.keywords ?? []).join(', '), c.content]
+        .filter(Boolean)
+        .join('\n'),
     );
 
     const timeoutMs = this.rerankTimeoutMs();
@@ -1845,7 +2109,8 @@ export class RagRetrievalService {
         if (timedOut) return { status: 'timeout', results: null };
         return { status: 'ok', results };
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unknown error';
+        const message =
+          error instanceof Error ? error.message : 'Unknown error';
         return { status: 'error', results: null, error: message };
       } finally {
         if (timer) clearTimeout(timer);
@@ -1866,8 +2131,7 @@ export class RagRetrievalService {
     // 但该可信线只适用于 CJK/英文校准过的原文分：Tagalog/Taglish 等
     // 拉丁字母非英文问句的 reranker 原文分不可靠（rz51 原文 0.1626 过线，
     // 却把正确答案压到第 5），这类问句有变体时始终走变体加分。
-    const latinNonEnglish =
-      !HAS_CJK_RE.test(query) && isNonEnglishQuery(query);
+    const latinNonEnglish = !HAS_CJK_RE.test(query) && isNonEnglishQuery(query);
     const originalTrusted =
       originalSucceeded &&
       originalTop >= this.lexicalAnchorMinScore() &&
@@ -1961,6 +2225,20 @@ export class RagRetrievalService {
       return Math.max(0, Math.floor(configured));
     }
     return 800;
+  }
+
+  /** 关键词/标题保底入选开关：默认开启，关闭后回退到纯 topK。 */
+  private lexicalGuaranteeEnabled(): boolean {
+    return getAiConfig('retrieval.lexicalGuarantee.enabled') !== false;
+  }
+
+  /** 词面保底最多额外补入几篇文档：默认 1，范围 0–2。 */
+  private lexicalGuaranteeMaxExtra(): number {
+    const configured = getAiConfig('retrieval.lexicalGuarantee.maxExtra');
+    if (typeof configured === 'number' && Number.isFinite(configured)) {
+      return Math.min(2, Math.max(0, Math.floor(configured)));
+    }
+    return 1;
   }
 
   /**
@@ -2147,6 +2425,7 @@ export class RagRetrievalService {
         relevanceGate: null,
         // broad 模式已按整篇章节装配，不再做 specific 的章节扩展。
         sectionExpansion: null,
+        selection: null,
         broad: {
           documents: results.length,
           includedSections,

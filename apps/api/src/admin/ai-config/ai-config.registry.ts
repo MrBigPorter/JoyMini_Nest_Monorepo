@@ -590,6 +590,35 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     highRisk: false,
     appliesAt: 'runtime',
   }),
+  define({
+    key: 'retrieval.lexicalGuarantee.enabled',
+    group: 'retrieval',
+    label: '关键词保底入选',
+    description:
+      '在 topK 之外保留关键词/标题命中的候选文档，避免正确文档排在第 k+1 名被截掉；关闭后回到纯 topK 截断，用于一键回退。',
+    type: 'boolean',
+    defaultValue: true,
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: true,
+    appliesAt: 'runtime',
+  }),
+  define({
+    key: 'retrieval.lexicalGuarantee.maxExtra',
+    group: 'retrieval',
+    label: '关键词保底额外条数',
+    description:
+      '词面保底最多额外补入几篇文档（0–2），最终条数不超过 topK + 该值。',
+    type: 'number',
+    defaultValue: 1,
+    min: 0,
+    max: 2,
+    unit: '条',
+    minRole: ADMIN,
+    requiresConfirm: false,
+    highRisk: false,
+    appliesAt: 'runtime',
+  }),
 
   // ── 知识入库 ──────────────────────────────────────────────
   define({

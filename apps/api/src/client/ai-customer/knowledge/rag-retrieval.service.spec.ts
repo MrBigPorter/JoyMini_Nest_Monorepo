@@ -379,10 +379,13 @@ describe('RagRetrievalService rerank 开关', () => {
           ],
     );
 
-    const { results, debug } = await service.retrieveDetailed('一般多久发货？', {
-      topK: 2,
-      queryVariants: ['How long does shipping take?'],
-    });
+    const { results, debug } = await service.retrieveDetailed(
+      '一般多久发货？',
+      {
+        topK: 2,
+        queryVariants: ['How long does shipping take?'],
+      },
+    );
 
     expect(aiService.rerank).toHaveBeenCalledTimes(1);
     expect(results.map((r) => r.chunkId)).toEqual(['high', 'low']);
@@ -491,6 +494,25 @@ describe('RagRetrievalService 全池重排', () => {
     expect(query).toBe('退款');
     expect(documents).toHaveLength(35);
     expect(documents[0]).toBe('title-0\nH1 > H2\ncontent-0');
+  });
+
+  it('rerank 文档文本包含文档 keywords（空关键词时不增加空行）', async () => {
+    const service: any = build();
+    const pool = [
+      {
+        ...chunk('0', 0.8, 'H1 > H2'),
+        keywords: ['shipping', 'shipping time', '发货'],
+      },
+    ];
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue(pool);
+    service.aiService.rerank.mockResolvedValue([]);
+
+    await service.retrieve('退款', { topK: 3 });
+
+    const [, documents] = service.aiService.rerank.mock.calls[0];
+    expect(documents[0]).toBe(
+      'title-0\nH1 > H2\nshipping, shipping time, 发货\ncontent-0',
+    );
   });
 
   it('重排超时 → 回退 RRF 排序并标记 rerankTimedOut', async () => {
@@ -2588,5 +2610,413 @@ describe('RagRetrievalService 长文档章节扩展', () => {
 
     expect(results[0].content).not.toContain('### 退款时效');
     expect(debug.sectionExpansion).toEqual([]);
+  });
+
+  it('英文改写变体 + 词形归一 + 正文匹配 → 找回 Shipping Timeline / Shipping Partners', async () => {
+    const { service } = build({
+      chunks: [
+        chunk('c1', 0.9, {
+          documentId: 'doc-shipping',
+          docId: 'shipping-policy',
+          title: 'Shipping Policy',
+          sectionId: 's1',
+          sectionIndex: 1,
+          headingPath: 'Shipping Policy > Tracking',
+          content: '发货后可在订单页查看追踪号',
+        }),
+      ],
+      sections: [
+        {
+          ...section(
+            's1',
+            1,
+            'Tracking',
+            '发货后可在订单页查看追踪号',
+            '发货后追踪号',
+          ),
+          documentId: 'doc-shipping',
+          headingPath: 'Shipping Policy > Tracking',
+        },
+        {
+          ...section(
+            's0',
+            0,
+            'Shipping Timeline',
+            'Orders are shipped within 1-2 business days.',
+            '标准订单处理需1-2个工作日',
+          ),
+          documentId: 'doc-shipping',
+          headingPath: 'Shipping Policy > Shipping Timeline',
+        },
+        {
+          ...section(
+            's2',
+            2,
+            'Shipping Partners',
+            'We ship via J&T Express and LBC.',
+            '订单发货后由 J&T / LBC 配送',
+          ),
+          documentId: 'doc-shipping',
+          headingPath: 'Shipping Policy > Shipping Partners',
+        },
+        {
+          ...section(
+            's3',
+            3,
+            'Processing Schedule',
+            'Orders are shipped within 1-2 business days.',
+            null,
+          ),
+          documentId: 'doc-shipping',
+          headingPath: 'Shipping Policy > Processing Schedule',
+        },
+      ],
+    });
+    // build() 默认把 documentSection 查文档绑定在 doc-a，这里改为多文档兼容。
+    (service as any).prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'doc-shipping', activeVersion: 1 },
+    ]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      '这个订单什么时候发货？',
+      {
+        topK: 2,
+        queryVariants: ['When will this order be shipped?'],
+      },
+    );
+
+    const entry = debug.sectionExpansion?.[0];
+    expect(entry?.included).toEqual(
+      expect.arrayContaining([
+        'Shipping Policy > Shipping Timeline',
+        'Shipping Policy > Shipping Partners',
+        'Shipping Policy > Processing Schedule',
+      ]),
+    );
+    expect(results[0].content).toContain('### Shipping Timeline');
+    expect(results[0].content).toContain('### Shipping Partners');
+    expect(results[0].content).not.toContain('### Tracking');
+  });
+
+  it('文档标题重复词不单独触发章节扩展', async () => {
+    const { service } = build({
+      chunks: [
+        chunk('c1', 0.9, {
+          documentId: 'doc-wd',
+          docId: 'withdrawal-guide',
+          title: 'Withdrawal Guide',
+          sectionId: 's2',
+          sectionIndex: 2,
+          headingPath: 'Withdrawal Guide > Withdrawal Status',
+          content: 'Pending audit means waiting for review or processing.',
+        }),
+      ],
+      sections: [
+        {
+          ...section(
+            's2',
+            2,
+            'Withdrawal Status',
+            'Pending audit means waiting for review or processing.',
+            'Pending audit 表示等待审核',
+          ),
+          documentId: 'doc-wd',
+          headingPath: 'Withdrawal Guide > Withdrawal Status',
+        },
+        {
+          ...section(
+            's0',
+            0,
+            'Withdrawal Methods',
+            'Withdrawal methods are configured in the App.',
+            '提现方式在 App 查看',
+          ),
+          documentId: 'doc-wd',
+          headingPath: 'Withdrawal Guide > Withdrawal Methods',
+        },
+        {
+          ...section(
+            's1',
+            1,
+            'Withdrawal Fee and Actual Payout',
+            'Each withdrawal channel has its own fee.',
+            '每个提现渠道有各自费率',
+          ),
+          documentId: 'doc-wd',
+          headingPath: 'Withdrawal Guide > Withdrawal Fee and Actual Payout',
+        },
+      ],
+    });
+    (service as any).prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'doc-wd', activeVersion: 1 },
+    ]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      'bakit pending ang withdrawal ko?',
+      {
+        topK: 2,
+        queryVariants: ['why is my withdrawal pending?'],
+      },
+    );
+
+    expect(debug.sectionExpansion).toEqual([]);
+    expect(results[0].content).not.toContain('###');
+  });
+
+  it('仅命中单个泛化摘要词不触发章节扩展', async () => {
+    const { service } = build({
+      chunks: [
+        chunk('c1', 0.9, {
+          documentId: 'doc-support',
+          docId: 'contact-support',
+          title: 'Contact Support',
+          sectionId: 's0',
+          sectionIndex: 0,
+          headingPath: 'Contact Support > How to Reach Us',
+          content: 'In-App Chat is available 24/7.',
+        }),
+      ],
+      sections: [
+        {
+          ...section(
+            's0',
+            0,
+            'How to Reach Us',
+            'In-App Chat is available 24/7.',
+            '客服渠道包括应用内聊天',
+          ),
+          documentId: 'doc-support',
+          headingPath: 'Contact Support > How to Reach Us',
+        },
+        {
+          ...section(
+            's1',
+            1,
+            'What to Prepare',
+            'When contacting support, please have the following ready: order number.',
+            '联系客服前需准备：订单号、付款凭证',
+          ),
+          documentId: 'doc-support',
+          headingPath: 'Contact Support > What to Prepare',
+        },
+      ],
+    });
+    (service as any).prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'doc-support', activeVersion: 1 },
+    ]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      'KYC 需要准备什么证件？',
+      {
+        topK: 2,
+        queryVariants: ['What documents are needed for KYC?'],
+      },
+    );
+
+    expect(debug.sectionExpansion).toEqual([]);
+    expect(results[0].content).not.toContain('###');
+  });
+});
+
+describe('RagRetrievalService 关键词保底入选', () => {
+  const chunk = (
+    id: string,
+    score: number,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    chunkId: `c-${id}`,
+    chunkIndex: 0,
+    content: `content-${id}`,
+    documentId: `doc-${id}`,
+    title: `Service ${id}`,
+    domain: 'order',
+    docId: `doc-${id}`,
+    keywords: [],
+    priority: 'P0',
+    contentType: 'policy',
+    score,
+    ...extra,
+  });
+
+  const build = (
+    chunks: any[],
+    scores: number[],
+    config: Record<string, unknown> = {},
+  ) => {
+    const prisma = {
+      $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+      knowledgeDocument: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1]),
+      rerank: jest.fn().mockImplementation(async () =>
+        scores.map((relevance_score, index) => ({
+          index,
+          relevance_score,
+        })),
+      ),
+    };
+    const meilisearchService = {
+      searchChunks: jest.fn().mockResolvedValue([]),
+      isAvailable: true,
+    };
+    setAiConfigRuntime({
+      getEntrySync: (key: string) =>
+        key in config ? ({ value: config[key] } as any) : undefined,
+    });
+    const service = new RagRetrievalService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+      { get: jest.fn().mockReturnValue(undefined) } as any,
+    );
+    jest.spyOn(service as any, 'vectorSearch').mockResolvedValue(chunks);
+    return { service, aiService };
+  };
+
+  // shipping-policy 排第 12 名：前 11 篇分数更高，最后 1 篇更低。
+  // 其中两篇也命中泛词 order，用于验证词项区分度优先于列表顺序。
+  const pool = () => [
+    ...Array.from({ length: 11 }, (_, i) =>
+      i === 3 || i === 4
+        ? chunk(String(i), 0.9 - i * 0.01, {
+            title: 'Order Management',
+            keywords: ['order', '订单'],
+          })
+        : chunk(String(i), 0.9 - i * 0.01),
+    ),
+    chunk('lowest', 0.1),
+    chunk('shipping', 0.9, {
+      documentId: 'doc-shipping',
+      docId: 'shipping-policy',
+      title: 'Shipping Policy',
+      keywords: ['shipping', 'delivery', 'shipping time', '发货'],
+    }),
+  ];
+  const scores = () => [
+    0.5, 0.4, 0.3, 0.2, 0.1, 0.0, -0.01, -0.02, -0.03, -0.04, -0.05, -0.09,
+    -0.084,
+  ];
+
+  afterEach(() => {
+    setAiConfigRuntime(null);
+  });
+
+  it('rerank 后第 12 名但关键词命中 → 保底入选并记录 selection 调试信息', async () => {
+    const { service } = build(pool(), scores());
+
+    const { results, debug } = await service.retrieveDetailed(
+      'When will this order be shipped?',
+      { topK: 3 },
+    );
+
+    expect(results).toHaveLength(4);
+    expect(results.map((r) => r.docId)).toContain('shipping-policy');
+    expect(debug.selection).toEqual({
+      topK: 3,
+      candidates: 13,
+      guaranteed: [
+        {
+          docId: 'shipping-policy',
+          matchedTokens: ['ship'],
+          source: 'keyword',
+        },
+      ],
+      dropped: 9,
+    });
+  });
+
+  it('topK 已有词面锚点时不再额外补入：避免次要文档挤占 turn 预算', async () => {
+    const chunks = pool().map((doc, index) =>
+      index === 0
+        ? chunk('0', 0.9, {
+            title: 'Order Management',
+            keywords: ['order', '订单'],
+          })
+        : doc,
+    );
+    const { service } = build(chunks, scores());
+
+    const { results, debug } = await service.retrieveDetailed(
+      'When will this order be shipped?',
+      { topK: 3 },
+    );
+
+    expect(results).toHaveLength(3);
+    expect(results.map((r) => r.docId)).not.toContain('shipping-policy');
+    expect(debug.selection).toEqual({
+      topK: 3,
+      candidates: 13,
+      guaranteed: [],
+      dropped: 10,
+    });
+  });
+
+  it('原问句 + 改写变体合并匹配：罕见词与多词命中压过泛词与 return shipping', async () => {
+    const chunks = pool().map((doc, index) =>
+      index === 5
+        ? chunk('5', 0.85, {
+            documentId: 'doc-return',
+            docId: 'return-shipping-faq',
+            title: 'Return Shipping FAQ',
+            keywords: ['return shipping', 'return fee'],
+          })
+        : doc,
+    );
+    const { service } = build(chunks, scores());
+
+    const { results, debug } = await service.retrieveDetailed(
+      '这个订单什么时候发货？',
+      {
+        topK: 3,
+        queryVariants: ['When will this order be shipped?'],
+      },
+    );
+
+    expect(results).toHaveLength(4);
+    expect(results.map((r) => r.docId)).toContain('shipping-policy');
+    expect(debug.selection?.guaranteed).toHaveLength(1);
+    expect(debug.selection?.guaranteed[0]).toMatchObject({
+      docId: 'shipping-policy',
+      source: 'keyword',
+    });
+    expect(debug.selection?.guaranteed[0].matchedTokens).toEqual(
+      expect.arrayContaining(['发货', 'ship']),
+    );
+  });
+
+  it('相关性门卫整体拒绝时保底不生效', async () => {
+    const { service } = build(
+      pool(),
+      Array.from({ length: 13 }, () => 0.01),
+    );
+
+    const { results, debug } = await service.retrieveDetailed(
+      'When will this order be shipped?',
+      { topK: 3 },
+    );
+
+    expect(results).toEqual([]);
+    expect(debug.selection).toEqual({
+      topK: 3,
+      candidates: 0,
+      guaranteed: [],
+      dropped: 0,
+    });
+  });
+
+  it('关闭关键词保底开关 → 回到纯 topK 截断', async () => {
+    const { service } = build(pool(), scores(), {
+      'retrieval.lexicalGuarantee.enabled': false,
+    });
+
+    const { results, debug } = await service.retrieveDetailed(
+      'When will this order be shipped?',
+      { topK: 3 },
+    );
+
+    expect(results).toHaveLength(3);
+    expect(results.map((r) => r.docId)).not.toContain('shipping-policy');
+    expect(debug.selection?.guaranteed).toEqual([]);
   });
 });
