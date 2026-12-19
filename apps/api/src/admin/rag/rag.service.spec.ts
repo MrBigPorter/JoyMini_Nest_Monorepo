@@ -1201,10 +1201,7 @@ describe('RagService.getQualityStats 解析质量与有效性', () => {
           {
             case: { expected: ['doc-a'], metadata: {} },
             retrievalEvidence: {
-              chunks: [
-                { documentId: 'doc-a' },
-                { documentId: 'doc-x' },
-              ],
+              chunks: [{ documentId: 'doc-a' }, { documentId: 'doc-x' }],
             },
           },
           {
@@ -1227,7 +1224,10 @@ describe('RagService.getQualityStats 解析质量与有效性', () => {
             case: { expected: [], metadata: {} },
             retrievalEvidence: { chunks: [{ documentId: 'doc-x' }] },
           },
-          { case: { expected: ['doc-d'], metadata: {} }, retrievalEvidence: null },
+          {
+            case: { expected: ['doc-d'], metadata: {} },
+            retrievalEvidence: null,
+          },
         ],
       },
     ]);
@@ -1246,6 +1246,91 @@ describe('RagService.getQualityStats 解析质量与有效性', () => {
     expect(stats.effectiveness.citationCorrectRate).toBeCloseTo(2 / 3, 4);
     expect(stats.effectiveness.note).toContain('检索命中');
     expect(stats.effectiveness.note).toContain('引用正确');
+  });
+
+  it('harness 用例的期望文档 key 会解析成文档 ID 再参与比对', async () => {
+    const { service, prisma } = buildService();
+    prisma.aiEvalRun.findMany.mockResolvedValue([
+      {
+        id: 'run-external',
+        finishedAt: new Date('2026-12-19T00:00:00Z'),
+        results: [
+          {
+            case: { expected: ['contact-support'], metadata: {} },
+            retrievalEvidence: {
+              chunks: [
+                { documentId: 'doc-contact-id' },
+                { documentId: 'doc-other' },
+              ],
+            },
+          },
+          {
+            case: { expected: ['platform-rules'], metadata: {} },
+            retrievalEvidence: {
+              chunks: [
+                { documentId: 'doc-other' },
+                { documentId: 'doc-other-2' },
+                { documentId: 'doc-other-3' },
+                { documentId: 'doc-rules-id' },
+              ],
+            },
+          },
+        ],
+      },
+    ]);
+    prisma.knowledgeDocument.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: 'doc-contact-id', docId: 'contact-support' },
+        { id: 'doc-rules-id', docId: 'platform-rules' },
+      ]);
+
+    const stats = await service.getQualityStats();
+
+    expect(prisma.knowledgeDocument.findMany).toHaveBeenCalledWith({
+      where: {
+        docId: {
+          in: expect.arrayContaining(['contact-support', 'platform-rules']),
+        },
+      },
+      select: { id: true, docId: true },
+    });
+    expect(stats.effectiveness).toMatchObject({
+      status: 'collected',
+      runId: 'run-external',
+      sampleCount: 2,
+      retrievalHits: 1,
+      citationCorrect: 2,
+    });
+  });
+
+  it('期望文档 key 解析失败时降级为原始值匹配，不影响其它统计', async () => {
+    const { service, prisma } = buildService();
+    prisma.aiEvalRun.findMany.mockResolvedValue([
+      {
+        id: 'run-fallback',
+        finishedAt: new Date('2026-12-19T00:00:00Z'),
+        results: [
+          {
+            case: { expected: ['doc-a'], metadata: {} },
+            retrievalEvidence: { chunks: [{ documentId: 'doc-a' }] },
+          },
+        ],
+      },
+    ]);
+    prisma.knowledgeDocument.findMany
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('db down'));
+
+    const stats = await service.getQualityStats();
+
+    expect(stats.effectiveness).toMatchObject({
+      status: 'collected',
+      runId: 'run-fallback',
+      sampleCount: 1,
+      retrievalHits: 1,
+      citationCorrect: 1,
+    });
   });
 
   it('重算质量清除旧复核并写审计', async () => {

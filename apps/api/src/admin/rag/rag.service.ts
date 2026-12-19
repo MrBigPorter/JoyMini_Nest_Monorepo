@@ -132,7 +132,10 @@ export class RagService {
   ) {}
 
   /** 直接建/改文档时也跑同一套解析质量检查，避免分数只在上传时更新。 */
-  private qualityFields(content: string, fileSizeBytes?: number): {
+  private qualityFields(
+    content: string,
+    fileSizeBytes?: number,
+  ): {
     qualityScore: number;
     qualityFlags: string | null;
     parseChecks: Prisma.InputJsonValue;
@@ -675,6 +678,23 @@ export class RagService {
       };
     }
 
+    const allExpected = new Set<string>();
+    for (const run of Array.isArray(runs) ? runs : []) {
+      for (const row of Array.isArray(run?.results) ? run.results : []) {
+        for (const expectedId of this.expectedDocIdsOfCase(
+          row?.case?.expected,
+          row?.case?.metadata,
+        )) {
+          allExpected.add(expectedId);
+        }
+      }
+    }
+    // harness 同步的用例存文档 key（doc_id），LIVE 用例存数据库文档 ID；
+    // 证据 chunk 一律是数据库 ID，比对前先把 key 解析成同一条文档的 ID。
+    const expectedIdAliases = await this.resolveExpectedDocIdAliases([
+      ...allExpected,
+    ]);
+
     for (const run of Array.isArray(runs) ? runs : []) {
       let sampleCount = 0;
       let retrievalHits = 0;
@@ -686,7 +706,11 @@ export class RagService {
         );
         if (expected.length === 0) continue;
         const evidence = row?.retrievalEvidence;
-        if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) {
+        if (
+          !evidence ||
+          typeof evidence !== 'object' ||
+          Array.isArray(evidence)
+        ) {
           continue;
         }
         const rawChunks = (evidence as { chunks?: unknown }).chunks;
@@ -695,7 +719,13 @@ export class RagService {
           (chunk): chunk is { documentId?: unknown } =>
             Boolean(chunk) && typeof chunk === 'object',
         );
-        const expectedSet = new Set(expected);
+        const expectedSet = new Set<string>();
+        for (const expectedId of expected) {
+          expectedSet.add(expectedId);
+          for (const alias of expectedIdAliases.get(expectedId) ?? []) {
+            expectedSet.add(alias);
+          }
+        }
         const docIds = chunks.map((chunk) =>
           typeof chunk.documentId === 'string' ? chunk.documentId : '',
         );
@@ -725,6 +755,36 @@ export class RagService {
       };
     }
     return pending;
+  }
+
+  private async resolveExpectedDocIdAliases(
+    expected: string[],
+  ): Promise<Map<string, string[]>> {
+    const aliases = new Map<string, string[]>();
+    if (expected.length === 0) return aliases;
+    const delegate = (
+      this.prisma as { knowledgeDocument?: { findMany?: Function } }
+    ).knowledgeDocument;
+    if (!delegate?.findMany) return aliases;
+    try {
+      const docs = await delegate.findMany({
+        where: { docId: { in: expected } },
+        select: { id: true, docId: true },
+      });
+      for (const doc of Array.isArray(docs) ? docs : []) {
+        if (typeof doc?.docId !== 'string' || typeof doc?.id !== 'string') {
+          continue;
+        }
+        const ids = aliases.get(doc.docId) ?? [];
+        if (!ids.includes(doc.id)) ids.push(doc.id);
+        aliases.set(doc.docId, ids);
+      }
+    } catch (err: any) {
+      this.logger.warn(
+        `[quality] expected doc alias resolution failed: ${err?.message ?? err}`,
+      );
+    }
+    return aliases;
   }
 
   private expectedDocIdsOfCase(expected: unknown, metadata: unknown): string[] {
@@ -1060,9 +1120,7 @@ export class RagService {
     });
 
     return chunks
-      .filter(
-        (chunk) => chunk.documentVersion === chunk.document.activeVersion,
-      )
+      .filter((chunk) => chunk.documentVersion === chunk.document.activeVersion)
       .map((chunk) => ({
         chunkId: chunk.id,
         docId: chunk.document.docId,
@@ -1109,9 +1167,7 @@ export class RagService {
       data: { version: doc.version + 1, processStatus: 'chunked' },
     });
     if (updated.count !== 1) {
-      throw new ConflictException(
-        '文档正在被其他重建任务处理，请稍后重试',
-      );
+      throw new ConflictException('文档正在被其他重建任务处理，请稍后重试');
     }
 
     const fresh = await this.getById(documentId);
@@ -1146,8 +1202,7 @@ export class RagService {
         where: { id: documentId },
         data: { processStatus: 'chunked' },
       });
-      if (options.audit !== false)
-        await this.recordReindex(doc.id, 0, 0);
+      if (options.audit !== false) await this.recordReindex(doc.id, 0, 0);
       return {
         queued: false,
         chunksCreated: 0,
