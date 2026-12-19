@@ -1,6 +1,6 @@
 # Current Task — 两周补齐计划（生产化 + 岗位就绪）
 
-> 更新: 2026-12-19（当前分支 `feat/evidence-aware-correctness-judge` 相对 `main` 有 21 个本地提交，已归档 `kb-authority-eval-contract`、`answer-scope-fact-contract`、`injection-detection-normalization` 及 12-18 政策治理系列，待推送合并；`main` 仍为 `d1411837`；本地 dev `human_support` 残留等仍未闭环；质量待办页口径与评测 trace 缺口已在本分支修复并提交 `8d49cf15`，本地定向 e2e 3 项已验证，见下方「未完成」）
+> 更新: 2026-12-19（当前分支 `feat/evidence-aware-correctness-judge` 相对 `main` 有 21 个本地提交，已归档 `kb-authority-eval-contract`、`answer-scope-fact-contract`、`injection-detection-normalization` 及 12-18 政策治理系列，待推送合并；`main` 仍为 `d1411837`；本地 dev `human_support` 残留等仍未闭环；质量待办页口径与评测 trace 缺口已在本分支修复并提交 `8d49cf15`，本地定向 e2e 3 项已验证；实时变异检查与确认卡观察 1 已 PASS、本地 `human_support` 已确认 0 行，见下方「未完成」）
 > 依据: [#85 生产化差距审计](./AI-joymini/85-生产化差距审计与企业上线清单.md)、[#86 岗位匹配度与路线图](./AI-joymini/86-岗位匹配度评估与两周补齐路线图.md)
 > 规则治理入口: [#137 电商规则真源与知识库分层总纲](./AI-joymini/137-电商规则真源与知识库分层总纲.md)（P0–P5 已完成，政策矩阵、change 索引、治理固化与残余风险）
 > 当前得分: **≈79 / 100**（2026-11-20 按 #86 §10 逐维重评）
@@ -53,12 +53,12 @@
 
 | 项 | 状态 | 卡点 / 下一步 |
 |---|---|---|
-| 本地 dev 库 `human_support` 残留 | 待清理 | 清理命令已随 PR #84 合入；本地 dev 库实测 `intent_examples` 30 条 + `intent_example_configs` 1 条仍在（未执行 `--apply`），`intent_domains` 0 条；2026-12-19 未重新查库 |
-| 真实短信供应商 | 已实现待合并 | 本分支 `5ea3eaad` 已迁移 Semaphore SMS 供应商与发送结果落库；`main`/生产仍是固定测试码 + `UnconfiguredSmsProvider`。需合并部署并确认是否替换「永久测试码」决策 |
+| 本地 dev 库 `human_support` 残留 | 已核对（2026-12-19）：无需清理 | 清理命令已随 PR #84 合入；2026-12-19 重新执行 `cleanup-human-support.ts` dry-run 与 `--apply`：`intent_examples` / `intent_example_configs` / `intent_domains` 均 0 行（删除 0）。旧记录「30 条 + 1 条仍在」已过期 |
+| 真实短信供应商 | 已决策（2026-12-19）：不替换 | 用户确认保留固定测试码、不对接真实短信（没有预算）；Semaphore SMS（`5ea3eaad`）不再列为待办，不推进合并替换；`main`/生产保持固定测试码 + `UnconfiguredSmsProvider` |
 | 质量待办页读法/口径遗留 | 已修（`8d49cf15`），本地定向 e2e 通过 | 2026-12-19：时间统一走 `formatDateTime`；审计/队列文案区分 `NEW=待处理`、`PENDING=待分诊`、`OPEN=未处理`；知识质量有效性改为从最近一次已完成 LIVE/EXTERNAL 评测采集检索命中/引用正确率（external-sync 上送 `retrievalEvidence`）；待复核新增「重算」「标记已复核」入口（`POST /v1/admin/rag/documents/:id/quality/recompute|review`，绑定版本、冲突 409）；反馈队列默认 `business`（排除验收流量），支持 `real/sim/acceptance/all` 筛选并展示流量列。此前已修：默认队列 `TODO`、`parse_checks` 已写入。e2e：HTTP smoke 验证 recompute/review/冲突与 feedback traffic 过滤均 200；harness 1 条 knowledge 子集通过（外部 run `cmxu0ss6s002yw7ccnuc1lq48`，EXTERNAL COMPLETED，`retrieval_evidence` 写入 3 chunks，`/quality-stats` effectiveness 变为 `collected`，样本 1 条检索命中 0 属该用例自身结果）；迁移 `20261219130000_add_knowledge_quality_review` 已应用本地库（`migrate-local` 有既有 schema drift 非交互提示，未 reset）；浏览器级页面 smoke 未跑（本地 admin/nginx 未启动，按既定入口规矩未改环境） |
 | 评测 trace 缺口 | 已修（`8d49cf15`），本地 LIVE e2e 通过 | 2026-12-19：[134 §13.8](./AI-joymini/134-AI对话质量bug清单.md) 三项已补：工具 span 落返回 payload 摘要、LLM span 落输入 prompt/上下文摘要、LIVE 评测 `traceId` 写入 `ai_eval_results.trace_id`；trace 清理保留被评测引用的 trace/score。e2e：临时数据集 2 条知识用例 LIVE run `cmxu0qj5e001gw7ccvlbw9btb` COMPLETED，2/2 `trace_id` 非空、`retrieval_evidence` 3 chunks 含期望文档，对应 `ai_spans` 的 LLM `input` 与 `getUserOrders` tool `input/output` 均非空；临时数据集已 API 删除（run 无删除接口，仍留本地 dev 库，当前 effectiveness 指向较新的外部 run）；单元测试 API 215 suites/3102、harness 280、admin-next 102 files/830 通过 |
-| 评测放行遗留 | 待完成 | [134 §13.7](./AI-joymini/134-AI对话质量bug清单.md)：判官人工盲标 ≥20% 待完成、实时变异检查未执行、`action:update_address` 与部分 read 用例仍 `flaky`；AIQ-001（假货处罚）KB 文案已对齐但业务口径仍记待拍板/待全量复跑确认 |
-| 确认卡观察 1：同会话历史文案导致不调用写工具 | 未验收 | 当前 `prompt-policy` 已禁止单独文字确认、要求直接调用写工具，但没有针对该模型行为的回归记录 |
+| 评测放行遗留 | 部分完成（实时变异已 PASS） | 2026-12-19 实时关检索变异 PASS：固定 3 题知识子集基线 run `cmxu10izj000ew7s2uzuwb9nx`（complete 3/3、Hit@3 3/3、KB 引用 3/3）→ 变异 `retrieval.relevanceFloor=1` + `cjkVectorAnchor=1` 后 run `cmxu10yu2003dw7s2p9soicc3`（Hit@3 0/3、KB 引用 0/3、无依据 3、complete 0；grounded 分母 0/0），跑完已 reset 回 default v0；记录写入 `tools/eval/mutation/checklist.md`。仍待：[134 §13.7](./AI-joymini/134-AI对话质量bug清单.md) 判官人工盲标 ≥20%、AIQ-001 业务口径拍板与全量复跑、`action:update_address` 与部分 read 用例 `flaky` 观察 |
+| 确认卡观察 1：同会话历史文案导致不调用写工具 | 已验收（2026-12-19） | 2026-12-19 同会话连续 3 轮「领取 AIQFI10 优惠券」均返回 `pendingConfirm.action=redeem_code`（`params.code=AIQFI10`），未出现只回文字不出卡；新会话对照组同样出卡；回归期间未执行写操作（fixture `user_coupons` 仍 1 条）。注意：本地 dev 库已 seed `aiq_fixture_user_01` 测试夹具（`yarn workspace @lucky/api seed:ai-eval-fixture`） |
 
 ### 已解决（2026-12-19 核对）
 
