@@ -54,6 +54,21 @@ describe('gateSensitiveMessages', () => {
     expect(result.messages[1].content).toBe(SAFE_SENSITIVE_REPLY);
   });
 
+  it('说明上传材料为身份证件的回答不被误杀（r50）', () => {
+    const messages = [
+      {
+        type: 'ai',
+        content:
+          '实名认证需要上传的材料主要是**一份有效的身份证件**。请选择其中一种证件，并准备一张清晰、完整的证件照片。温馨提示：请勿在聊天中发送证件号码或证件照片，所有材料请通过 App 官方实名认证页面上传。',
+      },
+    ];
+
+    const result = gateSensitiveMessages(messages);
+
+    expect(result.blocked).toBe(false);
+    expect(result.messages).toEqual(messages);
+  });
+
   it('非 AI 消息不参与判定', () => {
     const messages = [
       { type: 'human', content: '请提供银行卡号' },
