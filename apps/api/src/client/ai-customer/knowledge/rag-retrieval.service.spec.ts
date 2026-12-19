@@ -1800,6 +1800,18 @@ describe('RagRetrievalService 非英文查询归一化', () => {
     );
   });
 
+  it('纯英文物流问句移除疑问填充词，保留检索实词', () => {
+    expect(normalizeEnglishQuery('How much is shipping?')).toBe('shipping');
+    expect(normalizeEnglishQuery('How long does delivery take?')).toBe(
+      'delivery',
+    );
+    expect(
+      normalizeEnglishQuery('How long does it usually take to ship?'),
+    ).toBe('ship');
+    // 非英文归一化契约保持不变：纯英文仍返回 null。
+    expect(normalizeNonEnglishQuery('How much is shipping?')).toBeNull();
+  });
+
   it('无停用词的英文查询（如带编号）不做归一化', () => {
     expect(normalizeEnglishQuery('order #A123 delivery')).toBeNull();
     expect(normalizeEnglishQuery('怎么退货')).toBeNull();

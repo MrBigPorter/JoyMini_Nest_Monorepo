@@ -170,6 +170,29 @@ const NORMALIZE_STOPWORDS = new Set([
   'with',
 ]);
 
+/**
+ * 纯英文问句里残留的疑问/程度填充词。它们不在 NORMALIZE_STOPWORDS 里，
+ * 但会阻止 Meilisearch 命中（matchingStrategy=last 时剩余词全部参与匹配）：
+ * `How much is shipping?` 归一化后若残留 `much` → `much shipping` 0 命中；
+ * `How long does delivery take?` 残留 `long delivery take` → 命中 product-faq。
+ * 只用于 normalizeEnglishQuery，不改非英文归一化契约。
+ */
+const ENGLISH_QUESTION_FILLERS = new Set([
+  'much',
+  'many',
+  'long',
+  'take',
+  'takes',
+  'usually',
+  'typically',
+  'normally',
+  'often',
+  'soon',
+  'fast',
+  'quick',
+  'quickly',
+]);
+
 /** 查询是否含非英文标记（CJK 或区分性 Tagalog 词）。 */
 export function isNonEnglishQuery(text: string): boolean {
   if (!text) return false;
@@ -228,7 +251,7 @@ export function normalizeEnglishQuery(text: string): string | null {
       .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
       .toLowerCase();
     if (!token) continue;
-    if (NORMALIZE_STOPWORDS.has(token)) {
+    if (NORMALIZE_STOPWORDS.has(token) || ENGLISH_QUESTION_FILLERS.has(token)) {
       removedStopword = true;
       continue;
     }
