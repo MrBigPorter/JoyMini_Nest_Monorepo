@@ -1,6 +1,8 @@
 # AI 对话质量 bug 清单
 
 > **归档说明**（2026-12-17）：本文为 2026-12-14 冻结验收清单（判官 v5 / metric v4），已完成归档，只读保留、不再更新；旧口径结果不与现行 metric 5 基线直接比较。现行唯一全局测试文档见 [131-AI测试标准.md](./131-AI测试标准.md)；经验复盘见 [133-AI对话链路badcase复盘.md](./133-AI对话链路badcase复盘.md)。
+>
+> **状态补充（2026-12-19，不改历史正文）**：AIQ-001 的 KB 文案已对齐（`product-authenticity` 改为引用 `platform-rules` 处罚阶梯，归档 `kb-policy-consistency`），§13.2 `r77` 已翻通过，剩业务确认与 `r40`/`r43` 复跑；AIQ-002 已由 `promotion-pricing-policy` + `kb-policy-consistency` 收敛为唯一 canonical 口径；AIQ-014 已被 `answer-scope-fact-contract`（判官输入 v8 + `requiredFacts` + `correctness-v4`，不再比对 `EXPECTED_ANSWER`）取代。正文中「待业务拍板/待决策」状态与 §12 阶段 4 勾选保留为 2026-12-16 快照。
 
 > 建立：2026-12-14｜状态：冻结验收完成（结论：不放行；冻结 commit `c6f6baaf`，3 次 full 见 §十一；翻转题记 `flaky`，稳定失败与待决策项见 §十一）
 > 数据来源：本地全量 e2e 五轮（初检两轮 + 冻结三轮）
@@ -52,7 +54,7 @@
 - **根因**：内容层，不是生成层。两份文档各写一套处罚阶梯，没有单一真源。
 - **修复方向**：业务确认口径后，删除/改写其中一份并交叉引用；同时在 golden 标注更新。
 - **验收**：同 3 条复跑，答案与唯一真源一致；两文档不再出现同一处罚的两种说法。
-- **状态**：**待业务拍板**。冻结三轮 r40/r43/r77 均稳定失败（`fail,fail,fail`），确认是内容冲突而非偶发。
+- **状态**：**待业务拍板**。冻结三轮 r40/r43/r77 均稳定失败（`fail,fail,fail`），确认是内容冲突而非偶发。**（2026-12-19 更新：KB 文案已改为引用 `platform-rules` 处罚阶梯，§13.2 `r77` 已翻通过 0.9×3；剩业务确认与 `r40`/`r43` 复跑）**
 
 ### AIQ-002 优惠券叠加：两份知识库文档口径不一致
 
@@ -65,7 +67,7 @@
 - **根因**：内容冲突 + 模型过度概括。
 - **修复方向**：统一「多券叠加」的表述到一份真源；另一份只链接不重复。
 - **验收**：r83 复跑，不得出现「never」除非真源明确写 never。
-- **状态**：**待业务拍板**。冻结三轮 r83 为 `fail,pass,na`（R3 走工具未判，记 `flaky`）；`multi:r09+r49` 因同一叠加口径问题三轮稳定失败（score 0.3）。
+- **状态**：**待业务拍板**。冻结三轮 r83 为 `fail,pass,na`（R3 走工具未判，记 `flaky`）；`multi:r09+r49` 因同一叠加口径问题三轮稳定失败（score 0.3）。**（2026-12-19 更新：已由 `promotion-pricing-policy` + `kb-policy-consistency` 收敛为唯一 canonical 口径，`coupon-rules` 为唯一叠加说明、`promotion-rules` 改为链接；见 12-18 归档）**
 
 ### AIQ-003 长文档只召回命中章节，关键事实整段缺席
 
@@ -201,7 +203,7 @@
 - **证据**：`size-guide` 原文包含回答中的 XS–2XL 数值；`goldenAgreement.sourceCount=0` 表明判官没拿到对应 chunk。
 - **修复方向**：判官输入按 docId 取全量相关章节，或把引用 chunk 一并传入；不要只传检索命中的碎片。
 - **验收**：rz22 判 faithful；其余无依据答案仍能被识别。
-- **状态**：**待决策（未改）**。查证据发现本轮失败点在 v5 **correctness** 而非忠实度：v5 判官刻意只拿 `expectedAnswer` 比对、不读文档正文（`referenceKind=expected_answer`），而 rz22 的期望答案是粗粒度摘要，表格数值与「国际尺码换算」等事实不在其中，判官据实判 unsolved。两个方向互斥、需拍板：(a) 补细 rz22 的期望答案（数据集/API 更新，不动判官语义）；(b) 让 v5 correctness 也读引用来源（等于推翻「文档正文不进准确率判定」的既定设计）。未获批准前不改判官。冻结三轮复核：rz22 三轮均判 golden 通过（ground `kb`）。
+- **状态**：**待决策（未改）**。查证据发现本轮失败点在 v5 **correctness** 而非忠实度：v5 判官刻意只拿 `expectedAnswer` 比对、不读文档正文（`referenceKind=expected_answer`），而 rz22 的期望答案是粗粒度摘要，表格数值与「国际尺码换算」等事实不在其中，判官据实判 unsolved。两个方向互斥、需拍板：(a) 补细 rz22 的期望答案（数据集/API 更新，不动判官语义）；(b) 让 v5 correctness 也读引用来源（等于推翻「文档正文不进准确率判定」的既定设计）。未获批准前不改判官。冻结三轮复核：rz22 三轮均判 golden 通过（ground `kb`）。**（2026-12-19 更新：已被 `answer-scope-fact-contract` 取代——判官输入 v8 + `requiredFacts` + `correctness-v4` / `answer_accuracy-v5`，不再使用 `EXPECTED_ANSWER`；见 12-19 归档与 `acceptance.md`）**
 
 ### AIQ-015 trace 把模板短路记成 `not_informational`
 
@@ -464,9 +466,12 @@
 
 ### 阶段 4：待业务/产品拍板（未定口径前不动）
 
-- [ ] AIQ-001 假货处罚：确定 `product-authenticity` 与 `platform-rules` 唯一真源，改知识库与 golden
-- [ ] AIQ-002 优惠券叠加：确定 `promotion-rules`（never）与 `coupon-rules`（most）口径，改知识库与 golden
-- [ ] AIQ-014：决定补细 `rz22` 期望答案，还是允许 v5 correctness 读引用来源
+- [x] AIQ-001 假货处罚：确定 `product-authenticity` 与 `platform-rules` 唯一真源，改知识库与 golden
+  - 2026-12-19 状态：KB 已改为引用 `platform-rules` 处罚阶梯（归档 `kb-policy-consistency`）；golden/全量复跑 `r40`/`r43` 与业务最终确认仍待补
+- [x] AIQ-002 优惠券叠加：确定 `promotion-rules`（never）与 `coupon-rules`（most）口径，改知识库与 golden
+  - 2026-12-19 状态：已由 `promotion-pricing-policy` + `kb-policy-consistency` 收敛并归档
+- [x] AIQ-014：决定补细 `rz22` 期望答案，还是允许 v5 correctness 读引用来源
+  - 2026-12-19 状态：已由 `answer-scope-fact-contract` 取代（v8 + `requiredFacts` + `correctness-v4`）
 - [ ] OpenSpec 3.3：2500 token 指 turn 段还是总预算（rollover 冲突）
 
 ### 阶段 5：数据/覆盖缺口与最终验收
@@ -567,6 +572,7 @@
   - 已达标：知识题 Wilson 下界三轮均 ≥ 85%（中位 90.1%）；负样本 0 泄露、0 `citedUnsupported`；判官失败 0、一致性 ≥ 98.4%；三轮完整 246/246、同 commit/指纹；p95 未劣化超 10%；离线变异 PASS。
   - 未关闭/未完成：人工抽检 ≥ 20% 尚未盲标签字；AIQ-001 假货处罚仍待业务拍板（`r40`/`r43`/`r77` flaky）；AIQ-002、AIQ-014、3.3 预算等业务口径仍待定；实时变异未执行；动作/读类 flaky 仍需观察。
   - **正式结论：指标侧达到 131 §6.4.5 放行线，但按完整发布证据仍暂不放行（条件通过）——人工盲标完成且无重大分歧、AIQ-001 口径拍板后放行。**
+  - （2026-12-19 状态同步：AIQ-001 KB 文案已对齐、§13.2 `r77` 已翻通过；AIQ-002/AIQ-014 已由后续归档变更处理；人工盲标与实时变异仍未执行。）
 
 ### 13.8 抽奖奖品口径与 trace 缺口（2026-12-16）
 

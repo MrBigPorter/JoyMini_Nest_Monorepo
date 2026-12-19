@@ -1,6 +1,6 @@
 # Current Task — 两周补齐计划（生产化 + 岗位就绪）
 
-> 更新: 2026-12-18（当前分支 `feat/evidence-aware-correctness-judge` 已完成 `kb-authority-eval-contract` 并提交 `5bbf5fb8`/`7fa614fe`/`7bbc4a1d`，待推送合并与归档；`main` 仍为 `d1411837`；N-19、N-20、本地 dev `human_support` 残留等仍未闭环，见下方「未完成」）
+> 更新: 2026-12-19（当前分支 `feat/evidence-aware-correctness-judge` 相对 `main` 有 21 个本地提交，已归档 `kb-authority-eval-contract`、`answer-scope-fact-contract`、`injection-detection-normalization` 及 12-18 政策治理系列，待推送合并；`main` 仍为 `d1411837`；N-20、本地 dev `human_support` 残留、质量待办页口径、评测 trace 缺口等仍未闭环，见下方「未完成」）
 > 依据: [#85 生产化差距审计](./AI-joymini/85-生产化差距审计与企业上线清单.md)、[#86 岗位匹配度与路线图](./AI-joymini/86-岗位匹配度评估与两周补齐路线图.md)
 > 规则治理入口: [#137 电商规则真源与知识库分层总纲](./AI-joymini/137-电商规则真源与知识库分层总纲.md)（P0–P5 已完成，政策矩阵、change 索引、治理固化与残余风险）
 > 当前得分: **≈79 / 100**（2026-11-20 按 #86 §10 逐维重评）
@@ -14,16 +14,16 @@
 
 ---
 
-## 当前进度（2026-12-18）：分支完成 `kb-authority-eval-contract`，待合并归档；PR #84/#86/#90/#92/#93 已合并
+## 当前进度（2026-12-19）：分支累计 21 个本地提交，多个 change 已本地归档，待推送合并；PR #84/#86/#90/#92/#93 已合并
 
 > 状态源：`openspec list` + `openspec/changes/archive/`。本节只记「现在还剩什么、卡在哪」。
-> 当前 `main` = `d1411837`，`main` 工作区干净，无 open PR。当前开发分支 `feat/evidence-aware-correctness-judge`（相对 `main` 有 3 个本地提交，未推送）完成 `kb-authority-eval-contract` 及判官归一补齐；MVP-3/4/5 所在的 `feat/ai-ops-operations-loop` 提交 `594ccac9`/`3acb54ab` 已随 PR #90（`b40310fd`）合入 `main`；PR #84（`e11a10cc`）已合并。最近一次成功的 Deploy Backend 为 PR #93（`96be76f1`，2026-12-13）；推送 `d1411837` 触发的 run `49868359290` 核对时为 in_progress。
+> 当前 `main` = `d1411837`，`main` 工作区干净，无 open PR。当前开发分支 `feat/evidence-aware-correctness-judge`（相对 `main` 有 21 个本地提交，未推送）在 `kb-authority-eval-contract` 之后又完成并本地归档：`evidence-aware-correctness-judge`、`answer-scope-fact-contract`（判官输入 v8 / `correctness-v4` / `answer_accuracy-v5`，默认关闭，回滚演练见归档 `acceptance.md`）、`injection-detection-normalization`（中文同义改写规则扩展），以及 12-18 政策真源系列（`promotion-pricing-policy`、`kb-policy-consistency`、`kb-policy-governance`、`orders-checkout-preview`、`order-after-sales-policy`、`wallet-policy-grounding`、`lucky-vip-policy-grounding`）；另有 N-19（`e4a03cb1`）、Semaphore 短信（`5ea3eaad`）、非余额支付退款缺口（`c5ce515b`/`1032deb5`）、事实抽取失败/覆盖别名/取消订单口径（`59b7ad2d`）等修复。MVP-3/4/5 所在的 `feat/ai-ops-operations-loop` 提交 `594ccac9`/`3acb54ab` 已随 PR #90（`b40310fd`）合入 `main`；PR #84（`e11a10cc`）已合并。最近一次成功的 Deploy Backend 为 PR #93（`96be76f1`，2026-12-13）；推送 `d1411837` 触发的 run `49868359290` 核对时为 in_progress。
 
-### 当前分支已完成（2026-12-18，待合并/归档）
+### 当前分支已完成（2026-12-19，本地已归档，待推送合并）
 
 | change | 提交 | 结果 |
 |---|---|---|
-| `kb-authority-eval-contract`（KB 唯一权威评测契约，分支 `feat/evidence-aware-correctness-judge`） | `5bbf5fb8` / `7fa614fe` / `7bbc4a1d` | tasks.md 14/14。判官输入 v7 + `correctness-v3`：KB 为唯一权威、`expectedAnswer` 降级为目标事实参考，四分类 `complete / incomplete / incorrect / reference_gap`；指标规范 6 / `answer_accuracy-v4`（`answerCompleteness`、`groundedCorrectRate`、`kbGapCount`/`referenceGapRate`，排除 `reference_gap`/`missing_reference`/`judge_error`）；新增 golden 溯源审计脚本（163 条：kb_grounded 156 / kb_gap 7 / audit_error 0）；离线重判 128 条：`r82`/`rz54 → incomplete`、`rz06 → reference_gap`，新口径 `groundedCorrectRate` 92.9%、`answerCompleteness` 95.4%。2026-12-18 补齐 doc 136 §4 的 7 个归一化残余点：后端 `correctness-verdict.ts` + harness `judge-normalization.mjs` 统一 verdict 归一与未知值留痕、列表字段统一 trim/去空/去重/截断 10、promptKind 单一映射源、`answerAccuracy` 修正废弃、前端标签/类型/低分/校准补齐、seed 漂移改为 `SeedReport.driftedVersions` 且不覆盖旧版本。验证：API 受影响 jest 1399、harness node 253、admin-next vitest 821、双端 `tsc --noEmit`、`openspec validate --strict` 全绿。文档 [#136](./AI-joymini/136-评测归一化经验总结.md)。**待办**：推送分支开 PR，合并后 `openspec archive kb-authority-eval-contract`；新口径正式基线待下次全量 run 登记 |
+| `kb-authority-eval-contract`（KB 唯一权威评测契约，分支 `feat/evidence-aware-correctness-judge`） | `5bbf5fb8` / `7fa614fe` / `7bbc4a1d` | tasks.md 14/14。判官输入 v7 + `correctness-v3`：KB 为唯一权威、`expectedAnswer` 降级为目标事实参考，四分类 `complete / incomplete / incorrect / reference_gap`；指标规范 6 / `answer_accuracy-v4`（`answerCompleteness`、`groundedCorrectRate`、`kbGapCount`/`referenceGapRate`，排除 `reference_gap`/`missing_reference`/`judge_error`）；新增 golden 溯源审计脚本（163 条：kb_grounded 156 / kb_gap 7 / audit_error 0）；离线重判 128 条：`r82`/`rz54 → incomplete`、`rz06 → reference_gap`，新口径 `groundedCorrectRate` 92.9%、`answerCompleteness` 95.4%。2026-12-18 补齐 doc 136 §4 的 7 个归一化残余点：后端 `correctness-verdict.ts` + harness `judge-normalization.mjs` 统一 verdict 归一与未知值留痕、列表字段统一 trim/去空/去重/截断 10、promptKind 单一映射源、`answerAccuracy` 修正废弃、前端标签/类型/低分/校准补齐、seed 漂移改为 `SeedReport.driftedVersions` 且不覆盖旧版本。验证：API 受影响 jest 1399、harness node 253、admin-next vitest 821、双端 `tsc --noEmit`、`openspec validate --strict` 全绿。文档 [#136](./AI-joymini/136-评测归一化经验总结.md)。已本地归档（`openspec/changes/archive/2026-12-18-kb-authority-eval-contract/`）。**待办**：推送分支开 PR 合并；新口径正式基线待下次全量 run 登记 |
 
 ### 已完成（已归档，可签字）
 
@@ -49,21 +49,29 @@
 | `eval-console-ops` / `quality-console-trust` / `eval-run-integrity` / `ai-quality-loop-contract` | 2026-11-25/26 | 全部归档 |
 | —（生产配置，非 change） | 2026-11-30 | 生产 `AI_EVAL_ENABLED=true` 已开（源站 `129.121.97.120`，Cloudflare 橙云直连）；备份 `deploy/.env.prod.bak-20261129175646`，重建 backend 后 `features.evalEnabled=true`、`runs/cmwz8m7…/evidence` 从 403 → **200**（响应体 `ok:false` 仅因该 run 语料指纹过期，属预期）。注意：`docker compose up backend` 连带重建了 db/redis（volume 保留、Redis 临时状态清空） |
 
-### 未完成（2026-12-17 核对）
+### 未完成（2026-12-19 核对）
 
 | 项 | 状态 | 卡点 / 下一步 |
 |---|---|---|
-| N-19：`OTP_PEPPER` 读取时机 | 未修复 | `apps/api/src/client/otp/otp.service.ts:16` 仍为模块级常量；`feat/otp-semaphore`（`1a5ef138`）已改为调用时读取，但分支落后 `main` 430 个提交且未合并 |
-| N-20：公开群白名单 | 未实现 | `join_chat` 只放行会话成员、本人私有房间和管理端 SUPPORT 会话；若存在「未登录游客浏览公开群」场景需补白名单 |
-| 本地 dev 库 `human_support` 残留 | 待清理 | 清理命令已随 PR #84 合入；本地 dev 库实测 `intent_examples` 30 条 + `intent_example_configs` 1 条仍在（未执行 `--apply`），`intent_domains` 0 条 |
-| 真实短信供应商 | 待确认 | `main` 生产为固定测试码 + `UnconfiguredSmsProvider`；Semaphore 实现只在未合并的 `feat/otp-semaphore`。需确认是维持「永久测试码」决策还是合入分支 |
-| M1 联调项 | 待确认 | `kb-generation` 代码与单测在 `main`，但「真实上传、断 LLM 仍发布、停监听 10 分钟补偿、内容未变不重复生成」4 项未找到后续验收记录 |
+| N-20：公开群白名单 | 未实现 | [events.gateway.ts:555-610](../apps/api/src/common/events/events.gateway.ts#L555-L610) 的 `join_chat` 仍只放行会话成员、本人私有房间和管理端 SUPPORT 会话；若存在「未登录游客浏览公开群」场景需补白名单 |
+| 本地 dev 库 `human_support` 残留 | 待清理 | 清理命令已随 PR #84 合入；本地 dev 库实测 `intent_examples` 30 条 + `intent_example_configs` 1 条仍在（未执行 `--apply`），`intent_domains` 0 条；2026-12-19 未重新查库 |
+| 真实短信供应商 | 已实现待合并 | 本分支 `5ea3eaad` 已迁移 Semaphore SMS 供应商与发送结果落库；`main`/生产仍是固定测试码 + `UnconfiguredSmsProvider`。需合并部署并确认是否替换「永久测试码」决策 |
+| 质量待办页读法/口径遗留 | 未修 | 默认不带 `queue=TODO`（[feedback-panel.tsx:107-135](../apps/admin-next/src/components/ai-ops/feedback-panel.tsx#L107-L135)）；「待处理」同词不同义；时间仍用 `toLocaleString()` 显示英文格式（`feedback-panel.tsx:1223`、`AiFeedbackClient.tsx:182`、`knowledge-quality-panel.tsx:428`）；知识质量 `parse_checks` 从未写入、有效性无采集链路、待复核无重算/复核入口；测试流量混进质量队列无口径 |
+| 评测 trace 缺口 | 未修 | [134 §13.8](./AI-joymini/134-AI对话质量bug清单.md)：工具 span 不落返回 payload、LLM span 不落输入 prompt/上下文、`ai_eval_results.trace_id` 全为 NULL；当前分支未见修复代码 |
+| 评测放行遗留 | 待完成 | [134 §13.7](./AI-joymini/134-AI对话质量bug清单.md)：判官人工盲标 ≥20% 待完成、实时变异检查未执行、`action:update_address` 与部分 read 用例仍 `flaky`；AIQ-001（假货处罚）KB 文案已对齐但业务口径仍记待拍板/待全量复跑确认 |
 | 确认卡观察 1：同会话历史文案导致不调用写工具 | 未验收 | 当前 `prompt-policy` 已禁止单独文字确认、要求直接调用写工具，但没有针对该模型行为的回归记录 |
 
-### 已解决（2026-12-17 核对）
+### 已解决（2026-12-19 核对）
 
 | 旧条目 | 当前证据 |
 |---|---|
+| M1 kb-generation 联调项 | 2026-12-19 联调 4/4 通过（记录见 [121 §13 M1](./AI-joymini/121-知识库驱动意图候选生成-SDD.md#13-验收)）：真实上传 → DONE + 三类 PENDING 候选（17 条：8/4/5）；断 LLM → 发布成功 + run `SKIPPED(llm_unavailable)` + 0 候选 + 检索排第 1；监听关闭发布后 13:10 补偿扫描补入队并 DONE（发布到补完约 9 分 54 秒）；同内容重传 `content-unchanged` 不新建 run。测试数据已清理，dev 库恢复基线 |
+| N-19：`OTP_PEPPER` 读取时机 | 已修（`e4a03cb1`）：[otp.service.ts:28-31](../apps/api/src/client/otp/otp.service.ts#L28-L31) 改为 getter 调用时读取；待随分支合并入 `main` |
+| AIQ-020 注入检测中文同义改写绕过 | 已修（`aeb5bee0`）并归档 `injection-detection-normalization`（`eb76bd10`） |
+| AIQ-001 假货处罚口径冲突 | KB 文案已对齐：[product-authenticity.en.md](../apps/api/src/client/ai-customer/knowledge/product/product-authenticity.en.md) 改为引用 `platform-rules` 处罚阶梯（12-18 归档变更）；134 §13.7 仍记待业务拍板/待全量复跑确认 |
+| AIQ-002 优惠券叠加口径 | 已由 `promotion-pricing-policy` + `kb-policy-consistency`（12-18 归档）收敛为唯一 canonical 口径 |
+| AIQ-014 粗期望答案 vs 判官读来源 | 已被 `answer-scope-fact-contract`（12-19 归档）取代：判官输入 v8 + `requiredFacts` + `correctness-v4`，不再使用 `EXPECTED_ANSWER` |
+| 非余额支付退款缺口 | 已修：`c5ce515b` + HTTP e2e `1032deb5` |
 | MVP-3/4/5 提交未推送 | PR #90（`b40310fd`）已合并，`594ccac9`/`3acb54ab` 均为 `main` 祖先 |
 | 两周补齐计划 M6 剩余 / PR #84 卡 truth | PR #84（`e11a10cc`，2026-12-05）已合并：软删、队列失败可见、`human_support` 清理均落地 |
 | 仓库收尾 | PR #86、#84 均已合并，无 open PR；worktree 只剩主目录 |
@@ -113,7 +121,7 @@ git worktree list
 
 **M0 完成（2026-11-23）**：增量迁移 `20261123190000_add_kb_generation_pipeline` 已 apply；`intent_domains` 9 行、`knowledge_domains` 8 行已灌种子。新增 `intent-domain-registry`（DB 优先 + 60s 缓存 + 空表/报错回退 TS seed）、`IntentDomainService`、`KnowledgeDomainService`、`domain-normalization`。分类器与 LLM 兜底 prompt 改读注册表；LLM 返回未注册标签一律丢弃并回退 `general`。文档上传/创建/更新统一走域归一 + 校验（`general → common`）。parity 测试覆盖种子 ↔ 标签表 ↔ `AGENT_BASE_MAP` ↔ prompt；`tsc` 0 error，相关 19+33 条测试通过。存量盘点：文档域 8 个全部合法（order 6 / common 5 / product 5 / wallet 3 / user 3 / coupon 2 / kyc 2 / lucky-draw 1）；`intent_examples` 中 `human_support` 30 条为未注册孤儿，M0 起分类时忽略并告警，M6 决定注册为 transfer 或删除。
 
-**M1 进展（2026-11-23，代码完成）**：新增发布事件契约 `kb.document.published.v1`，在 `KbVersionService` 的 CAS 成功与 `already-active` 分支发射（`trigger` 由 upload/reindex/manual/rollback 透传，rollback 不触发生成）。新增 `admin/kb-generation/`：listener（发布即入队）、queue（jobId=sha256(documentId:version:contentHash)）、processor（concurrency=1）、生成服务（幂等 run、内容未变跳过、30 分钟失败重试、小时配额、内容类型门）、LLM 生成器（`<document>` 不可信边界 + JSON 截断）、启发式过滤器（注入/泛词/动作型 rag 例句/非问句 golden）、精确 + 同域向量 ≥0.92 去重、补偿扫描（重置 stale RUNNING、旧版 PENDING → SUPERSEDED、删除文档的合成用例失效、补投漏跑文档）。`tsc` 0 error；kb-generation 30 条单测 + RAG/示例/注册表 57 条回归通过。**待联调**：真实上传 → run + 三类候选；断 LLM 发布仍成功；停监听 10 分钟内补偿补上；内容未变不重复生成。（2026-12-17 核对：代码与单测在 `main`，未找到这 4 项后续联调验收记录，仍待确认。）
+**M1 进展（2026-11-23，代码完成）**：新增发布事件契约 `kb.document.published.v1`，在 `KbVersionService` 的 CAS 成功与 `already-active` 分支发射（`trigger` 由 upload/reindex/manual/rollback 透传，rollback 不触发生成）。新增 `admin/kb-generation/`：listener（发布即入队）、queue（jobId=sha256(documentId:version:contentHash)）、processor（concurrency=1）、生成服务（幂等 run、内容未变跳过、30 分钟失败重试、小时配额、内容类型门）、LLM 生成器（`<document>` 不可信边界 + JSON 截断）、启发式过滤器（注入/泛词/动作型 rag 例句/非问句 golden）、精确 + 同域向量 ≥0.92 去重、补偿扫描（重置 stale RUNNING、旧版 PENDING → SUPERSEDED、删除文档的合成用例失效、补投漏跑文档）。`tsc` 0 error；kb-generation 30 条单测 + RAG/示例/注册表 57 条回归通过。**待联调**：真实上传 → run + 三类候选；断 LLM 发布仍成功；停监听 10 分钟内补偿补上；内容未变不重复生成。（2026-12-17 核对：代码与单测在 `main`，未找到这 4 项后续联调验收记录，仍待确认。**2026-12-19 联调验收 4/4 通过**：真实上传 → DONE + 三类 PENDING 候选；断 LLM → 发布成功 + `SKIPPED(llm_unavailable)` + 0 候选 + 检索命中；监听关闭发布 → 补偿扫描补入队并 DONE（约 9 分 54 秒）；同内容重传 `content-unchanged` 不新建 run。详见 [121 §13 M1](./AI-joymini/121-知识库驱动意图候选生成-SDD.md#13-验收)。）
 
 **M2a 进展（2026-11-23，后端完成）**：`KB_KEYWORD_AUTO_APPLY=true` 时，生成后的关键词候选先过门槛（文档 `indexed`、未删除、版本未过期、非注入、长度 2–64、`keywords ∪ autoKeywords ≤ 20`），再 CAS 领取并追加到独立 `autoKeywords` 列；快照写 `previousValue`，`rollbackableUntil=30 天`。Meili 用新增的 `updateChunkMetadata(chunkIds, {keywords})` 做字段合并，不重嵌入；失败则候选 `FAILED`，补偿扫描每 10 分钟幂等重试。回滚接口 `POST /v1/admin/kb-candidates/:id/rollback-keyword` 只移除该候选加的词。检索侧统一改用 `keywords ∪ auto_keywords`：Meili 索引、pgvector/词面 SQL 均已切换。有效关键词的第一拼写优先（人工在前、自动在后）。新增 19 条自动生效/回滚/Meili 单测；`tsc` 0 error，RAG/检索/Meili 回归全绿。
 
@@ -187,7 +195,7 @@ git worktree list
 >
 > T2-6 运行时验证（2026-11-12）：`WITH_FAILURE=1` 追加第 9 场景「模型故障降级」——Redis 写故障开关 + 发 `__CHAOS__ 你好`，断言兜底话术落库、`handler_id=awaiting_human`、`transfer{source:fallback,reason:ai_error}`、`chat.error`。**9/9 PASS**，N-15 转 ✅。
 >
-> T1-1 部分闭环（2026-11-12）：删掉所有环境都执行的验证码明文日志；`isProd` 改 `isDev`（fail-closed，只有明确 `development` 才用固定码并返回 `devCode`）；生产环境 `OTP_PEPPER` 缺失或 < 16 字符直接拒绝启动；`requestIp` 经 `@RealIP()` 入库；发送状态改为 `PENDING → send → SENT/FAILED`，不再抢在实际发送之前写「已发送」；发短信抽成 `SmsProvider` 接口 + 工厂，生产暂用显式抛错的占位实现。顺带修两处未登记缺陷：`verifyTimes` 每次尝试被 +2（5 次实为 3 次）、`verify` 用未 trim 的 `phone` 查单。**仍缺真实短信供应商**（生产调用抛 `NotImplementedException`），另遗留 pepper 两个读取时机的隐患（#87 N-19）。`tsc` 0 error，全量 308 passed。（2026-12-17 核对：`main` 仍为固定测试码 + 未配置短信占位；N-19 仍在 `otp.service.ts:16`；`feat/otp-semaphore` `1a5ef138` 同时实现 Semaphore 与 pepper 修复，但落后 `main` 430 个提交、未合并。）
+> T1-1 部分闭环（2026-11-12）：删掉所有环境都执行的验证码明文日志；`isProd` 改 `isDev`（fail-closed，只有明确 `development` 才用固定码并返回 `devCode`）；生产环境 `OTP_PEPPER` 缺失或 < 16 字符直接拒绝启动；`requestIp` 经 `@RealIP()` 入库；发送状态改为 `PENDING → send → SENT/FAILED`，不再抢在实际发送之前写「已发送」；发短信抽成 `SmsProvider` 接口 + 工厂，生产暂用显式抛错的占位实现。顺带修两处未登记缺陷：`verifyTimes` 每次尝试被 +2（5 次实为 3 次）、`verify` 用未 trim 的 `phone` 查单。**仍缺真实短信供应商**（生产调用抛 `NotImplementedException`），另遗留 pepper 两个读取时机的隐患（#87 N-19）。`tsc` 0 error，全量 308 passed。（2026-12-17 核对：`main` 仍为固定测试码 + 未配置短信占位；N-19 仍在 `otp.service.ts:16`；`feat/otp-semaphore` `1a5ef138` 同时实现 Semaphore 与 pepper 修复，但落后 `main` 430 个提交、未合并。2026-12-19 核对：本分支已落地 Semaphore 短信 `5ea3eaad` 与 N-19 修复 `e4a03cb1`（`otp.service.ts` 改为调用时读取），待推送合并；`main`/生产未变。）
 >
 > T1-3 闭环（2026-11-12）：审核只置 `PROCESSING`、回调/cron/审核失败统一走 `settleWithdrawal`（新建 `withdraw-settlement.service.ts`）、冻结扣毛额 `withdrawAmount` 而累计提现记净额 `actualAmount`、补单 cron 修掉"查询异常当成查无此单"的误判。新增单测 8 例；`tsc` 0 error，全量 308 passed。
 >
@@ -211,7 +219,7 @@ git worktree list
 
 |  #   | 任务                                                                  |   #85 ID   | 文件                                                                                                           |                                                         状态                                                          |
 | :--: | --------------------------------------------------------------------- | :--------: | -------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------: |
-| T1-1 | 生产 OTP：接短信 + 启动校验 pepper + 去明文日志                       |    P0-4    | `client/otp/otp.service.ts`                                                                                    | ✅ 2026-11-20 生产永久使用测试码（`compose.prod.yml`，默认 `999999`，可用 `OTP_FIXED_CODE` 覆盖；不再计划接真实短信）。2026-12-17 核对：`main` 仍为固定测试码；Semaphore 实现在未合并分支 `feat/otp-semaphore` |
+| T1-1 | 生产 OTP：接短信 + 启动校验 pepper + 去明文日志                       |    P0-4    | `client/otp/otp.service.ts`                                                                                    | ✅ 2026-11-20 生产永久使用测试码（`compose.prod.yml`，默认 `999999`，可用 `OTP_FIXED_CODE` 覆盖；不再计划接真实短信）。2026-12-19 核对：本分支已实现 Semaphore SMS 供应商与发送结果落库（`5ea3eaad`）并把 `OTP_PEPPER` 改为调用时读取（`e4a03cb1`），待推送合并；`main`/生产仍为固定测试码 + `UnconfiguredSmsProvider`，是否用 Semaphore 替换固定测试码待拍板 |
 | T1-2 | 确认链路三洞：验码后再删 / TTL 对齐 300s / 复用 DTO 校验              | P1-7/17/18 | `ai-customer.service.ts`、`ai-action-confirm.service.ts`                                                       |                   ✅ 2026-11-12（单测 14 例，见 [#93 §3.1](./AI-joymini/93-确认链路三个洞-SDD.md)）                   |
 | T1-3 | 提现冻结状态机：审核只置 PROCESSING + `settleWithdrawal`              |    P0-3    | `admin/finance/finance.service.ts`、`client/wallet/client-wallet.service.ts`                                   |                   ✅ 2026-11-12（单测 8 例，见 [#95 §5.1](./AI-joymini/95-提现冻结状态机-SDD.md)）                    |
 | T1-4 | Socket 成员校验 + AI 会话 IDOR + `AI_CONFIRM` 改私有房间              |   P0-1/2   | `events.gateway.ts`、`ai-memory.service.ts`、`ai-customer.service.ts`                                          |                                         ✅ 2026-11-13（3 处入口 + 14 条测试）                                         |
@@ -304,7 +312,7 @@ git worktree list
 | `state.spec.ts` 是自证测试              | 它测的是本地复制的 reducer，不是生产代码。补测试别照抄这个模式                                                                                                                                                                                                         |
 | `prompt-resolver` 是 replace 不是 merge | 改 prompt 前先看 DB 里 override 是否只写了部分字段                                                                                                                                                                                                                     |
 | OTP 有两个 TTL                          | `otp.service.ts` 300s、`ai-action-confirm.service.ts` 60s，改一个必须看另一个（T1-2 洞 2）                                                                                                                                                                             |
-| 两个过期单测                            | `auth.service.spec.ts` 断言 `github` 非法（代码已支持）、`flash-sale.service.spec.ts` 断言少一个返回字段；都是测试没跟上代码，**不是产品 bug**。跑全量会看到 2 suites / 3 tests 失败                                                                                   |
+| ~~两个过期单测~~（已解决）              | 2026-12-19 核查：`auth.service.spec.ts` 与 `flash-sale.service.spec.ts` 已同步，实跑 2 suites / 15 tests 通过，不再是已知失败                                                                                                                                                |
 | 故障注入只在非生产                      | `__CHAOS__` 前缀 + Redis `ai:chaos:fail`；跑完记得 `DEL`（脚本会自动清），生产 `NODE_ENV=production` 物理隔离                                                                                                                                                          |
 | 领券限领是**隐式锁**                    | `claimCoupon` 的限领判断依赖「扣库存 `updateMany` 在前」——锁是那条 `UPDATE` 加的，不是代码里显式要的。顺序对调 = T1-6 复活，`coupon.service.spec.ts` 的顺序探针会红。别在这两段之间插入任何慢操作（外部 API / LLM），否则锁被长时间持有，Prisma 事务 5s 超时报 `P2028` |
 
