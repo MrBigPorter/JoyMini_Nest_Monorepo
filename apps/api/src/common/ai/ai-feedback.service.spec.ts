@@ -390,7 +390,9 @@ describe('AiFeedbackService（ai-quality-loop 4.x）', () => {
     }
     {
       const { service, prisma } = createService();
-      prisma.conversation.findMany.mockResolvedValueOnce([{ id: 'conv-sim-1' }]);
+      prisma.conversation.findMany.mockResolvedValueOnce([
+        { id: 'conv-sim-1' },
+      ]);
       await service.list({ traffic: 'sim' });
       expect(prisma.conversation.findMany).toHaveBeenCalledWith({
         where: {
@@ -600,7 +602,18 @@ describe('AiFeedbackService（ai-quality-loop 4.x）', () => {
 
     const pendingWhere = prisma.aiAnswerFeedback.count.mock.calls[1][0].where;
     expect(pendingWhere.AND).toEqual(
-      expect.arrayContaining([expect.objectContaining({ resolution: 'OPEN' })]),
+      expect.arrayContaining([
+        expect.objectContaining({ resolution: 'OPEN' }),
+        { createdAt: firstWhere.createdAt },
+      ]),
+    );
+
+    const signalWhere = prisma.aiAnswerFeedback.count.mock.calls[2][0].where;
+    expect(signalWhere.AND).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ source: 'implicit' }),
+        { createdAt: firstWhere.createdAt },
+      ]),
     );
   });
 

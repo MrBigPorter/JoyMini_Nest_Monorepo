@@ -357,7 +357,10 @@ export class AiFeedbackService {
    */
   private async buildTrafficWhere(
     rawTraffic?: string,
-  ): Promise<{ traffic: FeedbackTraffic; where: Record<string, unknown> | null }> {
+  ): Promise<{
+    traffic: FeedbackTraffic;
+    where: Record<string, unknown> | null;
+  }> {
     const traffic = normalizeFeedbackTraffic(rawTraffic);
     if (traffic === 'all') return { traffic, where: null };
 
@@ -611,7 +614,7 @@ export class AiFeedbackService {
     const actionable = actionableFeedbackWhere();
     const signal = signalFeedbackWhere();
     const scopeFilters = [
-      ...(createdAt ? [createdAt] : []),
+      ...(createdAt ? [{ createdAt }] : []),
       ...(trafficWhere ? [trafficWhere] : []),
     ];
     const pendingWhere =
