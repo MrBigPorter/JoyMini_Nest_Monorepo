@@ -5,6 +5,7 @@ import {
   buildQueryList,
   isNonEnglishQuery,
   mergeChunksByChunkId,
+  normalizeEnglishQuery,
   normalizeNonEnglishQuery,
   RagRetrievalService,
 } from './rag-retrieval.service';
@@ -1788,6 +1789,22 @@ describe('RagRetrievalService 非英文查询归一化', () => {
     );
   });
 
+  it('纯英文问句归一化移除助词，保留实词', () => {
+    expect(normalizeEnglishQuery('When will this order be shipped?')).toBe(
+      'order shipped',
+    );
+    expect(normalizeEnglishQuery('Where is my refund?')).toBe('refund');
+    // 非英文归一化契约保持不变：纯英文仍返回 null。
+    expect(normalizeNonEnglishQuery('When will this order be shipped?')).toBe(
+      null,
+    );
+  });
+
+  it('无停用词的英文查询（如带编号）不做归一化', () => {
+    expect(normalizeEnglishQuery('order #A123 delivery')).toBeNull();
+    expect(normalizeEnglishQuery('怎么退货')).toBeNull();
+  });
+
   it('归一化命中时不再搜原串', async () => {
     const { service, meilisearchService } = build();
     meilisearchService.searchChunks.mockResolvedValue([
@@ -1824,14 +1841,57 @@ describe('RagRetrievalService 非英文查询归一化', () => {
     );
   });
 
-  it('纯英文只搜原串一次', async () => {
+  it('纯英文问句先搜归一化串，命中后不再搜原串', async () => {
     const { service, meilisearchService } = build();
+    meilisearchService.searchChunks.mockResolvedValue([
+      { chunkId: 'c1', score: 0.8 },
+    ] as any);
 
-    await (service as any).searchFulltext('Where is my refund?', undefined, 30);
+    await (service as any).searchFulltext(
+      'When will this order be shipped?',
+      undefined,
+      30,
+    );
 
     expect(meilisearchService.searchChunks).toHaveBeenCalledTimes(1);
     expect(meilisearchService.searchChunks.mock.calls[0][0]).toBe(
-      'Where is my refund?',
+      'order shipped',
+    );
+  });
+
+  it('纯英文归一化 0 命中时回退原串', async () => {
+    const { service, meilisearchService } = build();
+    meilisearchService.searchChunks
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ chunkId: 'c1', score: 0.5 }] as any);
+
+    await (service as any).searchFulltext(
+      'When will this order be shipped?',
+      undefined,
+      30,
+    );
+
+    expect(meilisearchService.searchChunks).toHaveBeenCalledTimes(2);
+    expect(meilisearchService.searchChunks.mock.calls[0][0]).toBe(
+      'order shipped',
+    );
+    expect(meilisearchService.searchChunks.mock.calls[1][0]).toBe(
+      'When will this order be shipped?',
+    );
+  });
+
+  it('无停用词的英文查询只搜原串一次', async () => {
+    const { service, meilisearchService } = build();
+
+    await (service as any).searchFulltext(
+      'order #A123 delivery',
+      undefined,
+      30,
+    );
+
+    expect(meilisearchService.searchChunks).toHaveBeenCalledTimes(1);
+    expect(meilisearchService.searchChunks.mock.calls[0][0]).toBe(
+      'order #A123 delivery',
     );
   });
 });
@@ -2695,6 +2755,81 @@ describe('RagRetrievalService 长文档章节扩展', () => {
     );
     expect(results[0].content).toContain('### Shipping Timeline');
     expect(results[0].content).toContain('### Shipping Partners');
+    expect(results[0].content).not.toContain('### Tracking');
+  });
+
+  it('正文单个非标题命中仍补回 Shipping Timeline（宿务/几天问句）', async () => {
+    const shippingSections = [
+      {
+        ...section(
+          'timeline',
+          0,
+          'Shipping Timeline',
+          '| Order Type | Processing Time | Shipping Time (Metro Manila) | Shipping Time (Provincial) |\n|:-----------|:----------------|:----------------------------|:---------------------------|\n| Standard | 1-2 business days | 2-4 business days | 5-8 business days |',
+          '标准订单处理需1-2个工作日，大马尼拉配送2-4个工作日，外省5-8个工作日。',
+        ),
+        documentId: 'doc-shipping',
+        headingPath: 'Shipping Policy > Shipping Timeline',
+      },
+      {
+        ...section(
+          'partners',
+          2,
+          'Shipping Partners',
+          '- **J&T Express** — Standard delivery (nationwide)\n- **2GO** — Palawan, Visayas, Mindanao remote areas',
+          '配送合作伙伴包括：J&T Express负责全国标准配送，2GO负责巴拉望、米沙鄢和棉兰老偏远地区。',
+        ),
+        documentId: 'doc-shipping',
+        headingPath: 'Shipping Policy > Shipping Partners',
+      },
+      {
+        ...section(
+          'tracking',
+          4,
+          'Tracking',
+          '- Tracking number will be sent via **SMS** and **email** once shipped.\n- If no tracking update for **7 days**, contact our support team.',
+          '发货后追踪号将通过短信和邮件发送；若7天内无追踪更新，请联系客服团队。',
+        ),
+        documentId: 'doc-shipping',
+        headingPath: 'Shipping Policy > Tracking',
+      },
+    ];
+    const { service } = build({
+      chunks: [
+        chunk('c1', 0.9, {
+          documentId: 'doc-shipping',
+          docId: 'shipping-policy',
+          title: 'Shipping Policy',
+          sectionId: 'tracking',
+          sectionIndex: 4,
+          headingPath: 'Shipping Policy > Tracking',
+          content:
+            '- Tracking number will be sent via **SMS** and **email** once shipped.\n- If no tracking update for **7 days**, contact our support team.',
+        }),
+      ],
+      sections: shippingSections,
+    });
+    (service as any).prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'doc-shipping', activeVersion: 1 },
+    ]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      '能送到宿务吗？大概几天？',
+      {
+        topK: 2,
+        queryVariants: ['Can it be delivered to Cebu? About how many days?'],
+      },
+    );
+
+    const entry = debug.sectionExpansion?.[0];
+    expect(entry?.included).toEqual(
+      expect.arrayContaining([
+        'Shipping Policy > Shipping Timeline',
+        'Shipping Policy > Shipping Partners',
+      ]),
+    );
+    expect(results[0].content).toContain('### Shipping Timeline');
+    expect(results[0].content).toContain('5-8 business days');
     expect(results[0].content).not.toContain('### Tracking');
   });
 

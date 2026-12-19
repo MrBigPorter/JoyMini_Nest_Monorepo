@@ -14,6 +14,7 @@ import {
 import {
   HAS_CJK_RE,
   isNonEnglishQuery,
+  normalizeEnglishQuery,
   normalizeNonEnglishQuery,
 } from './query-language';
 import { safeEstimateText } from '@api/client/ai-customer/graph/utils/context-manager';
@@ -21,6 +22,7 @@ import { safeEstimateText } from '@api/client/ai-customer/graph/utils/context-ma
 // 检索测试与调用方一直从这里取归一化工具；实现已移到 query-language.ts。
 export {
   isNonEnglishQuery,
+  normalizeEnglishQuery,
   normalizeNonEnglishQuery,
   TAGALOG_TRIGGER_WORDS,
 } from './query-language';
@@ -464,8 +466,9 @@ export class RagRetrievalService {
           queryList.map((q) => this.vectorSearch(q, domain, collectK)),
         ).then(mergeChunksByChunkId),
         // -------------------- Layer 2: Meilisearch BM25 全文检索 --------------------
-        // 非英文问句先搜归一化串（`ano ang rules ng platform` → `rules platform`），
-        // 0 命中再搜原串；两者都返回时按 chunkId 合并取高分。
+        // 问句先搜归一化串（`ano ang rules ng platform` → `rules platform`；
+        // `When will this order be shipped?` → `order shipped`），0 命中再搜原串；
+        // 两者都返回时按 chunkId 合并取高分。
         Promise.all(
           queryList.map((q) => this.searchFulltext(q, domain, collectK)),
         ).then(mergeChunksByChunkId),
@@ -1103,11 +1106,15 @@ export class RagRetrievalService {
    * 章节相关度：查询词项在章节标题 / 子标题路径 / 摘要中的命中权重高于正文。
    * 只做词面匹配，不调用 embedding；摘要缺失时只看标题与正文。
    *
-   * 过滤两类噪声（只靠文档级主题词或单个泛化摘要词命中）：
+   * 过滤噪声（只靠文档级主题词或单个泛化摘要词命中）：
    * - headingPath 首段是文档标题，几乎每个章节都重复，不能单独作为命中依据；
    * - 只命中 1 个词项且该词项出现在文档标题中（或只命中摘要里的单个词）时，
    *   容易把无关章节整节追加进上下文、挤占 turn token 预算。
-   * 因此要求：命中非文档标题词项的章节标题/子路径，或至少命中 2 个不同词项。
+   * 允许的例外：正文命中 1 个不在文档标题中的实义词项（例如问配送天数的
+   * 「几天」只对应 Shipping Timeline 正文里的 business days），此时该章节
+   * 往往就是唯一能回答问题的内容，不能因缺少第二个词面信号而丢弃。
+   * 因此要求：命中非文档标题词项的章节标题/子路径、正文命中非标题词项，
+   * 或至少命中 2 个不同词项。
    */
   private sectionRelevance(
     tokens: string[],
@@ -1130,15 +1137,15 @@ export class RagRetrievalService {
     const content = section.content ?? '';
     const matchedTokens = new Set<string>();
     let nonTopicHeaderHit = false;
+    let nonTopicContentHit = false;
     let score = 0;
+    const isInDocTitle = (token: string) =>
+      !!docTitleText.trim() && this.textContainsMatchToken(docTitleText, token);
     for (const token of tokens) {
       if (this.textContainsMatchToken(header, token)) {
         score += 2;
         matchedTokens.add(token);
-        if (
-          !docTitleText.trim() ||
-          !this.textContainsMatchToken(docTitleText, token)
-        ) {
+        if (!isInDocTitle(token)) {
           nonTopicHeaderHit = true;
         }
       } else if (this.textContainsMatchToken(summary, token)) {
@@ -1147,10 +1154,15 @@ export class RagRetrievalService {
       } else if (this.textContainsMatchToken(content, token)) {
         score += 1;
         matchedTokens.add(token);
+        if (!isInDocTitle(token)) {
+          nonTopicContentHit = true;
+        }
       }
     }
     if (matchedTokens.size === 0) return 0;
-    if (!nonTopicHeaderHit && matchedTokens.size < 2) return 0;
+    if (!nonTopicHeaderHit && !nonTopicContentHit && matchedTokens.size < 2) {
+      return 0;
+    }
     return score;
   }
 
@@ -1529,15 +1541,16 @@ export class RagRetrievalService {
   }
 
   /**
-   * 全文检索：非英文问句先归一化再搜，归一化 0 命中才回退原串。
-   * 纯英文查询只搜一次，行为与改动前一致。
+   * 全文检索：先搜归一化问句（非英文去 Tagalog 助词、英文去疑问/虚词），
+   * 归一化 0 命中才回退原串；无停用词的查询（如带编号）直接搜原串。
    */
   private async searchFulltext(
     query: string,
     domain: string | undefined,
     collectK: number,
   ): Promise<RetrievedChunk[]> {
-    const normalized = normalizeNonEnglishQuery(query);
+    const normalized =
+      normalizeNonEnglishQuery(query) ?? normalizeEnglishQuery(query);
     if (normalized) {
       const hits = await this.meilisearchService.searchChunks(
         normalized,

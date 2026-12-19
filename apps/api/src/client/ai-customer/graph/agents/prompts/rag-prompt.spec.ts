@@ -41,6 +41,21 @@ describe('RAG_PROMPT · 关键事实覆盖约束', () => {
     expect(system).toMatch(/Stay focused on the question/i);
     expect(system).toMatch(/Do NOT dump unrelated sections/i);
   });
+
+  it('配送时效问句允许附一行物流追踪指引，不把 tracking 全归为无关章节', async () => {
+    const messages = await RAG_PROMPT.formatMessages({
+      memory: '',
+      documents: '## Shipping Policy\n\nTracking number is sent by SMS.',
+      input: '这个订单什么时候发货？',
+    });
+
+    const system = String(messages[0]?.content ?? '');
+    expect(system).toMatch(
+      /add one brief line pointing to that tracking channel/i,
+    );
+    expect(system).toContain('SMS, email, or My Orders');
+    expect(system).not.toMatch(/for example, tracking or return clauses/i);
+  });
 });
 
 describe('buildRagPrompt · AnswerPlan 注入与去冲突', () => {
@@ -90,6 +105,21 @@ describe('buildRagPrompt · AnswerPlan 注入与去冲突', () => {
     );
     expect(system).toMatch(/outside the plan are optional context/i);
     expect(system).not.toMatch(/Cover EVERY key fact in the documents/i);
+  });
+
+  it('有计划时同样允许配送时效问句附一行物流追踪指引', async () => {
+    const messages = await buildRagPrompt(PLAN).formatMessages({
+      memory: '',
+      documents: '## Shipping Policy\n\nTracking number is sent by SMS.',
+      input: '这个订单什么时候发货？',
+    });
+    const system = String(messages[0]?.content ?? '');
+
+    expect(system).toMatch(
+      /add one brief line pointing to that tracking channel/i,
+    );
+    expect(system).toContain('SMS, email, or My Orders');
+    expect(system).not.toMatch(/for example, tracking or return clauses/i);
   });
 
   it('无计划时沿用原 RAG_PROMPT，不出现必答事实清单', async () => {
