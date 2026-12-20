@@ -268,6 +268,10 @@ export function buildRagDocuments(
 /**
  * 按内容长度从小到大分配预算：短结果只拿自己需要的，余量滚给后面的长结果。
  * 同一篇文档（已合并后的结果）拿到的是**上限**，下游再从头部截断。
+ *
+ * 主命中结果（检索顺序第一条）优先完整保留：合并结果若被截断，不仅丢失尾部章节，
+ * 还会因「截断即不交付」被排除出事实计划候选。主结果单独超预算时回退到均分，
+ * 避免挤占其他结果。
  */
 function distributeChunkBudget(
   chunks: RetrievedChunk[],
@@ -280,8 +284,53 @@ function distributeChunkBudget(
     chunk,
     tokens: safeEstimateText(chunk.content ?? '').tokens,
   }));
-  sized.sort((a, b) => a.tokens - b.tokens);
+  const remainingBudget = Math.max(0, available);
+  const primary = sized[0];
 
+  if (primary.tokens <= remainingBudget) {
+    budgets.set(primary.chunk, primary.tokens);
+    allocateCompactRemainder(
+      sized.slice(1),
+      remainingBudget - primary.tokens,
+      budgets,
+    );
+  } else {
+    allocateSmallFirst(sized, remainingBudget, budgets);
+  }
+
+  return budgets;
+}
+
+/**
+ * 主结果保留后，剩余预算优先让短结果「完整装入」，避免均分把每个结果都切一点、
+ * 结果全部变成截断而不交付事实计划；装不下的最长结果拿剩余额度截断。
+ */
+function allocateCompactRemainder(
+  items: Array<{ chunk: RetrievedChunk; tokens: number }>,
+  available: number,
+  budgets: Map<RetrievedChunk, number>,
+): void {
+  const sized = [...items].sort((a, b) => a.tokens - b.tokens);
+  let remaining = Math.max(0, available);
+  for (const item of sized) {
+    if (item.tokens <= remaining) {
+      budgets.set(item.chunk, item.tokens);
+      remaining -= item.tokens;
+      continue;
+    }
+    if (remaining > 0) {
+      budgets.set(item.chunk, remaining);
+    }
+    break;
+  }
+}
+
+function allocateSmallFirst(
+  items: Array<{ chunk: RetrievedChunk; tokens: number }>,
+  available: number,
+  budgets: Map<RetrievedChunk, number>,
+): void {
+  const sized = [...items].sort((a, b) => a.tokens - b.tokens);
   let remaining = Math.max(0, available);
   let left = sized.length;
   for (const item of sized) {
@@ -291,8 +340,6 @@ function distributeChunkBudget(
     remaining = Math.max(0, remaining - budget);
     left -= 1;
   }
-
-  return budgets;
 }
 
 /**

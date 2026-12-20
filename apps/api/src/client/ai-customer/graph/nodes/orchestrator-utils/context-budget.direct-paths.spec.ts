@@ -235,6 +235,74 @@ describe('handleRagQuery · chunk 截断', () => {
     expect(documents).not.toContain('Paragraph 12');
   });
 
+  it('主命中结果优先完整保留，不被短结果均分挤出预算', () => {
+    const primaryBody = `PRIMARY ${'p'.repeat(2400)} END`;
+    const secondaryBody = `SECONDARY ${'s'.repeat(800)} END`;
+    const tertiaryBody = `TERTIARY ${'t'.repeat(800)} END`;
+
+    const detailed = buildRagDocumentsDetailed(
+      [
+        { ...chunk, chunkId: 'chunk-primary', content: primaryBody },
+        { ...chunk, chunkId: 'chunk-secondary', content: secondaryBody },
+        { ...chunk, chunkId: 'chunk-tertiary', content: tertiaryBody },
+      ] as any,
+      null,
+      1200,
+    );
+
+    // 旧逻辑按长度均分：主结果（最长）只拿到约 1/3 预算被截断，
+    // 且截断结果不进 deliveredHits，事实计划因此看不到主命中事实。
+    expect(detailed.text).toContain(primaryBody);
+    expect(detailed.deliveredHits.map((hit) => hit.chunkId)).toEqual([
+      'chunk-primary',
+    ]);
+    expect(detailed.text).toContain('…[truncated]');
+  });
+
+  it('主命中保留后，剩余预算优先完整装入短结果而不是全部切碎', () => {
+    const primaryBody = `PRIMARY ${'p'.repeat(480)} END`;
+    const secondaryBody = `SECONDARY ${'s'.repeat(460)} END`;
+    const tertiaryBody = `TERTIARY ${'t'.repeat(470)} END`;
+
+    const detailed = buildRagDocumentsDetailed(
+      [
+        { ...chunk, chunkId: 'chunk-primary', content: primaryBody },
+        { ...chunk, chunkId: 'chunk-secondary', content: secondaryBody },
+        { ...chunk, chunkId: 'chunk-tertiary', content: tertiaryBody },
+      ] as any,
+      null,
+      600,
+    );
+
+    // 剩余额度装得下次短结果，但按条数均分会把两条次结果都切碎并全部失去交付资格。
+    expect(detailed.deliveredHits.map((hit) => hit.chunkId)).toEqual([
+      'chunk-primary',
+      'chunk-secondary',
+    ]);
+    expect(detailed.text).toContain(secondaryBody);
+    expect(detailed.text).toContain('…[truncated]');
+  });
+
+  it('主命中结果本身超预算时回退均分，不挤占其他结果', () => {
+    const hugePrimary = `PRIMARY ${'p'.repeat(5000)} END`;
+    const secondary = 'SECONDARY short content.';
+
+    const detailed = buildRagDocumentsDetailed(
+      [
+        { ...chunk, chunkId: 'chunk-primary', content: hugePrimary },
+        { ...chunk, chunkId: 'chunk-secondary', content: secondary },
+      ] as any,
+      null,
+      600,
+    );
+
+    expect(detailed.text).toContain(secondary);
+    expect(detailed.deliveredHits.map((hit) => hit.chunkId)).toEqual([
+      'chunk-secondary',
+    ]);
+    expect(detailed.text).toContain('…[truncated]');
+  });
+
   it('空结果不填充占位内容，回答继续走 fallback', async () => {
     expect(buildRagDocuments([])).toBe('');
 
@@ -468,18 +536,15 @@ describe('RAG 交付命中对齐', () => {
   });
 
   it('turn 段被上下文预算截断时清空 deliveredHits', () => {
-    const prepared = prepareRagContext(
-      state([human('多久发货')], ''),
-      [
-        {
-          ...chunk,
-          chunkId: 'chunk-preassembled',
-          preassembled: true,
-          includedSections: ['Shipping Policy > Delivery'],
-          content: 's'.repeat(50_000),
-        },
-      ] as any,
-    );
+    const prepared = prepareRagContext(state([human('多久发货')], ''), [
+      {
+        ...chunk,
+        chunkId: 'chunk-preassembled',
+        preassembled: true,
+        includedSections: ['Shipping Policy > Delivery'],
+        content: 's'.repeat(50_000),
+      },
+    ] as any);
 
     expect(prepared.documents).toContain('…[truncated]');
     expect(prepared.report.trimmedSegments).toBeGreaterThan(0);
