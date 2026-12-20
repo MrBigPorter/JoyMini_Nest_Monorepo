@@ -274,6 +274,59 @@ describe('KnowledgeFactService 事实抽取与幂等', () => {
     expect(extractor.extract).not.toHaveBeenCalled();
   });
 
+  it('force=true 时重新抽取已 ready 的事实集，不复用旧结果', async () => {
+    const ready = {
+      id: 'fs-existing',
+      documentId: 'doc-1',
+      documentVersion: 2,
+      status: 'ready',
+      extractorVersion: 'knowledge-facts-v1',
+      contentHash: 'hash',
+      error: null,
+      readyAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const { service, extractor } = makeService({ existing: ready });
+
+    const result = await service.extractForVersion('doc-1', 2, {
+      force: true,
+    });
+
+    expect(result).toMatchObject({
+      status: 'ready',
+      factSetId: 'fs-existing',
+      reused: false,
+      factCount: 2,
+    });
+    expect(extractor.extract).toHaveBeenCalledTimes(1);
+  });
+
+  it('force=true 时遇到其它实例的活跃 pending 仍让出', async () => {
+    const otherPending = {
+      id: 'fs-other',
+      documentId: 'doc-1',
+      documentVersion: 2,
+      status: 'pending',
+      extractorVersion: KNOWLEDGE_FACT_EXTRACTOR_VERSION,
+      contentHash: 'hash',
+      error: null,
+      readyAt: null,
+      updatedAt: new Date(),
+    };
+    const { service, extractor } = makeService({ existing: otherPending });
+
+    const result = await service.extractForVersion('doc-1', 2, {
+      force: true,
+    });
+
+    expect(result).toMatchObject({
+      status: 'pending',
+      factSetId: 'fs-other',
+      reused: false,
+    });
+    expect(extractor.extract).not.toHaveBeenCalled();
+  });
+
   it('并发入库：唯一约束冲突后看到其它实例的活跃 pending，让出且不重复抽取', async () => {
     const otherPending = {
       id: 'fs-other',

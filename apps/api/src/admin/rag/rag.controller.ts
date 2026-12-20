@@ -187,7 +187,9 @@ export class RagController {
     action: AUDIT_ACTION.KNOWLEDGE_QUALITY_RECOMPUTE,
     targetParam: 'id',
   })
-  @ApiOperation({ summary: 'Recompute parse quality checks for current document' })
+  @ApiOperation({
+    summary: 'Recompute parse quality checks for current document',
+  })
   async recomputeQuality(
     @Param('id') id: string,
     @CurrentUserId() actorId?: string,
@@ -203,7 +205,9 @@ export class RagController {
     action: AUDIT_ACTION.KNOWLEDGE_QUALITY_REVIEW,
     targetParam: 'id',
   })
-  @ApiOperation({ summary: 'Mark current document version as quality-reviewed' })
+  @ApiOperation({
+    summary: 'Mark current document version as quality-reviewed',
+  })
   async reviewQuality(
     @Param('id') id: string,
     @Body() dto: ReviewQualityDto,
@@ -524,7 +528,8 @@ export class RagController {
 
   /**
    * 事实抽取回填：对指定文档版本触发一次结构化事实集抽取。
-   * 幂等：已有 ready 事实集直接复用；失败会落 failed 与原因供查询。
+   * 幂等：已有 ready 事实集直接复用；`force=true` 时强制重抽；
+   * 失败会落 failed 与原因供查询。
    */
   @Post(':id/versions/:version/facts/extract')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
@@ -542,10 +547,13 @@ export class RagController {
   async extractVersionFacts(
     @Param('id') id: string,
     @Param('version', ParseIntPipe) version: number,
+    @Query('force') force?: string,
   ) {
     // 先确认文档存在且未删除，避免为无效 id 创建孤儿事实集。
     await this.ragService.getById(id);
-    return this.knowledgeFactService.extractForVersion(id, version);
+    return this.knowledgeFactService.extractForVersion(id, version, {
+      force: force === 'true' || force === '1',
+    });
   }
 
   @Get(':id/versions/:version/diff')

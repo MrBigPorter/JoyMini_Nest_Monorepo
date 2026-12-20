@@ -143,14 +143,16 @@ export class KnowledgeFactService {
   async extractForVersion(
     documentId: string,
     documentVersion: number,
+    options: { force?: boolean } = {},
   ): Promise<ExtractFactSetOutcome> {
+    const force = options.force === true;
     const where = {
       documentId_documentVersion: { documentId, documentVersion },
     };
     let existing = await this.prisma.knowledgeFactSet.findUnique({ where });
 
-    // 已发布的事实集不可变，直接复用，不重复调用抽取
-    if (existing?.status === 'ready') {
+    // 已发布的事实集默认复用；force=true 时显式重抽（用于抽取器升级回填）
+    if (existing?.status === 'ready' && !force) {
       return {
         status: 'ready',
         factSetId: existing.id,
@@ -174,6 +176,7 @@ export class KnowledgeFactService {
       documentId,
       documentVersion,
       contentHash,
+      force,
     );
     if (claimed.state === 'ready') {
       return {
@@ -273,6 +276,7 @@ export class KnowledgeFactService {
     documentId: string,
     documentVersion: number,
     contentHash: string,
+    force = false,
   ): Promise<
     | { state: 'claimed'; id: string }
     | { state: 'ready'; id: string }
@@ -302,7 +306,7 @@ export class KnowledgeFactService {
       }
     }
 
-    if (existing.status === 'ready') {
+    if (existing.status === 'ready' && !force) {
       return { state: 'ready', id: existing.id };
     }
     if (

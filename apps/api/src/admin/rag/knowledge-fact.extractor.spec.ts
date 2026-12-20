@@ -186,4 +186,155 @@ describe('KnowledgeFactExtractor', () => {
       error: expect.stringContaining('too long'),
     });
   });
+
+  it('批量抽取漏掉 chunk 时对空 chunk 单独重试并合并事实', async () => {
+    const multiChunks = [
+      {
+        id: 'c1',
+        chunkIndex: 0,
+        sectionIndex: 0,
+        headingPath: 'Fees',
+        content: 'Withdrawal fee is 15 PHP.',
+      },
+      {
+        id: 'c2',
+        chunkIndex: 1,
+        sectionIndex: 1,
+        headingPath: 'Shipping',
+        content: '| Method | Fee |\n| Standard | 50 PHP |',
+      },
+    ];
+    const generateText = jest
+      .fn()
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          facts: [
+            {
+              condition: 'bank withdrawal',
+              conclusion: 'fee is 15 PHP',
+              sourceChunkId: 'c1',
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          facts: [
+            {
+              condition: 'standard shipping',
+              conclusion: 'fee is 50 PHP',
+              sourceChunkId: 'c2',
+            },
+          ],
+        }),
+      );
+    const extractor = new KnowledgeFactExtractor({ generateText } as never);
+
+    const result = await extractor.extract(multiChunks, { title: 'Fees' });
+
+    expect(result).toEqual({
+      ok: true,
+      facts: [
+        {
+          condition: 'bank withdrawal',
+          conclusion: 'fee is 15 PHP',
+          sourceChunkId: 'c1',
+          sourceSectionPath: 'Fees',
+        },
+        {
+          condition: 'standard shipping',
+          conclusion: 'fee is 50 PHP',
+          sourceChunkId: 'c2',
+          sourceSectionPath: 'Shipping',
+        },
+      ],
+    });
+    expect(generateText).toHaveBeenCalledTimes(2);
+    expect(generateText.mock.calls[0][0]).toContain('<chunk id="c1"');
+    expect(generateText.mock.calls[0][0]).toContain('<chunk id="c2"');
+    expect(generateText.mock.calls[1][0]).toContain('<chunk id="c2"');
+    expect(generateText.mock.calls[1][0]).not.toContain('<chunk id="c1"');
+    expect(generateText.mock.calls[0][0]).toContain('Every <chunk>');
+    expect(generateText.mock.calls[0][0]).toContain('Markdown tables');
+  });
+
+  it('非事实性 chunk 抽取为空不触发失败', async () => {
+    const mixedChunks = [
+      {
+        id: 'f1',
+        chunkIndex: 0,
+        sectionIndex: 0,
+        headingPath: 'Fees',
+        content: 'Withdrawal fee is 15 PHP.',
+      },
+      {
+        id: 'g1',
+        chunkIndex: 1,
+        sectionIndex: 1,
+        headingPath: 'Greeting',
+        content: 'Hello! Welcome to our store.',
+      },
+    ];
+    const generateText = jest
+      .fn()
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          facts: [
+            {
+              condition: 'bank withdrawal',
+              conclusion: 'fee is 15 PHP',
+              sourceChunkId: 'f1',
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce('{"facts":[]}');
+    const extractor = new KnowledgeFactExtractor({ generateText } as never);
+
+    const result = await extractor.extract(mixedChunks);
+
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.facts).toHaveLength(1);
+    expect(generateText).toHaveBeenCalledTimes(2);
+  });
+
+  it('事实性 chunk 单独重试仍抽取为空时整体失败', async () => {
+    const factChunks = [
+      {
+        id: 'f1',
+        chunkIndex: 0,
+        sectionIndex: 0,
+        headingPath: 'Fees',
+        content: 'Withdrawal fee is 15 PHP.',
+      },
+      {
+        id: 't1',
+        chunkIndex: 1,
+        sectionIndex: 1,
+        headingPath: 'Shipping',
+        content: '| Method | Fee |\n| Standard | 50 PHP |',
+      },
+    ];
+    const generateText = jest
+      .fn()
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          facts: [
+            {
+              condition: 'bank withdrawal',
+              conclusion: 'fee is 15 PHP',
+              sourceChunkId: 'f1',
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce('{"facts":[]}');
+    const extractor = new KnowledgeFactExtractor({ generateText } as never);
+
+    await expect(extractor.extract(factChunks)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('t1'),
+    });
+    expect(generateText).toHaveBeenCalledTimes(2);
+  });
 });

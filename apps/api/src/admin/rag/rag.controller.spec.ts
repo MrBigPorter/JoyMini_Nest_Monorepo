@@ -223,12 +223,41 @@ describe('RagController 事实抽取回填', () => {
       factCount: 2,
     });
     expect(getById).toHaveBeenCalledWith('doc-1');
-    expect(extractForVersion).toHaveBeenCalledWith('doc-1', 2);
+    expect(extractForVersion).toHaveBeenCalledWith('doc-1', 2, {
+      force: false,
+    });
     expect(
       Reflect.getMetadata(
         ROLES_KEY,
         RagController.prototype.extractVersionFacts,
       ),
     ).toEqual([Role.SUPER_ADMIN, Role.ADMIN]);
+  });
+
+  it('force=true 时把强制重抽选项传给服务层', async () => {
+    const getById = jest.fn().mockResolvedValue({ id: 'doc-1' });
+    const extractForVersion = jest.fn().mockResolvedValue({
+      status: 'ready',
+      factSetId: 'fs-1',
+      reused: false,
+      factCount: 30,
+    });
+    const controller = new RagController(
+      { getById } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { extractForVersion } as never,
+    );
+
+    await controller.extractVersionFacts('doc-1', 9, 'true');
+
+    expect(extractForVersion).toHaveBeenCalledWith('doc-1', 9, {
+      force: true,
+    });
   });
 });
