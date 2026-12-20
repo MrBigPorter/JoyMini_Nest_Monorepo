@@ -39,7 +39,7 @@ function buildRagPromptTemplate(systemPrompt: string): ChatPromptTemplate {
   ]);
 }
 
-function renderRagSystemPrompt(
+export function renderRagSystemPrompt(
   plan: Pick<AnswerPlan, 'factIds' | 'facts'> | null | undefined,
   userInput?: string,
 ): string {
@@ -68,9 +68,15 @@ function escapeTemplateBraces(text: string): string {
   return text.replace(/\{/g, '{{').replace(/\}/g, '}}');
 }
 
-export function renderRequiredFactsPlan(
-  plan: Pick<AnswerPlan, 'factIds' | 'facts'>,
-): string {
+export type RequiredFactLike = Pick<
+  AnswerPlan['facts'][number],
+  'factId' | 'condition' | 'conclusion' | 'sourceSectionPath'
+>;
+
+export function renderRequiredFactsPlan(plan: {
+  factIds: string[];
+  facts: RequiredFactLike[];
+}): string {
   const lines = plan.facts.map((fact) => {
     const section = fact.sourceSectionPath
       ? ` | section: ${fact.sourceSectionPath}`
@@ -96,6 +102,39 @@ export function buildRagPrompt(
     return RAG_PROMPT;
   }
   return buildRagPromptTemplate(renderRagSystemPrompt(plan, userInput));
+}
+
+export const RAG_MERGE_PROMPT_VERSION = 'rag-merge-v1';
+
+/**
+ * core 必答事实超出单次生成预算时，把各批草稿合成一条统一回答。
+ * 只做合并与去重，不新增信息；事实完整性由合并后的覆盖闸门最终把关。
+ */
+export function buildRagMergePrompt(userInput?: string): ChatPromptTemplate {
+  const languageSection =
+    userInput !== undefined ? `\n\n${replyLanguageInstruction(userInput)}` : '';
+  return ChatPromptTemplate.fromMessages([
+    [
+      'system',
+      `You are JoyMini customer service AI assistant. Merge the partial draft answers below into one complete, coherent answer to the same customer question.
+
+## Instructions
+1. Preserve EVERY fact, rule, number, fee, percentage, limit, time window, condition, step, channel, and outcome branch from ALL drafts. Never omit, merge away, round, convert, or approximate any of them.
+2. Do NOT add or infer any fact that is not present in the drafts.
+3. Remove duplication and resolve overlap so the result reads as one answer, not a list of drafts. Keep document title citations.
+4. Do NOT say that information is missing when any draft contains it.
+5. If a document contains a marker like "[omitted: ...]", do NOT infer the omitted sections.
+Output ONLY the merged answer.${languageSection}`,
+    ],
+    [
+      'human',
+      `## Customer Question
+{question}
+
+## Draft Answers
+{drafts}`,
+    ],
+  ]);
 }
 
 /**

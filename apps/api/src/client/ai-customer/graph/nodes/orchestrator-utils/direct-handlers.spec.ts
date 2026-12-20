@@ -1,4 +1,5 @@
 import { HumanMessage } from '@langchain/core/messages';
+import { Logger } from '@nestjs/common';
 import {
   buildGeneralChatContext,
   generateKnowledgeAnswer,
@@ -12,7 +13,9 @@ import { createLlmFromConfig } from '@api/client/ai-customer/graph/llm-factory';
 import { CoverageGateService } from '@api/client/ai-customer/knowledge/coverage-gate.service';
 
 // 合成/生成阶段的模型调用：必须包成 Runnable，pipe 才会真正走 invoke。
-const invokeMock = jest.fn(async () => ({ content: '答案：5-8 个工作日。' }));
+const invokeMock = jest.fn(async (_input?: any) => ({
+  content: '答案：5-8 个工作日。',
+}));
 jest.mock('@api/client/ai-customer/graph/llm-factory', () => {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { RunnableLambda } = require('@langchain/core/runnables');
@@ -382,6 +385,7 @@ describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
           includedSections: undefined,
         },
       ],
+      planTokenBudget: expect.any(Number),
     });
     const messages = result.messages ?? [];
     const last = messages[messages.length - 1] as any;
@@ -435,6 +439,7 @@ describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
         },
       ],
       relevanceFilter,
+      planTokenBudget: expect.any(Number),
     });
     expect(enforceSpy).not.toHaveBeenCalled();
     expect(result.answerPlan).toBeNull();
@@ -460,6 +465,7 @@ describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
       question: '退款多久到账',
       retrievedHits: [],
       relevanceFilter,
+      planTokenBudget: expect.any(Number),
     });
     expect(enforceSpy).not.toHaveBeenCalled();
   });
@@ -626,5 +632,188 @@ describe('回答出口语言指令注入', () => {
     await handleGeneralChat(zhState(), {} as any);
 
     expect(lastRenderedInput()).toContain('Reply in Simplified Chinese');
+  });
+});
+
+describe('handleRagQuery · 计划容量预算与 core 溢出分批', () => {
+  const state = () =>
+    ({ messages: [new HumanMessage('退款多久到账')], userMemory: '' }) as any;
+
+  const makeFacts = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      factId: `f-refund-${i}`,
+      documentId: 'doc-1',
+      documentVersion: 1,
+      condition: `退款条件 ${i} ${'条件说明'.repeat(10)}`,
+      conclusion: `退款结论 ${i} ${'结论说明'.repeat(15)}`,
+      sourceChunkId: 'chunk-1',
+      sourceSectionPath: `Refund > Section ${i % 3}`,
+      ordinal: i,
+    }));
+
+  const makeGate = (factIds: string[], finalAnswer: string) =>
+    ({
+      enforce: jest.fn(async () => ({
+        gateStatus: 'passed',
+        published: true,
+        finalAnswer,
+        missingFactIds: [],
+        repairAttempts: 0,
+        degradedReason: null,
+        checkerVersion: 'coverage-check-v1',
+        verdicts: factIds.map((factId) => ({ factId, status: 'covered' })),
+      })),
+    }) as any;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (getAiConfig as jest.Mock).mockReset();
+  });
+
+  afterEach(() => {
+    invokeMock.mockReset();
+    invokeMock.mockResolvedValue({ content: '答案：5-8 个工作日。' });
+  });
+
+  it('计划 token 与容量预算写入上下文预算日志，supporting 丢弃数可见', async () => {
+    const facts = makeFacts(2);
+    const plan = {
+      planId: 'plan-budget',
+      questionFingerprint: 'fp-budget',
+      knowledgeVersionId: 'kv-1',
+      factIds: facts.map((fact) => fact.factId),
+      facts,
+      budget: {
+        planTokenBudget: 1_000,
+        planTokensUsed: 120,
+        droppedSupportingFactIds: ['f-dropped-1', 'f-dropped-2'],
+        coreOverflow: false,
+      },
+    };
+    const answerPlanService = {
+      planForQuestion: jest.fn(async () => plan),
+    };
+    const gate = makeGate(plan.factIds, '答案：5-8 个工作日。');
+    const logSpy = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    try {
+      await handleRagQuery(
+        state(),
+        {} as any,
+        { retrieve: jest.fn(async () => [chunk]) } as any,
+        null,
+        {
+          prefetchedResults: [chunk],
+          answerPlanService: answerPlanService as any,
+          coverageGateService: gate,
+        },
+      );
+
+      const budgetLines = logSpy.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('"event":"context.budget"'));
+      expect(budgetLines).toHaveLength(1);
+      const budget = JSON.parse(budgetLines[0]);
+      expect(budget.plan).toMatchObject({
+        planTokenBudget: expect.any(Number),
+        planTokensUsed: expect.any(Number),
+        planDroppedSupportingFacts: 2,
+        planOverflowBatches: 0,
+      });
+      expect(budget.plan.planTokenBudget).toBeGreaterThan(0);
+      expect(budget.plan.planTokensUsed).toBeGreaterThan(0);
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('core 超预算时分批生成草稿并合并，闸门收到完整 core 计划', async () => {
+    const facts = makeFacts(20);
+    const plan = {
+      planId: 'plan-overflow',
+      questionFingerprint: 'fp-overflow',
+      knowledgeVersionId: 'kv-1',
+      factIds: facts.map((fact) => fact.factId),
+      facts,
+      budget: {
+        planTokenBudget: 600,
+        planTokensUsed: 99999,
+        droppedSupportingFactIds: ['f-supporting'],
+        coreOverflow: true,
+      },
+    };
+    const answerPlanService = {
+      planForQuestion: jest.fn(async () => plan),
+    };
+    const gate = makeGate(plan.factIds, '合并后的完整回答');
+    const draftCalls: string[] = [];
+    invokeMock.mockImplementation(async (input: any) => {
+      if (JSON.stringify(input ?? '').includes('Draft Answers')) {
+        draftCalls.push('merge');
+        return { content: '合并后的完整回答' };
+      }
+      draftCalls.push('draft');
+      return { content: '批次草稿' };
+    });
+
+    const result = await handleRagQuery(
+      state(),
+      {} as any,
+      { retrieve: jest.fn(async () => [chunk]) } as any,
+      null,
+      {
+        prefetchedResults: [chunk],
+        answerPlanService: answerPlanService as any,
+        coverageGateService: gate,
+      },
+    );
+
+    const draftCount = draftCalls.filter((kind) => kind === 'draft').length;
+    expect(draftCount).toBeGreaterThan(1);
+    expect(draftCalls.filter((kind) => kind === 'merge')).toHaveLength(1);
+    expect(gate.enforce).toHaveBeenCalledTimes(1);
+    const enforceArg = gate.enforce.mock.calls[0][0];
+    expect(enforceArg.plan.factIds).toEqual(plan.factIds);
+    expect(enforceArg.draftAnswer).toBe('合并后的完整回答');
+    const messages = result.messages ?? [];
+    const last = messages[messages.length - 1] as any;
+    expect(last.content).toBe('合并后的完整回答');
+    expect(result.answerPlan?.planId).toBe('plan-overflow');
+  });
+
+  it('计划能装下时不分批、不合并，照常单次生成', async () => {
+    const facts = makeFacts(2);
+    const plan = {
+      planId: 'plan-fit',
+      questionFingerprint: 'fp-fit',
+      knowledgeVersionId: 'kv-1',
+      factIds: facts.map((fact) => fact.factId),
+      facts,
+    };
+    const answerPlanService = {
+      planForQuestion: jest.fn(async () => plan),
+    };
+    const gate = makeGate(plan.factIds, '答案：5-8 个工作日。');
+    invokeMock.mockImplementation(async () => ({
+      content: '答案：5-8 个工作日。',
+    }));
+
+    await handleRagQuery(
+      state(),
+      {} as any,
+      { retrieve: jest.fn(async () => [chunk]) } as any,
+      null,
+      {
+        prefetchedResults: [chunk],
+        answerPlanService: answerPlanService as any,
+        coverageGateService: gate,
+      },
+    );
+
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(invokeMock.mock.calls[0][0] ?? '')).not.toContain(
+      'Draft Answers',
+    );
   });
 });

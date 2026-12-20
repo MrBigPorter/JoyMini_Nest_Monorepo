@@ -1,4 +1,7 @@
 import {
+  computeRagPlanTokenBudget,
+  estimateRagBasePromptTokens,
+  estimateRagNonTurnTokens,
   estimateTokens,
   formatContextSummary,
   groupMessages,
@@ -233,5 +236,60 @@ describe('context-manager · 结构化摘要', () => {
     expect(summary).toContain('第一行 第二行');
     expect(summary).not.toContain(`紫${zeroWidth}色`);
     expect(summary).not.toContain('第一行\n第二行');
+  });
+});
+
+describe('context-manager · RAG 必答计划 token 预算', () => {
+  it('由现有 RAG 预算推导：effective - basePrompt - nonTurn - minDocs', () => {
+    const result = computeRagPlanTokenBudget({
+      basePromptTokens: 1_400,
+      nonTurnTokens: 300,
+    });
+
+    expect(result.effectiveInputBudget).toBe(4_600);
+    expect(result.minDocsTokens).toBe(2_500);
+    expect(result.availableForDocsAndPlan).toBe(2_900);
+    expect(result.planTokenBudget).toBe(400);
+  });
+
+  it('nonTurn 越大计划预算越小，且不会小于 0', () => {
+    const small = computeRagPlanTokenBudget({
+      basePromptTokens: 1_000,
+      nonTurnTokens: 100,
+    });
+    const large = computeRagPlanTokenBudget({
+      basePromptTokens: 1_000,
+      nonTurnTokens: 800,
+    });
+    const exhausted = computeRagPlanTokenBudget({
+      basePromptTokens: 4_000,
+      nonTurnTokens: 1_000,
+    });
+
+    expect(small.planTokenBudget).toBe(1_000);
+    expect(large.planTokenBudget).toBe(300);
+    expect(large.planTokenBudget).toBeLessThan(small.planTokenBudget);
+    expect(exhausted.planTokenBudget).toBe(0);
+  });
+
+  it('nonTurn 估算按 memory/summary 段上限封顶', () => {
+    const tokens = estimateRagNonTurnTokens({
+      taskContent: '',
+      memoryContent: 'x'.repeat(30_000),
+      summaryContent: 'y'.repeat(30_000),
+    });
+
+    // memory 1600 + summary 500 封顶，不会因超长记忆把预算吃光（task 空串估算 8）。
+    expect(tokens).toBe(2_108);
+  });
+
+  it('base prompt 估算包含无计划 RAG 系统提示与用户问题', () => {
+    const short = estimateRagBasePromptTokens('退款多久到账？');
+    const long = estimateRagBasePromptTokens(
+      `退款多久到账？${'补充说明'.repeat(200)}`,
+    );
+
+    expect(short).toBeGreaterThan(1_000);
+    expect(long).toBeGreaterThan(short);
   });
 });

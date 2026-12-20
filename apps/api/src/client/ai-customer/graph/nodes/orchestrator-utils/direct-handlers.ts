@@ -13,6 +13,10 @@ import { formatMessage } from '@api/client/ai-customer/graph/utils/format-messag
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import type { RetrievedChunk } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import type { QueryRewriteService } from '@api/client/ai-customer/knowledge/query-rewrite.service';
+import {
+  estimateAnswerPlanTokens,
+  splitAnswerPlanFactsByTokenBudget,
+} from '@api/client/ai-customer/knowledge/answer-plan.service';
 import type {
   AnswerPlan,
   AnswerPlanRelevanceFilter,
@@ -31,10 +35,13 @@ import type {
 import { handoffReply } from '@api/client/ai-customer/ai-failure-handler';
 import {
   buildRagFallbackPrompt,
+  buildRagMergePrompt,
   buildRagPrompt,
 } from '@api/client/ai-customer/graph/agents/prompts/rag-prompt';
 import { buildGeneralChatPrompt } from '@api/client/ai-customer/graph/agents/prompts/general-chat-prompt';
 import {
+  computeRagPlanTokenBudget,
+  estimateRagNonTurnTokens,
   formatContextSummary,
   safeEstimateText,
   trimContextToBudget,
@@ -626,6 +633,7 @@ export function prepareRagContext(
   results: RetrievedChunk[],
   versionNotice?: string | null,
   contextState: ConversationContextState | undefined = state.contextState,
+  options?: { turnTokenBudget?: number },
 ): {
   documents: string;
   memory: string;
@@ -639,21 +647,20 @@ export function prepareRagContext(
   const memoryContent = state.userMemory ?? '';
   const summaryContent = state.rollingSummary ?? '';
   // 按「截断后」占用估算：memory/summary 超过各自上限时只占上限。
-  const nonTurnTokens =
-    safeEstimateText(taskContent).tokens +
-    Math.min(
-      safeEstimateText(memoryContent).tokens,
-      profile.segmentBudgets.memory,
-    ) +
-    Math.min(
-      safeEstimateText(summaryContent).tokens,
-      profile.segmentBudgets.summary,
-    );
+  const nonTurnTokens = estimateRagNonTurnTokens({
+    taskContent,
+    memoryContent,
+    summaryContent,
+    profile,
+  });
   const effectiveBudget = profile.inputTokenBudget - profile.safetyMargin;
-  const turnBudget = Math.max(
-    profile.segmentBudgets.turn,
-    effectiveBudget - nonTurnTokens,
-  );
+  const turnBudget =
+    options?.turnTokenBudget !== undefined
+      ? Math.max(0, Math.floor(options.turnTokenBudget))
+      : Math.max(
+          profile.segmentBudgets.turn,
+          effectiveBudget - nonTurnTokens,
+        );
   const built = buildRagDocumentsDetailed(results, versionNotice, turnBudget);
   const fitted = fitTextSegments({
     path: 'rag',
@@ -791,13 +798,25 @@ export async function generateKnowledgeAnswer(
       promptName: 'rag-fallback',
     };
   }
-  const prepared = prepareRagContext(
+  const taskContent = formatContextSummary(
+    contextState,
+    state.pendingConfirm,
+  );
+  const nonTurnTokens = estimateRagNonTurnTokens({
+    taskContent,
+    memoryContent: state.userMemory ?? '',
+    summaryContent: state.rollingSummary ?? '',
+  });
+  const planCapacity = computeRagPlanTokenBudget({
+    userInput,
+    nonTurnTokens,
+  });
+  let prepared = prepareRagContext(
     state,
     results,
     versionNotice,
     contextState,
   );
-  reportContextBudget(prepared.report, logger);
 
   // 运行时计划：优先使用调用方显式传入的计划；否则在注入 Planner 时按本轮
   // 检索命中生成。Planner 失败/无 ready 事实集 → 无计划，沿用旧 RAG_PROMPT。
@@ -810,6 +829,7 @@ export async function generateKnowledgeAnswer(
         ...(options.answerPlanRelevanceFilter
           ? { relevanceFilter: options.answerPlanRelevanceFilter }
           : {}),
+        planTokenBudget: planCapacity.planTokenBudget,
       })
       .catch((err: any) => {
         logger.warn(
@@ -819,15 +839,85 @@ export async function generateKnowledgeAnswer(
       });
   }
 
+  const planTokens = plan ? estimateAnswerPlanTokens(plan.facts) : 0;
+  const needsBatch = !!plan && planTokens > planCapacity.planTokenBudget;
+  const batches =
+    needsBatch && plan
+      ? splitAnswerPlanFactsByTokenBudget(
+          plan.facts,
+          planCapacity.planTokenBudget,
+        )
+      : [];
+  const overflowBatches = needsBatch ? Math.max(1, batches.length) : 0;
+  const maxPlanCallTokens = needsBatch
+    ? Math.max(0, ...batches.map((batch) => estimateAnswerPlanTokens(batch)))
+    : planTokens;
+  if (plan) {
+    // 计划文本计入输入预算：文档预算 = 留给文档+计划的总预算 - 本次单次调用
+    // 实际装载的计划 token；初始文档超出时才按该预算重建文档段。
+    const docsBudget = Math.max(
+      0,
+      planCapacity.availableForDocsAndPlan - maxPlanCallTokens,
+    );
+    if (safeEstimateText(prepared.documents).tokens > docsBudget) {
+      prepared = prepareRagContext(
+        state,
+        results,
+        versionNotice,
+        contextState,
+        { turnTokenBudget: docsBudget },
+      );
+    }
+    prepared.report.planTokenBudget = planCapacity.planTokenBudget;
+    prepared.report.planTokensUsed = planTokens;
+    prepared.report.planDroppedSupportingFacts =
+      plan.budget?.droppedSupportingFactIds.length ?? 0;
+    prepared.report.planOverflowBatches = overflowBatches;
+  }
+  reportContextBudget(prepared.report, logger);
+
   const model = createLlmFromConfig(llmConfig, { temperature: 0 });
-  const chain = buildRagPrompt(plan, userInput)
-    .pipe(model)
-    .pipe(new StringOutputParser());
-  const draft = await chain.invoke({
-    input: userInput,
-    documents: prepared.documents,
-    memory: prepared.summary,
-  });
+  let draft: string;
+  if (needsBatch && plan && batches.length > 1) {
+    const drafts: string[] = [];
+    for (const batch of batches) {
+      const batchPlan: Pick<AnswerPlan, 'factIds' | 'facts'> = {
+        factIds: batch.map((fact) => fact.factId),
+        facts: batch,
+      };
+      const batchChain = buildRagPrompt(batchPlan, userInput)
+        .pipe(model)
+        .pipe(new StringOutputParser());
+      drafts.push(
+        await batchChain.invoke({
+          input: userInput,
+          documents: prepared.documents,
+          memory: prepared.summary,
+        }),
+      );
+    }
+    logger.log(
+      `[orchestrator] RAG plan overflow: core facts generated in ${drafts.length} batches then merged`,
+    );
+    const mergeChain = buildRagMergePrompt(userInput)
+      .pipe(model)
+      .pipe(new StringOutputParser());
+    draft = await mergeChain.invoke({
+      question: userInput,
+      drafts: drafts
+        .map((content, index) => `### Draft ${index + 1}\n${content}`)
+        .join('\n\n'),
+    });
+  } else {
+    const chain = buildRagPrompt(plan, userInput)
+      .pipe(model)
+      .pipe(new StringOutputParser());
+    draft = await chain.invoke({
+      input: userInput,
+      documents: prepared.documents,
+      memory: prepared.summary,
+    });
+  }
 
   let finalContent = draft;
   let answerPlanMetadata: AnswerPlanTurnMetadata | null = null;

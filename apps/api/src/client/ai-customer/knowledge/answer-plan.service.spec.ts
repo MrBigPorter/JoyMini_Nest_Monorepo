@@ -1,7 +1,10 @@
 import {
   AnswerPlanService,
   buildAnswerPlan,
+  estimateAnswerPlanTokens,
+  packAnswerPlanFacts,
   selectAnswerPlanFacts,
+  splitAnswerPlanFactsByTokenBudget,
   type ActiveFactSetRow,
   type AnswerPlanFact,
 } from './answer-plan.service';
@@ -430,5 +433,223 @@ describe('AnswerPlanService', () => {
     const left = buildAnswerPlan(input);
     const right = buildAnswerPlan(input);
     expect(left).toEqual(right);
+  });
+});
+
+describe('AnswerPlan 容量预算与 core/supporting 装入', () => {
+  const makeFacts = (count: number, sectionPrefix = 'Refund'): AnswerPlanFact[] =>
+    Array.from({ length: count }, (_, i) => ({
+      factId: `f-${i}`,
+      documentId: 'doc-refund',
+      documentVersion: 2,
+      condition: `条件 ${i} ${'甲'.repeat(30)}`,
+      conclusion: `结论 ${i} ${'乙'.repeat(40)}`,
+      sourceChunkId: 'chunk-refund',
+      sourceSectionPath: `${sectionPrefix} > 节 ${i % 3}`,
+      ordinal: i,
+    }));
+
+  const priorities = (
+    entries: Array<[string, 'core' | 'supporting']>,
+  ) => entries.map(([factId, priority]) => ({ factId, priority }));
+
+  it('全部 core 必进计划，supporting 按 token 预算顺序装入，超出的截断', () => {
+    const facts = makeFacts(5);
+    const coreTokens = estimateAnswerPlanTokens([facts[1], facts[3]]);
+    // 预算恰好容得下 core + 第一条 supporting（按候选顺序是 f-0），装不下再下一条。
+    const budget = estimateAnswerPlanTokens([facts[0], facts[1], facts[3]]);
+
+    const packed = packAnswerPlanFacts({
+      candidates: facts,
+      selected: priorities([
+        ['f-0', 'supporting'],
+        ['f-1', 'core'],
+        ['f-2', 'supporting'],
+        ['f-3', 'core'],
+        ['f-4', 'supporting'],
+      ]),
+      planTokenBudget: budget,
+    });
+
+    expect(packed.coreOverflow).toBe(false);
+    expect(packed.facts.map((fact) => fact.factId)).toEqual([
+      'f-0',
+      'f-1',
+      'f-3',
+    ]);
+    expect(packed.droppedSupportingFactIds).toEqual(['f-2', 'f-4']);
+    expect(packed.planTokensUsed).toBe(budget);
+  });
+
+  it('预算允许时 supporting 依候选顺序装入且总 token 不超预算', () => {
+    const facts = makeFacts(3);
+    const full = estimateAnswerPlanTokens(facts);
+    const packed = packAnswerPlanFacts({
+      candidates: facts,
+      selected: priorities([
+        ['f-0', 'core'],
+        ['f-1', 'supporting'],
+        ['f-2', 'supporting'],
+      ]),
+      planTokenBudget: full,
+    });
+
+    expect(packed.facts.map((fact) => fact.factId)).toEqual([
+      'f-0',
+      'f-1',
+      'f-2',
+    ]);
+    expect(packed.planTokensUsed).toBeLessThanOrEqual(full);
+    expect(packed.droppedSupportingFactIds).toEqual([]);
+  });
+
+  it('core 自身超预算时不丢 core，标记 coreOverflow 并丢弃全部 supporting', () => {
+    const facts = makeFacts(4);
+    const coreTokens = estimateAnswerPlanTokens([facts[0], facts[1]]);
+
+    const packed = packAnswerPlanFacts({
+      candidates: facts,
+      selected: priorities([
+        ['f-0', 'core'],
+        ['f-1', 'core'],
+        ['f-2', 'supporting'],
+        ['f-3', 'supporting'],
+      ]),
+      planTokenBudget: coreTokens - 1,
+    });
+
+    expect(packed.coreOverflow).toBe(true);
+    expect(packed.facts.map((fact) => fact.factId)).toEqual(['f-0', 'f-1']);
+    expect(packed.droppedSupportingFactIds).toEqual(['f-2', 'f-3']);
+    expect(packed.planTokensUsed).toBe(coreTokens);
+  });
+
+  it('未给 token 预算时保留全部选中事实（兼容旧调用方）', () => {
+    const facts = makeFacts(3);
+    const packed = packAnswerPlanFacts({
+      candidates: facts,
+      selected: priorities([
+        ['f-0', 'core'],
+        ['f-1', 'supporting'],
+        ['f-2', 'supporting'],
+      ]),
+    });
+
+    expect(packed.facts).toHaveLength(3);
+    expect(packed.coreOverflow).toBe(false);
+    expect(packed.droppedSupportingFactIds).toEqual([]);
+  });
+
+  it('core 超预算按章节/事实切批，每批不超预算且不丢事实', () => {
+    const facts = makeFacts(12);
+    const budget = estimateAnswerPlanTokens(facts.slice(0, 4));
+
+    const batches = splitAnswerPlanFactsByTokenBudget(facts, budget);
+
+    expect(batches.length).toBeGreaterThan(1);
+    expect(
+      batches.flat().map((fact) => fact.factId).sort(),
+    ).toEqual(facts.map((fact) => fact.factId).sort());
+    for (const batch of batches) {
+      expect(estimateAnswerPlanTokens(batch)).toBeLessThanOrEqual(budget);
+    }
+  });
+
+  it('planForQuestion 接收 planTokenBudget：按 core/supporting 装入并记录预算元数据', async () => {
+    const factSet: ActiveFactSetRow = {
+      documentId: 'doc-refund',
+      documentVersion: 2,
+      facts: makeFacts(4).map((fact) => ({
+        factId: fact.factId,
+        condition: fact.condition,
+        conclusion: fact.conclusion,
+        sourceChunkId: fact.sourceChunkId,
+        sourceSectionPath: fact.sourceSectionPath,
+        ordinal: fact.ordinal,
+      })),
+    };
+    const { service } = makeService({ factSets: [factSet] });
+    const facts = makeFacts(4);
+    const budget = estimateAnswerPlanTokens([facts[0], facts[1]]);
+    const filterRelevantFacts = jest.fn(async ({ candidates }: any) => ({
+      ok: true as const,
+      facts: [
+        { ...candidates[0], priority: 'supporting' as const },
+        { ...candidates[1], priority: 'core' as const },
+        { ...candidates[2], priority: 'supporting' as const },
+        { ...candidates[3], priority: 'supporting' as const },
+      ],
+    }));
+
+    const plan = await service.planForQuestion({
+      question: '退款多久到账？',
+      retrievedHits: [
+        {
+          chunkId: 'chunk-refund',
+          documentId: 'doc-refund',
+          resultKind: 'chunk',
+        },
+      ],
+      relevanceFilter: { filterRelevantFacts } as any,
+      planTokenBudget: budget,
+    });
+
+    expect(plan).not.toBeNull();
+    // core 必进；supporting 按候选顺序从 f-0 开始装入，f-2/f-3 被截断。
+    expect(plan!.factIds).toEqual(['f-0', 'f-1']);
+    expect(plan!.budget).toEqual({
+      planTokenBudget: budget,
+      planTokensUsed: budget,
+      droppedSupportingFactIds: ['f-2', 'f-3'],
+      coreOverflow: false,
+    });
+    expect(plan!.budget!.planTokensUsed).toBeLessThanOrEqual(budget);
+  });
+
+  it('core 超出 planTokenBudget 时仍生成计划（不返回 null），supporting 全部不入计划', async () => {
+    const facts = makeFacts(3);
+    const factSet: ActiveFactSetRow = {
+      documentId: 'doc-refund',
+      documentVersion: 2,
+      facts: facts.map((fact) => ({
+        factId: fact.factId,
+        condition: fact.condition,
+        conclusion: fact.conclusion,
+        sourceChunkId: fact.sourceChunkId,
+        sourceSectionPath: fact.sourceSectionPath,
+        ordinal: fact.ordinal,
+      })),
+    };
+    const { service } = makeService({ factSets: [factSet] });
+    const filterRelevantFacts = jest.fn(async ({ candidates }: any) => ({
+      ok: true as const,
+      facts: [
+        { ...candidates[0], priority: 'core' as const },
+        { ...candidates[1], priority: 'core' as const },
+        { ...candidates[2], priority: 'supporting' as const },
+      ],
+    }));
+
+    const plan = await service.planForQuestion({
+      question: '退款多久到账？',
+      retrievedHits: [
+        {
+          chunkId: 'chunk-refund',
+          documentId: 'doc-refund',
+          resultKind: 'chunk',
+        },
+      ],
+      relevanceFilter: { filterRelevantFacts } as any,
+      planTokenBudget: 1,
+    });
+
+    expect(plan).not.toBeNull();
+    expect(plan!.factIds).toEqual(['f-0', 'f-1']);
+    expect(plan!.budget).toMatchObject({
+      planTokenBudget: 1,
+      droppedSupportingFactIds: ['f-2'],
+      coreOverflow: true,
+    });
+    expect(plan!.budget!.planTokensUsed).toBeGreaterThan(1);
   });
 });

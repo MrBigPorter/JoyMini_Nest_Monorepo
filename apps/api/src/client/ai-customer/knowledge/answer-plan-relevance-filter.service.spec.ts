@@ -1,6 +1,5 @@
 import {
   ANSWER_PLAN_FILTER_MAX_CANDIDATES,
-  ANSWER_PLAN_FILTER_MAX_SELECTED,
   AnswerPlanRelevanceFilterService,
   parseAnswerPlanFilterOutput,
   renderAnswerPlanFilterCandidates,
@@ -22,11 +21,11 @@ const CANDIDATES = [
 ];
 
 describe('AnswerPlanRelevanceFilterService', () => {
-  it('候选按章节分组渲染、使用短别名且不暴露内部 factId', () => {
+  it('候选按章节分组渲染、使用章节短别名且不暴露内部 factId', () => {
     const rendered = renderAnswerPlanFilterCandidates(CANDIDATES);
 
-    expect(rendered).toContain('## Section: Refund > Timing');
-    expect(rendered).toContain('## Section: Refund > Fees');
+    expect(rendered).toContain('## [S1] Section: Refund > Timing');
+    expect(rendered).toContain('## [S2] Section: Refund > Fees');
     expect(rendered).toContain('[F1] Condition: 退款审核通过后');
     expect(rendered).toContain('Conclusion: 1-3 个工作日原路退回');
     expect(rendered).toContain('[F2]');
@@ -34,40 +33,73 @@ describe('AnswerPlanRelevanceFilterService', () => {
     expect(rendered).not.toContain('fact-fee');
   });
 
-  it('解析短别名与真实 factId，并按候选顺序返回', () => {
+  it('解析 core/supporting 章节短别名，选中章节内全部事实并按候选顺序返回', () => {
+    const candidates = [
+      {
+        factId: 'fact-timing',
+        condition: '退款审核通过后',
+        conclusion: '1-3 个工作日原路退回',
+        sourceSectionPath: 'Refund > Timing',
+      },
+      {
+        factId: 'fact-timing-alt',
+        condition: '节假日退款',
+        conclusion: '顺延到工作日',
+        sourceSectionPath: 'Refund > Timing',
+      },
+      {
+        factId: 'fact-fee',
+        condition: '银行转账退款',
+        conclusion: '手续费为 0',
+        sourceSectionPath: 'Refund > Fees',
+      },
+    ];
+
     expect(
       parseAnswerPlanFilterOutput(
-        '```json\n{"selected":["F2","F1"]}\n```',
-        CANDIDATES,
+        '```json\n{"core":["S2"],"supporting":["S1"]}\n```',
+        candidates,
       ),
     ).toEqual({
       ok: true,
-      factIds: ['fact-timing', 'fact-fee'],
+      factIds: ['fact-timing', 'fact-timing-alt', 'fact-fee'],
+      coreFactIds: ['fact-fee'],
+      supportingFactIds: ['fact-timing', 'fact-timing-alt'],
     });
     expect(
       parseAnswerPlanFilterOutput(
-        JSON.stringify({ selected: ['fact-fee'] }),
-        CANDIDATES,
+        JSON.stringify({ core: ['S1'], supporting: [] }),
+        candidates,
       ),
     ).toEqual({
       ok: true,
-      factIds: ['fact-fee'],
+      factIds: ['fact-timing', 'fact-timing-alt'],
+      coreFactIds: ['fact-timing', 'fact-timing-alt'],
+      supportingFactIds: [],
     });
   });
 
-  it('空选择合法但由服务降级；未知、重复与畸形输出可重试', () => {
-    expect(parseAnswerPlanFilterOutput('{"selected":[]}', CANDIDATES)).toEqual({
+  it('空选择合法但由服务降级；未知、重复、缺失字段与畸形输出可重试', () => {
+    expect(
+      parseAnswerPlanFilterOutput('{"core":[],"supporting":[]}', CANDIDATES),
+    ).toEqual({
       ok: true,
       factIds: [],
+      coreFactIds: [],
+      supportingFactIds: [],
     });
 
     for (const raw of [
       'not json',
       '[]',
-      '{"selected":"F1"}',
-      '{"selected":["F3"]}',
-      '{"selected":["F1","fact-timing"]}',
-      '{"selected":[1]}',
+      '{"core":"S1","supporting":[]}',
+      '{"core":["S1"]}',
+      '{"core":[],"supporting":"S2"}',
+      '{"core":["S3"],"supporting":[]}',
+      '{"core":["S1","S1"],"supporting":[]}',
+      '{"core":["S1"],"supporting":["S1"]}',
+      '{"core":[1],"supporting":[]}',
+      '{"sections":["S1"]}',
     ]) {
       const parsed = parseAnswerPlanFilterOutput(raw, CANDIDATES);
       expect(parsed.ok).toBe(false);
@@ -75,29 +107,30 @@ describe('AnswerPlanRelevanceFilterService', () => {
     }
   });
 
-  it('选中数量超过上限不可重试并返回失败', () => {
+  it('选中章节事实数超过 40 条仍成功，不再按条数拒绝', () => {
     const candidates = Array.from({ length: 41 }, (_, i) => ({
       factId: `f-${i}`,
       condition: `c-${i}`,
       conclusion: `k-${i}`,
       sourceSectionPath: null,
     }));
-    const selected = candidates.map((_, i) => `F${i + 1}`);
     const parsed = parseAnswerPlanFilterOutput(
-      JSON.stringify({ selected }),
+      JSON.stringify({ core: ['S1'], supporting: [] }),
       candidates,
     );
 
     expect(parsed).toEqual({
-      ok: false,
-      reason: `selected facts exceed limit (41 > ${ANSWER_PLAN_FILTER_MAX_SELECTED})`,
-      retryable: false,
+      ok: true,
+      factIds: candidates.map((fact) => fact.factId),
+      coreFactIds: candidates.map((fact) => fact.factId),
+      supportingFactIds: [],
     });
   });
 
-  it('成功筛选只把问题与候选事实交给模型，并返回候选子集', async () => {
+  it('成功筛选只把问题与候选事实交给模型，并返回带优先级的选中事实子集', async () => {
     const runModel = jest.fn(
-      async (_input: any): Promise<string> => '{"selected":["F2"]}',
+      async (_input: any): Promise<string> =>
+        '{"core":["S2"],"supporting":["S1"]}',
     );
     const service = new AnswerPlanRelevanceFilterService({} as any, {
       runModel,
@@ -117,27 +150,62 @@ describe('AnswerPlanRelevanceFilterService', () => {
       ok: true,
       facts: [
         {
+          factId: 'fact-timing',
+          condition: '退款审核通过后',
+          conclusion: '1-3 个工作日原路退回',
+          sourceSectionPath: 'Refund > Timing',
+          priority: 'supporting',
+        },
+        {
           factId: 'fact-fee',
           condition: '银行转账退款',
           conclusion: '手续费为 0',
           sourceSectionPath: 'Refund > Fees',
+          priority: 'core',
         },
       ],
     });
     expect(runModel).toHaveBeenCalledTimes(1);
     const input = runModel.mock.calls[0][0];
     expect(input.question).toBe('退款手续费多少？');
-    expect(input.candidateFacts).toContain('[F2]');
+    expect(input.candidateFacts).toContain('[S2] Section: Refund > Fees');
     expect(input.candidateFacts).not.toContain('expectedAnswer');
     expect(input.candidateFacts).not.toContain('requiredFacts');
     expect(input.retryDirective).toBe('');
+  });
+
+  it('模型返回 41 条事实仍成功，不再降级为 too_many_selected', async () => {
+    const candidates = Array.from({ length: 41 }, (_, i) => ({
+      factId: `f-${i}`,
+      condition: `c-${i}`,
+      conclusion: `k-${i}`,
+      sourceSectionPath: null,
+    }));
+    const runModel = jest.fn(async () =>
+      JSON.stringify({ core: ['S1'], supporting: [] }),
+    );
+    const service = new AnswerPlanRelevanceFilterService({} as any, {
+      runModel,
+    });
+
+    const result = await service.filterRelevantFacts({
+      question: '退款多久到账？',
+      candidates,
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.facts).toHaveLength(41);
+      expect(result.facts.every((fact) => fact.priority === 'core')).toBe(true);
+    }
+    expect(runModel).toHaveBeenCalledTimes(1);
   });
 
   it('畸形输出最多重试一次，第二次合法即成功', async () => {
     const runModel = jest
       .fn()
       .mockResolvedValueOnce('not json')
-      .mockResolvedValueOnce('{"selected":["F1"]}');
+      .mockResolvedValueOnce('{"core":["S1"],"supporting":[]}');
     const service = new AnswerPlanRelevanceFilterService({} as any, {
       runModel,
     });
@@ -170,8 +238,8 @@ describe('AnswerPlanRelevanceFilterService', () => {
   it('首次空选择带提示重试一次，第二次合法即成功', async () => {
     const runModel = jest
       .fn()
-      .mockResolvedValueOnce('{"selected":[]}')
-      .mockResolvedValueOnce('{"selected":["F2"]}');
+      .mockResolvedValueOnce('{"core":[],"supporting":[]}')
+      .mockResolvedValueOnce('{"core":["S2"],"supporting":[]}');
     const service = new AnswerPlanRelevanceFilterService({} as any, {
       runModel,
     });
@@ -185,12 +253,12 @@ describe('AnswerPlanRelevanceFilterService', () => {
     expect(runModel).toHaveBeenCalledTimes(2);
     expect(runModel.mock.calls[0][0].retryDirective).toBe('');
     expect(runModel.mock.calls[1][0].retryDirective).toContain(
-      'selected no facts',
+      'selected no sections',
     );
   });
 
   it('连续两次空选择才降级，不注入全量候选', async () => {
-    const runModel = jest.fn(async () => '{"selected":[]}');
+    const runModel = jest.fn(async () => '{"core":[],"supporting":[]}');
     const service = new AnswerPlanRelevanceFilterService({} as any, {
       runModel,
     });
@@ -230,7 +298,7 @@ describe('AnswerPlanRelevanceFilterService', () => {
   });
 
   it('候选数超过上限时不调用模型', async () => {
-    const runModel = jest.fn(async () => '{"selected":["F1"]}');
+    const runModel = jest.fn(async () => '{"core":["S1"],"supporting":[]}');
     const service = new AnswerPlanRelevanceFilterService({} as any, {
       runModel,
     });
@@ -251,30 +319,5 @@ describe('AnswerPlanRelevanceFilterService', () => {
 
     expect(result).toEqual({ ok: false, reason: 'too_many_candidates' });
     expect(runModel).not.toHaveBeenCalled();
-  });
-
-  it('超过选中上限直接返回 too_many_selected 且不重试', async () => {
-    const candidates = Array.from({ length: 41 }, (_, i) => ({
-      factId: `f-${i}`,
-      condition: `c-${i}`,
-      conclusion: `k-${i}`,
-      sourceSectionPath: null,
-    }));
-    const runModel = jest.fn(async () =>
-      JSON.stringify({
-        selected: candidates.map((_, i) => `F${i + 1}`),
-      }),
-    );
-    const service = new AnswerPlanRelevanceFilterService({} as any, {
-      runModel,
-    });
-
-    const result = await service.filterRelevantFacts({
-      question: '退款多久到账？',
-      candidates,
-    });
-
-    expect(result).toEqual({ ok: false, reason: 'too_many_selected' });
-    expect(runModel).toHaveBeenCalledTimes(1);
   });
 });
