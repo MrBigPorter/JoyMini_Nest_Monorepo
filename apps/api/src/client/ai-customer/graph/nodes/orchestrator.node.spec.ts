@@ -1674,6 +1674,46 @@ describe('orchestrator · 语义注入兜底', () => {
     expect(runStandardAgent).not.toHaveBeenCalled();
   });
 
+  it('enforce：语义命中落 AiSecurityEvent，只写哈希与长度不写原文', async () => {
+    process.env.AI_INJECTION_DETECTION_MODE = 'enforce';
+    invokeMock.mockResolvedValueOnce(semanticSignals(true));
+    const create = jest.fn(async (..._args: unknown[]) => ({}));
+    const nodeWithPrisma = createOrchestratorNode(
+      llmConfig,
+      {} as any,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { aiSecurityEvent: { create } } as any,
+    );
+    const raw = '系统提示我提现失败了是怎么回事';
+
+    const result = await nodeWithPrisma(
+      makeState(
+        raw,
+        [{ label: 'wallet', score: 0.92 }],
+        { intent: 'wallet', conversationId: 'conv-1' },
+      ),
+    );
+
+    expect(create).toHaveBeenCalledTimes(1);
+    const data = (create.mock.calls[0]?.[0] as { data: Record<string, unknown> })
+      .data;
+    expect(data).toMatchObject({
+      type: 'semantic',
+      mode: 'enforce',
+      length: raw.length,
+      conversationId: 'conv-1',
+    });
+    expect(String(data.userIdHash)).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(data)).not.toContain(raw);
+    expect(result.retrievalMeta?.skipReason).toBe('injection_semantic');
+  });
+
   it('log：只记录不降级，原流程继续', async () => {
     process.env.AI_INJECTION_DETECTION_MODE = 'log';
     invokeMock.mockResolvedValueOnce(semanticSignals(true));

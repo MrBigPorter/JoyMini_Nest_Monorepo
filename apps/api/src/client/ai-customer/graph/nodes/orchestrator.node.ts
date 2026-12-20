@@ -33,6 +33,8 @@ import {
 import { StringOutputParser } from '@langchain/core/output_parsers';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
 import { Logger } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { PrismaService } from '@api/common/prisma/prisma.service';
 import {
   AgentState,
   DebugAgentExecution,
@@ -266,6 +268,8 @@ export const createOrchestratorNode =
     coverageGateService?: CoverageGateService,
     /** 候选事实问题相关性筛选器；仅当答案事实契约开关开启时注入 */
     answerPlanRelevanceFilter?: AnswerPlanRelevanceFilter,
+    /** 用于语义注入命中落 AiSecurityEvent（失败不阻断回答） */
+    prismaService?: PrismaService,
   ) =>
   async (state: typeof AgentState.State): Promise<OrchestratorStateUpdate> => {
     // 意图决策耗时从这里开始算（#89 FR-3：进入节点 → 决策完成）
@@ -438,6 +442,24 @@ export const createOrchestratorNode =
       logger.warn(
         `[orchestrator] semantic injection detected: mode=${injectionMode}, length=${userInput.length}`,
       );
+      // 与正则路径观测对齐：异步落库，失败不阻断回答；不存原文。
+      void prismaService?.aiSecurityEvent
+        .create({
+          data: {
+            type: 'semantic',
+            mode: injectionMode,
+            length: userInput.length,
+            conversationId: state.conversationId || null,
+            userIdHash: state.userId
+              ? createHash('sha256').update(state.userId).digest('hex')
+              : null,
+          },
+        })
+        .catch((err: any) =>
+          logger.warn(
+            `[orchestrator] semantic injection persist failed: ${err?.message ?? err}`,
+          ),
+        );
       if (injectionMode === 'enforce') {
         emitStage('intent', {
           intent: 'general',

@@ -186,6 +186,7 @@ export function buildCustomerGraph(
         answerPlanService,
         coverageGateService,
         answerPlanRelevanceFilter,
+        prismaService,
       ),
     )
 
