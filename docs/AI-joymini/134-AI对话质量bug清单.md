@@ -2,7 +2,7 @@
 
 > **归档说明**（2026-12-17）：本文为 2026-12-14 冻结验收清单（判官 v5 / metric v4），已完成归档，只读保留、不再更新；旧口径结果不与现行 metric 5 基线直接比较。现行唯一全局测试文档见 [131-AI测试标准.md](./131-AI测试标准.md)；经验复盘见 [133-AI对话链路badcase复盘.md](./133-AI对话链路badcase复盘.md)。
 >
-> **状态补充（2026-12-19，不改历史正文）**：AIQ-001 的 KB 文案已对齐（`product-authenticity` 改为引用 `platform-rules` 处罚阶梯，归档 `kb-policy-consistency`），§13.2 `r77` 已翻通过，剩业务确认与 `r40`/`r43` 复跑；AIQ-002 已由 `promotion-pricing-policy` + `kb-policy-consistency` 收敛为唯一 canonical 口径；AIQ-014 已被 `answer-scope-fact-contract`（判官输入 v8 + `requiredFacts` + `correctness-v4`，不再比对 `EXPECTED_ANSWER`）取代。正文中「待业务拍板/待决策」状态与 §12 阶段 4 勾选保留为 2026-12-16 快照。
+> **状态补充（2026-12-20，不改历史正文）**：AIQ-001 的 KB 文案已对齐（`product-authenticity` 改为引用 `platform-rules` 处罚阶梯，归档 `kb-policy-consistency`），`r40`/`r43`/`r77` 于 2026-12-20 连续 3 轮 `platform-rules` 子集复跑全部 `complete×3`（每轮 9/9 完成，报告 `20261220-163631` / `163657` / `163713`），只剩业务最终确认处罚口径；AIQ-002 已由 `promotion-pricing-policy` + `kb-policy-consistency` 收敛为唯一 canonical 口径；AIQ-014 已被 `answer-scope-fact-contract`（判官输入 v8 + `requiredFacts` + `correctness-v4`，不再比对 `EXPECTED_ANSWER`）取代。正文中「待业务拍板/待决策」状态与 §12 阶段 4 勾选保留为 2026-12-16 快照。
 
 > 建立：2026-12-14｜状态：冻结验收完成（结论：不放行；冻结 commit `c6f6baaf`，3 次 full 见 §十一；翻转题记 `flaky`，稳定失败与待决策项见 §十一）
 > 数据来源：本地全量 e2e 五轮（初检两轮 + 冻结三轮）
@@ -54,7 +54,7 @@
 - **根因**：内容层，不是生成层。两份文档各写一套处罚阶梯，没有单一真源。
 - **修复方向**：业务确认口径后，删除/改写其中一份并交叉引用；同时在 golden 标注更新。
 - **验收**：同 3 条复跑，答案与唯一真源一致；两文档不再出现同一处罚的两种说法。
-- **状态**：**待业务拍板**。冻结三轮 r40/r43/r77 均稳定失败（`fail,fail,fail`），确认是内容冲突而非偶发。**（2026-12-19 更新：KB 文案已改为引用 `platform-rules` 处罚阶梯，§13.2 `r77` 已翻通过 0.9×3；剩业务确认与 `r40`/`r43` 复跑）**
+- **状态**：**待业务最终确认**。冻结三轮 r40/r43/r77 均稳定失败（`fail,fail,fail`），确认是内容冲突而非偶发。**（2026-12-19 更新：KB 文案已改为引用 `platform-rules` 处罚阶梯，§13.2 `r77` 已翻通过 0.9×3）** **（2026-12-20 更新：`r40`/`r43`/`r77` 连续 3 轮 `platform-rules` 子集复跑全部 `complete×3`（每轮 9/9 完成、0 跳过、0 异常；报告 `20261220-163631` / `163657` / `163713`，run `cmxvldqfv00k5rr3z2xb4yvtq` / `cmxvleasv00sgrr3zmofrd9zs` / `cmxvlend8010srr3z1i0q6poy`；仅定向诊断、未登记基线）；KB 对齐与回归复跑已完成，只剩业务最终确认处罚口径）**
 
 ### AIQ-002 优惠券叠加：两份知识库文档口径不一致
 
@@ -468,6 +468,7 @@
 
 - [x] AIQ-001 假货处罚：确定 `product-authenticity` 与 `platform-rules` 唯一真源，改知识库与 golden
   - 2026-12-19 状态：KB 已改为引用 `platform-rules` 处罚阶梯（归档 `kb-policy-consistency`）；golden/全量复跑 `r40`/`r43` 与业务最终确认仍待补
+  - 2026-12-20 状态：`r40`/`r43`/`r77` 连续 3 轮 `platform-rules` 子集复跑全部 `complete×3`（每轮 9/9，报告 `20261220-163631` / `163657` / `163713`）；只剩业务最终确认处罚口径
 - [x] AIQ-002 优惠券叠加：确定 `promotion-rules`（never）与 `coupon-rules`（most）口径，改知识库与 golden
   - 2026-12-19 状态：已由 `promotion-pricing-policy` + `kb-policy-consistency` 收敛并归档
 - [x] AIQ-014：决定补细 `rz22` 期望答案，还是允许 v5 correctness 读引用来源
