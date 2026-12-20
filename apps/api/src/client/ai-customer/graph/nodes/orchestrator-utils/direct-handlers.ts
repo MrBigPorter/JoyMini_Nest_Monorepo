@@ -57,6 +57,44 @@ import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 import { Logger } from '@nestjs/common';
 
 const GENERAL_CHAT_HISTORY_TOKEN_BUDGET = 3_000;
+// 核心事实分批生成的并发上限：批量多时缩短耗时，但避免一次放大模型请求。
+const RAG_PLAN_BATCH_CONCURRENCY = 3;
+
+/**
+ * 有界并发执行并按输入下标返回结果，保证合并顺序不随完成先后变化。
+ * 任一任务失败后不再派发新任务，等待已启动任务收尾后抛出首个错误。
+ */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let failed = false;
+  let firstError: unknown;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  const runners = Array.from({ length: workerCount }, async () => {
+    while (!failed) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      try {
+        results[index] = await worker(items[index], index);
+      } catch (err) {
+        if (!failed) {
+          failed = true;
+          firstError = err;
+        }
+        return;
+      }
+    }
+  });
+  await Promise.all(runners);
+  if (failed) throw firstError;
+  return results;
+}
 
 /**
  * 闲聊路径的文本段组装：记忆、结构化摘要、最近历史分别估算，超段预算才截断。
@@ -657,10 +695,7 @@ export function prepareRagContext(
   const turnBudget =
     options?.turnTokenBudget !== undefined
       ? Math.max(0, Math.floor(options.turnTokenBudget))
-      : Math.max(
-          profile.segmentBudgets.turn,
-          effectiveBudget - nonTurnTokens,
-        );
+      : Math.max(profile.segmentBudgets.turn, effectiveBudget - nonTurnTokens);
   const built = buildRagDocumentsDetailed(results, versionNotice, turnBudget);
   const fitted = fitTextSegments({
     path: 'rag',
@@ -798,10 +833,7 @@ export async function generateKnowledgeAnswer(
       promptName: 'rag-fallback',
     };
   }
-  const taskContent = formatContextSummary(
-    contextState,
-    state.pendingConfirm,
-  );
+  const taskContent = formatContextSummary(contextState, state.pendingConfirm);
   const nonTurnTokens = estimateRagNonTurnTokens({
     taskContent,
     memoryContent: state.userMemory ?? '',
@@ -811,12 +843,7 @@ export async function generateKnowledgeAnswer(
     userInput,
     nonTurnTokens,
   });
-  let prepared = prepareRagContext(
-    state,
-    results,
-    versionNotice,
-    contextState,
-  );
+  let prepared = prepareRagContext(state, results, versionNotice, contextState);
 
   // 运行时计划：优先使用调用方显式传入的计划；否则在注入 Planner 时按本轮
   // 检索命中生成。Planner 失败/无 ready 事实集 → 无计划，沿用旧 RAG_PROMPT。
@@ -879,23 +906,24 @@ export async function generateKnowledgeAnswer(
   const model = createLlmFromConfig(llmConfig, { temperature: 0 });
   let draft: string;
   if (needsBatch && plan && batches.length > 1) {
-    const drafts: string[] = [];
-    for (const batch of batches) {
-      const batchPlan: Pick<AnswerPlan, 'factIds' | 'facts'> = {
-        factIds: batch.map((fact) => fact.factId),
-        facts: batch,
-      };
-      const batchChain = buildRagPrompt(batchPlan, userInput)
-        .pipe(model)
-        .pipe(new StringOutputParser());
-      drafts.push(
-        await batchChain.invoke({
+    const drafts = await mapWithConcurrency(
+      batches,
+      RAG_PLAN_BATCH_CONCURRENCY,
+      async (batch) => {
+        const batchPlan: Pick<AnswerPlan, 'factIds' | 'facts'> = {
+          factIds: batch.map((fact) => fact.factId),
+          facts: batch,
+        };
+        const batchChain = buildRagPrompt(batchPlan, userInput)
+          .pipe(model)
+          .pipe(new StringOutputParser());
+        return batchChain.invoke({
           input: userInput,
           documents: prepared.documents,
           memory: prepared.summary,
-        }),
-      );
-    }
+        });
+      },
+    );
     logger.log(
       `[orchestrator] RAG plan overflow: core facts generated in ${drafts.length} batches then merged`,
     );

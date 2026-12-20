@@ -782,6 +782,71 @@ describe('handleRagQuery · 计划容量预算与 core 溢出分批', () => {
     expect(result.answerPlan?.planId).toBe('plan-overflow');
   });
 
+  it('core 溢出分批并发有上限，草稿按批次顺序合并', async () => {
+    const facts = makeFacts(40);
+    const plan = {
+      planId: 'plan-overflow-parallel',
+      questionFingerprint: 'fp-overflow-parallel',
+      knowledgeVersionId: 'kv-1',
+      factIds: facts.map((fact) => fact.factId),
+      facts,
+      budget: {
+        planTokenBudget: 600,
+        planTokensUsed: 99999,
+        droppedSupportingFactIds: [],
+        coreOverflow: true,
+      },
+    };
+    const answerPlanService = {
+      planForQuestion: jest.fn(async () => plan),
+    };
+    const gate = makeGate(plan.factIds, '合并后的完整回答');
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let dispatchIndex = 0;
+    let mergePromptText = '';
+    invokeMock.mockImplementation(async (input: any) => {
+      const promptText = JSON.stringify(input ?? '');
+      if (promptText.includes('Draft Answers')) {
+        mergePromptText = promptText;
+        return { content: '合并后的完整回答' };
+      }
+      const dispatch = dispatchIndex;
+      dispatchIndex += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        // 先派发的批次更慢完成，验证合并顺序仍按批次下标而不是完成顺序。
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.max(0, 60 - dispatch * 15)),
+        );
+        return { content: `草稿:${dispatch}` };
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    await handleRagQuery(
+      state(),
+      {} as any,
+      { retrieve: jest.fn(async () => [chunk]) } as any,
+      null,
+      {
+        prefetchedResults: [chunk],
+        answerPlanService: answerPlanService as any,
+        coverageGateService: gate,
+      },
+    );
+
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(3);
+    const draftMarkers = [
+      ...mergePromptText.matchAll(/### Draft (\d+)\\n草稿:(\d+)/g),
+    ].map((match) => Number(match[2]));
+    expect(draftMarkers.length).toBeGreaterThan(3);
+    expect(draftMarkers).toEqual(draftMarkers.map((_, index) => index));
+  });
+
   it('计划能装下时不分批、不合并，照常单次生成', async () => {
     const facts = makeFacts(2);
     const plan = {
