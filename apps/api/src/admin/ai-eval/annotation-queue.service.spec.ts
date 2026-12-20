@@ -538,6 +538,75 @@ describe('AnnotationQueueService · 标签合并与落库', () => {
     expect(row.status).toBe('pending');
   });
 
+  it('显式撤销标注：删除该行并按删除动作写审计', async () => {
+    const record = (service as any).auditLog.record as jest.Mock;
+    prisma.conversation.findUnique.mockResolvedValue(
+      productionConversation('conv-1'),
+    );
+    prisma.chatMessage.findMany.mockResolvedValue(demoTurns('conv-1'));
+    prisma.aiEvalAnnotation.findUnique.mockResolvedValue(
+      annotationRow({ correctness: 'solved' }),
+    );
+
+    const row = await service.revoke('admin-1', 'conv-1', 1);
+
+    expect(prisma.aiEvalAnnotation.delete).toHaveBeenCalledWith({
+      where: {
+        targetType_conversationId_turn_labelerId: {
+          targetType: 'conversation',
+          conversationId: 'conv-1',
+          turn: 1,
+          labelerId: 'admin-1',
+        },
+      },
+    });
+    expect(prisma.aiEvalAnnotation.upsert).not.toHaveBeenCalled();
+    expect(row).toMatchObject({
+      caseId: 'conv-1',
+      turn: 1,
+      status: 'pending',
+      labels: { correctness: null, comment: '' },
+    });
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        module: 'ai-eval',
+        action: 'annotation-delete',
+        target: 'conv-1#1',
+        from: 'correctness=solved',
+        to: 'correctness=-',
+        actorId: 'admin-1',
+      }),
+    );
+  });
+
+  it('撤销不存在的标注幂等返回待标注行，不写审计', async () => {
+    const record = (service as any).auditLog.record as jest.Mock;
+    prisma.conversation.findUnique.mockResolvedValue(
+      productionConversation('conv-1'),
+    );
+    prisma.chatMessage.findMany.mockResolvedValue(demoTurns('conv-1'));
+    prisma.aiEvalAnnotation.findUnique.mockResolvedValue(null);
+
+    const row = await service.revoke('admin-1', 'conv-1', 1);
+
+    expect(row).toMatchObject({
+      caseId: 'conv-1',
+      turn: 1,
+      status: 'pending',
+      labels: { correctness: null, comment: '' },
+    });
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('撤销前校验会话轮次存在，不存在时 404 且不删库', async () => {
+    prisma.conversation.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.revoke('admin-1', 'missing', 1),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.aiEvalAnnotation.delete).not.toHaveBeenCalled();
+  });
+
   it('保存写一条审计，记录目标与 from/to', async () => {
     const record = (service as any).auditLog.record as jest.Mock;
     prisma.conversation.findUnique.mockResolvedValue(

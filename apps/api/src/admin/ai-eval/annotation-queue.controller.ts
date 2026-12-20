@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseIntPipe,
@@ -74,10 +75,7 @@ export class AnnotationQueueController {
     risk: 'high',
   })
   @ApiOperation({ summary: '将会话轮次提升为校准样本' })
-  promote(
-    @CurrentUserId() adminId: string,
-    @Body() dto: PromoteAnnotationDto,
-  ) {
+  promote(@CurrentUserId() adminId: string, @Body() dto: PromoteAnnotationDto) {
     return this.service.promoteConversationTurn(adminId, {
       conversationId: dto.conversationId,
       turn: dto.turn,
@@ -109,5 +107,21 @@ export class AnnotationQueueController {
       },
       { guidelineVersion: dto.guidelineVersion },
     );
+  }
+
+  @Delete(':caseId/:turn')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.EVAL,
+    action: AUDIT_ACTION.ANNOTATION_DELETE,
+    targetParam: 'caseId',
+  })
+  @ApiOperation({ summary: '删除当前管理员的一条人工标注（撤销）' })
+  remove(
+    @CurrentUserId() adminId: string,
+    @Param('caseId') caseId: string,
+    @Param('turn', ParseIntPipe) turn: number,
+  ) {
+    return this.service.revoke(adminId, caseId, turn);
   }
 }

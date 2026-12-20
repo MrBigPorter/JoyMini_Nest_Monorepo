@@ -816,7 +816,7 @@ export class AnnotationQueueService {
     target: AnnotationTarget,
     turn: number,
     labelerId: string,
-    audit: { actorId: string },
+    audit: { actorId: string; action?: string },
   ) {
     const where = this.whereOf(target, turn, labelerId);
     const previous = await this.prisma.aiEvalAnnotation.findUnique({
@@ -830,7 +830,7 @@ export class AnnotationQueueService {
     if (previous) {
       await this.auditLog.record({
         module: AUDIT_MODULE.EVAL,
-        action: AUDIT_ACTION.ANNOTATION_SAVE,
+        action: audit.action ?? AUDIT_ACTION.ANNOTATION_SAVE,
         target: this.targetLabel(target, turn),
         from: `correctness=${previous.correctness ?? '-'}`,
         to: 'correctness=-',
@@ -841,6 +841,36 @@ export class AnnotationQueueService {
     return previous
       ? { ...previous, correctness: null, comment: '', updatedAt: new Date() }
       : null;
+  }
+
+  /**
+   * 显式撤销标注：删除当前管理员在该轮次的行，幂等返回待标注行。
+   * 与 PATCH 清空标签共用删除语义，但审计动作单列 annotation-delete。
+   */
+  async revoke(
+    adminId: string,
+    conversationId: string,
+    turn: number,
+  ): Promise<AnnotationRow> {
+    const sample = await this.findProductionTurn(conversationId, turn);
+    if (!sample) throw new NotFoundException('Annotation row not found');
+
+    const target: AnnotationTarget = {
+      targetType: 'conversation',
+      conversationId,
+    };
+    const saved = (await this.revokeAnnotation(target, turn, adminId, {
+      actorId: adminId,
+      action: AUDIT_ACTION.ANNOTATION_DELETE,
+    })) ?? {
+      correctness: null,
+      comment: '',
+      confidence: null,
+      guidelineVersion: ANNOTATION_GUIDELINE_VERSION,
+      updatedAt: new Date(),
+    };
+
+    return this.rowFromSave(adminId, sample, saved);
   }
 
   /** 保存一律写会话作用域；工作表不再参与写入。 */
