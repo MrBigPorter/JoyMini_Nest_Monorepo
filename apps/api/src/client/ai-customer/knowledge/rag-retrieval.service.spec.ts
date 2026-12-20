@@ -2762,6 +2762,75 @@ describe('RagRetrievalService 长文档章节扩展', () => {
     ]);
   });
 
+  it('语义扩选复用召回阶段的查询向量：原问句只生成一次 embedding', async () => {
+    const { service, aiService, prisma } = build({
+      chunks: [
+        chunk('c1', 0.9, {
+          sectionId: 's1',
+          sectionIndex: 0,
+          headingPath: '订单 > 收到错误商品',
+        }),
+      ],
+      sections: [section('s1', 0, '收到错误商品', '错货处理流程')],
+      semanticRows: [
+        semanticRow('s2', 1, '退款时效', '退货审核 24 小时内完成', 0.7),
+      ],
+    });
+    // 走真实 vectorSearch，验证召回阶段生成的查询向量被语义扩选复用。
+    (service as any).vectorSearch.mockRestore();
+    prisma.$queryRawUnsafe.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM document_chunks')) {
+        return [
+          {
+            chunk_id: 'c-c1',
+            chunk_index: 0,
+            content: 'content-c1',
+            section_id: 's1',
+            section_index: 0,
+            heading_path: '订单 > 收到错误商品',
+            char_start: 0,
+            char_end: 10,
+            document_id: 'doc-a',
+            title: '订单问题',
+            domain: 'order',
+            doc_id: 'doc-a',
+            keywords: [],
+            priority: 'P0',
+            content_type: 'policy',
+            similarity: 0.9,
+          },
+        ];
+      }
+      if (sql.includes('FROM document_sections')) {
+        return [
+          {
+            id: 's2',
+            document_id: 'doc-a',
+            section_index: 1,
+            heading_path: '订单 > 退款时效',
+            title: '退款时效',
+            content: '退货审核 24 小时内完成',
+            similarity: 0.7,
+          },
+        ];
+      }
+      return [];
+    });
+
+    const { results } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+      useRerank: false,
+      queryVariants: ['refund timing'],
+    });
+
+    // 原问句与变体各生成一次向量；语义扩选复用原问句向量，不发起第三次远程调用。
+    expect(aiService.generateEmbedding).toHaveBeenCalledTimes(2);
+    expect(
+      aiService.generateEmbedding.mock.calls.map((call: any[]) => call[0]),
+    ).toEqual(['退款时效', 'refund timing']);
+    expect(results[0].content).toContain('### 退款时效');
+  });
+
   it('语义扩选：命中整节与补入章节合并进入 includedSections', async () => {
     const { service } = build({
       chunks: [

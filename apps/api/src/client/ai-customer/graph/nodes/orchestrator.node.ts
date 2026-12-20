@@ -1443,7 +1443,7 @@ export const createOrchestratorNode =
     //   1. 强制检索（业务意图 + 信息类问题）：追加到输出，与工具事实并存
     //   2. 旧知识兜底（所有 Agent 都说不在范围）：替换输出
     let finalOutputs = agentOutputs;
-    // 有界等待：检索比 Agent 慢时最多等 2500ms，超时按「0 候选」继续。
+    // 有界等待：检索比 Agent 慢时按 readPrefetchWaitMs() 预算（默认 3500ms）等待，超时按「0 候选」继续。
     // 否则工具类问题会被检索/改写拖成串行，p95 超预算（见 await-with-timeout.ts）。
     const prefetched = ragPrefetch
       ? await awaitWithTimeout<RetrievedChunk[]>(

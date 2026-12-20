@@ -339,6 +339,9 @@ export interface RetrievalOptions {
   queryVariants?: string[];
 }
 
+/** 同轮检索内共享的查询向量解析器（按问句复用远程 embedding）。 */
+type QueryEmbedder = (query: string) => Promise<number[] | null>;
+
 /** 把原问句与变体合成去重后的检索问句列表；空值忽略。 */
 export function buildQueryList(query: string, variants?: string[]): string[] {
   const seen = new Set<string>();
@@ -534,13 +537,29 @@ export class RagRetrievalService {
     const tokensByQuery = queryList.map((q) => this.tokenize(q));
     const tokens = Array.from(new Set(tokensByQuery.flat()));
 
+    // 同一次检索内按问句复用查询向量：向量召回先算一次，后面的语义章节
+    // 扩选直接复用同一向量，避免对原问句再发起一次远程 embedding 往返。
+    const embeddingCache = new Map<string, Promise<number[] | null>>();
+    const embedQuery: QueryEmbedder = (text) => {
+      const key = text.trim();
+      const cached = embeddingCache.get(key);
+      if (cached) return cached;
+      const pending = this.aiService.generateEmbedding(text, {
+        task: 'retrieval.query',
+      });
+      embeddingCache.set(key, pending);
+      return pending;
+    };
+
     // 两层并发跑完所有问法，再在层内合并：不同问法的分数量纲相同
     // （同一模型/同一索引），取最高分不会把两套分数混在一起。
     const [vectorResults, rawMeiliResults, chunkResults, docResults] =
       await Promise.all([
         // -------------------- Layer 1: pgvector 语义检索 --------------------
         Promise.all(
-          queryList.map((q) => this.vectorSearch(q, domain, collectK)),
+          queryList.map((q) =>
+            this.vectorSearch(q, domain, collectK, embedQuery),
+          ),
         ).then(mergeChunksByChunkId),
         // -------------------- Layer 2: Meilisearch BM25 全文检索 --------------------
         // 问句先搜归一化串（`ano ang rules ng platform` → `rules platform`；
@@ -738,6 +757,7 @@ export class RagRetrievalService {
       query,
       merged,
       queryVariants,
+      embedQuery,
     );
     merged = expansion.results;
     const gateThreshold = gate.lexicalMinScore;
@@ -1042,6 +1062,7 @@ export class RagRetrievalService {
     query: string,
     documents: RetrievedChunk[],
     queryVariants?: string[],
+    embedQuery?: QueryEmbedder,
   ): Promise<{ results: RetrievedChunk[]; debug: SectionExpansionDebug[] }> {
     if (!this.sectionExpansionEnabled()) {
       return { results: documents, debug: [] };
@@ -1130,7 +1151,11 @@ export class RagRetrievalService {
       const debugEntries = new Map<string, SectionExpansionDebug>();
 
       const semanticByDoc = this.sectionExpansionSemanticEnabled()
-        ? await this.fetchSemanticSectionsByDocument(query, documentIds)
+        ? await this.fetchSemanticSectionsByDocument(
+            query,
+            documentIds,
+            embedQuery,
+          )
         : null;
 
       if (semanticByDoc) {
@@ -1380,11 +1405,14 @@ export class RagRetrievalService {
   private async fetchSemanticSectionsByDocument(
     query: string,
     documentIds: string[],
+    embedQuery?: QueryEmbedder,
   ): Promise<Map<string, SemanticSectionRow[]> | null> {
     try {
-      const vec = await this.aiService.generateEmbedding(query, {
-        task: 'retrieval.query',
-      });
+      const vec = await (embedQuery
+        ? embedQuery(query)
+        : this.aiService.generateEmbedding(query, {
+            task: 'retrieval.query',
+          }));
       if (!vec || vec.length === 0) {
         this.logger.warn(
           '[section-expansion] semantic embedding unavailable, falling back to lexical',
@@ -1944,12 +1972,15 @@ export class RagRetrievalService {
     query: string,
     domain?: string,
     topK: number = 5,
+    embedQuery?: QueryEmbedder,
   ): Promise<RetrievedChunk[]> {
     try {
-      // 调用 embedding 模型生成查询文本的向量
-      const vec = await this.aiService.generateEmbedding(query, {
-        task: 'retrieval.query',
-      });
+      // 调用 embedding 模型生成查询文本的向量；同轮检索已算过时直接复用
+      const vec = await (embedQuery
+        ? embedQuery(query)
+        : this.aiService.generateEmbedding(query, {
+            task: 'retrieval.query',
+          }));
       if (!vec || vec.length === 0) {
         this.logger.warn(
           '[vectorSearch] generateEmbedding returned null (Infinity bge-m3 unavailable; set INFINITY_EMBEDDING_BASE_URL)',
