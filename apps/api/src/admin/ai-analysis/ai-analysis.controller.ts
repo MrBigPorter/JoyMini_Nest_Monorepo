@@ -9,7 +9,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { IsDateString, IsOptional, IsString } from 'class-validator';
+import { IsDateString, IsIn, IsOptional, IsString } from 'class-validator';
 import { Role } from '@lucky/shared';
 import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -17,12 +17,21 @@ import { Roles } from '../auth/roles.decorator';
 import { CurrentUserId } from '@api/common/decorators/user.decorator';
 import { Audit } from '@api/common/audit/audit.decorator';
 import { AUDIT_ACTION, AUDIT_MODULE } from '@lucky/shared';
-import { AiAnalysisService } from './ai-analysis.service';
+import {
+  AiAnalysisService,
+  parseTrafficScope,
+  TRAFFIC_SCOPE_VALUES,
+  type TrafficScope,
+} from './ai-analysis.service';
 
 export class RunAnalysisDto {
   @IsOptional()
   @IsDateString()
   date?: string;
+
+  @IsOptional()
+  @IsIn(TRAFFIC_SCOPE_VALUES as unknown as string[])
+  trafficScope?: TrafficScope;
 }
 
 export class UpdateClusterDto {
@@ -66,21 +75,30 @@ export class AiAnalysisController {
     targetParam: 'date',
   })
   run(@Body() dto: RunAnalysisDto, @CurrentUserId() adminId: string) {
-    return this.service.runWindow(dto.date, adminId);
+    return this.service.runWindow(dto.date, adminId, dto.trafficScope);
   }
 
   @Get('runs')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @ApiOperation({ summary: '分析任务运行记录' })
-  runs(@Query('limit') limit?: string) {
-    return this.service.listRuns(limit ? parseInt(limit, 10) : 20);
+  runs(
+    @Query('limit') limit?: string,
+    @Query('trafficScope') trafficScope?: string,
+  ) {
+    return this.service.listRuns(
+      limit ? parseInt(limit, 10) : 20,
+      parseTrafficScope(trafficScope),
+    );
   }
 
   @Get('metrics')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
   @ApiOperation({ summary: '指标窗口（默认最近一次完成窗口）' })
-  metrics(@Query('date') date?: string) {
-    return this.service.listMetrics(date);
+  metrics(
+    @Query('date') date?: string,
+    @Query('trafficScope') trafficScope?: string,
+  ) {
+    return this.service.listMetrics(date, parseTrafficScope(trafficScope));
   }
 
   @Get('events')
@@ -91,12 +109,14 @@ export class AiAnalysisController {
     @Query('type') type?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
+    @Query('trafficScope') trafficScope?: string,
   ) {
     return this.service.listEvents({
       date,
       type,
       page: page ? parseInt(page, 10) : 1,
       pageSize: pageSize ? parseInt(pageSize, 10) : 20,
+      trafficScope: parseTrafficScope(trafficScope),
     });
   }
 
@@ -108,12 +128,14 @@ export class AiAnalysisController {
     @Query('includeEmpty') includeEmpty?: string,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
+    @Query('trafficScope') trafficScope?: string,
   ) {
     return this.service.listClusters({
       status,
       includeEmpty: includeEmpty === 'true' || includeEmpty === '1',
       page: page ? parseInt(page, 10) : 1,
       pageSize: pageSize ? parseInt(pageSize, 10) : 20,
+      trafficScope: parseTrafficScope(trafficScope),
     });
   }
 

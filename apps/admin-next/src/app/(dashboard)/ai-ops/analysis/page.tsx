@@ -15,7 +15,14 @@ import type {
   AiMetricWindowRow,
   AiProblemClusterRow,
   AiProblemEventRow,
+  AiTrafficScope,
 } from '@/type/types';
+
+const TRAFFIC_SCOPE_LABELS: Record<AiTrafficScope, string> = {
+  business: '业务流量',
+  acceptance: '验收流量',
+  all: '全部流量',
+};
 
 const METRIC_LABELS: Record<string, string> = {
   problem_rate: '问题率',
@@ -104,6 +111,7 @@ export default function AiAnalysisPage() {
   const role = useAiOpsRole();
   const canRun = role === 'SUPER_ADMIN' || role === 'ADMIN';
   const [date, setDate] = useState(today());
+  const [trafficScope, setTrafficScope] = useState<AiTrafficScope>('business');
   const [message, setMessage] = useState('');
   const [running, setRunning] = useState(false);
 
@@ -112,35 +120,45 @@ export default function AiAnalysisPage() {
     loading: runsLoading,
     error: runsError,
     refresh: refreshRuns,
-  } = useRequest(() => aiOpsApi.getAnalysisRuns(20));
+  } = useRequest(() => aiOpsApi.getAnalysisRuns(20, trafficScope), {
+    refreshDeps: [trafficScope],
+  });
   const {
     data: metricsData,
     loading: metricsLoading,
     error: metricsError,
     refresh: refreshMetrics,
-  } = useRequest(() => aiOpsApi.getAnalysisMetrics(date), {
-    refreshDeps: [date],
+  } = useRequest(() => aiOpsApi.getAnalysisMetrics(date, trafficScope), {
+    refreshDeps: [date, trafficScope],
   });
   const {
     data: eventsData,
     loading: eventsLoading,
     error: eventsError,
     refresh: refreshEvents,
-  } = useRequest(() => aiOpsApi.getAnalysisEvents({ date, pageSize: 50 }), {
-    refreshDeps: [date],
-  });
+  } = useRequest(
+    () => aiOpsApi.getAnalysisEvents({ date, pageSize: 50, trafficScope }),
+    {
+      refreshDeps: [date, trafficScope],
+    },
+  );
   const {
     data: clustersData,
     loading: clustersLoading,
     error: clustersError,
     refresh: refreshClusters,
-  } = useRequest(() => aiOpsApi.getAnalysisClusters({ page: 1 }));
+  } = useRequest(() => aiOpsApi.getAnalysisClusters({ page: 1, trafficScope }), {
+    refreshDeps: [trafficScope],
+  });
   const {
     data: alertsData,
     loading: alertsLoading,
     error: alertsError,
     refresh: refreshAlerts,
-  } = useRequest(() => aiOpsApi.getAnalysisAlerts({ status: 'NEW', page: 1 }));
+  } = useRequest(() => aiOpsApi.getAnalysisAlerts({ status: 'NEW', page: 1 }), {
+    ready: trafficScope === 'business',
+    refreshDeps: [trafficScope],
+  });
   const adminId = useAuthStore((state) => state.userInfo?.id);
 
   const clusters = (clustersData?.list ?? []) as AiProblemClusterRow[];
@@ -204,14 +222,16 @@ export default function AiAnalysisPage() {
     setRunning(true);
     setMessage('');
     try {
-      const result = await aiOpsApi.runAnalysis(date);
-      setMessage(`分析完成：${result.createdEvents} 条事件，窗口 ${date}`);
+      const result = await aiOpsApi.runAnalysis(date, trafficScope);
+      setMessage(
+        `分析完成：${result.createdEvents} 条事件，窗口 ${date}（${TRAFFIC_SCOPE_LABELS[trafficScope]}）`,
+      );
       await Promise.all([
         refreshRuns(),
         refreshMetrics(),
         refreshEvents(),
         refreshClusters(),
-        refreshAlerts(),
+        ...(trafficScope === 'business' ? [refreshAlerts()] : []),
       ]);
     } catch (err: any) {
       setMessage(err?.message ?? '分析失败，请重试');
@@ -234,6 +254,21 @@ export default function AiAnalysisPage() {
             value={date}
             onChange={(e) => setDate(e.target.value)}
           />
+        </label>
+        <label className="flex flex-col gap-1 text-xs text-gray-500">
+          流量范围
+          <select
+            aria-label="流量范围"
+            className="rounded-lg border px-3 py-1.5 text-sm dark:border-white/10 dark:bg-gray-800"
+            value={trafficScope}
+            onChange={(e) => setTrafficScope(e.target.value as AiTrafficScope)}
+          >
+            {Object.entries(TRAFFIC_SCOPE_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
         </label>
         <Button
           size="sm"
@@ -272,6 +307,7 @@ export default function AiAnalysisPage() {
               <thead className="text-left text-xs text-gray-500">
                 <tr>
                   <th className="px-2 py-2">窗口</th>
+                  <th className="px-2 py-2">流量范围</th>
                   <th className="px-2 py-2">状态</th>
                   <th className="px-2 py-2">事件数</th>
                   <th className="px-2 py-2">耗时</th>
@@ -286,6 +322,10 @@ export default function AiAnalysisPage() {
                   >
                     <td className="px-2 py-2 font-mono text-xs">
                       {item.windowStart.slice(0, 10)}
+                    </td>
+                    <td className="px-2 py-2">
+                      {TRAFFIC_SCOPE_LABELS[item.trafficScope] ??
+                        item.trafficScope}
                     </td>
                     <td className="px-2 py-2">
                       {STATUS_LABELS[item.status] ?? item.status}
@@ -591,6 +631,8 @@ export default function AiAnalysisPage() {
         )}
       </section>
 
+      {trafficScope === 'business' ? (
+        <>
       {alertsError ? (
         <AiErrorBanner
           message="告警加载失败"
@@ -671,6 +713,10 @@ export default function AiAnalysisPage() {
           </div>
         )}
       </section>
+        </>
+      ) : (
+        <p className="text-xs text-gray-500">告警仅基于业务流量</p>
+      )}
     </div>
   );
 }

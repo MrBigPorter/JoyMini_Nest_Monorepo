@@ -1,6 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   makeUseRequest,
   PageHeaderMock,
@@ -38,12 +38,14 @@ vi.mock('@/components/scaffold/PageHeader', () => ({
 
 vi.mock('@repo/ui', () => repoUiMock);
 
+import { aiOpsApi } from '@/api';
 import AiAnalysisPage from '@/app/(dashboard)/ai-ops/analysis/page';
 
 const runs = [
   {
     id: 'run-1',
     windowStart: '2026-12-05T00:00:00.000Z',
+    trafficScope: 'business',
     status: 'COMPLETED',
     createdEvents: 3,
     startedAt: '2026-12-05T00:00:00.000Z',
@@ -54,10 +56,12 @@ const runs = [
 
 const metrics = {
   windowStart: '2026-12-05T00:00:00.000Z',
+  trafficScope: 'business',
   metrics: [
     {
       id: 'm-1',
       metric: 'problem_rate',
+      trafficScope: 'business',
       dimension: 'ALL',
       dimensionValue: '',
       value: 0,
@@ -71,6 +75,7 @@ const metrics = {
 
 const events = {
   windowStart: '2026-12-05T00:00:00.000Z',
+  trafficScope: 'business',
   total: 1,
   list: [
     {
@@ -82,6 +87,7 @@ const events = {
       confidence: 0.95,
       source: 'feedback',
       conversationId: 'conv-1',
+      trafficScope: 'business',
       intent: 'order',
       status: 'NEW',
     },
@@ -89,10 +95,12 @@ const events = {
 };
 
 const clusters = {
+  trafficScope: 'business',
   total: 1,
   list: [
     {
       id: 'cl-1',
+      trafficScope: 'business',
       signature: 'sig-1',
       representativeText: '订单查询失败',
       count: 2,
@@ -169,5 +177,104 @@ describe('AiAnalysisPage', () => {
 
     expect(screen.getByText('暂无样本')).toBeTruthy();
     expect(screen.queryByText('0.0%')).toBeNull();
+  });
+
+  it('默认流量范围为业务流量，查询与运行携带当前范围', async () => {
+    render(<AiAnalysisPage />);
+
+    const select = screen.getByLabelText('流量范围') as HTMLSelectElement;
+    expect(select.value).toBe('business');
+    expect(screen.getByText('业务流量', { selector: 'option' })).toBeTruthy();
+    expect(screen.getByText('验收流量', { selector: 'option' })).toBeTruthy();
+    expect(screen.getByText('全部流量', { selector: 'option' })).toBeTruthy();
+
+    const calls = mockUseRequest.mock.calls.slice(-5);
+    const [runsFn, runsOpts] = calls[0];
+    const [metricsFn, metricsOpts] = calls[1];
+    const [eventsFn, eventsOpts] = calls[2];
+    const [clustersFn, clustersOpts] = calls[3];
+    const [, alertsOpts] = calls[4];
+    expect(runsFn()).toBeUndefined();
+    metricsFn();
+    eventsFn();
+    clustersFn();
+    expect(aiOpsApi.getAnalysisRuns).toHaveBeenCalledWith(20, 'business');
+    expect(aiOpsApi.getAnalysisMetrics).toHaveBeenCalledWith(
+      expect.any(String),
+      'business',
+    );
+    expect(aiOpsApi.getAnalysisEvents).toHaveBeenCalledWith(
+      expect.objectContaining({ pageSize: 50, trafficScope: 'business' }),
+    );
+    expect(aiOpsApi.getAnalysisClusters).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 1, trafficScope: 'business' }),
+    );
+    expect(runsOpts.refreshDeps).toEqual(['business']);
+    expect(metricsOpts.refreshDeps).toEqual([expect.any(String), 'business']);
+    expect(eventsOpts.refreshDeps).toEqual([expect.any(String), 'business']);
+    expect(clustersOpts.refreshDeps).toEqual(['business']);
+    expect(alertsOpts.ready).toBe(true);
+
+    vi.mocked(aiOpsApi.runAnalysis).mockResolvedValue({
+      createdEvents: 1,
+      windowStart: '2026-12-05T00:00:00.000Z',
+      trafficScope: 'business',
+    } as any);
+    fireEvent.click(screen.getByRole('button', { name: '运行分析' }));
+    await waitFor(() => {
+      expect(aiOpsApi.runAnalysis).toHaveBeenCalledWith(
+        expect.any(String),
+        'business',
+      );
+    });
+  });
+
+  it('切换到验收流量后按验收范围刷新，隐藏告警区并提示仅业务流量有告警', async () => {
+    render(<AiAnalysisPage />);
+
+    fireEvent.change(screen.getByLabelText('流量范围'), {
+      target: { value: 'acceptance' },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('告警仅基于业务流量')).toBeTruthy();
+    });
+    expect(screen.queryByText(/待确认告警/)).toBeNull();
+    expect(screen.queryByText('问题率明显高于基线')).toBeNull();
+
+    const calls = mockUseRequest.mock.calls.slice(-5);
+    calls[0][0]();
+    calls[1][0]();
+    calls[2][0]();
+    calls[3][0]();
+    expect(aiOpsApi.getAnalysisRuns).toHaveBeenLastCalledWith(
+      20,
+      'acceptance',
+    );
+    expect(aiOpsApi.getAnalysisMetrics).toHaveBeenLastCalledWith(
+      expect.any(String),
+      'acceptance',
+    );
+    expect(aiOpsApi.getAnalysisEvents).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pageSize: 50, trafficScope: 'acceptance' }),
+    );
+    expect(aiOpsApi.getAnalysisClusters).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, trafficScope: 'acceptance' }),
+    );
+    expect(calls[0][1].refreshDeps).toEqual(['acceptance']);
+    expect(calls[4][1].ready).toBe(false);
+
+    vi.mocked(aiOpsApi.runAnalysis).mockResolvedValue({
+      createdEvents: 2,
+      windowStart: '2026-12-05T00:00:00.000Z',
+      trafficScope: 'acceptance',
+    } as any);
+    fireEvent.click(screen.getByRole('button', { name: '运行分析' }));
+    await waitFor(() => {
+      expect(aiOpsApi.runAnalysis).toHaveBeenCalledWith(
+        expect.any(String),
+        'acceptance',
+      );
+    });
   });
 });

@@ -3232,6 +3232,7 @@ model AiProblemEvent {
   occurredAt     DateTime @map("occurred_at")
   windowStart    DateTime @map("window_start")
   windowType     String   @map("window_type") @db.VarChar(8)
+  trafficScope   String   @default("business") @map("traffic_scope") @db.VarChar(16)
   type           String   @db.VarChar(32)
   severity       Int      @db.SmallInt
   confidence     Float    @db.Real
@@ -3248,8 +3249,9 @@ model AiProblemEvent {
   metadata       Json?
   createdAt      DateTime @default(now()) @map("created_at")
 
-  @@unique([type, sourceId])
+  @@unique([trafficScope, type, sourceId], map: "ai_problem_events_scope_type_source_key")
   @@index([windowStart, type])
+  @@index([windowStart, trafficScope], map: "ai_problem_events_window_scope_idx")
   @@index([conversationId])
   @@index([traceId])
   @@index([clusterId])
@@ -3261,6 +3263,7 @@ model AiMetricWindow {
   id             String   @id @default(cuid()) @db.VarChar(32)
   windowStart    DateTime @map("window_start")
   windowType     String   @map("window_type") @db.VarChar(8)
+  trafficScope   String   @default("business") @map("traffic_scope") @db.VarChar(16)
   metric         String   @db.VarChar(40)
   dimension      String   @db.VarChar(16)
   dimensionValue String   @map("dimension_value") @db.VarChar(50)
@@ -3270,8 +3273,9 @@ model AiMetricWindow {
   sampleSize     Int      @map("sample_size")
   createdAt      DateTime @default(now()) @map("created_at")
 
-  @@unique([windowStart, windowType, metric, dimension, dimensionValue])
+  @@unique([windowStart, windowType, trafficScope, metric, dimension, dimensionValue], map: "ai_metric_windows_scope_metric_key")
   @@index([windowStart, metric])
+  @@index([windowStart, trafficScope], map: "ai_metric_windows_window_scope_idx")
   @@map("ai_metric_windows")
 }
 
@@ -3281,6 +3285,7 @@ model AiAnalysisRun {
   jobType         String    @map("job_type") @db.VarChar(24)
   windowStart     DateTime  @map("window_start")
   windowEnd       DateTime  @map("window_end")
+  trafficScope    String    @default("business") @map("traffic_scope") @db.VarChar(16)
   status          String    @default("RUNNING") @db.VarChar(16)
   startedAt       DateTime  @default(now()) @map("started_at")
   finishedAt      DateTime? @map("finished_at")
@@ -3290,16 +3295,18 @@ model AiAnalysisRun {
   error           String?   @db.Text
   metadata        Json?
 
-  @@unique([jobType, windowStart])
+  @@unique([jobType, windowStart, trafficScope], map: "ai_analysis_runs_job_window_scope_key")
   @@index([status, startedAt])
+  @@index([trafficScope, status, windowStart], map: "ai_analysis_runs_scope_status_window_idx")
   @@map("ai_analysis_runs")
 }
 
 /// 问题簇：同一类问题事件的聚合，运营按簇处理而不是逐条。
 model AiProblemCluster {
   id                 String                       @id @default(cuid()) @db.VarChar(32)
+  trafficScope       String                       @default("business") @map("traffic_scope") @db.VarChar(16)
   /// 规范化问题的 hash，精确去重；语义聚类后续再引入
-  signature          String                       @unique @db.VarChar(64)
+  signature          String                       @db.VarChar(64)
   representativeText String                       @map("representative_text") @db.Text
   /// 语义聚类向量（bge-m3 / Jina，1024 维）。Prisma 不支持该类型，
   /// 读写走原生 SQL（见迁移 20261121170000_ai_problem_cluster_embedding，
@@ -3319,8 +3326,10 @@ model AiProblemCluster {
   createdAt          DateTime                     @default(now()) @map("created_at")
   updatedAt          DateTime                     @updatedAt @map("updated_at")
 
+  @@unique([trafficScope, signature], map: "ai_problem_clusters_scope_signature_key")
   @@index([status, lastSeenAt])
   @@index([intent, domain])
+  @@index([trafficScope, status, lastSeenAt], map: "ai_problem_clusters_scope_status_seen_idx")
   @@map("ai_problem_clusters")
 }
 

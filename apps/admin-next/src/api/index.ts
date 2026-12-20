@@ -1842,39 +1842,68 @@ export const aiOpsApi = {
       { days },
     ),
   /** POST /v1/admin/ai-analysis/runs — 跑一个 UTC 日窗口 */
-  runAnalysis: (date?: string) =>
+  runAnalysis: (
+    date?: string,
+    trafficScope?: import('@/type/types').AiTrafficScope,
+  ) =>
     http.post<import('@/type/types').AiAnalysisRunRow>(
       '/v1/admin/ai-analysis/runs',
-      date ? { date } : {},
+      {
+        ...(date ? { date } : {}),
+        ...(trafficScope ? { trafficScope } : {}),
+      },
     ),
   /** GET /v1/admin/ai-analysis/runs — 分析运行记录 */
-  getAnalysisRuns: (limit = 20) =>
+  getAnalysisRuns: (
+    limit = 20,
+    trafficScope?: import('@/type/types').AiTrafficScope,
+  ) =>
     http.get<import('@/type/types').AiAnalysisRunRow[]>(
       '/v1/admin/ai-analysis/runs',
-      { limit },
+      { limit, ...(trafficScope ? { trafficScope } : {}) },
     ),
   /** GET /v1/admin/ai-analysis/metrics — 指标窗口 */
-  getAnalysisMetrics: (date?: string) =>
+  getAnalysisMetrics: (
+    date?: string,
+    trafficScope?: import('@/type/types').AiTrafficScope,
+  ) =>
     http.get<{
       windowStart: string | null;
+      trafficScope?: import('@/type/types').AiTrafficScope;
       metrics: import('@/type/types').AiMetricWindowRow[];
       excluded?: import('@/type/types').AiAnalysisMetricExclusion | null;
-    }>('/v1/admin/ai-analysis/metrics', date ? { date } : undefined),
+      scopeCounts?: import('@/type/types').AiAnalysisScopeCounts | null;
+    }>(
+      '/v1/admin/ai-analysis/metrics',
+      date || trafficScope
+        ? {
+            ...(date ? { date } : {}),
+            ...(trafficScope ? { trafficScope } : {}),
+          }
+        : undefined,
+    ),
   /** GET /v1/admin/ai-analysis/events — 问题事件 */
   getAnalysisEvents: (params: {
     date?: string;
     type?: string;
     page?: number;
     pageSize?: number;
+    trafficScope?: import('@/type/types').AiTrafficScope;
   }) =>
     http.get<{
       windowStart: string | null;
+      trafficScope?: import('@/type/types').AiTrafficScope;
       list: import('@/type/types').AiProblemEventRow[];
       total: number;
     }>('/v1/admin/ai-analysis/events', params),
   /** GET /v1/admin/ai-analysis/clusters — 问题簇 */
-  getAnalysisClusters: (params?: { status?: string; page?: number }) =>
+  getAnalysisClusters: (params?: {
+    status?: string;
+    page?: number;
+    trafficScope?: import('@/type/types').AiTrafficScope;
+  }) =>
     http.get<{
+      trafficScope?: import('@/type/types').AiTrafficScope;
       list: import('@/type/types').AiProblemClusterRow[];
       total: number;
     }>('/v1/admin/ai-analysis/clusters', params),

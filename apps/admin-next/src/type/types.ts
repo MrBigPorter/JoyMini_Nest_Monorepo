@@ -1414,10 +1414,36 @@ export interface AiFeedbackItem {
   createdAt: string;
 }
 
+export type AiTrafficScope = 'business' | 'acceptance' | 'all';
+
+export interface AiTrafficCounts {
+  real: number;
+  sim: number;
+  acceptance: number;
+}
+
+export interface AiAnalysisScopeCounts {
+  trafficScope: AiTrafficScope;
+  included: {
+    events: number;
+    traces: number;
+    conversations: number;
+    byTraffic: AiTrafficCounts;
+  };
+  excluded: {
+    events: number;
+    draftsFiltered: number;
+    traces: number;
+    conversations: number;
+    byTraffic: AiTrafficCounts;
+  };
+}
+
 export interface AiProblemEventRow {
   id: string;
   occurredAt: string;
   windowStart: string;
+  trafficScope: AiTrafficScope;
   type: string;
   severity: number;
   confidence: number;
@@ -1432,6 +1458,7 @@ export interface AiProblemEventRow {
 export interface AiMetricWindowRow {
   id: string;
   windowStart: string;
+  trafficScope: AiTrafficScope;
   metric: string;
   dimension: string;
   dimensionValue: string;
@@ -1445,6 +1472,7 @@ export interface AiMetricWindowRow {
 export interface AiAnalysisMetricExclusion {
   acceptance: {
     events: number;
+    draftsFiltered?: number;
     traces: number;
     conversations: number;
   };
@@ -1453,6 +1481,7 @@ export interface AiAnalysisMetricExclusion {
 
 export interface AiProblemClusterRow {
   id: string;
+  trafficScope: AiTrafficScope;
   signature: string;
   representativeText: string;
   count: number;
@@ -1491,6 +1520,7 @@ export interface AiAnalysisRunRow {
   jobType: string;
   windowStart: string;
   windowEnd: string;
+  trafficScope: AiTrafficScope;
   status: string;
   startedAt: string;
   finishedAt?: string | null;

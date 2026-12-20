@@ -12,7 +12,10 @@ import { RedisLockService } from '@api/common/redis/redis-lock.service';
 import { redactPiiText } from '@api/common/utils/pii-redaction';
 import { AiEvalDatasetService } from '@api/admin/ai-eval/ai-eval-dataset.service';
 import { AiService } from '@api/common/ai/ai.service';
-import { ACCEPTANCE_TRAFFIC } from '@api/common/ai/traffic-source';
+import {
+  trafficKindOf,
+  type TrafficSource,
+} from '@api/common/ai/traffic-source';
 import {
   classifyIntent,
   isRetrievalAttempted,
@@ -26,6 +29,28 @@ import {
   AUDIT_ACTION,
   AUDIT_MODULE,
 } from '@api/common/audit/audit-log.constants';
+
+export type TrafficScope = 'business' | 'acceptance' | 'all';
+export const TRAFFIC_SCOPE_VALUES: readonly TrafficScope[] = [
+  'business',
+  'acceptance',
+  'all',
+];
+export const DEFAULT_TRAFFIC_SCOPE: TrafficScope = 'business';
+
+/** 统一解析流量范围：缺省为 business，非法值返回 400。 */
+export function parseTrafficScope(value?: string | null): TrafficScope {
+  if (value === undefined || value === null || value.trim() === '') {
+    return DEFAULT_TRAFFIC_SCOPE;
+  }
+  const trimmed = value.trim();
+  if ((TRAFFIC_SCOPE_VALUES as readonly string[]).includes(trimmed)) {
+    return trimmed as TrafficScope;
+  }
+  throw new BadRequestException(
+    'trafficScope must be business, acceptance, or all',
+  );
+}
 
 export type ProblemEventType =
   | 'EXPLICIT_NEGATIVE'
@@ -74,14 +99,103 @@ interface IntentClassStats {
   zeroByClass: Record<IntentClass, number>;
 }
 
+/** 窗口内会话的流量分类解析结果。 */
+interface TrafficResolution {
+  kinds: Map<string, TrafficSource>;
+}
+
+interface TrafficCounts {
+  real: number;
+  sim: number;
+  acceptance: number;
+}
+
+interface ScopeCounts {
+  trafficScope: TrafficScope;
+  included: {
+    events: number;
+    traces: number;
+    conversations: number;
+    byTraffic: TrafficCounts;
+  };
+  excluded: {
+    events: number;
+    draftsFiltered: number;
+    traces: number;
+    conversations: number;
+    byTraffic: TrafficCounts;
+  };
+}
+
 interface CollectedEvents {
   events: EventDraft[];
   acceptance: AcceptanceResolution;
+  traffic: TrafficResolution;
   intentClass: IntentClassStats;
   excludedEvents: number;
+  scopeCounts: ScopeCounts;
+}
+
+interface ClusterInputEvent {
+  key: string;
+  type: string;
+  intent?: string | null;
+  domain?: string | null;
+  severity: number;
+  occurredAt: Date;
+  metadata?: unknown;
+}
+
+interface SignatureClusterPlan {
+  signature: string;
+  representativeText: string;
+  severity: number;
+  intent?: string;
+  domain?: string;
+  firstSeenAt: Date;
+  lastSeenAt: Date;
+  suggestedCause: string;
+  embedding: number[] | null;
+  eventKeys: string[];
+}
+
+interface ExistingClusterTarget {
+  severity: number;
+  lastSeenAt: Date;
+  eventKeys: string[];
+}
+
+interface ClusterPlan {
+  trafficScope: TrafficScope;
+  groupCount: number;
+  existingTargets: Map<string, ExistingClusterTarget>;
+  signatureClusters: SignatureClusterPlan[];
 }
 
 const ACCEPTANCE_EXCLUDED_REASON = 'acceptance_traffic_excluded';
+
+function emptyTrafficCounts(): TrafficCounts {
+  return { real: 0, sim: 0, acceptance: 0 };
+}
+
+function eventKey(event: { type: string; sourceId: string }): string {
+  return `${event.type}\u0000${event.sourceId}`;
+}
+
+/** pgvector 余弦距离（0~2）；向量异常时返回 Infinity 防止误合并。 */
+function cosineDistance(a: number[], b: number[]): number {
+  if (a.length !== b.length) return Number.POSITIVE_INFINITY;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  if (normA === 0 || normB === 0) return Number.POSITIVE_INFINITY;
+  return 1 - dot / Math.sqrt(normA * normB);
+}
 
 @Injectable()
 export class AiAnalysisService {
@@ -98,14 +212,19 @@ export class AiAnalysisService {
     private readonly audit: AuditLogService,
   ) {}
 
-  /** 手动/定时跑一个 UTC 日窗口；幂等，可重跑覆盖同一窗口。 */
-  async runWindow(date?: string, createdBy?: string) {
+  /** 手动/定时跑一个 UTC 日窗口；幂等，可重跑覆盖同一窗口同一范围。 */
+  async runWindow(
+    date?: string,
+    createdBy?: string,
+    trafficScopeInput?: string | TrafficScope,
+  ) {
+    const trafficScope = parseTrafficScope(trafficScopeInput);
     const window = this.resolveWindow(date);
     try {
       return await this.locks.runWithLock(
-        `ai:analysis:${window.start.toISOString()}`,
+        `ai:analysis:${window.start.toISOString()}:${trafficScope}`,
         30 * 60 * 1000,
-        () => this.executeWindow(window, createdBy),
+        () => this.executeWindow(window, createdBy, trafficScope),
         true,
       );
     } catch (err: any) {
@@ -118,21 +237,24 @@ export class AiAnalysisService {
 
   private async executeWindow(
     window: { start: Date; end: Date },
-    createdBy?: string,
+    createdBy: string | undefined,
+    trafficScope: TrafficScope,
   ) {
     const run = await this.prisma.aiAnalysisRun.upsert({
       where: {
-        jobType_windowStart: {
+        jobType_windowStart_trafficScope: {
           jobType: 'EVENT_BUILD',
           windowStart: window.start,
+          trafficScope,
         },
       },
       create: {
         jobType: 'EVENT_BUILD',
         windowStart: window.start,
         windowEnd: window.end,
+        trafficScope,
         status: 'RUNNING',
-        metadata: { createdBy: createdBy ?? null },
+        metadata: { createdBy: createdBy ?? null, trafficScope },
       },
       update: {
         status: 'RUNNING',
@@ -145,16 +267,26 @@ export class AiAnalysisService {
     });
 
     try {
-      const collected = await this.collectEvents(window.start, window.end);
-      const persisted = await this.persistEvents(
+      // 先算后写：采集、embedding/最近邻查询与指标分母都在事务外完成。
+      const collected = await this.collectEvents(
         window.start,
-        collected.events,
-        collected.acceptance,
+        window.end,
+        trafficScope,
       );
-      const createdClusters = await this.clusterWindow(window.start);
-      await this.refreshAffectedClusters(
-        persisted.affectedClusters,
-        window.start,
+      const clusterInputs: ClusterInputEvent[] = collected.events.map(
+        (event) => ({
+          key: eventKey(event),
+          type: event.type,
+          intent: event.intent,
+          domain: event.domain,
+          severity: event.severity,
+          occurredAt: event.occurredAt,
+          metadata: event.metadata,
+        }),
+      );
+      const clusterPlan = await this.computeClusterPlan(
+        clusterInputs,
+        trafficScope,
       );
       const metrics = await this.collectMetrics(
         window.start,
@@ -162,13 +294,72 @@ export class AiAnalysisService {
         collected.events,
         collected.acceptance,
         collected.intentClass,
+        trafficScope,
       );
-      await this.persistMetrics(window.start, metrics);
-      await this.evaluateAlerts(window.start, metrics);
+
+      let deletedTrafficEvents = 0;
+      await this.prisma.$transaction(
+        async (tx) => {
+          const persisted = await this.reconcileEventsInTx(
+            tx,
+            window.start,
+            trafficScope,
+            collected.events,
+            collected.acceptance,
+            collected.traffic,
+          );
+          deletedTrafficEvents = persisted.deletedTrafficEvents;
+          const touched = new Set<string>(persisted.affectedClusters);
+          await this.applyClusterPlanInTx(
+            tx,
+            clusterPlan,
+            persisted.eventIds,
+            window.start,
+            touched,
+          );
+          await this.persistMetricsInTx(
+            tx,
+            window.start,
+            trafficScope,
+            metrics,
+          );
+          if (trafficScope === 'business') {
+            await this.evaluateAlerts(window.start, metrics, tx, trafficScope);
+          }
+        },
+        { timeout: 60_000 },
+      );
+
+      const scopeCounts: ScopeCounts = {
+        ...collected.scopeCounts,
+        included: {
+          ...collected.scopeCounts.included,
+          events: collected.events.length,
+        },
+        excluded: {
+          ...collected.scopeCounts.excluded,
+          events: deletedTrafficEvents,
+        },
+      };
       const baseMetadata =
         run.metadata && typeof run.metadata === 'object'
           ? (run.metadata as Record<string, unknown>)
           : {};
+      const metadata: Record<string, unknown> = {
+        ...baseMetadata,
+        createdBy: createdBy ?? 'system',
+        trafficScope,
+        scopeCounts,
+      };
+      if (trafficScope === 'business') {
+        metadata.excludedAcceptance = {
+          events: deletedTrafficEvents,
+          draftsFiltered: collected.excludedEvents,
+          traces: collected.acceptance.traces,
+          conversations: collected.acceptance.conversations,
+        };
+        metadata.excludedReason = ACCEPTANCE_EXCLUDED_REASON;
+      }
       return await this.prisma.aiAnalysisRun.update({
         where: { id: run.id },
         data: {
@@ -176,18 +367,8 @@ export class AiAnalysisService {
           finishedAt: new Date(),
           processed: collected.events.length,
           createdEvents: collected.events.length,
-          createdClusters,
-          metadata: {
-            ...baseMetadata,
-            createdBy: createdBy ?? 'system',
-            excludedAcceptance: {
-              events: persisted.deletedAcceptanceEvents,
-              draftsFiltered: collected.excludedEvents,
-              traces: collected.acceptance.traces,
-              conversations: collected.acceptance.conversations,
-            },
-            excludedReason: ACCEPTANCE_EXCLUDED_REASON,
-          },
+          createdClusters: clusterPlan.groupCount,
+          metadata: metadata as never,
         },
       });
     } catch (err: any) {
@@ -216,26 +397,44 @@ export class AiAnalysisService {
     }
   }
 
-  async listRuns(limit = 20) {
+  async listRuns(limit = 20, trafficScopeInput?: string | TrafficScope) {
+    const trafficScope = parseTrafficScope(trafficScopeInput);
     return this.prisma.aiAnalysisRun.findMany({
+      where: { trafficScope },
       orderBy: { windowStart: 'desc' },
       take: Math.min(Math.max(limit, 1), 100),
     });
   }
 
-  async listMetrics(date?: string) {
-    const window = date ? this.resolveWindow(date) : await this.latestWindow();
-    if (!window) return { windowStart: null, metrics: [], excluded: null };
+  async listMetrics(date?: string, trafficScopeInput?: string | TrafficScope) {
+    const trafficScope = parseTrafficScope(trafficScopeInput);
+    const window = date
+      ? this.resolveWindow(date)
+      : await this.latestWindow(trafficScope);
+    if (!window) {
+      return {
+        windowStart: null,
+        trafficScope,
+        metrics: [],
+        excluded: null,
+        scopeCounts: null,
+      };
+    }
     const [metrics, run] = await Promise.all([
       this.prisma.aiMetricWindow.findMany({
-        where: { windowStart: window.start, windowType: 'DAY' },
+        where: {
+          windowStart: window.start,
+          windowType: 'DAY',
+          trafficScope,
+        },
         orderBy: [{ metric: 'asc' }, { dimension: 'asc' }],
       }),
       this.prisma.aiAnalysisRun.findUnique({
         where: {
-          jobType_windowStart: {
+          jobType_windowStart_trafficScope: {
             jobType: 'EVENT_BUILD',
             windowStart: window.start,
+            trafficScope,
           },
         },
         select: { metadata: true },
@@ -243,9 +442,18 @@ export class AiAnalysisService {
     ]);
     return {
       windowStart: window.start,
+      trafficScope,
       metrics,
-      excluded: this.exclusionInfo(run?.metadata),
+      excluded:
+        trafficScope === 'business' ? this.exclusionInfo(run?.metadata) : null,
+      scopeCounts: this.scopeCountsInfo(run?.metadata),
     };
+  }
+
+  private scopeCountsInfo(metadata: unknown): ScopeCounts | null {
+    const record = metadata as Record<string, unknown> | null;
+    const counts = record?.scopeCounts as ScopeCounts | undefined;
+    return counts ?? null;
   }
 
   /** 从 run metadata 读取验收流量排除计数；旧 run 没有字段时返回 null（未知）。 */
@@ -286,15 +494,27 @@ export class AiAnalysisService {
     type?: string;
     page?: number;
     pageSize?: number;
+    trafficScope?: string | TrafficScope;
   }) {
+    const trafficScope = parseTrafficScope(input.trafficScope);
     const window = input.date
       ? this.resolveWindow(input.date)
-      : await this.latestWindow();
-    if (!window) return { windowStart: null, list: [], total: 0 };
+      : await this.latestWindow(trafficScope);
+    if (!window) {
+      return {
+        windowStart: null,
+        trafficScope,
+        list: [],
+        total: 0,
+        page: Math.max(1, input.page ?? 1),
+        pageSize: Math.min(100, Math.max(1, input.pageSize ?? 20)),
+      };
+    }
     const page = Math.max(1, input.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
     const where = {
       windowStart: window.start,
+      trafficScope,
       ...(input.type ? { type: input.type } : {}),
     };
     const [list, total] = await Promise.all([
@@ -306,7 +526,14 @@ export class AiAnalysisService {
       }),
       this.prisma.aiProblemEvent.count({ where }),
     ]);
-    return { windowStart: window.start, list, total, page, pageSize };
+    return {
+      windowStart: window.start,
+      trafficScope,
+      list,
+      total,
+      page,
+      pageSize,
+    };
   }
 
   private resolveWindow(date?: string) {
@@ -321,9 +548,11 @@ export class AiAnalysisService {
     return { start, end: new Date(start.getTime() + 24 * 60 * 60 * 1000) };
   }
 
-  private async latestWindow() {
+  private async latestWindow(
+    trafficScope: TrafficScope = DEFAULT_TRAFFIC_SCOPE,
+  ) {
     const latest = await this.prisma.aiAnalysisRun.findFirst({
-      where: { status: 'COMPLETED' },
+      where: { status: 'COMPLETED', trafficScope },
       orderBy: { windowStart: 'desc' },
       select: { windowStart: true },
     });
@@ -333,6 +562,7 @@ export class AiAnalysisService {
   private async collectEvents(
     start: Date,
     end: Date,
+    trafficScope: TrafficScope = DEFAULT_TRAFFIC_SCOPE,
   ): Promise<CollectedEvents> {
     const events: EventDraft[] = [];
     const intentClass: IntentClassStats = {
@@ -430,8 +660,8 @@ export class AiAnalysisService {
       },
     });
 
-    // 验收流量解析必须在所有来源取完之后做：把 feedback/trace/security/
-    // 既有问题事件的会话与「窗口内创建的会话」取并集，一次查出 acceptance 会话。
+    // 流量分类解析必须在所有来源取完之后做：把 feedback/trace/security/
+    // 既有问题事件的会话与「窗口内创建的会话」取并集，一次查出各会话流量类型。
     const security = await this.prisma.aiSecurityEvent.findMany({
       where: { createdAt: { gte: start, lt: end }, status: 'NEW' },
       select: {
@@ -458,21 +688,35 @@ export class AiAnalysisService {
       if (row.conversationId) referencedConversationIds.add(row.conversationId);
     }
 
-    const acceptanceRows = await this.prisma.conversation.findMany({
+    const conversationRows = await this.prisma.conversation.findMany({
       where: {
-        AND: [
-          {
-            OR: [
-              { id: { in: [...referencedConversationIds] } },
-              { createdAt: { gte: start, lt: end } },
-            ],
-          },
-          ACCEPTANCE_TRAFFIC,
+        OR: [
+          { id: { in: [...referencedConversationIds] } },
+          { createdAt: { gte: start, lt: end } },
         ],
       },
-      select: { id: true, createdAt: true },
+      select: { id: true, createdAt: true, aiMetadata: true },
     });
-    const acceptanceIds = new Set(acceptanceRows.map((row) => row.id));
+    const trafficKinds = new Map<string, TrafficSource>();
+    for (const row of conversationRows) {
+      trafficKinds.set(row.id, trafficKindOf(row.aiMetadata));
+    }
+    const acceptanceIds = new Set<string>();
+    for (const [id, kind] of trafficKinds) {
+      if (kind === 'acceptance') acceptanceIds.add(id);
+    }
+    const traffic: TrafficResolution = { kinds: trafficKinds };
+    const windowConversationCounts = emptyTrafficCounts();
+    for (const row of conversationRows) {
+      if (row.createdAt < start || row.createdAt >= end) continue;
+      const kind = trafficKindOf(row.aiMetadata);
+      windowConversationCounts[kind] += 1;
+    }
+    const windowTraceCounts = emptyTrafficCounts();
+    for (const trace of traces) {
+      const kind = trafficKinds.get(trace.conversationId) ?? 'real';
+      windowTraceCounts[kind] += 1;
+    }
 
     for (const trace of traces) {
       const preview = redactPiiText(trace.input)?.slice(0, 200) ?? null;
@@ -496,18 +740,19 @@ export class AiAnalysisService {
       }
       const rag = trace.spans.find((span) => span.type === 'rag');
       if (!rag || !isRetrievalAttempted(trace.metadata)) continue;
-      // 验收轨迹仍走一遍事件构造，最后按会话过滤，这样 excludedEvents
-      // 能如实反映被排除的草稿数；指标桶则不统计验收流量。
-      const isAcceptance = acceptanceIds.has(trace.conversationId);
+      // 各范围仍走一遍事件构造，最后按会话流量类型过滤，这样 excludedEvents
+      // 能如实反映被排除的草稿数；指标桶只统计当前范围的轨迹。
+      const traceKind = trafficKinds.get(trace.conversationId) ?? 'real';
+      const traceInScope = this.inTrafficScope(traceKind, trafficScope);
       const intentClassOfTrace = classifyIntent(trace.intent);
-      if (!isAcceptance) {
+      if (traceInScope) {
         intentClass.ragByClass[intentClassOfTrace] += 1;
       }
 
       const sourceCount = (rag.output as Record<string, unknown> | null)
         ?.sourceCount;
       if (typeof sourceCount === 'number' && sourceCount === 0) {
-        if (!isAcceptance) {
+        if (traceInScope) {
           intentClass.zeroByClass[intentClassOfTrace] += 1;
         }
         // 只有知识型零命中落事件；工具/未知只在 INTENT_CLASS 指标行可见，
@@ -567,128 +812,239 @@ export class AiAnalysisService {
       });
     }
 
-    const kept = events.filter(
-      (event) =>
-        !(event.conversationId && acceptanceIds.has(event.conversationId)),
-    );
+    const kept = events.filter((event) => {
+      if (trafficScope === 'all') return true;
+      if (!event.conversationId) return trafficScope === 'business';
+      const kind = trafficKinds.get(event.conversationId) ?? null;
+      return this.inTrafficScope(kind, trafficScope);
+    });
     const acceptance: AcceptanceResolution = {
       conversationIds: acceptanceIds,
-      traces: traces.filter((trace) => acceptanceIds.has(trace.conversationId))
-        .length,
-      conversations: acceptanceRows.filter(
-        (row) => row.createdAt >= start && row.createdAt < end,
-      ).length,
+      traces: windowTraceCounts.acceptance,
+      conversations: windowConversationCounts.acceptance,
+    };
+    const includedByTraffic = emptyTrafficCounts();
+    const excludedByTraffic = emptyTrafficCounts();
+    for (const kind of ['real', 'sim', 'acceptance'] as const) {
+      if (this.inTrafficScope(kind, trafficScope)) {
+        includedByTraffic[kind] = windowConversationCounts[kind];
+      } else {
+        excludedByTraffic[kind] = windowConversationCounts[kind];
+      }
+    }
+    const includedTraces = (['real', 'sim', 'acceptance'] as const)
+      .filter((kind) => this.inTrafficScope(kind, trafficScope))
+      .reduce((sum, kind) => sum + windowTraceCounts[kind], 0);
+    const includedConversations = (['real', 'sim', 'acceptance'] as const)
+      .filter((kind) => this.inTrafficScope(kind, trafficScope))
+      .reduce((sum, kind) => sum + windowConversationCounts[kind], 0);
+    const totalTraces = traces.length;
+    const totalConversations = (['real', 'sim', 'acceptance'] as const).reduce(
+      (sum, kind) => sum + windowConversationCounts[kind],
+      0,
+    );
+    const scopeCounts: ScopeCounts = {
+      trafficScope,
+      included: {
+        events: kept.length,
+        traces: includedTraces,
+        conversations: includedConversations,
+        byTraffic: includedByTraffic,
+      },
+      excluded: {
+        events: 0,
+        draftsFiltered: events.length - kept.length,
+        traces: totalTraces - includedTraces,
+        conversations: totalConversations - includedConversations,
+        byTraffic: excludedByTraffic,
+      },
     };
     return {
       events: kept,
       acceptance,
+      traffic,
       intentClass,
       excludedEvents: events.length - kept.length,
+      scopeCounts,
     };
   }
 
+  private inTrafficScope(
+    kind: TrafficSource | null | undefined,
+    trafficScope: TrafficScope,
+  ): boolean {
+    if (trafficScope === 'all') return true;
+    if (trafficScope === 'business') return kind !== 'acceptance';
+    return kind === 'acceptance';
+  }
+
   /**
-   * 重跑对账：本轮 drafts 是唯一真源。窗口内不在保留集里的事件（验收流量、
-   * 非知识型 ZERO_HIT、旧类型）全部删除，再 upsert 本轮 drafts，二者同事务。
-   * 返回被删事件曾挂靠的簇，以及真正因验收流量被移除的事件数。
+   * 重跑对账：本轮 drafts 是唯一真源。仅对当前 (windowStart, trafficScope)
+   * 清理不在保留集里的事件，再 upsert 本轮 drafts，二者同事务。
+   * 保留该方法作为独立事务入口，executeWindow 使用 reconcileEventsInTx。
    */
   private async persistEvents(
     windowStart: Date,
     events: EventDraft[],
     acceptance: AcceptanceResolution,
-  ): Promise<{ affectedClusters: string[]; deletedAcceptanceEvents: number }> {
-    const keep = new Set(
-      events.map((event) => `${event.type}\u0000${event.sourceId}`),
-    );
+    trafficScope: TrafficScope = DEFAULT_TRAFFIC_SCOPE,
+    traffic?: TrafficResolution,
+  ) {
     return this.prisma.$transaction(
-      async (tx) => {
-        const existing = await tx.aiProblemEvent.findMany({
-          where: { windowStart },
-          select: {
-            id: true,
-            type: true,
-            sourceId: true,
-            conversationId: true,
-            clusterId: true,
-          },
-        });
-        const stale = existing.filter(
-          (row) => !keep.has(`${row.type}\u0000${row.sourceId}`),
-        );
-        const acceptanceIds = acceptance.conversationIds;
-        const deletedAcceptanceEvents = stale.filter(
-          (row) =>
-            !!row.conversationId && acceptanceIds.has(row.conversationId),
-        ).length;
-        if (stale.length > 0) {
-          await tx.aiProblemEvent.deleteMany({
-            where: { id: { in: stale.map((row) => row.id) } },
-          });
-        }
-        for (const chunk of this.chunk(events, 100)) {
-          await Promise.all(
-            chunk.map((event) =>
-              tx.aiProblemEvent.upsert({
-                where: {
-                  type_sourceId: {
-                    type: event.type,
-                    sourceId: event.sourceId,
-                  },
-                },
-                create: {
-                  occurredAt: event.occurredAt,
-                  windowStart,
-                  windowType: 'DAY',
-                  type: event.type,
-                  severity: event.severity,
-                  confidence: event.confidence,
-                  source: event.source,
-                  sourceId: event.sourceId,
-                  conversationId: event.conversationId ?? null,
-                  messageId: event.messageId ?? null,
-                  traceId: event.traceId ?? null,
-                  intent: event.intent ?? null,
-                  domain: event.domain ?? null,
-                  failureKind: event.failureKind ?? null,
-                  metadata: (event.metadata ?? undefined) as never,
-                },
-                update: {
-                  occurredAt: event.occurredAt,
-                  severity: event.severity,
-                  confidence: event.confidence,
-                  conversationId: event.conversationId ?? null,
-                  messageId: event.messageId ?? null,
-                  traceId: event.traceId ?? null,
-                  intent: event.intent ?? null,
-                  domain: event.domain ?? null,
-                  failureKind: event.failureKind ?? null,
-                  metadata: (event.metadata ?? undefined) as never,
-                },
-              }),
-            ),
-          );
-        }
-        const affectedClusters = [
-          ...new Set(
-            stale
-              .map((row) => row.clusterId)
-              .filter((id): id is string => typeof id === 'string'),
-          ),
-        ];
-        return { affectedClusters, deletedAcceptanceEvents };
-      },
+      (tx) =>
+        this.reconcileEventsInTx(
+          tx,
+          windowStart,
+          trafficScope,
+          events,
+          acceptance,
+          traffic,
+        ),
       { timeout: 60_000 },
     );
   }
 
-  /** 被清理事件原先挂靠的簇不在本轮聚类触碰范围内，需要单独重算计数。 */
-  private async refreshAffectedClusters(
-    clusterIds: string[],
+  private async reconcileEventsInTx(
+    tx: any,
     windowStart: Date,
-  ): Promise<void> {
-    for (const clusterId of clusterIds) {
-      await this.refreshClusterStats(clusterId, windowStart);
+    trafficScope: TrafficScope,
+    events: EventDraft[],
+    acceptance: AcceptanceResolution,
+    traffic?: TrafficResolution,
+  ): Promise<{
+    affectedClusters: string[];
+    deletedTrafficEvents: number;
+    deletedAcceptanceEvents: number;
+    eventIds: Map<string, string>;
+  }> {
+    const keep = new Set(events.map((event) => eventKey(event)));
+    const existing: Array<{
+      id: string;
+      type: string;
+      sourceId: string;
+      conversationId: string | null;
+      clusterId: string | null;
+    }> = await tx.aiProblemEvent.findMany({
+      where: { windowStart, trafficScope },
+      select: {
+        id: true,
+        type: true,
+        sourceId: true,
+        conversationId: true,
+        clusterId: true,
+      },
+    });
+    const stale = existing.filter((row) => !keep.has(eventKey(row)));
+    const deletedTrafficEvents = stale.filter((row) =>
+      this.isStaleEventExcludedByTraffic(
+        row.conversationId,
+        trafficScope,
+        acceptance,
+        traffic,
+      ),
+    ).length;
+    if (stale.length > 0) {
+      await tx.aiProblemEvent.deleteMany({
+        where: { id: { in: stale.map((row) => row.id) } },
+      });
     }
+    const eventIds = await this.upsertEventsInTx(
+      tx,
+      windowStart,
+      trafficScope,
+      events,
+    );
+    const affectedClusters: string[] = [
+      ...new Set(
+        stale
+          .map((row) => row.clusterId)
+          .filter((id): id is string => typeof id === 'string'),
+      ),
+    ];
+    return {
+      affectedClusters,
+      deletedTrafficEvents,
+      deletedAcceptanceEvents:
+        trafficScope === 'business' ? deletedTrafficEvents : 0,
+      eventIds,
+    };
+  }
+
+  private isStaleEventExcludedByTraffic(
+    conversationId: string | null | undefined,
+    trafficScope: TrafficScope,
+    acceptance: AcceptanceResolution,
+    traffic?: TrafficResolution,
+  ): boolean {
+    if (trafficScope === 'all') return false;
+    if (!conversationId) return trafficScope === 'acceptance';
+    const kind = traffic?.kinds.get(conversationId);
+    if (trafficScope === 'business') {
+      return kind
+        ? kind === 'acceptance'
+        : acceptance.conversationIds.has(conversationId);
+    }
+    if (kind) return kind !== 'acceptance';
+    return !acceptance.conversationIds.has(conversationId);
+  }
+
+  private async upsertEventsInTx(
+    tx: any,
+    windowStart: Date,
+    trafficScope: TrafficScope,
+    events: EventDraft[],
+  ): Promise<Map<string, string>> {
+    const ids = new Map<string, string>();
+    for (const chunk of this.chunk(events, 100)) {
+      const results = await Promise.all(
+        chunk.map((event) =>
+          tx.aiProblemEvent.upsert({
+            where: {
+              trafficScope_type_sourceId: {
+                trafficScope,
+                type: event.type,
+                sourceId: event.sourceId,
+              },
+            },
+            create: {
+              occurredAt: event.occurredAt,
+              windowStart,
+              windowType: 'DAY',
+              trafficScope,
+              type: event.type,
+              severity: event.severity,
+              confidence: event.confidence,
+              source: event.source,
+              sourceId: event.sourceId,
+              conversationId: event.conversationId ?? null,
+              messageId: event.messageId ?? null,
+              traceId: event.traceId ?? null,
+              intent: event.intent ?? null,
+              domain: event.domain ?? null,
+              failureKind: event.failureKind ?? null,
+              metadata: (event.metadata ?? undefined) as never,
+            },
+            update: {
+              occurredAt: event.occurredAt,
+              severity: event.severity,
+              confidence: event.confidence,
+              conversationId: event.conversationId ?? null,
+              messageId: event.messageId ?? null,
+              traceId: event.traceId ?? null,
+              intent: event.intent ?? null,
+              domain: event.domain ?? null,
+              failureKind: event.failureKind ?? null,
+              metadata: (event.metadata ?? undefined) as never,
+            },
+          }),
+        ),
+      );
+      chunk.forEach((event, index) => {
+        const id = results[index]?.id;
+        if (typeof id === 'string') ids.set(eventKey(event), id);
+      });
+    }
+    return ids;
   }
 
   private async collectMetrics(
@@ -697,19 +1053,32 @@ export class AiAnalysisService {
     events: EventDraft[],
     acceptance: AcceptanceResolution,
     intentClass: IntentClassStats,
+    trafficScope: TrafficScope = DEFAULT_TRAFFIC_SCOPE,
   ): Promise<MetricDraft[]> {
     const acceptanceIds = [...acceptance.conversationIds];
+    const traceTrafficWhere =
+      trafficScope === 'business'
+        ? { conversationId: { notIn: acceptanceIds } }
+        : trafficScope === 'acceptance'
+          ? { conversationId: { in: acceptanceIds } }
+          : {};
+    const conversationTrafficWhere =
+      trafficScope === 'business'
+        ? { id: { notIn: acceptanceIds } }
+        : trafficScope === 'acceptance'
+          ? { id: { in: acceptanceIds } }
+          : {};
     const [replies, conversations, tracesByIntent] = await Promise.all([
       this.prisma.aiTrace.count({
         where: {
           createdAt: { gte: start, lt: end },
-          conversationId: { notIn: acceptanceIds },
+          ...traceTrafficWhere,
         },
       }),
       this.prisma.conversation.count({
         where: {
           createdAt: { gte: start, lt: end },
-          id: { notIn: acceptanceIds },
+          ...conversationTrafficWhere,
         },
       }),
       this.prisma.aiTrace.groupBy({
@@ -717,7 +1086,7 @@ export class AiAnalysisService {
         where: {
           createdAt: { gte: start, lt: end },
           intent: { not: null },
-          conversationId: { notIn: acceptanceIds },
+          ...traceTrafficWhere,
         },
         _count: { id: true },
       }),
@@ -793,15 +1162,31 @@ export class AiAnalysisService {
   private async persistMetrics(
     windowStart: Date,
     metrics: MetricDraft[],
+    trafficScope: TrafficScope = DEFAULT_TRAFFIC_SCOPE,
   ): Promise<void> {
-    await this.prisma.aiMetricWindow.deleteMany({
-      where: { windowStart, windowType: 'DAY' },
+    await this.persistMetricsInTx(
+      this.prisma,
+      windowStart,
+      trafficScope,
+      metrics,
+    );
+  }
+
+  private async persistMetricsInTx(
+    client: any,
+    windowStart: Date,
+    trafficScope: TrafficScope,
+    metrics: MetricDraft[],
+  ): Promise<void> {
+    await client.aiMetricWindow.deleteMany({
+      where: { windowStart, windowType: 'DAY', trafficScope },
     });
     if (metrics.length === 0) return;
-    await this.prisma.aiMetricWindow.createMany({
+    await client.aiMetricWindow.createMany({
       data: metrics.map((row) => ({
         windowStart,
         windowType: 'DAY',
+        trafficScope,
         metric: row.metric,
         dimension: row.dimension,
         dimensionValue: row.dimensionValue,
@@ -835,9 +1220,12 @@ export class AiAnalysisService {
    * - 未命中或 embedding 不可用时回退到 signature 精确聚类（原有行为）；
    * - 重跑同一窗口只按事件重算计数，不累加。
    */
-  private async clusterWindow(windowStart: Date): Promise<number> {
+  private async clusterWindow(
+    windowStart: Date,
+    trafficScope: TrafficScope = DEFAULT_TRAFFIC_SCOPE,
+  ): Promise<number> {
     const rows = await this.prisma.aiProblemEvent.findMany({
-      where: { windowStart },
+      where: { windowStart, trafficScope },
       select: {
         id: true,
         type: true,
@@ -850,11 +1238,53 @@ export class AiAnalysisService {
       },
     });
 
+    // 事件在本窗口重跑时可能从旧簇移走，也要重算这些旧簇的计数。
+    const touchedClusterIds = new Set<string>();
+    for (const row of rows) {
+      if (row.clusterId) touchedClusterIds.add(row.clusterId);
+    }
+
+    const inputs: ClusterInputEvent[] = rows.map((row) => ({
+      key: row.id,
+      type: row.type,
+      intent: row.intent,
+      domain: row.domain,
+      severity: row.severity,
+      occurredAt: row.occurredAt,
+      metadata: row.metadata,
+    }));
+    const plan = await this.computeClusterPlan(inputs, trafficScope);
+    const eventIds = new Map<string, string>(
+      rows.map((row) => [row.id, row.id]),
+    );
+    await this.prisma.$transaction(
+      async (tx) => {
+        await this.applyClusterPlanInTx(
+          tx,
+          plan,
+          eventIds,
+          windowStart,
+          touchedClusterIds,
+        );
+      },
+      { timeout: 60_000 },
+    );
+    return plan.groupCount;
+  }
+
+  /**
+   * 只读计算聚类计划：按签名精确分组，再对每组代表文本做 embedding 语义合并。
+   * 不在事务内写库，最近的 pgvector 查询也按 trafficScope 隔离。
+   */
+  private async computeClusterPlan(
+    events: ClusterInputEvent[],
+    trafficScope: TrafficScope,
+  ): Promise<ClusterPlan> {
     const groups = new Map<
       string,
       {
         preview: string;
-        ids: string[];
+        keys: string[];
         types: Set<string>;
         severity: number;
         intent?: string;
@@ -864,8 +1294,8 @@ export class AiAnalysisService {
       }
     >();
 
-    for (const row of rows) {
-      const metadata = row.metadata as Record<string, unknown> | null;
+    for (const event of events) {
+      const metadata = event.metadata as Record<string, unknown> | null;
       const raw = metadata?.questionPreview;
       if (typeof raw !== 'string') continue;
       const preview = raw.trim();
@@ -878,37 +1308,36 @@ export class AiAnalysisService {
         .slice(0, 64);
       const existing = groups.get(signature);
       if (existing) {
-        existing.ids.push(row.id);
-        existing.types.add(row.type);
-        existing.severity = Math.max(existing.severity, row.severity);
-        existing.intent = existing.intent ?? row.intent ?? undefined;
-        existing.domain = existing.domain ?? row.domain ?? undefined;
-        if (row.occurredAt < existing.first) existing.first = row.occurredAt;
-        if (row.occurredAt > existing.last) existing.last = row.occurredAt;
+        existing.keys.push(event.key);
+        existing.types.add(event.type);
+        existing.severity = Math.max(existing.severity, event.severity);
+        existing.intent = existing.intent ?? event.intent ?? undefined;
+        existing.domain = existing.domain ?? event.domain ?? undefined;
+        if (event.occurredAt < existing.first)
+          existing.first = event.occurredAt;
+        if (event.occurredAt > existing.last) existing.last = event.occurredAt;
       } else {
         groups.set(signature, {
           preview,
-          ids: [row.id],
-          types: new Set([row.type]),
-          severity: row.severity,
-          intent: row.intent ?? undefined,
-          domain: row.domain ?? undefined,
-          first: row.occurredAt,
-          last: row.occurredAt,
+          keys: [event.key],
+          types: new Set([event.type]),
+          severity: event.severity,
+          intent: event.intent ?? undefined,
+          domain: event.domain ?? undefined,
+          first: event.occurredAt,
+          last: event.occurredAt,
         });
       }
-    }
-
-    // 事件在本窗口重跑时可能从旧簇移走，也要重算这些旧簇的计数。
-    const touchedClusterIds = new Set<string>();
-    for (const row of rows) {
-      if (row.clusterId) touchedClusterIds.add(row.clusterId);
     }
 
     const threshold = this.clusterDistanceThreshold();
     // embedding 不可用时整窗回退，且只记一次日志，避免刷屏。
     let embeddingAvailable = true;
     let embeddingFallbackLogged = false;
+
+    const existingTargets = new Map<string, ExistingClusterTarget>();
+    const signatureClusters: SignatureClusterPlan[] = [];
+    const plannedBySignature = new Map<string, SignatureClusterPlan>();
 
     for (const [signature, group] of groups) {
       let embedding: number[] | null = null;
@@ -933,76 +1362,175 @@ export class AiAnalysisService {
         const vectorStr = `[${embedding.join(',')}]`;
         // 原生查询失败（例如迁移尚未应用）不能拖垮整个分析窗口：
         // 退回签名聚类，下次窗口再尝试语义合并。
-        const nearest = await this.findNearestCluster(vectorStr).catch(
-          (err: any) => {
-            this.logger.warn(
-              `[analysis] nearest cluster lookup failed; falling back to signature: ${
-                err?.message ?? err
-              }`,
-            );
-            return null;
-          },
-        );
-        if (nearest && nearest.distance <= threshold) {
+        const nearest = await this.findNearestCluster(
+          vectorStr,
+          trafficScope,
+        ).catch((err: any) => {
+          this.logger.warn(
+            `[analysis] nearest cluster lookup failed; falling back to signature: ${
+              err?.message ?? err
+            }`,
+          );
+          return null;
+        });
+
+        let bestDb: {
+          id: string;
+          distance: number;
+          severity: number;
+          lastSeenAt: Date;
+        } | null = nearest && nearest.distance <= threshold ? nearest : null;
+        let bestPlanned: {
+          cluster: SignatureClusterPlan;
+          distance: number;
+        } | null = null;
+        for (const planned of plannedBySignature.values()) {
+          if (!planned.embedding) continue;
+          const distance = cosineDistance(embedding, planned.embedding);
+          if (
+            distance <= threshold &&
+            (!bestPlanned || distance < bestPlanned.distance)
+          ) {
+            bestPlanned = { cluster: planned, distance };
+          }
+        }
+        if (
+          bestPlanned &&
+          (!bestDb || bestPlanned.distance < bestDb.distance)
+        ) {
+          bestDb = null;
+        } else {
+          bestPlanned = null;
+        }
+
+        if (bestPlanned) {
+          const target = bestPlanned.cluster;
+          target.eventKeys.push(...group.keys);
+          target.severity = Math.max(target.severity, group.severity);
+          if (group.last > target.lastSeenAt) target.lastSeenAt = group.last;
+          continue;
+        }
+        if (bestDb) {
           // 语义命中：代表问题保留目标簇已有文本，不覆盖人工编辑过的内容。
-          await this.prisma.aiProblemCluster.update({
-            where: { id: nearest.id },
-            data: {
-              severity: Math.max(nearest.severity, group.severity),
+          const existing = existingTargets.get(bestDb.id);
+          if (existing) {
+            existing.eventKeys.push(...group.keys);
+            existing.severity = Math.max(existing.severity, group.severity);
+            if (group.last > existing.lastSeenAt) {
+              existing.lastSeenAt = group.last;
+            }
+          } else {
+            existingTargets.set(bestDb.id, {
+              severity: Math.max(bestDb.severity, group.severity),
               lastSeenAt:
-                group.last > nearest.lastSeenAt
-                  ? group.last
-                  : nearest.lastSeenAt,
-            },
-          });
-          await this.prisma.aiProblemEvent.updateMany({
-            where: { id: { in: group.ids } },
-            data: { clusterId: nearest.id },
-          });
-          touchedClusterIds.add(nearest.id);
+                group.last > bestDb.lastSeenAt ? group.last : bestDb.lastSeenAt,
+              eventKeys: [...group.keys],
+            });
+          }
           continue;
         }
       }
 
-      const cluster = await this.prisma.aiProblemCluster.upsert({
-        where: { signature },
+      const planned: SignatureClusterPlan = {
+        signature,
+        representativeText: group.preview,
+        severity: group.severity,
+        intent: group.intent,
+        domain: group.domain,
+        firstSeenAt: group.first,
+        lastSeenAt: group.last,
+        suggestedCause: this.suggestCause(group.types),
+        embedding,
+        eventKeys: [...group.keys],
+      };
+      signatureClusters.push(planned);
+      plannedBySignature.set(signature, planned);
+    }
+
+    return {
+      trafficScope,
+      groupCount: groups.size,
+      existingTargets,
+      signatureClusters,
+    };
+  }
+
+  /** 在调用方事务内落聚类计划，并按事件重算受影响簇的计数与当日计数。 */
+  private async applyClusterPlanInTx(
+    tx: any,
+    plan: ClusterPlan,
+    eventIds: Map<string, string>,
+    windowStart: Date,
+    touchedClusterIds: Set<string>,
+  ): Promise<void> {
+    for (const [clusterId, target] of plan.existingTargets) {
+      await tx.aiProblemCluster.update({
+        where: { id: clusterId },
+        data: {
+          severity: target.severity,
+          lastSeenAt: target.lastSeenAt,
+        },
+      });
+      const ids = target.eventKeys
+        .map((key) => eventIds.get(key))
+        .filter((id): id is string => typeof id === 'string');
+      if (ids.length > 0) {
+        await tx.aiProblemEvent.updateMany({
+          where: { id: { in: ids } },
+          data: { clusterId },
+        });
+      }
+      touchedClusterIds.add(clusterId);
+    }
+
+    for (const planned of plan.signatureClusters) {
+      const cluster = await tx.aiProblemCluster.upsert({
+        where: {
+          trafficScope_signature: {
+            trafficScope: plan.trafficScope,
+            signature: planned.signature,
+          },
+        },
         create: {
-          signature,
-          representativeText: group.preview,
+          trafficScope: plan.trafficScope,
+          signature: planned.signature,
+          representativeText: planned.representativeText,
           count: 0,
-          severity: group.severity,
-          intent: group.intent ?? null,
-          domain: group.domain ?? null,
-          suggestedCause: this.suggestCause(group.types),
-          firstSeenAt: group.first,
-          lastSeenAt: group.last,
+          severity: planned.severity,
+          intent: planned.intent ?? null,
+          domain: planned.domain ?? null,
+          suggestedCause: planned.suggestedCause,
+          firstSeenAt: planned.firstSeenAt,
+          lastSeenAt: planned.lastSeenAt,
         },
         update: {
-          severity: group.severity,
-          lastSeenAt: group.last,
-          suggestedCause: this.suggestCause(group.types),
-          ...(group.intent ? { intent: group.intent } : {}),
-          ...(group.domain ? { domain: group.domain } : {}),
+          severity: planned.severity,
+          lastSeenAt: planned.lastSeenAt,
+          suggestedCause: planned.suggestedCause,
+          ...(planned.intent ? { intent: planned.intent } : {}),
+          ...(planned.domain ? { domain: planned.domain } : {}),
         },
       });
 
-      if (embedding) {
-        await this.writeClusterEmbedding(cluster.id, embedding);
+      if (planned.embedding) {
+        await this.writeClusterEmbedding(cluster.id, planned.embedding, tx);
       }
 
-      await this.prisma.aiProblemEvent.updateMany({
-        where: { id: { in: group.ids } },
-        data: { clusterId: cluster.id },
-      });
+      const ids = planned.eventKeys
+        .map((key) => eventIds.get(key))
+        .filter((id): id is string => typeof id === 'string');
+      if (ids.length > 0) {
+        await tx.aiProblemEvent.updateMany({
+          where: { id: { in: ids } },
+          data: { clusterId: cluster.id },
+        });
+      }
       touchedClusterIds.add(cluster.id);
     }
 
-    // 统一按事件重算计数与当日计数，保证重跑幂等（不累加）。
     for (const clusterId of touchedClusterIds) {
-      await this.refreshClusterStats(clusterId, windowStart);
+      await this.refreshClusterStats(clusterId, windowStart, tx);
     }
-
-    return groups.size;
   }
 
   /** 环境变量 AI_CLUSTER_DISTANCE_THRESHOLD，默认 0.15（≈ 余弦相似度 0.85）。 */
@@ -1014,8 +1542,11 @@ export class AiAnalysisService {
     return value;
   }
 
-  /** 找到 embedding 最近的已有簇；distance 为 pgvector 余弦距离（0~2）。 */
-  private async findNearestCluster(vectorStr: string): Promise<{
+  /** 找到同 trafficScope 内 embedding 最近的已有簇；distance 为 pgvector 余弦距离（0~2）。 */
+  private async findNearestCluster(
+    vectorStr: string,
+    trafficScope: TrafficScope = DEFAULT_TRAFFIC_SCOPE,
+  ): Promise<{
     id: string;
     distance: number;
     severity: number;
@@ -1035,10 +1566,12 @@ export class AiAnalysisService {
               last_seen_at
          FROM ai_problem_clusters
         WHERE embedding IS NOT NULL
+          AND traffic_scope = $2
           AND status NOT IN ('CLOSED', 'IGNORED')
         ORDER BY embedding <=> $1::vector
         LIMIT 1`,
       vectorStr,
+      trafficScope,
     );
     const row = rows[0];
     if (!row) return null;
@@ -1054,10 +1587,11 @@ export class AiAnalysisService {
   private async writeClusterEmbedding(
     clusterId: string,
     embedding: number[],
+    client: any = this.prisma,
   ): Promise<void> {
     const vectorStr = `[${embedding.join(',')}]`;
     try {
-      await this.prisma.$executeRawUnsafe(
+      await client.$executeRawUnsafe(
         `UPDATE ai_problem_clusters SET embedding = $1::vector WHERE id = $2`,
         vectorStr,
         clusterId,
@@ -1076,27 +1610,28 @@ export class AiAnalysisService {
   private async refreshClusterStats(
     clusterId: string,
     windowStart: Date,
+    client: any = this.prisma,
   ): Promise<void> {
-    const total = await this.prisma.aiProblemEvent.count({
+    const total = await client.aiProblemEvent.count({
       where: { clusterId },
     });
-    await this.prisma.aiProblemCluster.update({
+    await client.aiProblemCluster.update({
       where: { id: clusterId },
       data: { count: total },
     });
 
-    const dayCount = await this.prisma.aiProblemEvent.count({
+    const dayCount = await client.aiProblemEvent.count({
       where: { clusterId, windowStart },
     });
     if (dayCount > 0) {
-      await this.prisma.aiProblemClusterDay.upsert({
+      await client.aiProblemClusterDay.upsert({
         where: { clusterId_day: { clusterId, day: windowStart } },
         create: { clusterId, day: windowStart, count: dayCount },
         update: { count: dayCount },
       });
     } else {
       // 语义重分配后该簇在本窗口已无事件，清掉当天计数。
-      await this.prisma.aiProblemClusterDay.deleteMany({
+      await client.aiProblemClusterDay.deleteMany({
         where: { clusterId, day: windowStart },
       });
     }
@@ -1115,11 +1650,14 @@ export class AiAnalysisService {
     return 'UNKNOWN';
   }
 
-  /** 与过去 7 天同指标均值比较；只在显著高于基线且达到绝对水位时告警。 */
+  /** 与过去 7 天同指标均值比较；只在显著高于基线且达到绝对水位时告警。告警仅基于业务流量。 */
   private async evaluateAlerts(
     windowStart: Date,
     metrics: MetricDraft[],
+    client: any = this.prisma,
+    trafficScope: TrafficScope = DEFAULT_TRAFFIC_SCOPE,
   ): Promise<void> {
+    if (trafficScope !== 'business') return;
     const candidates = metrics.filter(
       (row) => row.dimension === 'ALL' && row.denominator >= 5,
     );
@@ -1130,18 +1668,20 @@ export class AiAnalysisService {
     }) => `${row.metric}\u0000${row.dimension}\u0000${row.dimensionValue}`;
     const kept = new Set<string>();
     for (const row of candidates) {
-      const previous = await this.prisma.aiMetricWindow.findMany({
-        where: {
-          metric: row.metric,
-          dimension: row.dimension,
-          dimensionValue: row.dimensionValue,
-          windowStart: { lt: windowStart },
-          windowType: 'DAY',
-        },
-        orderBy: { windowStart: 'desc' },
-        take: 7,
-        select: { value: true },
-      });
+      const previous: Array<{ value: number }> =
+        await client.aiMetricWindow.findMany({
+          where: {
+            metric: row.metric,
+            dimension: row.dimension,
+            dimensionValue: row.dimensionValue,
+            windowStart: { lt: windowStart },
+            windowType: 'DAY',
+            trafficScope: 'business',
+          },
+          orderBy: { windowStart: 'desc' },
+          take: 7,
+          select: { value: true },
+        });
       if (previous.length < 3) continue;
       const baseline =
         previous.reduce((sum, item) => sum + item.value, 0) / previous.length;
@@ -1152,7 +1692,7 @@ export class AiAnalysisService {
       const severity = value > Math.max(baseline * 2, 0.3) ? 'HIGH' : 'MEDIUM';
       const deltaPp = ((value - baseline) * 100).toFixed(1);
       const message = `${row.metric} ${(value * 100).toFixed(1)}% 高于近 7 天基线 ${(baseline * 100).toFixed(1)}%（+${deltaPp} 个百分点，样本 ${row.denominator}）`;
-      await this.prisma.aiAnalysisAlert.upsert({
+      await client.aiAnalysisAlert.upsert({
         where: {
           windowStart_metric_dimension_dimensionValue: {
             windowStart,
@@ -1183,7 +1723,12 @@ export class AiAnalysisService {
     }
 
     // 对账：本轮不再满足条件的旧告警必须撤销，避免重跑后继续可见。
-    const existing = await this.prisma.aiAnalysisAlert.findMany({
+    const existing: Array<{
+      id: string;
+      metric: string;
+      dimension: string;
+      dimensionValue: string;
+    }> = await client.aiAnalysisAlert.findMany({
       where: { windowStart },
       select: { id: true, metric: true, dimension: true, dimensionValue: true },
     });
@@ -1191,7 +1736,7 @@ export class AiAnalysisService {
       .filter((row) => !kept.has(alertKey(row)))
       .map((row) => row.id);
     if (staleIds.length > 0) {
-      await this.prisma.aiAnalysisAlert.deleteMany({
+      await client.aiAnalysisAlert.deleteMany({
         where: { id: { in: staleIds } },
       });
     }
@@ -1203,10 +1748,13 @@ export class AiAnalysisService {
     includeEmpty?: boolean;
     page?: number;
     pageSize?: number;
+    trafficScope?: string | TrafficScope;
   }) {
+    const trafficScope = parseTrafficScope(input.trafficScope);
     const page = Math.max(1, input.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
     const where = {
+      trafficScope,
       ...(input.status ? { status: input.status } : {}),
       ...(input.includeEmpty ? {} : { count: { gt: 0 } }),
     };
@@ -1219,7 +1767,7 @@ export class AiAnalysisService {
       }),
       this.prisma.aiProblemCluster.count({ where }),
     ]);
-    return { list, total, page, pageSize };
+    return { list, total, page, pageSize, trafficScope };
   }
 
   async getCluster(id: string) {
@@ -1308,10 +1856,7 @@ export class AiAnalysisService {
         }),
       );
     }
-    if (
-      input.fixType !== undefined &&
-      input.fixType !== existing.fixType
-    ) {
+    if (input.fixType !== undefined && input.fixType !== existing.fixType) {
       audits.push(
         this.auditSafely({
           module: AUDIT_MODULE.CLUSTERS,
