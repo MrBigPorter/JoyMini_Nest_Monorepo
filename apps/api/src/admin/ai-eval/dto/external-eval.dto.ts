@@ -142,6 +142,12 @@ export class CreateExternalRunDto {
   @MaxLength(32)
   judgeSpecVersion!: string;
 
+  /** 正确性提示词版本（可选；缺省按内置配对表从 judgeSpecVersion 派生） */
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  judgePromptVersion?: string;
+
   /** 指标定义版本 */
   @IsString()
   @MaxLength(32)
@@ -263,6 +269,14 @@ export class ExternalJudgeAttemptDto {
   @IsString({ each: true })
   @MaxLength(128, { each: true })
   gapFactIds?: string[];
+
+  /** correctness-v5：未被回答覆盖的 supporting 事实 factId（仅诊断，不影响 verdict）。 */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(128, { each: true })
+  omittedSupportingFactIds?: string[];
 }
 
 /** 外部运行回传的检索证据：只存归因元数据，不存正文。 */

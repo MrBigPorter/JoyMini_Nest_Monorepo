@@ -2,13 +2,18 @@ import { describe, expect, it } from 'vitest';
 import type { EvalDataset } from '@/type/types';
 import {
   DATASET_TEMPLATES,
+  REQUIRED_FACTS_SCHEMA_NODE,
   buildCaseTemplate,
   buildCsvTemplate,
   buildExportFile,
+  extractPublishFieldIssues,
   groupDatasets,
+  isLegacyRequiredFactsCase,
+  isRequiredFactsV2Case,
   normalizeDatasetSchema,
   parseImportText,
   validateCaseAgainstSchema,
+  validateRequiredFactsContract,
 } from '@/components/ai-ops/dataset-governance/dataset-governance-lib';
 
 describe('dataset-governance-lib', () => {
@@ -203,11 +208,17 @@ describe('dataset-governance-lib', () => {
     expect(parsed.requiredFacts?.[0]).toMatchObject({
       factId: 'fact-refund-time',
       factText: '退款 1-3 个工作日内原路退回',
-      sourceRefs: [expect.objectContaining({ documentVersionId: 'dv-demo' })],
+      essentiality: 'must_have',
+      sourceRefs: [
+        expect.objectContaining({
+          documentVersionId: 'dv-demo',
+          docKey: 'refund-policy',
+          chunkId: 'chunk-refund-time',
+          sectionPath: '退款政策 > 到账时间',
+        }),
+      ],
     });
-    expect(template.inputSchema.properties?.requiredFacts?.type).toBe(
-      'array',
-    );
+    expect(template.inputSchema.properties?.requiredFacts?.type).toBe('array');
     const exported = buildExportFile(
       [{ externalKey: 'k1', question: '问', answer: '答' }],
       'jsonl',
@@ -216,5 +227,193 @@ describe('dataset-governance-lib', () => {
       externalKey: 'k1',
       question: '问',
     });
+  });
+
+  it('必答事实 schema 含 essentiality 枚举与四项精确来源字段说明', () => {
+    const item = REQUIRED_FACTS_SCHEMA_NODE.items;
+    expect(item?.additionalProperties).toBe(false);
+    expect(item?.properties?.essentiality).toMatchObject({
+      type: 'string',
+      required: true,
+      enum: ['must_have', 'supporting'],
+    });
+    expect(REQUIRED_FACTS_SCHEMA_NODE.description).toContain('must_have');
+    expect(REQUIRED_FACTS_SCHEMA_NODE.description).toContain('精确来源');
+    const refs = item?.properties?.sourceRefs;
+    expect(refs?.description).toContain('documentVersionId');
+    for (const field of [
+      'documentVersionId',
+      'docKey',
+      'chunkId',
+      'sectionPath',
+    ]) {
+      expect(refs?.items?.properties?.[field]?.title).toBeTruthy();
+    }
+    expect(refs?.items?.additionalProperties).toBe(false);
+  });
+
+  it('校验契约 v2：requires must_have、精确来源完整与 supporting 结构来源例外', () => {
+    const schema = normalizeDatasetSchema({
+      type: 'object',
+      properties: { requiredFacts: REQUIRED_FACTS_SCHEMA_NODE },
+    });
+    const exact = {
+      documentVersionId: 'dv-1',
+      docKey: 'doc-1',
+      chunkId: 'chunk-1',
+      sectionPath: '退款政策 > 到账时间',
+    };
+
+    expect(
+      validateRequiredFactsContract(
+        [
+          {
+            factId: 'fact-1',
+            factText: '退款 1-3 个工作日',
+            essentiality: 'must_have',
+            sourceRefs: [exact],
+          },
+          {
+            factId: 'fact-2',
+            factText: '补充说明',
+            essentiality: 'supporting',
+            sourceRefs: [{ docKey: 'doc-1' }],
+          },
+        ],
+        schema,
+      ),
+    ).toEqual([]);
+
+    const allSupporting = validateRequiredFactsContract(
+      [
+        {
+          factId: 'fact-1',
+          factText: '仅可选',
+          essentiality: 'supporting',
+          sourceRefs: [{ docKey: 'doc-1' }],
+        },
+      ],
+      schema,
+    );
+    expect(allSupporting).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: 'requiredFacts',
+          code: 'must_have_required',
+        }),
+      ]),
+    );
+
+    const docKeyOnlyMustHave = validateRequiredFactsContract(
+      [
+        {
+          factId: 'fact-1',
+          factText: '必答',
+          essentiality: 'must_have',
+          sourceRefs: [{ docKey: 'doc-1' }],
+        },
+      ],
+      schema,
+    );
+    expect(docKeyOnlyMustHave).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: 'requiredFacts[0].sourceRefs',
+          fieldLabel: '必答事实.来源引用',
+          code: 'exact_source_required',
+        }),
+      ]),
+    );
+
+    const partialExact = validateRequiredFactsContract(
+      [
+        {
+          factId: 'fact-1',
+          factText: '必答',
+          essentiality: 'must_have',
+          sourceRefs: [{ docKey: 'doc-1', documentVersionId: 'dv-1' }],
+        },
+      ],
+      schema,
+    );
+    expect(partialExact.map((issue) => issue.code)).toEqual(
+      expect.arrayContaining([
+        'exact_source_incomplete',
+        'exact_source_required',
+      ]),
+    );
+
+    const supportingPartialExact = validateRequiredFactsContract(
+      [
+        {
+          factId: 'fact-1',
+          factText: '必答',
+          essentiality: 'must_have',
+          sourceRefs: [exact],
+        },
+        {
+          factId: 'fact-2',
+          factText: '可选',
+          essentiality: 'supporting',
+          sourceRefs: [{ docKey: 'doc-1', chunkId: 'chunk-1' }],
+        },
+      ],
+      schema,
+    );
+    expect(supportingPartialExact).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: 'requiredFacts[1].sourceRefs[0]',
+          code: 'exact_source_incomplete',
+        }),
+      ]),
+    );
+    expect(
+      supportingPartialExact.some(
+        (issue) => issue.code === 'exact_source_required',
+      ),
+    ).toBe(false);
+  });
+
+  it('识别 legacy_v1 与契约 v2，并从发布错误提取字段级 issues', () => {
+    expect(isRequiredFactsV2Case([{ essentiality: 'must_have' }])).toBe(true);
+    expect(isRequiredFactsV2Case([{ essentiality: 'supporting' }])).toBe(false);
+    expect(isLegacyRequiredFactsCase([{ factId: 'fact-1' }])).toBe(true);
+    expect(isLegacyRequiredFactsCase([{ essentiality: 'supporting' }])).toBe(
+      true,
+    );
+    expect(isLegacyRequiredFactsCase([{ essentiality: 'must_have' }])).toBe(
+      false,
+    );
+
+    expect(
+      extractPublishFieldIssues({
+        response: {
+          data: {
+            message: '发布校验失败',
+            issues: [
+              {
+                caseId: 'case-1',
+                factId: 'fact-1',
+                field: 'requiredFacts[0].sourceRefs',
+                path: 'requiredFacts[0].sourceRefs',
+                code: 'exact_source_required',
+                reason: '缺少精确来源',
+              },
+            ],
+          },
+        },
+      }),
+    ).toEqual([
+      {
+        caseId: 'case-1',
+        factId: 'fact-1',
+        field: 'requiredFacts[0].sourceRefs',
+        path: 'requiredFacts[0].sourceRefs',
+        code: 'exact_source_required',
+        reason: '缺少精确来源',
+      },
+    ]);
+    expect(extractPublishFieldIssues(new Error('plain'))).toEqual([]);
   });
 });

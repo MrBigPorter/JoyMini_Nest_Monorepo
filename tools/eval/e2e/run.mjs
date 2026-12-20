@@ -79,6 +79,11 @@ import {
 } from "./traces.mjs";
 import { metricSpecVersionForJudgeSpec } from "./metrics-spec.mjs";
 import {
+  buildRunContext,
+  judgePromptVersionForSpec,
+  runContextMismatches,
+} from "./run-context.mjs";
+import {
   buildExternalSnapshot,
   buildKnowledgeCreateFields,
   buildKnowledgeIngestFields,
@@ -159,8 +164,8 @@ function gitInfo() {
  * - codeVersion：服务端 health 的 commitSha 优先（部署真值），其次
  *   `GIT_SHA`（CI 里没有 .git 也能记），最后本地 git sha
  * - gateMode：发布门禁当前模式（shadow 时数字与 enforce 不可直接对比）
- * - judgeSpecVersion：判官输入规范版本（默认 v7；答案事实契约开关开启时默认 v8）
- * - metricSpecVersion：指标定义版本（见 METRICS.md；v8 默认 7，旧判官默认 6）
+ * - judgeSpecVersion：判官输入规范版本（默认 v7；答案事实契约开关开启时默认 v9，显式 v8 仍可回放）
+ * - metricSpecVersion：指标定义版本（见 METRICS.md；v9 默认 8、v8 默认 7，旧判官默认 6）
  */
 export function buildRunMetadata({
   env = process.env,
@@ -170,7 +175,7 @@ export function buildRunMetadata({
   answerFactContractEnabled = false,
 } = {}) {
   const judgeSpecVersion =
-    readEnv("EVAL_JUDGE_SPEC") || (answerFactContractEnabled ? "v8" : "v7");
+    readEnv("EVAL_JUDGE_SPEC") || (answerFactContractEnabled ? "v9" : "v7");
   return {
     codeVersion:
       serverCommitSha || env.GIT_SHA || git.fullSha || git.sha || "unknown",
@@ -201,14 +206,7 @@ export async function readAnswerFactContractSwitch(admin, logger = console) {
   }
 }
 
-/** v7 起正确性提示词与输入规范版本配对；旧版本保持可重放。 */
-export function judgePromptVersionForSpec(specVersion) {
-  if (specVersion === "v8") return "correctness-v4";
-  if (specVersion === "v7") return "correctness-v3";
-  if (specVersion === "v6") return "correctness-v2";
-  if (specVersion === "v5") return "correctness-v1";
-  return null;
-}
+export { buildRunContext, judgePromptVersionForSpec } from "./run-context.mjs";
 
 /**
  * 断点续跑缓存兼容性：只复用同一「判官输入规范 + 指标定义」版本组合的结果。
@@ -221,7 +219,9 @@ export function isResumeCacheCompatible(cached, expected) {
   if (!version || typeof version !== "object") return false;
   if (version.metricSpecVersion !== expected.metricSpecVersion) return false;
   if (version.judgeSpecVersion !== expected.judgeSpecVersion) return false;
-  const expectedPrompt = judgePromptVersionForSpec(expected.judgeSpecVersion);
+  const expectedPrompt =
+    expected.judgePromptVersion ??
+    judgePromptVersionForSpec(expected.judgeSpecVersion);
   if (expectedPrompt) {
     if (
       version.judgePromptVersion &&
@@ -236,16 +236,21 @@ export function isResumeCacheCompatible(cached, expected) {
       return false;
     }
   }
+  if (
+    expected.datasetContractVersion &&
+    version.datasetContractVersion !== undefined &&
+    version.datasetContractVersion !== expected.datasetContractVersion
+  ) {
+    return false;
+  }
+  if (
+    expected.requiredFactsFingerprint &&
+    version.requiredFactsFingerprint !== undefined &&
+    version.requiredFactsFingerprint !== expected.requiredFactsFingerprint
+  ) {
+    return false;
+  }
   return true;
-}
-
-/** 从单条结果里提取实际判官版本，落进缓存与报告 meta。 */
-function observedJudgeVersion(result) {
-  const golden = result?.judge?.goldenAgreement;
-  return {
-    judgeSpecVersion: golden?.judgeSpecVersion ?? null,
-    judgePromptVersion: golden?.judgePromptVersion ?? null,
-  };
 }
 
 /** 报告落盘前统一脱敏：凭据类字段直接剔除，手机号打码。 */
@@ -1046,6 +1051,8 @@ export async function main(env = process.env) {
       {
         factId: "smoke-refund-time",
         factText: "Refunds are processed within 7 business days.",
+        essentiality: "must_have",
+        sourceRefs: [{ docKey: "refund-policy" }],
       },
     ],
   });
@@ -1144,26 +1151,49 @@ export async function main(env = process.env) {
     admin,
     logger,
   );
+  const syncCases = allCases.filter((item) => !item.presetSkip);
+  const snapshot = buildExternalSnapshot(syncCases, {
+    fingerprint,
+    goldenParts: fingerprintParts,
+  });
+  const snapshotIds = new Set(snapshot.cases.map((item) => item.caseId));
   const runMetadata = buildRunMetadata({
     env,
     serverCommitSha,
     answerFactContractEnabled,
   });
-  runtime.judgeSpecVersion = runMetadata.judgeSpecVersion;
-  const resumeExpectedVersion = {
+  // 统一运行上下文：版本字段只在这一处派生，报告/缓存/外部运行共用。
+  const runContext = buildRunContext({
     judgeSpecVersion: runMetadata.judgeSpecVersion,
     metricSpecVersion: runMetadata.metricSpecVersion,
+    cases: snapshot.cases,
+  });
+  const contextIssues = runContextMismatches(runContext);
+  if (contextIssues.length > 0) {
+    logger.warn(`运行上下文版本组合不一致：${contextIssues.join("；")}`);
+  }
+  logger.log(
+    `运行上下文：族 ${runContext.metricFamily} / 指标 ${runContext.metricSpecVersion} / ` +
+      `判官 ${runContext.judgeSpecVersion} / 提示词 ${runContext.judgePromptVersion} / ` +
+      `契约 ${runContext.datasetContractVersion} / ` +
+      `requiredFacts 指纹 ${runContext.requiredFactsFingerprint?.slice(0, 12) ?? "缺失"}`,
+  );
+  runtime.judgeSpecVersion = runContext.judgeSpecVersion;
+  const resumeExpectedVersion = {
+    judgeSpecVersion: runContext.judgeSpecVersion,
+    metricSpecVersion: runContext.metricSpecVersion,
+    judgePromptVersion: runContext.judgePromptVersion,
+    datasetContractVersion: runContext.datasetContractVersion,
+    requiredFactsFingerprint: runContext.requiredFactsFingerprint,
   };
   const attachRunVersion = (result) => ({
     ...result,
     runVersion: {
-      judgeSpecVersion:
-        observedJudgeVersion(result).judgeSpecVersion ??
-        runMetadata.judgeSpecVersion,
-      metricSpecVersion: runMetadata.metricSpecVersion,
-      judgePromptVersion:
-        observedJudgeVersion(result).judgePromptVersion ??
-        judgePromptVersionForSpec(runMetadata.judgeSpecVersion),
+      judgeSpecVersion: runContext.judgeSpecVersion,
+      metricSpecVersion: runContext.metricSpecVersion,
+      judgePromptVersion: runContext.judgePromptVersion,
+      datasetContractVersion: runContext.datasetContractVersion,
+      requiredFactsFingerprint: runContext.requiredFactsFingerprint,
     },
   });
 
@@ -1227,12 +1257,6 @@ export async function main(env = process.env) {
   //
   // 双写：JSON 报告仍是主产物，这一份只是把本轮结果登记到 ai_eval_runs，
   // 让「和哪轮比、口径变没变」有据可查。任何写库失败都只告警，不阻断验收。
-  const syncCases = allCases.filter((item) => !item.presetSkip);
-  const snapshot = buildExternalSnapshot(syncCases, {
-    fingerprint,
-    goldenParts: fingerprintParts,
-  });
-  const snapshotIds = new Set(snapshot.cases.map((item) => item.caseId));
   const externalSyncEnabled = env.E2E_DISABLE_EXTERNAL_SYNC !== "1";
   // 开跑前读一次语料指纹；读不到就上送空，服务端会按缺失标 stable=false。
   let knowledgeFingerprintBefore = null;
@@ -1279,6 +1303,7 @@ export async function main(env = process.env) {
         cases: snapshot.cases,
         datasetSource: "db",
         ...runMetadata,
+        judgePromptVersion: runContext.judgePromptVersion,
         ...buildKnowledgeCreateFields({
           scope: config.scope,
           fingerprintBefore: knowledgeFingerprintBefore,
@@ -1504,6 +1529,21 @@ export async function main(env = process.env) {
         (typeof judge.judgeSpecVersion === "string" ||
           typeof judge.judgePromptVersion === "string"),
     );
+  if (
+    observedGoldenJudge &&
+    ((observedGoldenJudge.judgeSpecVersion &&
+      observedGoldenJudge.judgeSpecVersion !== runContext.judgeSpecVersion) ||
+      (observedGoldenJudge.judgePromptVersion &&
+        observedGoldenJudge.judgePromptVersion !==
+          runContext.judgePromptVersion))
+  ) {
+    logger.warn(
+      `判官响应版本（${observedGoldenJudge.judgeSpecVersion ?? "?"} / ` +
+        `${observedGoldenJudge.judgePromptVersion ?? "?"}）与运行上下文` +
+        `（${runContext.judgeSpecVersion} / ${runContext.judgePromptVersion}）不一致；` +
+        "报告仍记录统一上下文",
+    );
+  }
   const meta = {
     startedAt: startedAt.toISOString(),
     finishedAt: new Date().toISOString(),
@@ -1521,10 +1561,8 @@ export async function main(env = process.env) {
     variableMappingVersionId: runVersions?.variableMappingVersionId ?? null,
     variableMappingVersion: runVersions?.variableMappingVersion ?? null,
     ...runMetadata,
-    // 实际响应里的版本优先于开跑前的环境默认值
-    judgeSpecVersion:
-      observedGoldenJudge?.judgeSpecVersion ?? runMetadata.judgeSpecVersion,
-    judgePromptVersion: observedGoldenJudge?.judgePromptVersion ?? null,
+    // 统一运行上下文：六个字段同源，不用单条响应的观测值覆盖。
+    ...runContext,
     externalRun,
     chatModel,
     judgeModel,

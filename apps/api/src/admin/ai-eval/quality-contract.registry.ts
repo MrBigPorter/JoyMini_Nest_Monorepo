@@ -54,6 +54,61 @@ export const SUMMARY_KEYS = {
     'evaluatorStats',
     'judgeModelAgreement',
   ],
+  'answer_accuracy-v6': [
+    'mode',
+    'metricFamily',
+    'total',
+    'correct',
+    'incomplete',
+    'incorrect',
+    'referenceGap',
+    'kbGapCount',
+    'missingReference',
+    'answerCompleteness',
+    'groundedCorrectRate',
+    // 放行指标（答案规范 8）：只按 must_have 判定，reference_gap/missing_reference/judge_error 不进分母。
+    'mustHaveCompleteness',
+    'mustHaveGroundedCorrectRate',
+    'hitAt3',
+    // 诊断指标（不参与放行/基线）：无 supporting/契约事实时写 null（报告显示 N/A）。
+    'supportingCoverage',
+    'factCoverage',
+    'omittedSupportingFactIds',
+    'referenceGapRate',
+    'judgeError',
+    'accuracy',
+    'judgedCases',
+    'coverage',
+    'judgeErrorRate',
+    'judgeUnavailable',
+    'judgeErrorKinds',
+    'judgeAgreement',
+    'judgeAgreementMeasured',
+    'judgeDisagreement',
+    'judgeModelAgreement',
+    'scope',
+    'selectedCaseCount',
+    'answerVerdicts',
+    'grounding',
+    'datasetFingerprint',
+    'requiredFactsFingerprint',
+    'datasetContractVersion',
+    'codeVersion',
+    'gateMode',
+    'judgeSpecVersion',
+    'judgePromptVersion',
+    'metricSpecVersion',
+    'datasetVersionId',
+    'variableMappingVersionId',
+    'baselineRunId',
+    // 基线跨族/跨契约时只给原因，不给任何差异数字。
+    'baselineIncomparableReason',
+    'baselineAccuracy',
+    'delta',
+    'newFailures',
+    'fixed',
+    'evaluatorStats',
+  ],
   'answer_accuracy-v5': [
     'mode',
     'metricFamily',
@@ -84,9 +139,11 @@ export const SUMMARY_KEYS = {
     'grounding',
     'datasetFingerprint',
     'requiredFactsFingerprint',
+    'datasetContractVersion',
     'codeVersion',
     'gateMode',
     'judgeSpecVersion',
+    'judgePromptVersion',
     'metricSpecVersion',
     'datasetVersionId',
     'variableMappingVersionId',
@@ -129,9 +186,11 @@ export const SUMMARY_KEYS = {
     'grounding',
     'datasetFingerprint',
     'requiredFactsFingerprint',
+    'datasetContractVersion',
     'codeVersion',
     'gateMode',
     'judgeSpecVersion',
+    'judgePromptVersion',
     'metricSpecVersion',
     'datasetVersionId',
     'variableMappingVersionId',
@@ -221,6 +280,7 @@ export const ENUM_VALUES = {
     'answer_accuracy-v3',
     'answer_accuracy-v4',
     'answer_accuracy-v5',
+    'answer_accuracy-v6',
   ],
   // 产出路径：executeRun 收尾时若存在执行失败，写 'live_call'。
   // 新增类别必须先有写入方，否则就是永不出现的幽灵值。
@@ -259,6 +319,22 @@ export const PENDING_CONSUMERS = {
 } as const;
 
 /**
+ * answer_accuracy-v6（规范版本 8）的指标分账定义（design D5）。
+ * 放行指标进入基线/发布判定；诊断指标只读展示，MUST NOT 替代放行指标。
+ * 文本口径见 tools/eval/e2e/METRICS.md。
+ */
+export const ANSWER_ACCURACY_V6_RELEASE_METRICS = [
+  'mustHaveCompleteness',
+  'mustHaveGroundedCorrectRate',
+  'hitAt3',
+] as const;
+
+export const ANSWER_ACCURACY_V6_DIAGNOSTIC_METRICS = [
+  'supportingCoverage',
+  'factCoverage',
+] as const;
+
+/**
  * 指标族 → 版本。第一列是文档里的族版本标签，`summarySpecVersion`
  * 是实际写进 summary.metricSpecVersion 的值；各族旧版本保留注册用于历史读取。
  * 两族 MUST NOT 共用同一版本号；改分母口径必须升版本。
@@ -268,6 +344,11 @@ export const METRIC_FAMILIES = {
     version: 'verdict3-1',
     summaryFamily: 'verdict3',
     summarySpecVersion: 'verdict3-1',
+  },
+  'answer_accuracy-v6': {
+    version: 'answer_accuracy-v6',
+    summaryFamily: 'answer_accuracy-v6',
+    summarySpecVersion: '8',
   },
   'answer_accuracy-v5': {
     version: 'answer_accuracy-v5',

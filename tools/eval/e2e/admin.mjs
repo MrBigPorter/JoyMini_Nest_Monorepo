@@ -564,12 +564,27 @@ export function createAdminApi(
       );
     },
 
+    /** 只读：文档正文版本快照（含 knowledgeDocumentVersion.id 与 version） */
+    getDocVersions(documentUuid) {
+      return request(
+        `/v1/admin/rag/documents/${encodeURIComponent(documentUuid)}/versions?pageSize=100`,
+      );
+    },
+
     /** 按 docId 直接取 chunk 文本（找不到返回空数组） */
     async getChunksByDocId(docId) {
       const uuid = await this.documentUuid(docId);
       if (!uuid) return [];
       const chunks = await this.getDocChunks(uuid);
       return Array.isArray(chunks) ? chunks : [];
+    },
+
+    /** 按 docId 直接取正文版本快照列表（只读；找不到返回空数组） */
+    async getDocVersionsByDocId(docId) {
+      const uuid = await this.documentUuid(docId);
+      if (!uuid) return [];
+      const data = await this.getDocVersions(uuid);
+      return Array.isArray(data?.list) ? data.list : [];
     },
 
     /** 查询指定文档版本的结构化事实集状态与失败原因 */

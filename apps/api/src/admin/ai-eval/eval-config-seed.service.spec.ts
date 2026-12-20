@@ -9,6 +9,8 @@ import {
   CORRECTNESS_V3_SYSTEM_PROMPT,
   CORRECTNESS_V4_PROMPT_VERSION,
   CORRECTNESS_V4_SYSTEM_PROMPT,
+  CORRECTNESS_V5_PROMPT_VERSION,
+  CORRECTNESS_V5_SYSTEM_PROMPT,
   JUDGE_PROMPT_VERSION,
   JUDGE_SYSTEM_PROMPT,
 } from '@api/admin/rag/judge-prompts';
@@ -18,12 +20,13 @@ import {
   BUILTIN_JUDGE_INPUT_MAPPING_V6,
   BUILTIN_JUDGE_INPUT_MAPPING_V7,
   BUILTIN_JUDGE_INPUT_MAPPING_V8,
+  BUILTIN_JUDGE_INPUT_MAPPING_V9,
 } from '@api/admin/rag/variable-mapping.definitions';
 
 /**
  * 内置判官种子契约测试：
  * - 空库首次 / 重复执行 / 并发执行都只有两个 evaluator，
- *   正确性预置 v1（legacy）/ v2 / v3 / v4 并激活 v4，faithfulness 一条 v1
+ *   正确性预置 v1（legacy）/ v2 / v3 / v4 / v5 并激活 v5，faithfulness 一条 v1
  * - 已有库升级只补版本、不静默切换激活版本，旧版本内容不被改写
  * - 种子里的 prompt hash 与运行时文本复算值一致
  * - 停用后启动不自动恢复，修复入口显式恢复
@@ -82,7 +85,7 @@ function makeFakePrisma() {
 }
 
 describe('EvalConfigSeedService', () => {
-  it('空库首次写入两个内置判官，正确性预置 v1/v2/v3/v4 并激活 v4', async () => {
+  it('空库首次写入两个内置判官，正确性预置 v1/v2/v3/v4/v5 并激活 v5', async () => {
     const prisma = makeFakePrisma();
     const service = new EvalConfigSeedService(
       prisma as any,
@@ -94,9 +97,9 @@ describe('EvalConfigSeedService', () => {
     const report = await service.seedBuiltinEvaluators();
 
     expect(report.evaluators).toBe(2);
-    expect(report.createdVersions).toBe(5);
+    expect(report.createdVersions).toBe(6);
     expect(prisma.evaluators.size).toBe(2);
-    expect(prisma.versions.size).toBe(5);
+    expect(prisma.versions.size).toBe(6);
     for (const row of prisma.evaluators.values()) {
       expect(row.source).toBe('BUILTIN');
       expect(row.activeVersionId).toEqual(expect.any(String));
@@ -105,9 +108,9 @@ describe('EvalConfigSeedService', () => {
     const active = [...prisma.versions.values()].find(
       (v) => v.id === correctness.activeVersionId,
     );
-    expect(active?.version).toBe(4);
-    expect(active?.promptTemplate).toBe(CORRECTNESS_V4_SYSTEM_PROMPT);
-    expect(active?.variableMapping).toEqual(BUILTIN_JUDGE_INPUT_MAPPING_V8);
+    expect(active?.version).toBe(5);
+    expect(active?.promptTemplate).toBe(CORRECTNESS_V5_SYSTEM_PROMPT);
+    expect(active?.variableMapping).toEqual(BUILTIN_JUDGE_INPUT_MAPPING_V9);
     const faithfulness = prisma.evaluators.get('rag-faithfulness');
     const activeFaithfulness = [...prisma.versions.values()].find(
       (v) => v.id === faithfulness.activeVersionId,
@@ -122,11 +125,14 @@ describe('EvalConfigSeedService', () => {
       expect.stringContaining(':2'),
       expect.stringContaining(':3'),
       expect.stringContaining(':4'),
+      expect.stringContaining(':5'),
     ]);
     for (const [version, prompt] of [
       [1, CORRECTNESS_V1_SYSTEM_PROMPT],
       [2, CORRECTNESS_SYSTEM_PROMPT],
       [3, CORRECTNESS_V3_SYSTEM_PROMPT],
+      [4, CORRECTNESS_V4_SYSTEM_PROMPT],
+      [5, CORRECTNESS_V5_SYSTEM_PROMPT],
     ] as const) {
       const row = prisma.versions.get(`${correctness.id}:${version}`);
       expect(row?.promptTemplate).toBe(prompt);
@@ -134,7 +140,7 @@ describe('EvalConfigSeedService', () => {
     }
   });
 
-  it('已有库升级：补写 v2/v3/v4 版本但不静默切换当前 v1 激活指针', async () => {
+  it('已有库升级：补写 v2/v3/v4/v5 版本但不静默切换当前 v1 激活指针', async () => {
     const prisma = makeFakePrisma();
     const evaluator = await prisma.evalEvaluator.create({
       data: {
@@ -169,8 +175,8 @@ describe('EvalConfigSeedService', () => {
 
     const report = await service.seedBuiltinEvaluators();
 
-    expect(report.createdVersions).toBe(4); // faithfulness v1 + correctness v2/v3/v4
-    expect(prisma.versions.size).toBe(5);
+    expect(report.createdVersions).toBe(5); // faithfulness v1 + correctness v2/v3/v4/v5
+    expect(prisma.versions.size).toBe(6);
     expect(
       prisma.evaluators.get('rag-answer-correctness')?.activeVersionId,
     ).toBe(v1.id);
@@ -180,10 +186,10 @@ describe('EvalConfigSeedService', () => {
     const active = [...prisma.versions.values()].find(
       (v) => v.id === upgraded.activeVersionId,
     );
-    expect(active?.version).toBe(4);
+    expect(active?.version).toBe(5);
   });
 
-  it('追加 v4 不改写已有 v1–v3 内容，旧版本仍可查询', async () => {
+  it('追加 v4/v5 不改写已有 v1–v3 内容，旧版本仍可查询', async () => {
     const prisma = makeFakePrisma();
     const evaluator = await prisma.evalEvaluator.create({
       data: {
@@ -239,6 +245,10 @@ describe('EvalConfigSeedService', () => {
     expect(v4?.promptTemplate).toBe(CORRECTNESS_V4_SYSTEM_PROMPT);
     expect(v4?.promptHash).toBe(sha256(CORRECTNESS_V4_SYSTEM_PROMPT));
     expect(v4?.variableMapping).toEqual(BUILTIN_JUDGE_INPUT_MAPPING_V8);
+    const v5 = prisma.versions.get(`${evaluator.id}:5`);
+    expect(v5?.promptTemplate).toBe(CORRECTNESS_V5_SYSTEM_PROMPT);
+    expect(v5?.promptHash).toBe(sha256(CORRECTNESS_V5_SYSTEM_PROMPT));
+    expect(v5?.variableMapping).toEqual(BUILTIN_JUDGE_INPUT_MAPPING_V9);
   });
 
   it('重复执行不新增实体或版本', async () => {
@@ -254,12 +264,12 @@ describe('EvalConfigSeedService', () => {
     const second = await service.seedBuiltinEvaluators();
 
     expect(second.createdVersions).toBe(0);
-    expect(second.reusedVersions).toBe(5);
+    expect(second.reusedVersions).toBe(6);
     expect(prisma.evaluators.size).toBe(2);
-    expect(prisma.versions.size).toBe(5);
+    expect(prisma.versions.size).toBe(6);
   });
 
-  it('两个实例并发执行仍只有两个 evaluator、五个内置版本', async () => {
+  it('两个实例并发执行仍只有两个 evaluator、六个内置版本', async () => {
     const prisma = makeFakePrisma();
     const a = new EvalConfigSeedService(
       prisma as any,
@@ -277,9 +287,9 @@ describe('EvalConfigSeedService', () => {
     await Promise.all([a.seedBuiltinEvaluators(), b.seedBuiltinEvaluators()]);
 
     expect(prisma.evaluators.size).toBe(2);
-    expect(prisma.versions.size).toBe(5);
+    expect(prisma.versions.size).toBe(6);
     expect([...prisma.versions.values()].map((v) => v.version).sort()).toEqual([
-      1, 1, 2, 3, 4,
+      1, 1, 2, 3, 4, 5,
     ]);
   });
 
@@ -298,6 +308,9 @@ describe('EvalConfigSeedService', () => {
     );
     const correctnessV4 = BUILTIN_EVALUATORS.find(
       (e) => e.key === 'rag-answer-correctness' && e.version === 4,
+    );
+    const correctnessV5 = BUILTIN_EVALUATORS.find(
+      (e) => e.key === 'rag-answer-correctness' && e.version === 5,
     );
 
     expect(faithfulness?.promptTemplate).toBe(JUDGE_SYSTEM_PROMPT);
@@ -319,11 +332,19 @@ describe('EvalConfigSeedService', () => {
     expect(correctnessV4?.variableMapping).toEqual(
       BUILTIN_JUDGE_INPUT_MAPPING_V8,
     );
+    expect(correctnessV5?.promptTemplate).toBe(CORRECTNESS_V5_SYSTEM_PROMPT);
+    expect(correctnessV5?.promptHash).toBe(
+      sha256(CORRECTNESS_V5_SYSTEM_PROMPT),
+    );
+    expect(correctnessV5?.variableMapping).toEqual(
+      BUILTIN_JUDGE_INPUT_MAPPING_V9,
+    );
     expect(JUDGE_PROMPT_VERSION).toBe('strict-v2');
     expect(CORRECTNESS_V1_PROMPT_VERSION).toBe('correctness-v1');
     expect(CORRECTNESS_PROMPT_VERSION).toBe('correctness-v2');
     expect(CORRECTNESS_V3_PROMPT_VERSION).toBe('correctness-v3');
     expect(CORRECTNESS_V4_PROMPT_VERSION).toBe('correctness-v4');
+    expect(CORRECTNESS_V5_PROMPT_VERSION).toBe('correctness-v5');
     expect(correctnessV2?.variableMapping).toEqual(
       expect.objectContaining({ variables: expect.any(Array) }),
     );
@@ -364,13 +385,14 @@ describe('EvalConfigSeedService', () => {
     expect(after.promptTemplate).toBe('stale text');
     // 没有 version.update 调用入口 / 内容保持不变，符合不可变版本契约。
     expect(correctness.activeVersionId).toBe(
-      prisma.versions.get(`${correctness.id}:4`)?.id,
+      prisma.versions.get(`${correctness.id}:5`)?.id,
     );
   });
 
-  it('幂等预置 judge-input-v5/v6/v7/v8 并汇总 created', async () => {
+  it('幂等预置 judge-input-v5/v6/v7/v8/v9 并汇总 created', async () => {
     const ensureBuiltin = jest
       .fn()
+      .mockResolvedValueOnce({ created: false })
       .mockResolvedValueOnce({ created: false })
       .mockResolvedValueOnce({ created: false })
       .mockResolvedValueOnce({ created: false })
@@ -383,18 +405,20 @@ describe('EvalConfigSeedService', () => {
     const report = await service.seedBuiltinVariableMapping({ activate: true });
 
     expect(report).toEqual({ created: true });
-    expect(ensureBuiltin).toHaveBeenCalledTimes(4);
+    expect(ensureBuiltin).toHaveBeenCalledTimes(5);
     expect(ensureBuiltin.mock.calls.map((call) => call[0])).toEqual([
       'judge-input-v5',
       'judge-input-v6',
       'judge-input-v7',
       'judge-input-v8',
+      'judge-input-v9',
     ]);
     expect(ensureBuiltin.mock.calls.map((call) => call[1])).toEqual([
       BUILTIN_JUDGE_INPUT_MAPPING,
       BUILTIN_JUDGE_INPUT_MAPPING_V6,
       BUILTIN_JUDGE_INPUT_MAPPING_V7,
       BUILTIN_JUDGE_INPUT_MAPPING_V8,
+      BUILTIN_JUDGE_INPUT_MAPPING_V9,
     ]);
     for (const call of ensureBuiltin.mock.calls) {
       expect(call[2]).toEqual({ activate: true });

@@ -120,6 +120,11 @@ export function isAnswerVerdictReferenceGap(raw) {
 /** 判官列表字段的统一归一：只留字符串，去空白、去空项、去重、截断到 10 条。 */
 export const MAX_JUDGE_LIST_ITEMS = 10;
 
+export function normalizeOmittedSupportingFactIds(value) {
+  if (!Array.isArray(value)) return undefined;
+  return normalizeJudgeStringList(value);
+}
+
 export function normalizeJudgeStringList(value) {
   if (!Array.isArray(value)) return [];
   const seen = new Set();

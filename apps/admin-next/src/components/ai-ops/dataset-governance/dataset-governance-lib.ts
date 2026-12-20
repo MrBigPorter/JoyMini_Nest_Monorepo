@@ -24,15 +24,59 @@ const objectSchema = (
   additionalProperties: true,
 });
 
-/** 结构化必答事实（CASE_REQUIRED_FACTS_V1）的通用 schema 节点。 */
+export const REQUIRED_FACT_ESSENTIALITIES = [
+  'must_have',
+  'supporting',
+] as const;
+export type RequiredFactEssentiality =
+  (typeof REQUIRED_FACT_ESSENTIALITIES)[number];
+
+export const REQUIRED_FACT_EXACT_SOURCE_FIELDS = [
+  'documentVersionId',
+  'docKey',
+  'chunkId',
+  'sectionPath',
+] as const;
+
+const REQUIRED_FACT_EXACT_SOURCE_TRIGGER_FIELDS = [
+  'documentVersionId',
+  'chunkId',
+  'sectionPath',
+] as const;
+
+export interface RequiredFactSourceRef {
+  documentVersionId?: string;
+  docKey?: string;
+  chunkId?: string;
+  sectionPath?: string;
+  [key: string]: unknown;
+}
+
+export interface RequiredFact {
+  factId: string;
+  factText: string;
+  essentiality?: RequiredFactEssentiality;
+  sourceRefs: RequiredFactSourceRef[];
+  [key: string]: unknown;
+}
+
+export interface RequiredFactV2 extends RequiredFact {
+  essentiality: RequiredFactEssentiality;
+}
+
+/**
+ * 结构化必答事实（契约 v2）的通用 schema 节点。
+ * essentiality 与四项精确来源字段的类型/枚举提示必须与后端发布闸门一致。
+ */
 export const REQUIRED_FACTS_SCHEMA_NODE: EvalSchemaNode = {
   type: 'array',
   title: '必答事实',
   description:
-    '结构化必答事实列表：factId 唯一，每条至少一条来源引用；expectedAnswer 仅作展示',
+    '结构化必答事实（契约 v2）：每条事实选择 essentiality；用例至少一条 must_have，且每条 must_have 至少一条同时填写 documentVersionId、docKey、chunkId、sectionPath 的精确来源；expectedAnswer 仅作展示。历史 legacy_v1 用例需逐条确认迁移。',
   maxItems: 50,
   items: {
     type: 'object',
+    additionalProperties: false,
     properties: {
       factId: {
         type: 'string',
@@ -48,29 +92,50 @@ export const REQUIRED_FACTS_SCHEMA_NODE: EvalSchemaNode = {
         maxLength: 4000,
         placeholder: '退款 1-3 个工作日内原路退回',
       },
+      essentiality: {
+        type: 'string',
+        title: '事实等级',
+        description:
+          'must_have 决定正确性判定；supporting 仅作诊断，不决定完整度',
+        required: true,
+        enum: [...REQUIRED_FACT_ESSENTIALITIES],
+        placeholder: 'must_have',
+      },
       sourceRefs: {
         type: 'array',
         title: '来源引用',
+        description:
+          'must_have 至少一条精确来源：documentVersionId、docKey、chunkId、sectionPath 四项字段须同时填写且可在激活知识库解析；supporting 可只填 docKey 等结构来源（携带 documentVersionId/chunkId/sectionPath 时同样须四项齐全）',
         required: true,
         minItems: 1,
         maxItems: 10,
         items: {
           type: 'object',
+          additionalProperties: false,
           properties: {
             documentVersionId: {
               type: 'string',
               title: '文档版本 ID',
+              description:
+                '精确来源字段：激活文档版本 ID，须与另外三项同时填写',
               maxLength: 1000,
             },
             docKey: {
               type: 'string',
               title: '文档 Key',
+              description: '文档 Key，须在用例 expectedDocIds 范围内',
               maxLength: 1000,
             },
-            chunkId: { type: 'string', title: '分块 ID', maxLength: 1000 },
+            chunkId: {
+              type: 'string',
+              title: '分块 ID',
+              description: '精确来源字段：分块 ID，须属于同文档同版本',
+              maxLength: 1000,
+            },
             sectionPath: {
               type: 'string',
               title: '章节路径',
+              description: '精确来源字段：章节路径，须与分块 headingPath 一致',
               maxLength: 1000,
             },
           },
@@ -79,6 +144,58 @@ export const REQUIRED_FACTS_SCHEMA_NODE: EvalSchemaNode = {
     },
   },
 };
+
+export function isRequiredFactEssentiality(
+  value: unknown,
+): value is RequiredFactEssentiality {
+  return value === 'must_have' || value === 'supporting';
+}
+
+function nonEmptyTrimmedString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0
+    ? value.trim()
+    : null;
+}
+
+export function isExactRequiredFactSourceRef(ref: unknown): boolean {
+  if (!isPlainObject(ref)) return false;
+  return REQUIRED_FACT_EXACT_SOURCE_FIELDS.every(
+    (field) => nonEmptyTrimmedString(ref[field]) !== null,
+  );
+}
+
+/** 与后端 isRequiredFactsV2 一致：每条事实有合法等级且至少一条 must_have。 */
+export function isRequiredFactsV2Case(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length === 0) return false;
+  let mustHave = 0;
+  for (const item of value) {
+    if (!isPlainObject(item)) return false;
+    if (!isRequiredFactEssentiality(item.essentiality)) return false;
+    if (item.essentiality === 'must_have') mustHave += 1;
+  }
+  return mustHave > 0;
+}
+
+/** 有结构化事实但不满足契约 v2 条件时按历史 legacy_v1 处理。 */
+export function isLegacyRequiredFactsCase(value: unknown): boolean {
+  return (
+    Array.isArray(value) && value.length > 0 && !isRequiredFactsV2Case(value)
+  );
+}
+
+export function requiredFactEssentialityLabel(value: unknown): string {
+  if (value === 'must_have') return 'must_have（必答）';
+  if (value === 'supporting') return 'supporting（可选）';
+  return '未标注等级（legacy_v1）';
+}
+
+export function requiredFactSourceSummary(ref: unknown): string {
+  if (!isPlainObject(ref)) return '';
+  return REQUIRED_FACT_EXACT_SOURCE_FIELDS.map((field) => {
+    const value = nonEmptyTrimmedString(ref[field]);
+    return `${field}=${value ?? '—'}`;
+  }).join(' · ');
+}
 
 export const DATASET_TEMPLATES: DatasetTemplate[] = [
   {
@@ -99,7 +216,8 @@ export const DATASET_TEMPLATES: DatasetTemplate[] = [
         expectedAnswer: {
           type: 'string',
           title: '参考回答',
-          description: '判官比对的参考要点（仅展示，判分以 requiredFacts 为准）',
+          description:
+            '判官比对的参考要点（仅展示，判分以 requiredFacts 为准）',
           maxLength: 4000,
         },
         requiredFacts: REQUIRED_FACTS_SCHEMA_NODE,
@@ -565,6 +683,126 @@ export function validateCaseAgainstSchema(
   return issues;
 }
 
+/**
+ * 契约 v2 跨字段校验：至少一条 must_have、must_have 需精确来源、
+ * 携带精确字段的来源必须四项齐全。纯函数，不自动补全或升级历史数据。
+ */
+export function validateRequiredFactsContract(
+  requiredFacts: unknown,
+  schema: { fields: Record<string, EvalSchemaNode> },
+): CaseValidationIssue[] {
+  if (!Array.isArray(requiredFacts) || requiredFacts.length === 0) return [];
+  const issues: CaseValidationIssue[] = [];
+  let mustHaveCount = 0;
+
+  requiredFacts.forEach((rawFact, factIndex) => {
+    if (!isPlainObject(rawFact)) return;
+    const factPath = `requiredFacts[${factIndex}]`;
+    const essentiality = rawFact.essentiality;
+    if (!isRequiredFactEssentiality(essentiality)) return;
+    if (essentiality === 'must_have') mustHaveCount += 1;
+
+    const refs = Array.isArray(rawFact.sourceRefs) ? rawFact.sourceRefs : [];
+    let hasExactRef = false;
+    refs.forEach((rawRef, refIndex) => {
+      if (!isPlainObject(rawRef)) return;
+      const refPath = `${factPath}.sourceRefs[${refIndex}]`;
+      const complete = REQUIRED_FACT_EXACT_SOURCE_FIELDS.every(
+        (field) => nonEmptyTrimmedString(rawRef[field]) !== null,
+      );
+      if (complete) hasExactRef = true;
+      const hasAnyExact = REQUIRED_FACT_EXACT_SOURCE_TRIGGER_FIELDS.some(
+        (field) => nonEmptyTrimmedString(rawRef[field]) !== null,
+      );
+      // supporting 仅填 docKey 等非精确来源只要求结构合法。
+      if (!hasAnyExact) return;
+      if (!complete) {
+        push(
+          issues,
+          refPath,
+          schema,
+          'exact_source_incomplete',
+          '精确来源必须同时填写 documentVersionId、docKey、chunkId 与 sectionPath',
+        );
+      }
+    });
+
+    if (essentiality === 'must_have' && !hasExactRef) {
+      push(
+        issues,
+        `${factPath}.sourceRefs`,
+        schema,
+        'exact_source_required',
+        'must_have 事实至少需要一条同时包含 documentVersionId、docKey、chunkId、sectionPath 的精确来源',
+      );
+    }
+  });
+
+  if (mustHaveCount === 0) {
+    push(
+      issues,
+      'requiredFacts',
+      schema,
+      'must_have_required',
+      '至少需要一条 essentiality=must_have 的事实',
+    );
+  }
+
+  return issues;
+}
+
+export interface PublishFieldIssue {
+  caseId?: string;
+  factId?: string;
+  field?: string;
+  path: string;
+  code?: string;
+  reason: string;
+}
+
+function trimmedStringOrUndefined(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0
+    ? value.trim()
+    : undefined;
+}
+
+/** 从发布接口 400 响应的 issues 提取字段级错误（兼容 axios / fetch 包装）。 */
+export function extractPublishFieldIssues(error: unknown): PublishFieldIssue[] {
+  const anyErr = error as any;
+  const candidates = [anyErr?.response?.data, anyErr?.data, anyErr];
+  let rawIssues: unknown[] = [];
+  for (const candidate of candidates) {
+    if (isPlainObject(candidate) && Array.isArray(candidate.issues)) {
+      rawIssues = candidate.issues;
+      break;
+    }
+  }
+  return rawIssues.filter(isPlainObject).map((item) => {
+    const caseId = trimmedStringOrUndefined(item.caseId);
+    const factId = trimmedStringOrUndefined(item.factId);
+    const field =
+      trimmedStringOrUndefined(item.field) ??
+      trimmedStringOrUndefined(item.path);
+    const path =
+      trimmedStringOrUndefined(item.path) ??
+      trimmedStringOrUndefined(item.field) ??
+      '';
+    const code = trimmedStringOrUndefined(item.code);
+    return {
+      ...(caseId ? { caseId } : {}),
+      ...(factId ? { factId } : {}),
+      ...(field ? { field } : {}),
+      path,
+      ...(code ? { code } : {}),
+      reason:
+        trimmedStringOrUndefined(item.reason) ??
+        trimmedStringOrUndefined(item.message) ??
+        code ??
+        '发布校验失败',
+    };
+  });
+}
+
 export function getValueAtPath(source: unknown, path: string): unknown {
   if (!path) return source;
   return path.split('.').reduce<unknown>((current, key) => {
@@ -906,12 +1144,16 @@ const DEMO_VALUES: Record<string, string> = {
   factId: 'fact-refund-time',
   factText: '退款 1-3 个工作日内原路退回',
   documentVersionId: 'dv-demo',
+  docKey: 'refund-policy',
+  chunkId: 'chunk-refund-time',
+  sectionPath: '退款政策 > 到账时间',
 };
 
 function exampleValue(node: EvalSchemaNode, name: string): unknown {
   if (node.example !== undefined) return node.example;
   switch (node.type) {
     case 'string':
+      if (node.enum?.length) return node.enum[0];
       if (DEMO_VALUES[name]) return DEMO_VALUES[name];
       return node.placeholder || '示例文本';
     case 'number':

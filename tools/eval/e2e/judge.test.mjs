@@ -1085,3 +1085,111 @@ test("judgeGoldenAgreement：v8 传 requiredFacts 且按 correctness 口径不�
   assert.equal(result.referenceKind, "required_facts");
   assert.deepEqual(result.missingFactIds, ["refund_timing"]);
 });
+
+test("judgeGoldenAgreement：v9 传 v2 requiredFacts，归一化 omittedSupportingFactIds 且不改写原因", async () => {
+  let payload = null;
+  const requiredFacts = [
+    {
+      factId: "refund_timing",
+      factText: "退款审核通过后 3–5 个工作日到账",
+      essentiality: "must_have",
+      sourceRefs: [{ docKey: "refund-policy" }],
+    },
+    {
+      factId: "refund_note",
+      factText: "节假日顺延",
+      essentiality: "supporting",
+      sourceRefs: [{ docKey: "refund-policy" }],
+    },
+  ];
+  const admin = {
+    judgeFaithfulness: async (input) => {
+      payload = input;
+      return {
+        faithful: true,
+        score: 1,
+        verdict: "complete",
+        missingFactIds: [],
+        gapFactIds: [],
+        omittedSupportingFactIds: [" refund_note ", "refund_note"],
+        reason: "必答覆盖，可选未提",
+        referenceKind: "required_facts",
+        judgeSpecVersion: "v9",
+        judgePromptVersion: "correctness-v5",
+        sourceCount: 0,
+      };
+    },
+  };
+  const result = await judgeGoldenAgreement({
+    admin,
+    question: "退款多久到账？",
+    answer: "3–5 个工作日到账。",
+    expectedAnswer: "预期答案",
+    requiredFacts,
+    expectedDocIds: ["refund-policy"],
+    judgeSpecVersion: "v9",
+  });
+  assert.deepEqual(payload.requiredFacts, requiredFacts);
+  assert.equal("expectedAnswer" in payload, false);
+  assert.equal(payload.judgeSpecVersion, "v9");
+  assert.equal(result.verdict, "complete");
+  assert.equal(result.judgeSpecVersion, "v9");
+  assert.equal(result.judgePromptVersion, "correctness-v5");
+  assert.deepEqual(result.omittedSupportingFactIds, ["refund_note"]);
+  assert.equal("golden_doc_chunks_missing" in result, false);
+});
+
+test("judgeGoldenAgreement：v9 遇到 legacy_v1 requiredFacts 不派发判官，标 missing_reference", async () => {
+  let called = 0;
+  const admin = {
+    judgeFaithfulness: async () => {
+      called += 1;
+      return { faithful: true };
+    },
+  };
+  const result = await judgeGoldenAgreement({
+    admin,
+    question: "退款多久到账？",
+    answer: "3–5 个工作日",
+    expectedAnswer: "预期答案",
+    requiredFacts: [
+      {
+        factId: "refund_timing",
+        factText: "退款审核通过后 3–5 个工作日到账",
+        sourceRefs: [{ docKey: "refund-policy" }],
+      },
+    ],
+    judgeSpecVersion: "v9",
+  });
+  assert.equal(called, 0);
+  assert.equal(result.reason, "missing_reference");
+  assert.equal(result.referenceKind, "missing");
+  assert.equal(result.faithful, null);
+});
+
+test("judgeGoldenAgreement：v8 旧输出无 omittedSupportingFactIds 时不凭空补字段", async () => {
+  const admin = {
+    judgeFaithfulness: async () => ({
+      faithful: true,
+      score: 1,
+      verdict: "complete",
+      missingFactIds: [],
+      gapFactIds: [],
+      reason: "ok",
+      referenceKind: "required_facts",
+      judgeSpecVersion: "v8",
+      judgePromptVersion: "correctness-v4",
+      sourceCount: 0,
+    }),
+  };
+  const result = await judgeGoldenAgreement({
+    admin,
+    question: "q",
+    answer: "a",
+    requiredFacts: [{ factId: "f1", factText: "事实" }],
+    judgeSpecVersion: "v8",
+  });
+  assert.equal("omittedSupportingFactIds" in result, false);
+  assert.equal(result.judgeSpecVersion, "v8");
+  assert.equal(result.judgePromptVersion, "correctness-v4");
+});

@@ -61,25 +61,50 @@ export const JUDGE_DEFAULT_BASE_URL = 'https://api.groq.com/openai/v1';
 export const INTERNAL_METRIC_FAMILY = 'verdict3';
 
 /**
- * 外部 harness 的指标族：answer_accuracy-v5（契约必答事实口径，指标规范 7）。
- * 同名 key（accuracy / delta / newFailures）与内部 verdict3 及旧 v3/v4 族不可跨族相减，
+ * 外部 harness 的指标族：answer_accuracy-v6（契约必答事实分级口径，指标规范 8）。
+ * 放行指标 mustHaveCompleteness / mustHaveGroundedCorrectRate / hitAt3，
+ * 诊断指标 supportingCoverage / factCoverage 不参与放行与基线判定。
+ * 同名 key（accuracy / delta / newFailures）与内部 verdict3 及旧族不可跨族相减，
  * 因此两边 summary 都必须带族标识，对比时按族校验。
  */
-export const EXTERNAL_METRIC_FAMILY = 'answer_accuracy-v5';
+export const EXTERNAL_METRIC_FAMILY = 'answer_accuracy-v6';
+
+/** 上一代指标族（指标规范 7）：保留注册，历史运行只读、不可与 v6 直接比较。 */
+export const EXTERNAL_METRIC_FAMILY_V5 = 'answer_accuracy-v5';
 
 /** 旧默认指标族：开关关闭回滚时仍可产出（指标规范 6）。 */
 export const EXTERNAL_METRIC_FAMILY_V4 = 'answer_accuracy-v4';
 
 /**
  * 运行钉住的指标规范版本 → summary 指标族。
- * 未开启新契约的默认运行钉 6，回退到旧族 v4；其余按当前族 v5。
+ * 8 → v6，7 → v5，6 → v4；历史/未知版本按 v5 解释（只读兼容，不重算）。
  */
 export function externalMetricFamilyForSpecVersion(
   metricSpecVersion: string | null | undefined,
 ): string {
-  return metricSpecVersion === '6'
-    ? EXTERNAL_METRIC_FAMILY_V4
-    : EXTERNAL_METRIC_FAMILY;
+  if (metricSpecVersion === '8') return EXTERNAL_METRIC_FAMILY;
+  if (metricSpecVersion === '6') return EXTERNAL_METRIC_FAMILY_V4;
+  return EXTERNAL_METRIC_FAMILY_V5;
+}
+
+/**
+ * 判官输入规范版本 ↔ 正确性提示词版本固定配对（design D4）。
+ * v9 ↔ correctness-v5 是当前契约；旧版本保留用于历史回放与回滚。
+ */
+export const JUDGE_SPEC_PROMPT_PAIRING: Readonly<Record<string, string>> = {
+  v9: 'correctness-v5',
+  v8: 'correctness-v4',
+  v7: 'correctness-v3',
+  v6: 'correctness-v2',
+  v5: 'correctness-v1',
+};
+
+/** 判官输入规范版本 → 应配对提示词版本；未登记的旧/未知版本返回 null。 */
+export function judgePromptVersionForJudgeSpecVersion(
+  judgeSpecVersion: string | null | undefined,
+): string | null {
+  if (typeof judgeSpecVersion !== 'string') return null;
+  return JUDGE_SPEC_PROMPT_PAIRING[judgeSpecVersion.trim()] ?? null;
 }
 
 /**

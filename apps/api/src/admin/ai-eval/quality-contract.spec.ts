@@ -4,6 +4,8 @@ import {
 } from './ai-eval-dataset.service';
 import { emptyUsageSnapshot } from '@api/common/ai/usage-collector';
 import {
+  ANSWER_ACCURACY_V6_DIAGNOSTIC_METRICS,
+  ANSWER_ACCURACY_V6_RELEASE_METRICS,
   AUTHORITY_RULES,
   ENUM_VALUES,
   ENTRY_STATES,
@@ -94,7 +96,7 @@ function internalSummary(
 }
 
 async function externalSummary(
-  metricSpecVersion = '7',
+  metricSpecVersion = '8',
 ): Promise<Record<string, any>> {
   const service = makeService();
   return (service as any).buildExternalSummary(
@@ -147,9 +149,17 @@ describe('quality-contract 注册表', () => {
 
     it('外部 answer_accuracy 摘要的 key 全部已登记', async () => {
       const summary = await externalSummary();
-      expect(summary.metricFamily).toBe('answer_accuracy-v5');
+      expect(summary.metricFamily).toBe('answer_accuracy-v6');
       expect(summary.missingReference).toBe(1);
       expect(summary.accuracy).toBe(1);
+      expect(summary.mustHaveCompleteness).toBe(1);
+      expect(summaryContractViolations(summary)).toEqual([]);
+    });
+
+    it('回滚口径 spec 7 的 answer_accuracy-v5 摘要 key 也全部已登记', async () => {
+      const summary = await externalSummary('7');
+      expect(summary.metricFamily).toBe('answer_accuracy-v5');
+      expect(summary.metricSpecVersion).toBe('7');
       expect(summaryContractViolations(summary)).toEqual([]);
     });
 
@@ -173,6 +183,7 @@ describe('quality-contract 注册表', () => {
           'answer_accuracy-v3',
           'answer_accuracy-v4',
           'answer_accuracy-v5',
+          'answer_accuracy-v6',
           'verdict3',
         ].sort(),
       );
@@ -184,6 +195,7 @@ describe('quality-contract 注册表', () => {
       expect(SUMMARY_KEYS['answer_accuracy-v3']).toContain('metricFamily');
       expect(SUMMARY_KEYS['answer_accuracy-v4']).toContain('metricFamily');
       expect(SUMMARY_KEYS['answer_accuracy-v5']).toContain('metricFamily');
+      expect(SUMMARY_KEYS['answer_accuracy-v6']).toContain('metricFamily');
     });
   });
 
@@ -202,7 +214,8 @@ describe('quality-contract 注册表', () => {
             | 'verdict3'
             | 'answer_accuracy-v3'
             | 'answer_accuracy-v4'
-            | 'answer_accuracy-v5' => value !== null,
+            | 'answer_accuracy-v5'
+            | 'answer_accuracy-v6' => value !== null,
         );
       expect(new Set(runtimeFamilies).size).toBe(runtimeFamilies.length);
       expect(runtimeFamilies.sort()).toEqual(
@@ -210,6 +223,7 @@ describe('quality-contract 注册表', () => {
           'answer_accuracy-v3',
           'answer_accuracy-v4',
           'answer_accuracy-v5',
+          'answer_accuracy-v6',
           'verdict3',
         ].sort(),
       );
@@ -225,26 +239,76 @@ describe('quality-contract 注册表', () => {
       );
 
       const external = await externalSummary();
-      expect(METRIC_FAMILIES['answer_accuracy-v5'].summaryFamily).toBe(
+      expect(METRIC_FAMILIES['answer_accuracy-v6'].summaryFamily).toBe(
         external.metricFamily,
       );
       expect(external.metricSpecVersion).toBe(
-        METRIC_FAMILIES['answer_accuracy-v5'].summarySpecVersion,
+        METRIC_FAMILIES['answer_accuracy-v6'].summarySpecVersion,
       );
     });
 
-    it('answer_accuracy-v5 与指标规范版本 7 配对，旧族保留注册可读', () => {
+    it('v6 放行与诊断指标定义齐全，注册表/服务端口径一致', async () => {
+      expect(ANSWER_ACCURACY_V6_RELEASE_METRICS).toEqual([
+        'mustHaveCompleteness',
+        'mustHaveGroundedCorrectRate',
+        'hitAt3',
+      ]);
+      expect(ANSWER_ACCURACY_V6_DIAGNOSTIC_METRICS).toEqual([
+        'supportingCoverage',
+        'factCoverage',
+      ]);
+      // 放行与诊断指标必须分账，不能共用一个名单。
+      for (const key of ANSWER_ACCURACY_V6_DIAGNOSTIC_METRICS) {
+        expect(ANSWER_ACCURACY_V6_RELEASE_METRICS).not.toContain(key);
+        expect(SUMMARY_KEYS['answer_accuracy-v6']).toContain(key);
+      }
+      for (const key of ANSWER_ACCURACY_V6_RELEASE_METRICS) {
+        expect(SUMMARY_KEYS['answer_accuracy-v6']).toContain(key);
+      }
+      expect(SUMMARY_KEYS['answer_accuracy-v6']).toContain(
+        'omittedSupportingFactIds',
+      );
+      expect(METRIC_FAMILIES['answer_accuracy-v6'].summarySpecVersion).toBe(
+        CURRENT_METRIC_SPEC_VERSION,
+      );
+
+      const summary = await externalSummary('8');
+      expect(summary.metricFamily).toBe('answer_accuracy-v6');
+      expect(summary.metricSpecVersion).toBe(CURRENT_METRIC_SPEC_VERSION);
+      for (const key of [
+        ...ANSWER_ACCURACY_V6_RELEASE_METRICS,
+        ...ANSWER_ACCURACY_V6_DIAGNOSTIC_METRICS,
+        'omittedSupportingFactIds',
+      ]) {
+        expect(summary).toHaveProperty(key);
+      }
+      // 快照没有 supporting/fact 事实时分母为 0，诊断指标写 null 而不是 0。
+      expect(summary.supportingCoverage).toBeNull();
+      expect(summary.factCoverage).toBeNull();
+      expect(summaryContractViolations(summary)).toEqual([]);
+    });
+
+    it('answer_accuracy-v6 与指标规范版本 8 配对，旧族保留注册可读', () => {
+      expect(METRIC_FAMILIES['answer_accuracy-v6'].summarySpecVersion).toBe(
+        '8',
+      );
+      expect(CURRENT_METRIC_SPEC_VERSION).toBe('8');
+      expect(
+        summaryContractViolations({
+          metricFamily: 'answer_accuracy-v6',
+          metricSpecVersion: '8',
+        }),
+      ).toEqual([]);
+      // 旧族保留注册用于历史读取/回滚，不能被新版本覆盖。
       expect(METRIC_FAMILIES['answer_accuracy-v5'].summarySpecVersion).toBe(
         '7',
       );
-      expect(CURRENT_METRIC_SPEC_VERSION).toBe('7');
       expect(
         summaryContractViolations({
           metricFamily: 'answer_accuracy-v5',
           metricSpecVersion: '7',
         }),
       ).toEqual([]);
-      // 旧族保留注册用于历史读取，不能被新版本覆盖。
       expect(METRIC_FAMILIES['answer_accuracy-v4'].summarySpecVersion).toBe(
         '6',
       );
@@ -264,6 +328,12 @@ describe('quality-contract 注册表', () => {
         }),
       ).toEqual([]);
       // 新族与旧版本号错配必须被判违约。
+      expect(
+        summaryContractViolations({
+          metricFamily: 'answer_accuracy-v6',
+          metricSpecVersion: '7',
+        }),
+      ).toEqual(['metricSpecVersion 7 != registered 8']);
       expect(
         summaryContractViolations({
           metricFamily: 'answer_accuracy-v5',

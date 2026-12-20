@@ -264,6 +264,8 @@ export async function main(env = process.env, argv = process.argv.slice(2)) {
     "v5",
     "v6",
     "v7",
+    "v8",
+    "v9",
   ].includes(reportedSpec)
     ? reportedSpec
     : "v7";

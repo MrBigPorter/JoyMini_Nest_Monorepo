@@ -19,16 +19,75 @@ import {
   INTERNAL_METRIC_FAMILY,
 } from './judge-spec';
 import {
-  hasNonEmptyRequiredFacts,
-  isKnowledgeEvalCase,
-  validateRequiredFacts,
+  canonicalRequiredFactsV2,
+  datasetContractVersionOfSnapshot,
+  EvalRequiredFactsContractVersion,
+  parseRequiredFactsContractExemption,
+  RequiredFactsContractExemption,
+  requiredFactsFingerprintOfSnapshot,
+  REQUIRED_FACTS_V2_CONTRACT_VERSION,
 } from './required-facts';
+import { collectRequiredFactsPublishIssues } from './required-facts-provenance';
 
 interface DatasetVersionCaseRef {
   caseId: string;
   caseVersion: number;
   /** 仅在用例登记了 requiredFacts 时写入快照，保证旧版本快照与哈希不变。 */
   requiredFacts?: unknown;
+}
+
+export type DatasetVersionContractStatus = 'verified' | 'exempt';
+
+export interface DatasetVersionSnapshotMeta {
+  cases: DatasetVersionCaseRef[];
+  contractVersion: EvalRequiredFactsContractVersion;
+  contractStatus: DatasetVersionContractStatus;
+  requiredFactsFingerprint: string | null;
+  requiredFactsContractExemption: RequiredFactsContractExemption | null;
+}
+
+/**
+ * 解析版本快照。历史版本是数组，按 legacy_v1 派生；新版本是带契约元数据的对象。
+ * 解析只读，不改写历史内容。
+ */
+export function parseDatasetVersionSnapshot(
+  raw: unknown,
+): DatasetVersionSnapshotMeta {
+  if (Array.isArray(raw)) {
+    const cases = raw as DatasetVersionCaseRef[];
+    return {
+      cases,
+      contractVersion: datasetContractVersionOfSnapshot({ cases }),
+      contractStatus: 'verified',
+      requiredFactsFingerprint: requiredFactsFingerprintOfSnapshot({ cases }),
+      requiredFactsContractExemption: null,
+    };
+  }
+  const record = asRecord(raw);
+  const cases = Array.isArray(record.cases)
+    ? (record.cases as DatasetVersionCaseRef[])
+    : [];
+  const contractVersion: EvalRequiredFactsContractVersion =
+    record.contractVersion === REQUIRED_FACTS_V2_CONTRACT_VERSION ||
+    record.contractVersion === 'legacy_v1'
+      ? record.contractVersion
+      : datasetContractVersionOfSnapshot({ cases });
+  const contractStatus: DatasetVersionContractStatus =
+    record.contractStatus === 'exempt' ? 'exempt' : 'verified';
+  const rawExemption = record.requiredFactsContractExemption;
+  const exemptionParsed = parseRequiredFactsContractExemption({
+    requiredFactsContractExemption: rawExemption,
+  });
+  return {
+    cases,
+    contractVersion,
+    contractStatus,
+    requiredFactsFingerprint:
+      typeof record.requiredFactsFingerprint === 'string'
+        ? record.requiredFactsFingerprint
+        : requiredFactsFingerprintOfSnapshot({ cases }),
+    requiredFactsContractExemption: exemptionParsed.exemption,
+  };
 }
 
 /** 版本历史中相邻版本的用例变更摘要（按快照 {caseId, caseVersion} 计算）。 */
@@ -233,8 +292,12 @@ export class EvalDatasetVersionService {
 
     return sortedDesc.map((version) => {
       const persistedReason = stringOrNull(version.reason);
+      const meta = parseDatasetVersionSnapshot(version.cases);
       return {
         ...version,
+        contractVersion: meta.contractVersion,
+        contractStatus: meta.contractStatus,
+        requiredFactsFingerprint: meta.requiredFactsFingerprint,
         publishReason:
           persistedReason ?? auditReasonByVersionId.get(version.id) ?? null,
         createdByName:
@@ -275,16 +338,70 @@ export class EvalDatasetVersionService {
       previousCases.map((item) => this.toComparableCase(item)),
       currentCases.map((item) => this.toComparableCase(item)),
     );
+    const meta = parseDatasetVersionSnapshot(version.cases);
     return {
       versionId: version.id,
       version: version.version,
       baseVersion: previous?.version ?? null,
       isFirstVersion: !previous,
+      contractVersion: meta.contractVersion,
+      contractStatus: meta.contractStatus,
+      requiredFactsFingerprint: meta.requiredFactsFingerprint,
       summary: diff.summary,
       added: diff.added,
       modified: diff.modified,
       removed: diff.removed,
       unchanged: diff.unchanged,
+    };
+  }
+
+  /**
+   * 按数据集版本列出待复核来源：知识库版本更新后，快照里的来源可能不再指向激活版。
+   * 只读解析当前激活知识库，不改写历史版本；发布新版本时同类问题会被闸门拦截。
+   */
+  async listSourceReviewItems(datasetId: string, versionId: string) {
+    const version = await this.getVersion(datasetId, versionId);
+    const meta = parseDatasetVersionSnapshot(version.cases);
+    const pinned = await this.readPinnedCases(datasetId, versionId);
+    const issues = await collectRequiredFactsPublishIssues(
+      pinned.map((item) => ({
+        id: item.caseId,
+        expectedAnswer: item.expectedAnswer,
+        requiredFacts: item.requiredFacts,
+        tags: item.tags,
+        metadata: item.metadata,
+        expected: item.expected,
+      })),
+      this.prisma as any,
+    );
+    const staleCodes = new Set([
+      'stale_document_version',
+      'chunk_version_mismatch',
+      'doc_not_found',
+      'document_version_not_found',
+      'document_version_mismatch',
+      'chunk_not_found',
+      'chunk_document_mismatch',
+      'chunk_heading_missing',
+      'section_path_mismatch',
+      'exact_source_incomplete',
+    ]);
+    const items = issues
+      .filter((issue) => issue.path.includes('sourceRefs'))
+      .map((issue) => ({
+        ...issue,
+        stale: staleCodes.has(issue.code),
+      }));
+    return {
+      datasetId,
+      versionId: version.id,
+      version: version.version,
+      contractVersion: meta.contractVersion,
+      contractStatus: meta.contractStatus,
+      requiredFactsFingerprint: meta.requiredFactsFingerprint,
+      items,
+      total: items.length,
+      staleCount: items.filter((item) => item.stale).length,
     };
   }
 
@@ -353,10 +470,13 @@ export class EvalDatasetVersionService {
 
   private parseCaseRefs(version: any): DatasetVersionCaseRef[] {
     const entries = version.cases as unknown;
-    if (!Array.isArray(entries)) {
+    if (
+      !Array.isArray(entries) &&
+      !(entries && typeof entries === 'object' && Array.isArray((entries as any).cases))
+    ) {
       throw new BadRequestException('数据集版本快照格式非法');
     }
-    return entries as DatasetVersionCaseRef[];
+    return parseDatasetVersionSnapshot(entries).cases;
   }
 
   private pickPublishReasons(
@@ -495,6 +615,7 @@ export class EvalDatasetVersionService {
                 requiredFacts: true,
                 tags: true,
                 metadata: true,
+                expected: true,
               },
             },
           },
@@ -511,11 +632,80 @@ export class EvalDatasetVersionService {
             ? { requiredFacts: row.requiredFacts }
             : {}),
         }));
-        const contentHash = hashCanonical({
-          inputSchema: dataset.inputSchema ?? null,
-          expectedOutputSchema: dataset.expectedOutputSchema ?? null,
+
+        const exemptionResult = parseRequiredFactsContractExemption(
+          dataset.metadata,
+        );
+        if (exemptionResult.error) {
+          throw new BadRequestException({
+            message: `发布校验失败：${exemptionResult.error}`,
+            issues: [
+              {
+                field: 'metadata.requiredFactsContractExemption',
+                path: 'metadata.requiredFactsContractExemption',
+                code: 'invalid_exemption',
+                reason: exemptionResult.error,
+              },
+            ],
+          });
+        }
+        const exemption = exemptionResult.exemption;
+        const contractStatus: DatasetVersionContractStatus = exemption
+          ? 'exempt'
+          : 'verified';
+        // 显式豁免跳过必答事实契约校验；名称/前缀不再构成隐式豁免。
+        if (!exemption) {
+          await this.assertPublishContract(tx, dataset.cases);
+        }
+
+        const contractVersion = datasetContractVersionOfSnapshot({
           cases: snapshot,
         });
+        const requiredFactsFingerprint =
+          requiredFactsFingerprintOfSnapshot({ cases: snapshot });
+        const useStructuredSnapshot =
+          contractVersion === REQUIRED_FACTS_V2_CONTRACT_VERSION ||
+          contractStatus === 'exempt';
+        const snapshotPayload = useStructuredSnapshot
+          ? {
+              contractVersion,
+              contractStatus,
+              requiredFactsFingerprint,
+              ...(exemption
+                ? { requiredFactsContractExemption: exemption }
+                : {}),
+              cases: snapshot,
+            }
+          : snapshot;
+        const hashPayload = useStructuredSnapshot
+          ? {
+              inputSchema: dataset.inputSchema ?? null,
+              expectedOutputSchema: dataset.expectedOutputSchema ?? null,
+              cases: {
+                contractVersion,
+                contractStatus,
+                requiredFactsFingerprint,
+                ...(exemption
+                  ? { requiredFactsContractExemption: exemption }
+                  : {}),
+                cases: snapshot.map((ref) =>
+                  ref.requiredFacts !== undefined
+                    ? {
+                        ...ref,
+                        requiredFacts:
+                          canonicalRequiredFactsV2(ref.requiredFacts) ??
+                          ref.requiredFacts,
+                      }
+                    : ref,
+                ),
+              },
+            }
+          : {
+              inputSchema: dataset.inputSchema ?? null,
+              expectedOutputSchema: dataset.expectedOutputSchema ?? null,
+              cases: snapshot,
+            };
+        const contentHash = hashCanonical(hashPayload);
 
         const existing = await tx.evalDatasetVersion.findUnique({
           where: { datasetId_contentHash: { datasetId, contentHash } },
@@ -528,12 +718,6 @@ export class EvalDatasetVersionService {
           return { version: existing, created: false };
         }
 
-        // 新版本发布校验：知识用例必须登记结构化必答事实。
-        // 外部 harness 的 e2e 快照数据集由采集侧拥有，缺参照时运行期兜底 missing_reference。
-        if (!dataset.name?.startsWith('e2e:')) {
-          this.assertKnowledgeCasesHaveRequiredFacts(dataset.cases);
-        }
-
         const aggregate = await tx.evalDatasetVersion.aggregate({
           where: { datasetId },
           _max: { version: true },
@@ -544,7 +728,7 @@ export class EvalDatasetVersionService {
             datasetId,
             version: (aggregate._max.version ?? 0) + 1,
             contentHash,
-            cases: snapshot as unknown as Prisma.InputJsonValue,
+            cases: snapshotPayload as unknown as Prisma.InputJsonValue,
             reason: normalizedReason,
             createdBy: actorId,
           },
@@ -578,52 +762,30 @@ export class EvalDatasetVersionService {
     }
   }
 
-  /** 发布前校验：知识用例缺 requiredFacts 或结构非法按字段级错误拦截。 */
-  private assertKnowledgeCasesHaveRequiredFacts(
+  /**
+   * 发布前校验：契约 v2 结构 + 激活知识库来源解析（同一发布事务、批量查询）。
+   * 不调用 LLM；错误按用例/事实/字段路径汇总并截断。
+   */
+  private async assertPublishContract(
+    tx: Prisma.TransactionClient,
     cases: Array<{
       id: string;
       expectedAnswer?: string | null;
       requiredFacts?: unknown;
       tags?: unknown;
       metadata?: unknown;
+      expected?: unknown;
     }>,
-  ): void {
-    const issues: Array<{
-      caseId: string;
-      field: string;
-      path: string;
-      code: string;
-      reason: string;
-    }> = [];
-    for (const row of cases) {
-      if (
-        isKnowledgeEvalCase(row) &&
-        !hasNonEmptyRequiredFacts(row.requiredFacts)
-      ) {
-        issues.push({
-          caseId: row.id,
-          field: 'requiredFacts',
-          path: 'requiredFacts',
-          code: 'required',
-          reason: '知识用例必须登记结构化必答事实 requiredFacts',
-        });
-        continue;
-      }
-      for (const issue of validateRequiredFacts(row.requiredFacts)) {
-        issues.push({
-          caseId: row.id,
-          field: issue.field,
-          path: issue.path,
-          code: issue.code,
-          reason: issue.reason,
-        });
-      }
-    }
+  ): Promise<void> {
+    const issues = await collectRequiredFactsPublishIssues(cases, tx as any);
     if (issues.length === 0) return;
     throw new BadRequestException({
       message: `发布校验失败：${issues
         .slice(0, 20)
-        .map((i) => `[${i.caseId}] ${i.path}: ${i.reason}`)
+        .map(
+          (i) =>
+            `[${i.caseId}${i.factId ? `/${i.factId}` : ''}] ${i.path}: ${i.reason}`,
+        )
         .join('; ')}`,
       issues: issues.slice(0, 100),
     });
@@ -652,10 +814,7 @@ export class EvalDatasetVersionService {
     versionId: string,
   ): Promise<PinnedDatasetCase[]> {
     const version = await this.getVersion(datasetId, versionId);
-    const entries = version.cases as unknown as DatasetVersionCaseRef[];
-    if (!Array.isArray(entries)) {
-      throw new BadRequestException('数据集版本快照格式非法');
-    }
+    const entries = this.parseCaseRefs(version);
     if (entries.length === 0) return [];
 
     const caseIds = [...new Set(entries.map((entry) => entry.caseId))];

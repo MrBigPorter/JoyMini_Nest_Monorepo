@@ -2892,6 +2892,8 @@ model AiEvalJudgeAttempt {
   missingFactIds Json?    @map("missing_fact_ids")
   /// correctness-v4：reference_gap 时无知识库出处的必答事实 factId
   gapFactIds     Json?    @map("gap_fact_ids")
+  /// correctness-v5：未被回答覆盖的 supporting 事实 factId（仅诊断）
+  omittedSupportingFactIds Json? @map("omitted_supporting_fact_ids")
   createdAt      DateTime @default(now()) @map("created_at")
 
   run AiEvalRun @relation(fields: [runId], references: [id], onDelete: Cascade)

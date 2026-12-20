@@ -6,6 +6,7 @@ import {
   answeredRate,
   coverageGateBreakdown,
   hasRepeatEvidence,
+  hitAt3,
   hitAt3Rate,
   isApplicableJudged,
   isJudgeError,
@@ -17,9 +18,11 @@ import {
   METRIC_FAMILY,
   METRIC_SPEC_VERSION,
   metricFamilyForMetricSpec,
+  metricFamilyMismatchReason,
   metricSpecVersionForJudgeSpec,
   p95Latency,
   ungroundedRisk,
+  v6Diagnostics,
   verdictBreakdown,
   verdictOf,
 } from "./metrics-spec.mjs";
@@ -51,8 +54,8 @@ const missingReference = {
   referenceKind: "missing",
 };
 
-test("版本号固定为 7", () => {
-  assert.equal(METRIC_SPEC_VERSION, 7);
+test("版本号固定为 8", () => {
+  assert.equal(METRIC_SPEC_VERSION, 8);
 });
 
 test("v5：evidence_unavailable/network 算判官失败，不进准确率分母", () => {
@@ -395,19 +398,175 @@ test("v5 分层分母：reference_gap / missing_reference / judge_error 不进�
   });
 });
 
-test("METRIC_FAMILY 与规范版本 7 配对", () => {
-  assert.equal(METRIC_FAMILY, "answer_accuracy-v5");
-  assert.equal(METRIC_SPEC_VERSION, 7);
+test("METRIC_FAMILY 与规范版本 8 配对", () => {
+  assert.equal(METRIC_FAMILY, "answer_accuracy-v6");
+  assert.equal(METRIC_SPEC_VERSION, 8);
 });
 
-test("metricSpecVersionForJudgeSpec / metricFamilyForMetricSpec：v8 走 v5/7，旧判官回滚 v4/6", () => {
+test("metricSpecVersionForJudgeSpec / metricFamilyForMetricSpec：v9 走 v6/8，v8 走 v5/7，旧判官回滚 v4/6", () => {
+  assert.equal(metricSpecVersionForJudgeSpec("v9"), "8");
   assert.equal(metricSpecVersionForJudgeSpec("v8"), "7");
   assert.equal(metricSpecVersionForJudgeSpec("v7"), "6");
   assert.equal(metricSpecVersionForJudgeSpec("v1"), "6");
+  assert.equal(metricFamilyForMetricSpec("8"), "answer_accuracy-v6");
+  assert.equal(metricFamilyForMetricSpec(8), "answer_accuracy-v6");
   assert.equal(metricFamilyForMetricSpec("7"), "answer_accuracy-v5");
   assert.equal(metricFamilyForMetricSpec(7), "answer_accuracy-v5");
   assert.equal(metricFamilyForMetricSpec("6"), "answer_accuracy-v4");
   assert.equal(metricFamilyForMetricSpec("3"), "answer_accuracy-v3");
+});
+
+test("v6 放行指标：mustHave* 与旧别名同分层分母，排除 reference_gap/missing_reference/judge_error", () => {
+  const breakdown = verdictBreakdown([
+    { verdict: "complete", faithful: null },
+    { verdict: "complete", faithful: null },
+    { verdict: "incomplete", faithful: null },
+    { verdict: "incorrect", faithful: null },
+    { verdict: "reference_gap", faithful: null },
+    missingReference,
+    judgeFailure("timeout"),
+  ]);
+  assert.deepEqual(breakdown.mustHaveCompleteness, breakdown.answerCompleteness);
+  assert.deepEqual(
+    breakdown.mustHaveGroundedCorrectRate,
+    breakdown.groundedCorrectRate,
+  );
+  assert.equal(breakdown.mustHaveCompleteness.successes, 2);
+  assert.equal(breakdown.mustHaveCompleteness.total, 3); // complete + incomplete
+  assert.equal(breakdown.mustHaveGroundedCorrectRate.successes, 2);
+  assert.equal(
+    breakdown.mustHaveGroundedCorrectRate.total,
+    4, // complete + incomplete + incorrect
+  );
+  assert.equal(breakdown.kbGapCount, 1);
+  assert.equal(hitAt3, hitAt3Rate);
+});
+
+test("v6 诊断：supportingCoverage/factCoverage 只算已判定 v2 用例，omitted 逐用例可见", () => {
+  const v2 = [
+    { factId: "m1", essence: "must", essentiality: "must_have" },
+    { factId: "s1", essentiality: "supporting" },
+    { factId: "s2", essentiality: "supporting" },
+  ];
+  const completeWithOmission = {
+    id: "c1",
+    requiredFacts: v2,
+    judge: {
+      goldenAgreement: {
+        verdict: "complete",
+        omittedSupportingFactIds: [" s1 ", "s1"],
+      },
+    },
+  };
+  const incompleteMissing = {
+    id: "c2",
+    requiredFacts: [
+      { factId: "m2", essentiality: "must_have" },
+      { factId: "s3", essentiality: "supporting" },
+    ],
+    judge: {
+      goldenAgreement: {
+        verdict: "incomplete",
+        missingFactIds: ["m2"],
+      },
+    },
+  };
+  const incorrectCase = {
+    id: "c3",
+    requiredFacts: [{ factId: "m3", essentiality: "must_have" }],
+    judge: { goldenAgreement: { verdict: "incorrect" } },
+  };
+  const excludedCases = [
+    {
+      id: "gap",
+      requiredFacts: [{ factId: "m4", essentiality: "must_have" }],
+      judge: { goldenAgreement: { verdict: "reference_gap" } },
+    },
+    {
+      id: "missing",
+      requiredFacts: [{ factId: "m5", essentiality: "must_have" }],
+      judge: { goldenAgreement: missingReference },
+    },
+    {
+      id: "error",
+      requiredFacts: [{ factId: "m6", essentiality: "must_have" }],
+      judge: { goldenAgreement: judgeFailure("timeout") },
+    },
+    {
+      id: "legacy",
+      requiredFacts: [{ factId: "legacy-fact" }],
+      judge: { goldenAgreement: { verdict: "complete" } },
+    },
+  ];
+  const diagnostics = v6Diagnostics([
+    completeWithOmission,
+    incompleteMissing,
+    incorrectCase,
+    ...excludedCases,
+  ]);
+  // supporting：c1 s2 covered、s1 omitted；c2 s3 covered（missing 只标 must_have m2）。
+  assert.deepEqual(diagnostics.supportingCoverageCounts, {
+    covered: 2,
+    total: 3,
+  });
+  assert.equal(diagnostics.supportingCoverage, Number((2 / 3).toFixed(4)));
+  // 全部事实：c1 m1+s2 covered（2/3），c2 仅 s3 covered（missing 只标 m2）→ 3/6，c3 0/1。
+  assert.deepEqual(diagnostics.factCoverageCounts, { covered: 3, total: 6 });
+  assert.equal(diagnostics.factCoverage, Number((3 / 6).toFixed(4)));
+  assert.deepEqual(diagnostics.omittedSupportingFactIds, [
+    { caseId: "c1", factIds: ["s1"] },
+  ]);
+});
+
+test("v6 诊断：incomplete 无归因时全部未覆盖；无 supporting 事实时返回 N/A(null)", () => {
+  const unattributed = v6Diagnostics([
+    {
+      id: "c1",
+      requiredFacts: [
+        { factId: "m1", essentiality: "must_have" },
+        { factId: "s1", essentiality: "supporting" },
+      ],
+      judge: { goldenAgreement: { verdict: "incomplete" } },
+    },
+  ]);
+  assert.deepEqual(unattributed.supportingCoverageCounts, {
+    covered: 0,
+    total: 1,
+  });
+  assert.deepEqual(unattributed.factCoverageCounts, { covered: 0, total: 2 });
+
+  const noSupporting = v6Diagnostics([
+    {
+      id: "c2",
+      requiredFacts: [{ factId: "m1", essentiality: "must_have" }],
+      judge: { goldenAgreement: { verdict: "complete" } },
+    },
+  ]);
+  assert.equal(noSupporting.supportingCoverage, null);
+  assert.equal(noSupporting.factCoverage, 1);
+
+  const empty = v6Diagnostics([]);
+  assert.equal(empty.supportingCoverage, null);
+  assert.equal(empty.factCoverage, null);
+  assert.deepEqual(empty.omittedSupportingFactIds, []);
+});
+
+test("跨族拒比：同族放行，跨族/历史缺族给出可读原因", () => {
+  assert.equal(
+    metricFamilyMismatchReason("answer_accuracy-v6", "answer_accuracy-v6"),
+    null,
+  );
+  const reason = metricFamilyMismatchReason(
+    "answer_accuracy-v6",
+    "answer_accuracy-v5",
+  );
+  assert.match(reason, /cross-family comparison/);
+  assert.match(reason, /answer_accuracy-v6/);
+  assert.match(reason, /answer_accuracy-v5/);
+  assert.match(
+    metricFamilyMismatchReason("answer_accuracy-v6", undefined),
+    /unknown/,
+  );
 });
 
 test("coverageGateBreakdown：通过/补写/缺项降级/依赖失败分账", () => {

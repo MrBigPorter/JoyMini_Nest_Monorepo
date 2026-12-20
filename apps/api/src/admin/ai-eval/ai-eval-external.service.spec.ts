@@ -95,7 +95,7 @@ function promotableRun(overrides: Record<string, any> = {}) {
       judgeDisagreement: 1,
     },
     codeVersion: 'sha-abc',
-    judgeSpecVersion: 'v2',
+    judgeSpecVersion: 'v8',
     metricSpecVersion: '7',
     datasetSnapshot: { hash: 'fp1234', cases: promotableCases() },
     knowledgeSnapshot: { stable: true, stableReason: 'stable' },
@@ -104,6 +104,80 @@ function promotableRun(overrides: Record<string, any> = {}) {
     scope: 'full',
     ...overrides,
   };
+}
+
+const V2_EXACT_REF = {
+  documentVersionId: 'ver-shipping-1',
+  docKey: 'shipping',
+  chunkId: 'chunk-shipping-1',
+  sectionPath: 'Shipping Timeline',
+};
+
+/** 150 条可发布契约 v2 用例：每条知识用例带 must_have 精确来源。 */
+function v2PromotableCases(factText = '2-4 天') {
+  return promotableCases().map((item) => ({
+    ...item,
+    expectedDocIds: ['shipping'],
+    requiredFacts: [
+      {
+        factId: 'f1',
+        factText,
+        essentiality: 'must_have',
+        sourceRefs: [V2_EXACT_REF],
+      },
+    ],
+  }));
+}
+
+/** 满足 v2 来源校验的知识库行；activeVersion 可改为 2 模拟来源过期。 */
+function mockValidProvenance(prisma: any, activeVersion = 1) {
+  prisma.knowledgeDocument.findMany.mockResolvedValue([
+    {
+      id: 'doc-shipping',
+      docId: 'shipping',
+      activeVersion,
+      deletedAt: null,
+      isActive: true,
+    },
+  ]);
+  prisma.knowledgeDocumentVersion.findMany.mockResolvedValue([
+    {
+      id: 'ver-shipping-1',
+      documentId: 'doc-shipping',
+      version: 1,
+    },
+  ]);
+  prisma.documentChunk.findMany.mockResolvedValue([
+    {
+      id: 'chunk-shipping-1',
+      documentId: 'doc-shipping',
+      documentVersion: 1,
+      headingPath: 'Shipping Timeline',
+    },
+  ]);
+}
+
+function promotableV6Run(
+  overrides: Record<string, any> = {},
+  cases: unknown[] = v2PromotableCases(),
+) {
+  const base = promotableRun({
+    summary: {
+      ...promotableRun().summary,
+      metricFamily: 'answer_accuracy-v6',
+      datasetContractVersion: 'required_facts_v2',
+      judgePromptVersion: 'correctness-v5',
+    },
+    judgeSpecVersion: 'v9',
+    metricSpecVersion: '8',
+    datasetSnapshot: {
+      hash: 'fp1234',
+      contractVersion: 'required_facts_v2',
+      judgePromptVersion: 'correctness-v5',
+      cases,
+    },
+  });
+  return { ...base, ...overrides };
 }
 
 function makeService() {
@@ -135,6 +209,9 @@ function makeService() {
     conversation: {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    knowledgeDocument: { findMany: jest.fn().mockResolvedValue([]) },
+    knowledgeDocumentVersion: { findMany: jest.fn().mockResolvedValue([]) },
+    documentChunk: { findMany: jest.fn().mockResolvedValue([]) },
     $queryRawUnsafe: jest.fn().mockResolvedValue([{}]),
   };
   prisma.$transaction = jest.fn(async (cb: (tx: any) => unknown) => cb(prisma));
@@ -655,6 +732,7 @@ describe('AiEvalDatasetService external runs', () => {
         judgeInputHash: 'hash-1',
         missingFactIds: null,
         gapFactIds: null,
+        omittedSupportingFactIds: null,
       },
     ]);
   });
@@ -715,6 +793,45 @@ describe('AiEvalDatasetService external runs', () => {
       missingFactIds: null,
       gapFactIds: ['return_path'],
     });
+  });
+
+  it('外部 ingest 保留 correctness-v5 的 omittedSupportingFactIds', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeExternalRun());
+
+    await service.ingestExternalResults('run-ext-1', {
+      cases: [
+        {
+          caseId: 'q1',
+          answerVerdict: 'correct',
+          reason: '必答事实覆盖，可选事实未提',
+          judgeAttempts: [
+            {
+              attemptIndex: 0,
+              outcome: 'success',
+              verdict: 'faithful',
+              score: 1,
+              missingFactIds: [],
+              gapFactIds: [],
+              omittedSupportingFactIds: ['refund_note'],
+            },
+          ],
+        },
+        { caseId: 'q2', answerVerdict: 'correct', reason: 'ok' },
+        { caseId: 'q3', answerVerdict: 'correct', reason: 'ok' },
+      ],
+    });
+
+    const attempts = prisma.aiEvalJudgeAttempt.createMany.mock.calls[0][0].data;
+    expect(attempts).toEqual([
+      expect.objectContaining({
+        caseId: 'case-db-1',
+        verdict: 'faithful',
+        missingFactIds: [],
+        gapFactIds: [],
+        omittedSupportingFactIds: ['refund_note'],
+      }),
+    ]);
   });
 
   it('分层分母：reference_gap / missing_reference / judge_error 不进准确率分母', async () => {
@@ -934,6 +1051,87 @@ describe('AiEvalDatasetService external runs', () => {
     expect(summary).not.toHaveProperty('baselineAccuracy');
     expect(summary).not.toHaveProperty('delta');
     expect(summary.requiredFactsFingerprint).toBeTruthy();
+  });
+
+  it('基线 datasetContractVersion 不同源时拒绝相减并给可读原因', async () => {
+    const { service, prisma } = makeService();
+    const run = { ...makeExternalRun(), baselineRunId: 'run-base' };
+    prisma.aiEvalRun.findUnique
+      .mockResolvedValueOnce(run)
+      .mockResolvedValueOnce({
+        summary: {
+          metricFamily: 'answer_accuracy-v5',
+          metricSpecVersion: '7',
+          datasetContractVersion: 'required_facts_v2',
+          accuracy: 0.5,
+        },
+        datasetSnapshot: run.datasetSnapshot,
+        results: [{ caseId: 'q1', answerVerdict: 'correct' }],
+      })
+      .mockResolvedValueOnce({ status: 'RUNNING' })
+      .mockResolvedValueOnce({ ...run, status: 'COMPLETED' });
+
+    await service.ingestExternalResults('run-ext-1', {
+      cases: [
+        { caseId: 'q1', answerVerdict: 'correct', reason: 'ok' },
+        { caseId: 'q2', answerVerdict: 'incorrect', reason: 'no' },
+        { caseId: 'q3', answerVerdict: 'correct', reason: 'ok' },
+      ],
+      knowledgeFingerprintBefore: 'corpus-1',
+      knowledgeFingerprintAfter: 'corpus-1',
+    });
+
+    const summary = prisma.aiEvalRun.update.mock.calls[0][0].data.summary;
+    expect(summary.baselineIncomparableReason).toBe(
+      'datasetContractVersion mismatch: legacy_v1 vs required_facts_v2; ' +
+        'the fact contract changed and results are not comparable',
+    );
+    expect(summary).not.toHaveProperty('baselineAccuracy');
+    expect(summary).not.toHaveProperty('delta');
+    expect(summary).not.toHaveProperty('newFailures');
+  });
+
+  it('基线与本次判官输入/提示词配对不一致时拒绝相减并给可读原因', async () => {
+    const { service, prisma } = makeService();
+    const run = {
+      ...makeExternalRun(),
+      baselineRunId: 'run-base',
+      judgeSpecVersion: 'v8',
+    };
+    prisma.aiEvalRun.findUnique
+      .mockResolvedValueOnce(run)
+      .mockResolvedValueOnce({
+        summary: {
+          metricFamily: 'answer_accuracy-v5',
+          metricSpecVersion: '7',
+          datasetContractVersion: 'legacy_v1',
+          judgePromptVersion: 'correctness-v3',
+          accuracy: 0.5,
+        },
+        datasetSnapshot: run.datasetSnapshot,
+        results: [{ caseId: 'q1', answerVerdict: 'correct' }],
+      })
+      .mockResolvedValueOnce({ status: 'RUNNING' })
+      .mockResolvedValueOnce({ ...run, status: 'COMPLETED' });
+
+    await service.ingestExternalResults('run-ext-1', {
+      cases: [
+        { caseId: 'q1', answerVerdict: 'correct', reason: 'ok' },
+        { caseId: 'q2', answerVerdict: 'incorrect', reason: 'no' },
+        { caseId: 'q3', answerVerdict: 'correct', reason: 'ok' },
+      ],
+      knowledgeFingerprintBefore: 'corpus-1',
+      knowledgeFingerprintAfter: 'corpus-1',
+    });
+
+    const summary = prisma.aiEvalRun.update.mock.calls[0][0].data.summary;
+    expect(summary.baselineIncomparableReason).toBe(
+      'judgePromptVersion mismatch: correctness-v4 vs correctness-v3; ' +
+        'the judge prompt changed and results are not comparable',
+    );
+    expect(summary).not.toHaveProperty('baselineAccuracy');
+    expect(summary).not.toHaveProperty('delta');
+    expect(summary).not.toHaveProperty('newFailures');
   });
 
   it('EXTERNAL 不把内部 verdict3 基线算进同族 delta，并给出跨族原因', async () => {
@@ -1562,7 +1760,31 @@ describe('AiEvalDatasetService promote baseline', () => {
     );
 
     await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
-      /metricFamily verdict3 differs from current answer_accuracy-v5.*cross-family/i,
+      /metricFamily verdict3 differs from current answer_accuracy-v6.*cross-family/i,
+    );
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+  });
+
+  it('显式契约豁免的运行拒绝登记基线', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      promotableRun({
+        datasetSnapshot: {
+          hash: 'fp1234',
+          contractVersion: 'legacy_v1',
+          contractStatus: 'exempt',
+          requiredFactsContractExemption: {
+            reason: '历史 e2e 数据集',
+            approvedBy: 'porter',
+            approvedAt: '2026-12-19T00:00:00.000Z',
+          },
+          cases: promotableCases(),
+        },
+      }),
+    );
+
+    await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
+      /contract is exempt.*cannot be promoted as baseline/i,
     );
     expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
   });
@@ -1925,6 +2147,138 @@ describe('AiEvalDatasetService promote baseline', () => {
     );
   });
 
+  it('v6 / spec 8 / v9 且契约 v2 + 同源基线满足条件时允许登记', async () => {
+    const { service, prisma } = makeService();
+    const cases = v2PromotableCases();
+    const run = promotableV6Run({}, cases);
+    mockValidProvenance(prisma);
+    prisma.aiEvalRun.findUnique.mockResolvedValue(run);
+    prisma.aiEvalRun.findFirst.mockResolvedValue({
+      id: 'run-old',
+      judgeSpecVersion: 'v9',
+      summary: {
+        metricFamily: 'answer_accuracy-v6',
+        datasetContractVersion: 'required_facts_v2',
+        judgePromptVersion: 'correctness-v5',
+      },
+      datasetSnapshot: run.datasetSnapshot,
+    });
+
+    await service.promoteRun('run-ext-1');
+
+    expect(prisma.aiEvalRun.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'run-ext-1' },
+        data: { isBaseline: true },
+      }),
+    );
+  });
+
+  it('v6 运行使用 legacy_v1 数据集时拒绝登记', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      promotableV6Run({}, promotableCases()),
+    );
+
+    await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
+      /datasetContractVersion legacy_v1 is not required_facts_v2.*legacy datasets cannot be promoted as answer_accuracy-v6 baseline/i,
+    );
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+  });
+
+  it('与基线 datasetContractVersion 不同时拒绝登记', async () => {
+    const { service, prisma } = makeService();
+    const run = promotableV6Run();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(run);
+    prisma.aiEvalRun.findFirst.mockResolvedValue({
+      id: 'run-old',
+      judgeSpecVersion: 'v9',
+      summary: {
+        metricFamily: 'answer_accuracy-v6',
+        datasetContractVersion: 'legacy_v1',
+        judgePromptVersion: 'correctness-v5',
+      },
+      datasetSnapshot: {
+        hash: 'fp1234',
+        cases: promotableCases(),
+      },
+    });
+
+    await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
+      /datasetContractVersion required_facts_v2 differs from baseline legacy_v1.*fact contract changed/i,
+    );
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+  });
+
+  it('v6 运行 requiredFacts 指纹与基线不同时拒绝登记', async () => {
+    const { service, prisma } = makeService();
+    const run = promotableV6Run({}, v2PromotableCases('新口径'));
+    prisma.aiEvalRun.findUnique.mockResolvedValue(run);
+    prisma.aiEvalRun.findFirst.mockResolvedValue({
+      id: 'run-old',
+      judgeSpecVersion: 'v9',
+      summary: {
+        metricFamily: 'answer_accuracy-v6',
+        datasetContractVersion: 'required_facts_v2',
+        judgePromptVersion: 'correctness-v5',
+      },
+      datasetSnapshot: {
+        hash: 'fp1234',
+        contractVersion: 'required_facts_v2',
+        judgePromptVersion: 'correctness-v5',
+        cases: v2PromotableCases('旧口径'),
+      },
+    });
+
+    await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
+      /requiredFacts fingerprint .* differs from baseline .*required facts changed/i,
+    );
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+  });
+
+  it('v6 运行的判官输入/提示词配对不一致时拒绝登记', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      promotableV6Run({
+        judgeSpecVersion: 'v8',
+        summary: {
+          ...promotableV6Run().summary,
+          judgePromptVersion: 'correctness-v4',
+        },
+      }),
+    );
+
+    await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
+      /answer_accuracy-v6 baseline requires v9 paired with correctness-v5/i,
+    );
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      promotableV6Run({
+        summary: {
+          ...promotableV6Run().summary,
+          judgePromptVersion: 'correctness-v4',
+        },
+      }),
+    );
+    await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
+      /judgePromptVersion correctness-v4 does not match correctness-v5.*pairing is inconsistent/i,
+    );
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+  });
+
+  it('v6 快照来源已过期（文档激活新版本）时拒绝登记并列出字段原因', async () => {
+    const { service, prisma } = makeService();
+    const run = promotableV6Run();
+    mockValidProvenance(prisma, 2);
+    prisma.aiEvalRun.findUnique.mockResolvedValue(run);
+
+    await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
+      /Dataset sources are stale or invalid.*stale_document_version.*refresh the dataset sources before promoting/s,
+    );
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+  });
+
   it('回滚态 v4 / spec 6 运行通过版本校验并可读取', async () => {
     const { service, prisma } = makeService();
     const run = promotableRun({
@@ -1975,7 +2329,7 @@ describe('AiEvalDatasetService promote baseline', () => {
     );
 
     await expect(service.promoteRun('run-ext-1')).rejects.toThrow(
-      /metricSpecVersion 5 != current 7; results are not comparable/,
+      /metricSpecVersion 5 != current 8; results are not comparable/,
     );
     expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
     expect(prisma.aiEvalRun.updateMany).not.toHaveBeenCalled();

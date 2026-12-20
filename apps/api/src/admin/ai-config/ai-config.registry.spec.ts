@@ -64,6 +64,25 @@ describe('ai-config.registry', () => {
     expect(ok).toEqual({ ok: true, value: 0.42 });
   });
 
+  it('语义章节扩选配置默认值与边界', () => {
+    expect(
+      defOf('retrieval.sectionExpansion.semanticEnabled').defaultValue,
+    ).toBe(true);
+    const threshold = defOf('retrieval.sectionExpansion.semanticThreshold');
+    expect(threshold.defaultValue).toBe(0.45);
+    expect(validateAiConfigValue(threshold, 0.45).ok).toBe(true);
+    expect(validateAiConfigValue(threshold, 1.2).ok).toBe(false);
+    expect(
+      defOf('retrieval.sectionExpansion.semanticSectionMaxTokens').defaultValue,
+    ).toBe(700);
+    expect(
+      defOf('retrieval.sectionExpansion.semanticDocMaxTokens').defaultValue,
+    ).toBe(2000);
+    expect(
+      defOf('retrieval.sectionExpansion.semanticTotalMaxTokens').defaultValue,
+    ).toBe(2500);
+  });
+
   it('枚举外取值被拒绝，大小写归一', () => {
     const def = defOf('security.injectionMode');
     expect(validateAiConfigValue(def, 'strict').ok).toBe(false);

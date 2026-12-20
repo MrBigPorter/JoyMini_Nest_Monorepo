@@ -219,3 +219,37 @@ test("没有 reply 的知识用例不上送检索证据", () => {
   const result = toExternalResult(knowledgeItem());
   assert.equal("retrievalEvidence" in result, false);
 });
+
+test("toExternalResult：correctness-v5 尝试上送 omittedSupportingFactIds", () => {
+  const result = toExternalResult(
+    knowledgeItem({
+      judge: {
+        goldenAgreement: {
+          faithful: true,
+          score: 1,
+          verdict: "complete",
+          missingFactIds: [],
+          gapFactIds: [],
+          omittedSupportingFactIds: ["refund_note"],
+          judgeSpecVersion: "v9",
+          judgeInputHash: "hash-v9",
+          judgeAttempts: [
+            {
+              verdict: "complete",
+              missingFactIds: [],
+              gapFactIds: [],
+              omittedSupportingFactIds: ["refund_note"],
+              rawOutput: '{"verdict":"complete"}',
+              rawTruncated: false,
+            },
+          ],
+        },
+      },
+    }),
+  );
+
+  assert.deepEqual(result.judgeAttempts[0].omittedSupportingFactIds, [
+    "refund_note",
+  ]);
+  assert.equal(result.judgeAttempts[0].judgeVersion, "v9");
+});

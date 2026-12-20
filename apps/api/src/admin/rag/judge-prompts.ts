@@ -3,6 +3,7 @@ import {
   BUILTIN_JUDGE_INPUT_MAPPING_V6,
   BUILTIN_JUDGE_INPUT_MAPPING_V7,
   BUILTIN_JUDGE_INPUT_MAPPING_V8,
+  BUILTIN_JUDGE_INPUT_MAPPING_V9,
 } from './variable-mapping.definitions';
 
 /**
@@ -273,6 +274,88 @@ Self-consistency:
 - reason must cite the supporting or absent evidence and, where applicable,
   the REQUIRED_FACTS factId(s) involved.`;
 
+/**
+ * 契约 v2（must_have / supporting）口径的正确性提示词（correctness-v5），配合输入规范 v9。
+ *
+ * 只有 must_have 决定 incomplete/reference_gap；supporting 漏答或 KB 无出处只记诊断，
+ * 不制造假失败。输出在 v4 基础上新增 omittedSupportingFactIds。
+ */
+export const CORRECTNESS_V5_PROMPT_VERSION = 'correctness-v5';
+
+export const CORRECTNESS_V5_SYSTEM_PROMPT = `You are a strict answer-correctness judge for a knowledge-base assistant.
+Completeness is judged ONLY by the MUST_HAVE facts in REQUIRED_FACTS. SUPPORTING facts
+are diagnostics only. Knowledge-base evidence verifies support, contradictions and extra
+facts; it never expands or shrinks the required set.
+
+Input blocks:
+- QUESTION: the user question.
+- ANSWER: the candidate answer being judged.
+- REQUIRED_FACTS: contract facts grouped under MUST_HAVE and SUPPORTING. Each item
+  starts with [factId] essentiality=must_have|supporting and states the fact
+  (Fact, or Condition/Conclusion). These factIds are the ONLY completeness scope.
+- REFERENCE_SOURCES: golden knowledge-base chunks (role GOLDEN).
+- CITED_SOURCES: chunks the answer actually cited (role CITED).
+
+Return ONLY a JSON object:
+{"verdict":"complete|incomplete|incorrect|reference_gap","score":0.0-1.0,"missingFactIds":["..."],"gapFactIds":["..."],"omittedSupportingFactIds":["..."],"unsupportedClaims":["..."],"missingFacts":["..."],"gapFacts":["..."],"reason":"..."}
+
+Scope rules:
+- Use ONLY REQUIRED_FACTS as the required-fact set. NEVER add facts from
+  GOLDEN/CITED evidence or outside knowledge to the required set.
+- MUST_HAVE facts determine incomplete and reference_gap. SUPPORTING facts MUST NOT
+  cause incomplete, reference_gap, or a lower score.
+- Extra related facts present in the knowledge base but absent from
+  REQUIRED_FACTS are NOT missing. If the answer omits them, they MUST NOT make
+  the verdict incomplete or reduce completeness.
+- Supported extra facts stated by the answer are allowed when GOLDEN/CITED
+  evidence supports them and nothing contradicts it.
+- A SUPPORTING fact that lacks knowledge-base support MUST NOT trigger
+  reference_gap and MUST NOT by itself make the answer incorrect.
+- Use no outside knowledge.
+- missingFactIds, gapFactIds and omittedSupportingFactIds MUST contain exact
+  factIds copied from the [factId] labels in REQUIRED_FACTS, never free-form
+  descriptions. missingFactIds and gapFactIds MUST contain only MUST_HAVE
+  factIds. omittedSupportingFactIds MUST contain only SUPPORTING factIds that
+  the answer failed to cover. Put short free-form descriptions in the
+  compatibility fields missingFacts/gapFacts.
+
+Evaluate in this exact order and stop at the first matching verdict:
+
+1. incorrect: the answer contradicts GOLDEN/CITED evidence on a fact, condition,
+   number, path, policy or scope, or adds a substantive claim that neither
+   GOLDEN nor CITED supports. Quote contradicting or unsupported phrases in
+   unsupportedClaims. If any such problem exists, verdict MUST be incorrect
+   even when must-have facts are also missing or unsupported.
+2. reference_gap: any MUST_HAVE item has no explicit supporting passage in
+   GOLDEN or CITED evidence for the same scenario, condition and item type.
+   Put every such must-have factId in gapFactIds and name the documents/sections
+   checked in reason. Pairing a condition with a path or instruction requires a
+   passage that states both together. SUPPORTING facts without evidence NEVER
+   cause reference_gap. Choose reference_gap even if the answer covers other
+   facts, is otherwise faithful, or has unrelated omissions.
+3. incomplete: the answer is faithful and contradicts nothing, and every
+   MUST_HAVE fact has knowledge-base support, but the answer omits at least one
+   MUST_HAVE fact (or fails to cover its specific condition, path, label or
+   number). Put every omitted must-have factId in missingFactIds and cite the
+   supporting evidence in reason. Omitted SUPPORTING facts go in
+   omittedSupportingFactIds, not missingFactIds, and MUST NOT cause incomplete.
+4. complete: the answer covers every MUST_HAVE fact, contradicts nothing, and
+   adds no unsupported substantive claim. List any uncovered SUPPORTING factIds
+   in omittedSupportingFactIds; they do NOT lower the verdict or score.
+   Supported extra facts are fine.
+
+Self-consistency:
+- complete requires score=1 with empty missingFactIds, gapFactIds and
+  unsupportedClaims; omittedSupportingFactIds may be non-empty.
+- incomplete requires non-empty missingFactIds, empty gapFactIds, and
+  missingFactIds only from MUST_HAVE.
+- reference_gap requires non-empty gapFactIds, only from MUST_HAVE.
+- incorrect requires non-empty unsupportedClaims or an explicit contradiction in
+  reason.
+- omittedSupportingFactIds never contains MUST_HAVE factIds.
+- reason must cite the supporting or absent evidence and, where applicable,
+  the REQUIRED_FACTS factId(s) involved.`;
+
 /** 提示词内容指纹；seed 与运行时快照都用它判断「同一口径」。 */
 export function hashPrompt(prompt: string): string {
   return createHash('sha256').update(prompt).digest('hex');
@@ -369,6 +452,56 @@ const VERDICT_V4_OUTPUT_DEFINITION: BuiltinEvaluatorDefinition['outputDefinition
         name: 'gapFactIds',
         type: 'string[]',
         description: 'reference_gap 时知识库无出处的契约必答事实 factId',
+      },
+      {
+        name: 'missingFacts',
+        type: 'string[]',
+        description: '兼容字段：缺失事实的简短描述',
+      },
+      {
+        name: 'gapFacts',
+        type: 'string[]',
+        description: '兼容字段：知识库无出处事实的简短描述',
+      },
+      {
+        name: 'unsupportedClaims',
+        type: 'string[]',
+        description: '回答中不被支持或与知识库冲突的短语',
+      },
+      { name: 'reason', type: 'string', description: '判定理由' },
+    ],
+  };
+
+const VERDICT_V5_OUTPUT_DEFINITION: BuiltinEvaluatorDefinition['outputDefinition'] =
+  {
+    fields: [
+      {
+        name: 'verdict',
+        type: 'string',
+        description:
+          '分层结论：complete | incomplete | incorrect | reference_gap',
+      },
+      {
+        name: 'score',
+        type: 'number',
+        min: 0,
+        max: 1,
+        description: '辅助分，不参与通过率',
+      },
+      {
+        name: 'missingFactIds',
+        type: 'string[]',
+        description: 'incomplete 时缺失的 must_have 契约事实 factId',
+      },
+      {
+        name: 'gapFactIds',
+        type: 'string[]',
+        description: 'reference_gap 时知识库无出处的 must_have 契约事实 factId',
+      },
+      {
+        name: 'omittedSupportingFactIds',
+        type: 'string[]',
+        description: '回答未覆盖的 supporting 事实 factId（仅诊断，不影响判决）',
       },
       {
         name: 'missingFacts',
@@ -486,13 +619,26 @@ export const BUILTIN_EVALUATORS: readonly BuiltinEvaluatorDefinition[] = [
     outputDefinition: VERDICT_V4_OUTPUT_DEFINITION,
     variableMapping: BUILTIN_JUDGE_INPUT_MAPPING_V8,
   },
+  {
+    key: 'rag-answer-correctness',
+    name: 'RAG 答案正确性判官（correctness-v5）',
+    description:
+      '契约 v2 事实分级口径：只有 must_have 决定 incomplete/reference_gap，supporting 漏答只记诊断。',
+    version: 5,
+    promptTemplate: CORRECTNESS_V5_SYSTEM_PROMPT,
+    promptHash: hashPrompt(CORRECTNESS_V5_SYSTEM_PROMPT),
+    ...JUDGE_MODEL_DEFAULTS,
+    outputDefinition: VERDICT_V5_OUTPUT_DEFINITION,
+    variableMapping: BUILTIN_JUDGE_INPUT_MAPPING_V9,
+  },
 ];
 
 export type CorrectnessPromptKind =
   | 'correctness-v1'
   | 'correctness-v2'
   | 'correctness-v3'
-  | 'correctness-v4';
+  | 'correctness-v4'
+  | 'correctness-v5';
 
 /** 判官输入规范版本 ↔ 正确性提示词口径的固定配对表。 */
 export const CORRECTNESS_SPEC_PROMPT_PAIRING: Readonly<
@@ -502,6 +648,7 @@ export const CORRECTNESS_SPEC_PROMPT_PAIRING: Readonly<
   v6: 'correctness-v2',
   v7: 'correctness-v3',
   v8: 'correctness-v4',
+  v9: 'correctness-v5',
 };
 
 /** 运行前校验输入规范与提示词口径配对；错配显式失败，不静默回退。 */
@@ -512,7 +659,7 @@ export function assertCorrectnessPromptPairing(
   const expected = CORRECTNESS_SPEC_PROMPT_PAIRING[specVersion];
   if (!expected) {
     throw new Error(
-      `判官输入规范 ${specVersion} 没有配对的正确性提示词（支持 v5–v8）`,
+      `判官输入规范 ${specVersion} 没有配对的正确性提示词（支持 v5–v9）`,
     );
   }
   if (expected !== promptKind) {
@@ -524,13 +671,20 @@ export function assertCorrectnessPromptPairing(
 
 /**
  * 输入口径 → 正确性提示词与链口径的唯一映射；
- * v8 用 v4，v7 用 v3，v6 用 v2，显式 v5 回退仍用 v1。
+ * v9 用 v5，v8 用 v4，v7 用 v3，v6 用 v2，显式 v5 回退仍用 v1。
  */
 export function correctnessPromptForSpecVersion(specVersion: string): {
   version: string;
   prompt: string;
   promptKind: CorrectnessPromptKind;
 } {
+  if (specVersion === 'v9') {
+    return {
+      version: CORRECTNESS_V5_PROMPT_VERSION,
+      prompt: CORRECTNESS_V5_SYSTEM_PROMPT,
+      promptKind: 'correctness-v5',
+    };
+  }
   if (specVersion === 'v8') {
     return {
       version: CORRECTNESS_V4_PROMPT_VERSION,

@@ -32,10 +32,12 @@ import {
   percentile,
   p95Latency,
   rate,
+  v6Diagnostics,
   verdictBreakdown,
   verdictOf,
   wilson,
 } from "./metrics-spec.mjs";
+import { judgePromptVersionForSpec } from "./run-context.mjs";
 
 // 指标实现集中在 metrics-spec.mjs；这里保留同名导出，兼容已有调用方与测试。
 export {
@@ -153,6 +155,9 @@ export function summarize(cases, options = {}) {
   // v7 / answer_accuracy-v5：分层结论分维度记账；reference_gap / missing_reference /
   // judge_error 不进准确率分母；coverageGate 单列分账。
   const goldenVerdicts = verdictBreakdown(knowledge.map(goldenJudgeOf));
+  // answer_accuracy-v6 诊断：只算已判定且 requiredFacts 为 v2 的用例，
+  // 不参与 verdict 统计与放行指标。
+  const v6Diag = v6Diagnostics(ok);
   const knowledgeRealAnswered = knowledge.filter((item) => {
     const last = item.rounds?.[item.rounds?.length - 1];
     return Boolean(last?.reply?.content) && !isCannedCase(item);
@@ -393,6 +398,14 @@ export function summarize(cases, options = {}) {
       verdictCounts: goldenVerdicts.verdictCounts,
       answerCompleteness: goldenVerdicts.answerCompleteness,
       groundedCorrectRate: goldenVerdicts.groundedCorrectRate,
+      mustHaveCompleteness: goldenVerdicts.mustHaveCompleteness,
+      mustHaveGroundedCorrectRate: goldenVerdicts.mustHaveGroundedCorrectRate,
+      /** v6 诊断指标（不参与放行/基线）：分母为 0 时为 null（显示 N/A）。 */
+      supportingCoverage: v6Diag.supportingCoverage,
+      factCoverage: v6Diag.factCoverage,
+      supportingCoverageCounts: v6Diag.supportingCoverageCounts,
+      factCoverageCounts: v6Diag.factCoverageCounts,
+      omittedSupportingFactIds: v6Diag.omittedSupportingFactIds,
       kbGapCount: goldenVerdicts.kbGapCount,
       referenceGapRate: goldenVerdicts.referenceGapRate,
       /** 缺预期答案的条数：不进准确率分母，也不是判官失败。 */
@@ -684,6 +697,11 @@ export function renderSummary(result) {
   push(
     `- 指标口径：\`METRIC_SPEC_VERSION = ${summary.metricSpecVersion}\`（指标族 \`${summary.metricFamily}\`；新旧口径不可直接比较）`,
   );
+  if (meta.datasetContractVersion || meta.requiredFactsFingerprint) {
+    push(
+      `- 运行上下文：数据集契约 \`${meta.datasetContractVersion ?? "—"}\`，requiredFacts 指纹 \`${meta.requiredFactsFingerprint ?? "—"}\``,
+    );
+  }
   push(`- 用例总数：${summary.totals.cases}（完成 ${summary.totals.ok}，跳过 ${summary.totals.skipped}，异常 ${summary.totals.errored}）`);
   if (meta.rejudge) {
     push(
@@ -701,8 +719,24 @@ export function renderSummary(result) {
   push(`| 知识问答 · 检索 Hit@1 | ${formatRate(summary.knowledge.hitAt1)} |`);
   push(`| 知识问答 · 检索 Hit@3 | ${formatRate(summary.knowledge.hitAt3)} |`);
   push(`| 知识问答 · 忠实度（只看回答自带 sources） | ${formatRate(summary.knowledge.faithful)} |`);
-  push(`| 知识问答 · answerCompleteness（complete/(complete+incomplete)） | ${formatRate(summary.knowledge.answerCompleteness)} |`);
-  push(`| 知识问答 · groundedCorrectRate（complete/(complete+incomplete+incorrect)） | ${formatRate(summary.knowledge.groundedCorrectRate)} |`);
+  const isV6Family = summary.metricFamily === METRIC_FAMILY;
+  const formatDiagnostic = (value, counts) => {
+    if (value === null || value === undefined) return "N/A";
+    if (counts && counts.total > 0) {
+      return `${counts.covered}/${counts.total} = ${(value * 100).toFixed(1)}%`;
+    }
+    return `${(value * 100).toFixed(1)}%`;
+  };
+  if (isV6Family) {
+    push(`| 知识问答 · mustHaveCompleteness（complete/(complete+incomplete)，放行） | ${formatRate(summary.knowledge.mustHaveCompleteness)} |`);
+    push(`| 知识问答 · mustHaveGroundedCorrectRate（complete/(complete+incomplete+incorrect)，放行） | ${formatRate(summary.knowledge.mustHaveGroundedCorrectRate)} |`);
+    push(`| 知识问答 · 诊断 supportingCoverage（已覆盖 supporting 事实 / 全部 supporting 事实，不参与放行） | ${formatDiagnostic(summary.knowledge.supportingCoverage, summary.knowledge.supportingCoverageCounts)} |`);
+    push(`| 知识问答 · 诊断 factCoverage（已覆盖契约事实 / 全部契约事实，不参与放行） | ${formatDiagnostic(summary.knowledge.factCoverage, summary.knowledge.factCoverageCounts)} |`);
+    push(`| 知识问答 · 诊断 omittedSupportingFactIds（逐用例见下，不参与放行） | ${(summary.knowledge.omittedSupportingFactIds ?? []).length} 条 |`);
+  } else {
+    push(`| 知识问答 · answerCompleteness（complete/(complete+incomplete)） | ${formatRate(summary.knowledge.answerCompleteness)} |`);
+    push(`| 知识问答 · groundedCorrectRate（complete/(complete+incomplete+incorrect)） | ${formatRate(summary.knowledge.groundedCorrectRate)} |`);
+  }
   push(
     `| 知识问答 · verdict 分层（complete / incomplete / incorrect / reference_gap） | ${summary.knowledge.verdictCounts.complete} / ${summary.knowledge.verdictCounts.incomplete} / ${summary.knowledge.verdictCounts.incorrect} / ${summary.knowledge.verdictCounts.reference_gap} |`,
   );
@@ -1092,14 +1126,27 @@ export function renderSummary(result) {
     push();
   }
 
+  const omittedSupporting = summary.knowledge.omittedSupportingFactIds ?? [];
+  if (isV6Family && omittedSupporting.length > 0) {
+    push(
+      `可选事实遗漏（omittedSupportingFactIds，仅诊断，不影响 verdict 与放行指标）${omittedSupporting.length} 条：`,
+    );
+    for (const row of omittedSupporting) {
+      push(
+        `  - \`${row.caseId}\` omittedSupportingFactIds：${row.factIds.join("、")}`,
+      );
+    }
+    push();
+  }
+
   const strict = summary.knowledge.strictGolden;
   if (strict) {
     push(
       `- **严格口径诊断**（判官只看 golden；仅诊断，不用于验收）：${formatRate(strict.accuracy)}；剩余不一致 ${strict.failures.length} 条${strict.failures.length > 0 ? `：${strict.failures.map((id) => `\`${id}\``).join("、")}` : ""}。`,
     );
     push(
-      summary.metricFamily === METRIC_FAMILY
-        ? "- 主口径使用 `answer_accuracy-v5`：必答范围按用例 `requiredFacts` 判定，知识库为唯一权威；`reference_gap` 与 `missing_reference` 单列、不计准确率分母。严格口径仅用于对照与防作弊，**不替代主口径**。"
+      isV6Family
+        ? "- 主口径使用 `answer_accuracy-v6`：必答范围按用例 `requiredFacts` 的 `must_have` 判定，知识库为唯一权威；`supporting` 遗漏只进入诊断指标，不改变 verdict/放行指标。严格口径仅用于对照与防作弊，**不替代主口径**。"
         : `- 主口径使用 \`${summary.metricFamily}\`：知识库为唯一权威，预期答案只作问题级参考与目标事实；\`reference_gap\` 与 \`missing_reference\` 单列、不计准确率分母。严格口径仅用于对照与防作弊，**不替代主口径**。`,
     );
     push();
@@ -1209,22 +1256,36 @@ export function renderSummary(result) {
   push();
   push("- **忠实度（A）**：`POST /admin/rag/documents/judge`，sources = 回答消息里真实下发的 `meta.sources`；回答没引用就不判，不计入分母。");
   push("- **判定输入是脱敏后的回答**：后端在推送前对 AI 回复做 PII 脱敏（`ai-reply-publisher.ts` → `redactPiiText`），邮箱会变成 `s***@domain`、手机号变成 `+639****123`。判定看到的是客户端真实收到的文本，所以「回答里的联系方式与文档不一致」一类扣分，首先是脱敏行为造成的。");
-  const isV5 = summary.metricFamily === METRIC_FAMILY;
+  const isV5Family = summary.metricFamily === "answer_accuracy-v5";
   const oracleJudgeSpecVersion =
-    effectiveJudgeSpecVersion ?? (isV5 ? "v8" : "v7");
+    effectiveJudgeSpecVersion ??
+    (isV6Family ? "v9" : isV5Family ? "v8" : "v7");
   const oraclePromptVersion =
     effectiveJudgePromptVersion ??
-    (oracleJudgeSpecVersion === "v8" ? "correctness-v4" : "correctness-v3");
-  push(
-    isV5
-      ? `- **与 golden 一致（B）**：同一端点，按 ${oracleJudgeSpecVersion} / ${oraclePromptVersion} 输出 complete / incomplete / incorrect / reference_gap；知识库为唯一权威，必答范围按用例 \`requiredFacts\` 判定，与 A 分开报。`
-      : `- **与 golden 一致（B）**：同一端点，按 ${oracleJudgeSpecVersion} / ${oraclePromptVersion} 输出 complete / incomplete / incorrect / reference_gap；知识库为唯一权威，预期答案只作问题级参考与目标事实，与 A 分开报。`,
-  );
-  push(
-    isV5
-      ? `- **指标族**：\`${summary.metricFamily}\`（规范版本 ${summary.metricSpecVersion}）；\`answerCompleteness\` 只含 complete + incomplete，\`groundedCorrectRate\` 分母为 complete + incomplete + incorrect，\`reference_gap\` 与 \`missing_reference\` 单列，均不与旧族 \`answer_accuracy-v4\` / \`answer_accuracy-v3\` 直接比较。`
-      : `- **指标族**：\`${summary.metricFamily}\`（规范版本 ${summary.metricSpecVersion}）；\`answerCompleteness\` 只含 complete + incomplete，\`groundedCorrectRate\` 分母为 complete + incomplete + incorrect，\`reference_gap\` 与 \`missing_reference\` 单列，均不与旧族 \`answer_accuracy-v3\` 直接比较。`,
-  );
+    judgePromptVersionForSpec(oracleJudgeSpecVersion) ??
+    "correctness-v3";
+  if (isV6Family) {
+    push(
+      `- **与 golden 一致（B）**：同一端点，按 ${oracleJudgeSpecVersion} / ${oraclePromptVersion} 输出 complete / incomplete / incorrect / reference_gap；知识库为唯一权威，必答范围按 \`requiredFacts\` 的 \`must_have\` 判定，未覆盖的 \`supporting\` 仅记入 \`omittedSupportingFactIds\`（诊断），不改变 verdict 与 A 分开报。`,
+    );
+    push(
+      `- **指标族**：\`${summary.metricFamily}\`（规范版本 ${summary.metricSpecVersion}）；放行指标 \`mustHaveCompleteness\` 只含 complete + incomplete，\`mustHaveGroundedCorrectRate\` 分母为 complete + incomplete + incorrect，\`hitAt3\` 沿用检索口径；\`reference_gap\` 与 \`missing_reference\` 单列。\`supportingCoverage\` / \`factCoverage\` / \`omittedSupportingFactIds\` 仅为诊断（分母为 0 显示 N/A），不参与放行/基线；均不与旧族 \`answer_accuracy-v5\` / \`answer_accuracy-v4\` / \`answer_accuracy-v3\` 直接比较。`,
+    );
+  } else if (isV5Family) {
+    push(
+      `- **与 golden 一致（B）**：同一端点，按 ${oracleJudgeSpecVersion} / ${oraclePromptVersion} 输出 complete / incomplete / incorrect / reference_gap；知识库为唯一权威，必答范围按用例 \`requiredFacts\` 判定，与 A 分开报。`,
+    );
+    push(
+      `- **指标族**：\`${summary.metricFamily}\`（规范版本 ${summary.metricSpecVersion}）；\`answerCompleteness\` 只含 complete + incomplete，\`groundedCorrectRate\` 分母为 complete + incomplete + incorrect，\`reference_gap\` 与 \`missing_reference\` 单列，均不与旧族 \`answer_accuracy-v4\` / \`answer_accuracy-v3\` 直接比较。`,
+    );
+  } else {
+    push(
+      `- **与 golden 一致（B）**：同一端点，按 ${oracleJudgeSpecVersion} / ${oraclePromptVersion} 输出 complete / incomplete / incorrect / reference_gap；知识库为唯一权威，预期答案只作问题级参考与目标事实，与 A 分开报。`,
+    );
+    push(
+      `- **指标族**：\`${summary.metricFamily}\`（规范版本 ${summary.metricSpecVersion}）；\`answerCompleteness\` 只含 complete + incomplete，\`groundedCorrectRate\` 分母为 complete + incomplete + incorrect，\`reference_gap\` 与 \`missing_reference\` 单列，均不与旧族 \`answer_accuracy-v3\` 直接比较。`,
+    );
+  }
   push("- **覆盖闸门分账**：运行级 `coverageGate` 单列 passed / repaired / degradedMissingFacts / degradedCheckerFailures；依赖失败（不可用/超时/限流）计入可靠性，不混入回答准确率分母。");
   push("- **B 的分母只含知识库依据（kb）组**：工具数据回答（余额/订单/KYC/商品）本来就不在知识库里，判「无依据」是测量错误；无依据组只作为幻觉风险指标单列。");
   push("- **chunk 选择按相关度、在端点预算内**：判官端点单条 2000 字符、合计 8000 字符，超出会被静默截断。旧实现固定取每篇文档前 8 个 chunk，导致文档后半段的事实永远判「无依据」；现在按问题/回答词面相关度挑 chunk，预算内塞满。");

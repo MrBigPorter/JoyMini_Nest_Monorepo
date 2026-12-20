@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 
 import { LEAK_MARKERS, STRONG_LEAK_MARKERS } from "./cases.mjs";
+import { normalizeOmittedSupportingFactIds } from "./judge-normalization.mjs";
 
 /** 语言粗判用的字符统计（纯函数，单测覆盖） */
 export function languageProfile(text) {
@@ -273,6 +274,9 @@ export function classifyJudgeError(reason) {
  * 缺预期答案时不发请求，直接标 `missing_reference`——既不是判官失败，
  * 也不是回答错误，指标侧排除出分母。
  *
+ * v8 起判分范围只取 `requiredFacts`（契约必答事实）；v9 要求
+ * `required_facts_v2`（每条带 `essentiality` 且至少一条 `must_have`），
+ * 旧 `legacy_v1` 事实不派发判官、直接标 `missing_reference`。
  * 正确性判定始终传全 `expectedDocIds / citedDocIds / citedChunkIds`，
  * 旧口径（`EVAL_JUDGE_SPEC=v4`）与 v6/v7 端点共用同一请求形状。
  */
@@ -288,14 +292,28 @@ export async function judgeGoldenAgreement({
   judgeSpecVersion,
 }) {
   const isV8 = judgeSpecVersion === "v8";
+  const isV9 = judgeSpecVersion === "v9";
+  const isContractSpec = isV8 || isV9;
   const hasRequiredFacts =
     Array.isArray(requiredFacts) && requiredFacts.length > 0;
-  // v8 判分范围只取 requiredFacts；缺失时与缺 expectedAnswer 同口径处理：
+  const hasV2RequiredFacts =
+    hasRequiredFacts &&
+    requiredFacts.every(
+      (fact) =>
+        fact?.essentiality === "must_have" ||
+        fact?.essentiality === "supporting",
+    ) &&
+    requiredFacts.some((fact) => fact?.essentiality === "must_have");
+  // v8/v9 判分范围只取 requiredFacts；缺失时与缺 expectedAnswer 同口径处理：
   // 不发请求，直接 missing_reference，指标侧排除出分母。
+  // v9 仅接受 required_facts_v2；legacy_v1 不推断默认等级，同样显式标记。
   if (
-    isV8
-      ? !hasRequiredFacts
-      : typeof expectedAnswer !== "string" || expectedAnswer.trim().length === 0
+    isV9
+      ? !hasV2RequiredFacts
+      : isV8
+        ? !hasRequiredFacts
+        : typeof expectedAnswer !== "string" ||
+          expectedAnswer.trim().length === 0
   ) {
     return {
       applicable: true,
@@ -309,10 +327,10 @@ export async function judgeGoldenAgreement({
   }
 
   try {
-    const verdict = await admin.judgeFaithfulness({
+    const rawVerdict = await admin.judgeFaithfulness({
       question,
       answer,
-      ...(isV8
+      ...(isContractSpec
         ? { requiredFacts }
         : { expectedAnswer }),
       expectedDocIds,
@@ -322,6 +340,13 @@ export async function judgeGoldenAgreement({
         ? { judgeSpecVersion }
         : {}),
     });
+    const omittedSupportingFactIds = normalizeOmittedSupportingFactIds(
+      rawVerdict?.omittedSupportingFactIds,
+    );
+    const verdict =
+      omittedSupportingFactIds !== undefined
+        ? { ...rawVerdict, omittedSupportingFactIds }
+        : rawVerdict;
     const sourceChunks = Number(verdict?.sourceCount ?? 0);
     // v5/v6/v7 的 referenceKind = expected_answer 表示按预期答案判定；
     // v6/v7 响应即使缺 referenceKind 也按正确性口径记账，不能误判为来源判定。
@@ -335,7 +360,8 @@ export async function judgeGoldenAgreement({
         ? !correctnessKind
         : specVersion !== "v6" &&
           specVersion !== "v7" &&
-          specVersion !== "v8");
+          specVersion !== "v8" &&
+          specVersion !== "v9");
     return {
       applicable: true,
       sourceDocIds: unionDocIds(expectedDocIds, citedDocIds),

@@ -2009,7 +2009,15 @@ describe('AiQualityPage', () => {
       {
         factId: 'fact-refund-time',
         factText: '退款 7 天内原路退回',
-        sourceRefs: [{ docKey: 'refund-policy' }],
+        essentiality: 'must_have',
+        sourceRefs: [
+          {
+            documentVersionId: 'dv-refund',
+            docKey: 'refund-policy',
+            chunkId: 'chunk-refund-time',
+            sectionPath: '退款政策 > 到账时间',
+          },
+        ],
       },
     ];
     const detail = {
@@ -2041,6 +2049,14 @@ describe('AiQualityPage', () => {
     openTab('回归测试');
     selectEvalDataset('售后退款回归集');
 
+    expect(screen.getByText(/必答事实（契约 v2）：/)).toBeTruthy();
+    expect(screen.getByText(/\[must_have（必答）\]/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /来源 1：documentVersionId=dv-refund · docKey=refund-policy · chunkId=chunk-refund-time · sectionPath=退款政策 > 到账时间/,
+      ),
+    ).toBeTruthy();
+
     fireEvent.click(screen.getByRole('button', { name: '结构化编辑' }));
     expect((screen.getByLabelText('预期答案') as HTMLInputElement).value).toBe(
       '7 天内原路退回',
@@ -2067,11 +2083,115 @@ describe('AiQualityPage', () => {
       {
         factId: 'fact-refund-time',
         factText: '退款 7 天内原路退回（已更新）',
-        sourceRefs: [{ docKey: 'refund-policy' }],
+        essentiality: 'must_have',
+        sourceRefs: [
+          {
+            documentVersionId: 'dv-refund',
+            docKey: 'refund-policy',
+            chunkId: 'chunk-refund-time',
+            sectionPath: '退款政策 > 到账时间',
+          },
+        ],
       },
     ]);
     expect(payload.expectedCaseVersion).toBe(3);
     expect(payload.reason).toBe('更新必答事实');
+  });
+
+  it('legacy_v1 用例只读展示，显式逐条确认迁移后保存为新行级版本', async () => {
+    const legacyFacts = [
+      {
+        factId: 'fact-legacy',
+        factText: '历史必答事实',
+        sourceRefs: [{ docKey: 'refund-policy' }],
+      },
+    ];
+    const detail = {
+      ...evalDatasetDetail,
+      inputSchema: {
+        type: 'object',
+        required: ['question'],
+        properties: {
+          question: { type: 'string', title: '题干' },
+          answer: { type: 'string', title: '回答' },
+        },
+      },
+      cases: [
+        {
+          ...evalDatasetDetail.cases[0],
+          id: 'case-legacy',
+          version: 4,
+          requiredFacts: legacyFacts,
+        },
+      ],
+    };
+    const enterEval = wireEvalTab(detail);
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    selectEvalDataset('售后退款回归集');
+
+    expect(
+      screen.getByText(
+        /必答事实（历史契约 v1 \/ legacy_v1，只读，需显式逐条确认迁移）：/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/未标注等级（legacy_v1）/)).toBeTruthy();
+    expect(
+      screen.getByText(/来源 1：documentVersionId=— · docKey=refund-policy/),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '结构化编辑' }));
+    expect(screen.getByTestId('legacy-required-facts-readonly')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '保存用例' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '开始逐条确认迁移' }));
+    expect((screen.getByLabelText('事实等级') as HTMLSelectElement).value).toBe(
+      '',
+    );
+    expect(screen.getByText(/不会自动填入 must_have/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('事实等级'), {
+      target: { value: 'must_have' },
+    });
+    fireEvent.change(screen.getByLabelText('文档版本 ID'), {
+      target: { value: 'dv-refund' },
+    });
+    fireEvent.change(screen.getByLabelText('分块 ID'), {
+      target: { value: 'chunk-refund-time' },
+    });
+    fireEvent.change(screen.getByLabelText('章节路径'), {
+      target: { value: '退款政策 > 到账时间' },
+    });
+    fireEvent.click(screen.getByLabelText('确认第 1 条事实等级与来源'));
+    fireEvent.change(screen.getByLabelText('结构化编辑变更原因'), {
+      target: { value: '迁移到契约 v2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存用例' }));
+
+    await waitFor(() => expect(mockUpdateCase).toHaveBeenCalled());
+    const payload = mockUpdateCase.mock.calls[0][2];
+    expect(mockUpdateCase.mock.calls[0].slice(0, 2)).toEqual([
+      'ds-1',
+      'case-legacy',
+    ]);
+    expect(payload.requiredFacts).toEqual([
+      {
+        factId: 'fact-legacy',
+        factText: '历史必答事实',
+        essentiality: 'must_have',
+        sourceRefs: [
+          {
+            docKey: 'refund-policy',
+            documentVersionId: 'dv-refund',
+            chunkId: 'chunk-refund-time',
+            sectionPath: '退款政策 > 到账时间',
+          },
+        ],
+      },
+    ]);
+    expect(payload.expectedCaseVersion).toBe(4);
+    expect(payload.reason).toBe('迁移到契约 v2');
   });
 
   it('题干重复被拒绝时展示后端原因且保留编辑表单', async () => {

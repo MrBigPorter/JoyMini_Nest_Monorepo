@@ -143,15 +143,15 @@ test("buildRunMetadata：指标版本随有效判官版本配对，显式 E2E_ME
   assert.equal(override.metricSpecVersion, "7");
 });
 
-test("buildRunMetadata：答案事实契约开关开启时默认判官 v8，关闭时仍为 v7", () => {
+test("buildRunMetadata：答案事实契约开关开启时默认判官 v9，关闭时仍为 v7", () => {
   const on = buildRunMetadata({
     env: {},
     git: { sha: "abc1234", fullSha: "abc1234567890", branch: "b" },
     readEnv: () => undefined,
     answerFactContractEnabled: true,
   });
-  assert.equal(on.judgeSpecVersion, "v8");
-  assert.equal(on.metricSpecVersion, "7");
+  assert.equal(on.judgeSpecVersion, "v9");
+  assert.equal(on.metricSpecVersion, "8");
   const off = buildRunMetadata({
     env: {},
     git: { sha: "abc1234", fullSha: "abc1234567890", branch: "b" },
@@ -726,7 +726,8 @@ test("classifyJudgeError：错误归档含网络与证据不可用", () => {
   assert.equal(classifyJudgeError("502 Bad Gateway"), "network");
 });
 
-test("judgePromptVersionForSpec：v8 对应 correctness-v4，v7 对应 correctness-v3，v6/v5 保持旧对照", () => {
+test("judgePromptVersionForSpec：v9 对应 correctness-v5，v8 对应 correctness-v4，v7 对应 correctness-v3，v6/v5 保持旧对照", () => {
+  assert.equal(judgePromptVersionForSpec("v9"), "correctness-v5");
   assert.equal(judgePromptVersionForSpec("v8"), "correctness-v4");
   assert.equal(judgePromptVersionForSpec("v7"), "correctness-v3");
   assert.equal(judgePromptVersionForSpec("v6"), "correctness-v2");
@@ -810,8 +811,8 @@ test("isResumeCacheCompatible：拒绝旧版本或无版本缓存混入", () => 
   );
 });
 
-test("HARNESS_METRIC_SPEC_VERSION 跟随指标规范升到 7", () => {
-  assert.equal(HARNESS_METRIC_SPEC_VERSION, "7");
+test("HARNESS_METRIC_SPEC_VERSION 跟随指标规范升到 8", () => {
+  assert.equal(HARNESS_METRIC_SPEC_VERSION, "8");
 });
 
 test("summarizeExternalResults：与服务端同口径，排除 harness/not_applicable", () => {

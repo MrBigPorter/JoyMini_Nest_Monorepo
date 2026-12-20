@@ -286,14 +286,14 @@ test("renderSummary：v3 主口径、严格诊断与判官一致性三行并列"
     cases: [merged, split],
   });
 
-  // 主口径 answer_accuracy-v4：两条 complete
+  // 当前主口径 answer_accuracy-v6：两条 complete
   assert.match(
     text,
-    /知识问答 · answerCompleteness（complete\/\(complete\+incomplete\)） \| 2\/2 = 100\.0%/,
+    /知识问答 · mustHaveCompleteness（complete\/\(complete\+incomplete\)[^|]*\| 2\/2 = 100\.0%/,
   );
   assert.match(
     text,
-    /知识问答 · groundedCorrectRate（complete\/\(complete\+incomplete\+incorrect\)） \| 2\/2 = 100\.0%/,
+    /知识问答 · mustHaveGroundedCorrectRate（complete\/\(complete\+incomplete\+incorrect\)[^|]*\| 2\/2 = 100\.0%/,
   );
   // 严格诊断只统计有 strictAgreement 的 1 条
   assert.match(text, /严格口径诊断.*0\/1 = 0\.0%/);
@@ -684,7 +684,7 @@ test("renderSummary：输出结论表、动作明细与判定口径", () => {
   assert.match(text, /知识问答 · 有回复 \| 1\/1 = 100\.0%/);
   assert.match(
     text,
-    /知识问答 · groundedCorrectRate（complete\/\(complete\+incomplete\+incorrect\)） \| 1\/1 = 100\.0%/,
+    /知识问答 · mustHaveGroundedCorrectRate（complete\/\(complete\+incomplete\+incorrect\)[^|]*\| 1\/1 = 100\.0%/,
   );
   assert.match(text, /coupon_claim：续期到 \+30d/);
   assert.match(text, /忠实度（A）/);
@@ -728,7 +728,7 @@ test("renderSummary：报告头展示用户模拟模型与 prompt 版本，未�
   assert.ok(render(null).includes("- 用户模拟模型：未调用"));
 });
 
-test("summarize + renderSummary：answer_accuracy-v5 声明与 coverageGate 分账不混入准确率分母", () => {
+test("summarize + renderSummary：answer_accuracy-v6 声明与 coverageGate 分账不混入准确率分母", () => {
   const meta = {
     startedAt: "2026-12-19T10:00:00Z",
     finishedAt: "2026-12-19T10:30:00Z",
@@ -746,14 +746,14 @@ test("summarize + renderSummary：answer_accuracy-v5 声明与 coverageGate 分�
   const completeJudge = {
     verdict: "complete",
     faithful: true,
-    judgePromptVersion: "correctness-v4",
+    judgePromptVersion: "correctness-v5",
   };
   const missingJudge = {
     faithful: null,
     reason: "missing_reference",
     errorKind: "not_applicable",
     referenceKind: "missing",
-    judgePromptVersion: "correctness-v4",
+    judgePromptVersion: "correctness-v5",
   };
   const withPlan = (id, gateStatus, goldenAgreement) =>
     knowledgeCase({
@@ -792,8 +792,8 @@ test("summarize + renderSummary：answer_accuracy-v5 声明与 coverageGate 分�
   ];
 
   const summary = summarize(cases);
-  assert.equal(summary.metricSpecVersion, 7);
-  assert.equal(summary.metricFamily, "answer_accuracy-v5");
+  assert.equal(summary.metricSpecVersion, 8);
+  assert.equal(summary.metricFamily, "answer_accuracy-v6");
   assert.deepEqual(summary.coverageGate, {
     passed: 1,
     repaired: 1,
@@ -803,10 +803,10 @@ test("summarize + renderSummary：answer_accuracy-v5 声明与 coverageGate 分�
   // 闸门降级与缺参照不进准确率分母：只有 2 条 complete 参与。
   assert.equal(summary.knowledge.verdictCounts.complete, 2);
   assert.equal(summary.knowledge.missingReference, 4);
-  assert.equal(summary.knowledge.answerCompleteness.successes, 2);
-  assert.equal(summary.knowledge.answerCompleteness.total, 2);
-  assert.equal(summary.knowledge.groundedCorrectRate.successes, 2);
-  assert.equal(summary.knowledge.groundedCorrectRate.total, 2);
+  assert.equal(summary.knowledge.mustHaveCompleteness.successes, 2);
+  assert.equal(summary.knowledge.mustHaveCompleteness.total, 2);
+  assert.equal(summary.knowledge.mustHaveGroundedCorrectRate.successes, 2);
+  assert.equal(summary.knowledge.mustHaveGroundedCorrectRate.total, 2);
 
   const text = renderSummary({
     meta,
@@ -816,13 +816,13 @@ test("summarize + renderSummary：answer_accuracy-v5 声明与 coverageGate 分�
   });
   assert.match(
     text,
-    /指标口径：`METRIC_SPEC_VERSION = 7`（指标族 `answer_accuracy-v5`/,
+    /指标口径：`METRIC_SPEC_VERSION = 8`（指标族 `answer_accuracy-v6`/,
   );
   assert.match(
     text,
     /覆盖闸门 · 通过 \/ 补写 \/ 缺项降级 \/ 依赖失败 \| 1 \/ 1 \/ 1 \/ 3/,
   );
-  assert.match(text, /`answer_accuracy-v5`（规范版本 7）/);
+  assert.match(text, /`answer_accuracy-v6`（规范版本 8）/);
   assert.match(text, /覆盖闸门分账/);
 });
 
@@ -972,6 +972,277 @@ test("summarize + renderSummary：incomplete 展示 missingFactIds、reference_g
   assert.match(
     text,
     /知识问答 · verdict 分层（complete \/ incomplete \/ incorrect \/ reference_gap） \| 1 \/ 1 \/ 0 \/ 1/,
+  );
+});
+
+test("4.3 统一运行上下文：六字段同源、与配对一致并写入报告头", async () => {
+  const { buildRunContext, runContextMismatches } = await import(
+    "./run-context.mjs"
+  );
+  const cases = [
+    {
+      caseId: "b",
+      requiredFacts: [
+        {
+          factId: "m1",
+          factText: "fact",
+          essentiality: "must_have",
+          sourceRefs: [
+            {
+              docKey: "doc-b",
+              chunkId: "c2",
+              sectionPath: "s2",
+              documentVersionId: "v2",
+            },
+            {
+              docKey: "doc-a",
+              chunkId: "c1",
+              sectionPath: "s1",
+              documentVersionId: "v1",
+            },
+          ],
+        },
+        {
+          factId: "s1",
+          factText: "support",
+          essentiality: "supporting",
+          sourceRefs: [{ docKey: "doc-a" }],
+        },
+      ],
+    },
+    {
+      caseId: "a",
+      requiredFacts: [
+        {
+          factId: "m2",
+          factText: "fact2",
+          essentiality: "must_have",
+          sourceRefs: [{ docKey: "doc-a" }],
+        },
+      ],
+    },
+  ];
+  const context = buildRunContext({
+    judgeSpecVersion: "v9",
+    metricSpecVersion: "8",
+    cases,
+  });
+  assert.deepEqual(Object.keys(context).sort(), [
+    "datasetContractVersion",
+    "judgePromptVersion",
+    "judgeSpecVersion",
+    "metricFamily",
+    "metricSpecVersion",
+    "requiredFactsFingerprint",
+  ]);
+  assert.equal(context.metricFamily, "answer_accuracy-v6");
+  assert.equal(context.metricSpecVersion, "8");
+  assert.equal(context.judgeSpecVersion, "v9");
+  assert.equal(context.judgePromptVersion, "correctness-v5");
+  assert.equal(context.datasetContractVersion, "required_facts_v2");
+  assert.match(context.requiredFactsFingerprint, /^[0-9a-f]{64}$/);
+  assert.deepEqual(runContextMismatches(context), []);
+
+  // 输入顺序变化（case / sourceRef 顺序）不改变契约指纹。
+  const reordered = buildRunContext({
+    judgeSpecVersion: "v9",
+    metricSpecVersion: "8",
+    cases: [...cases].reverse(),
+  });
+  assert.equal(
+    reordered.requiredFactsFingerprint,
+    context.requiredFactsFingerprint,
+  );
+
+  // 配对不一致必须能被自检指出。
+  const mismatched = runContextMismatches({
+    ...context,
+    judgePromptVersion: "correctness-v4",
+  });
+  assert.ok(mismatched.some((reason) => /judgePromptVersion/.test(reason)));
+
+  const meta = {
+    startedAt: "2026-12-19T10:00:00Z",
+    finishedAt: "2026-12-19T10:30:00Z",
+    apiBaseUrl: "http://localhost:3000/api",
+    businessId: "simulation_support_v1",
+    trafficSource: "e2e_acceptance_v1",
+    gitSha: "abc1234",
+    branch: "feat/x",
+    accountCount: 12,
+    concurrency: 4,
+    datasetFingerprint: "deadbeef1234",
+    chatModel: "deepseek-chat",
+    judgeModel: "deepseek-chat",
+    ...context,
+  };
+  const text = renderSummary({
+    meta,
+    fixtures: { log: [], blockers: [] },
+    stats: { requests: 1, throttled: 0, retries: 0 },
+    cases: [knowledgeCase()],
+  });
+  assert.match(text, /判官口径：输入 `v9`，提示词 `correctness-v5`/);
+  assert.match(text, /指标口径：`METRIC_SPEC_VERSION = 8`（指标族 `answer_accuracy-v6`/);
+  assert.match(
+    text,
+    new RegExp(
+      `运行上下文：数据集契约 \`required_facts_v2\`，requiredFacts 指纹 \`${context.requiredFactsFingerprint}\``,
+    ),
+  );
+  assert.match(text, /按 v9 \/ correctness-v5 输出/);
+});
+
+test("4.5 报告展示 omittedSupportingFactIds 与诊断指标，不影响 verdict 与放行指标", () => {
+  const meta = {
+    startedAt: "2026-12-19T10:00:00Z",
+    finishedAt: "2026-12-19T10:30:00Z",
+    apiBaseUrl: "http://localhost:3000/api",
+    businessId: "simulation_support_v1",
+    trafficSource: "e2e_acceptance_v1",
+    gitSha: "abc1234",
+    branch: "feat/x",
+    accountCount: 12,
+    concurrency: 4,
+    datasetFingerprint: "deadbeef1234",
+    chatModel: "deepseek-chat",
+    judgeModel: "deepseek-chat",
+  };
+  const withJudge = (id, requiredFacts, goldenAgreement) =>
+    knowledgeCase({
+      id,
+      requiredFacts,
+      judge: {
+        answered: true,
+        faithfulness: { faithful: true },
+        goldenAgreement: {
+          applicable: true,
+          judgePromptVersion: "correctness-v5",
+          ...goldenAgreement,
+        },
+        retrieval: { hitAt1: true, hitAt3: true, citedDocIds: ["d"] },
+        language: { pass: true, skipped: false },
+      },
+    });
+  const completeWithOmission = withJudge(
+    "k-omitted",
+    [
+      { factId: "m1", essentiality: "must_have", factText: "必答" },
+      { factId: "s1", essentiality: "supporting", factText: "可选" },
+    ],
+    {
+      verdict: "complete",
+      faithful: true,
+      omittedSupportingFactIds: [" s1 ", "s1"],
+    },
+  );
+  const completeWithoutOmission = withJudge(
+    "k-clean",
+    [{ factId: "m2", essentiality: "must_have", factText: "必答2" }],
+    { verdict: "complete", faithful: true },
+  );
+  const cases = [completeWithOmission, completeWithoutOmission];
+
+  const summary = summarize(cases);
+  // supporting 遗漏只进诊断，不影响 verdict 与放行指标。
+  assert.deepEqual(summary.knowledge.verdictCounts, {
+    complete: 2,
+    incomplete: 0,
+    incorrect: 0,
+    reference_gap: 0,
+  });
+  assert.equal(summary.knowledge.mustHaveCompleteness.successes, 2);
+  assert.equal(summary.knowledge.mustHaveCompleteness.total, 2);
+  assert.equal(summary.knowledge.mustHaveGroundedCorrectRate.successes, 2);
+  assert.equal(summary.knowledge.mustHaveGroundedCorrectRate.total, 2);
+  assert.deepEqual(summary.knowledge.supportingCoverageCounts, {
+    covered: 0,
+    total: 1,
+  });
+  assert.equal(summary.knowledge.supportingCoverage, 0);
+  assert.deepEqual(summary.knowledge.factCoverageCounts, {
+    covered: 2,
+    total: 3,
+  });
+  assert.equal(summary.knowledge.factCoverage, Number((2 / 3).toFixed(4)));
+  assert.deepEqual(summary.knowledge.omittedSupportingFactIds, [
+    { caseId: "k-omitted", factIds: ["s1"] },
+  ]);
+
+  const withOmittedSummary = summarize([
+    withJudge(
+      "same",
+      [
+        { factId: "m1", essentiality: "must_have" },
+        { factId: "s1", essentiality: "supporting" },
+      ],
+      {
+        verdict: "complete",
+        faithful: true,
+        omittedSupportingFactIds: ["s1"],
+      },
+    ),
+  ]);
+  const withoutOmittedSummary = summarize([
+    withJudge(
+      "same",
+      [
+        { factId: "m1", essentiality: "must_have" },
+        { factId: "s1", essentiality: "supporting" },
+      ],
+      { verdict: "complete", faithful: true },
+    ),
+  ]);
+  assert.deepEqual(
+    withOmittedSummary.knowledge.mustHaveCompleteness,
+    withoutOmittedSummary.knowledge.mustHaveCompleteness,
+  );
+  assert.deepEqual(
+    withOmittedSummary.knowledge.verdictCounts,
+    withoutOmittedSummary.knowledge.verdictCounts,
+  );
+
+  const text = renderSummary({
+    meta,
+    fixtures: { log: [], blockers: [] },
+    stats: { requests: 10, throttled: 0, retries: 0 },
+    cases,
+  });
+  assert.match(
+    text,
+    /知识问答 · mustHaveCompleteness（complete\/\(complete\+incomplete\)[^|]*\| 2\/2 = 100\.0%/,
+  );
+  assert.match(
+    text,
+    /诊断 supportingCoverage（已覆盖 supporting 事实 \/ 全部 supporting 事实，不参与放行） \| 0\/1 = 0\.0%/,
+  );
+  assert.match(
+    text,
+    /诊断 factCoverage（已覆盖契约事实 \/ 全部契约事实，不参与放行） \| 2\/3 = 66\.7%/,
+  );
+  assert.match(text, /`k-omitted` omittedSupportingFactIds：s1/);
+  assert.match(
+    text,
+    /verdict 分层（complete \/ incomplete \/ incorrect \/ reference_gap） \| 2 \/ 0 \/ 0 \/ 0/,
+  );
+
+  // 没有 supporting 事实时诊断显示 N/A，而不是 0%。
+  const naText = renderSummary({
+    meta,
+    fixtures: { log: [], blockers: [] },
+    stats: { requests: 1, throttled: 0, retries: 0 },
+    cases: [
+      withJudge(
+        "k-must-only",
+        [{ factId: "m3", essentiality: "must_have" }],
+        { verdict: "complete", faithful: true },
+      ),
+    ],
+  });
+  assert.equal(summarize([cases[1]]).knowledge.supportingCoverage, null);
+  assert.match(
+    naText,
+    /诊断 supportingCoverage（[^|]*不参与放行） \| N\/A/,
   );
 });
 

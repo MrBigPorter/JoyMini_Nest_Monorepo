@@ -10,7 +10,12 @@ import type {
   EvalDatasetVersionLatestRun,
   EvalDraftDiffCase,
 } from '@/type/types';
-import { errorMessage, fieldLabel } from './dataset-governance-lib';
+import {
+  errorMessage,
+  extractPublishFieldIssues,
+  fieldLabel,
+  type PublishFieldIssue,
+} from './dataset-governance-lib';
 
 interface DatasetPublishPanelProps {
   datasetId: string;
@@ -196,6 +201,7 @@ export function DatasetPublishPanel({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [reason, setReason] = useState('');
   const [dialogError, setDialogError] = useState<string | null>(null);
+  const [publishIssues, setPublishIssues] = useState<PublishFieldIssue[]>([]);
   const [publishing, setPublishing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -255,6 +261,7 @@ export function DatasetPublishPanel({
     setActivatingId(null);
     setDialogOpen(false);
     setDialogError(null);
+    setPublishIssues([]);
     setReason('');
     setMessage(null);
     void loadDiff();
@@ -262,6 +269,7 @@ export function DatasetPublishPanel({
 
   const openPublishDialog = async () => {
     setDialogError(null);
+    setPublishIssues([]);
     setMessage(null);
     setDialogOpen(true);
     await loadDiff();
@@ -271,17 +279,20 @@ export function DatasetPublishPanel({
     if (publishing) return;
     setDialogOpen(false);
     setDialogError(null);
+    setPublishIssues([]);
   };
 
   const confirmPublish = async () => {
     const trimmed = reason.trim();
     if (!trimmed) {
       setDialogError('请填写发布原因');
+      setPublishIssues([]);
       return;
     }
     if (typeof aiQualityApi.publishDatasetVersion !== 'function') return;
     setPublishing(true);
     setDialogError(null);
+    setPublishIssues([]);
     try {
       const result = await aiQualityApi.publishDatasetVersion(datasetId, {
         reason: trimmed,
@@ -293,6 +304,7 @@ export function DatasetPublishPanel({
           : `内容未变化，已指向已有版本 v${result.version.version}`,
       );
       setDialogOpen(false);
+      setPublishIssues([]);
       setReason('');
       setVersions(null);
       if (historyOpen) {
@@ -302,6 +314,7 @@ export function DatasetPublishPanel({
       onChanged?.();
     } catch (err) {
       setDialogError(errorMessage(err, '发布失败'));
+      setPublishIssues(extractPublishFieldIssues(err));
     } finally {
       setPublishing(false);
     }
@@ -545,6 +558,29 @@ export function DatasetPublishPanel({
                   className="mb-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
                 >
                   {dialogError}
+                  {publishIssues.length > 0 ? (
+                    <ul
+                      data-testid="publish-field-errors"
+                      className="mt-1 space-y-1"
+                    >
+                      {publishIssues.map((issue, index) => (
+                        <li
+                          key={`${issue.caseId ?? ''}-${issue.path}-${index}`}
+                        >
+                          <span>用例 {issue.caseId ?? '未提供'}</span>
+                          {issue.factId ? (
+                            <span> · 事实 {issue.factId}</span>
+                          ) : null}
+                          <span>
+                            {' '}
+                            · 字段 {issue.path || issue.field || '未定位'}
+                          </span>
+                          <span>：{issue.reason}</span>
+                          {issue.code ? <span>（{issue.code}）</span> : null}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </div>
               ) : null}
               <div className="flex flex-wrap gap-2">

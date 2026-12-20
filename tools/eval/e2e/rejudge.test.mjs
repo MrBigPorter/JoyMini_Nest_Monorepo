@@ -88,3 +88,57 @@ test("judgeRejudgeCase：有 expectedAnswer 时按新口径重判并回传版本
   assert.equal(result.goldenAgreement.judgePromptVersion, "correctness-v3");
   assert.equal(result.judgeRepeats, null);
 });
+
+test("judgeRejudgeCase：v9 透传 v2 requiredFacts 并回传 correctness-v5 与省略诊断", async () => {
+  let payload = null;
+  const admin = {
+    judgeFaithfulness: async (input) => {
+      payload = input;
+      return {
+        faithful: true,
+        score: 1,
+        verdict: "complete",
+        missingFactIds: [],
+        gapFactIds: [],
+        omittedSupportingFactIds: ["refund_note"],
+        reason: "ok",
+        judgeSpecVersion: "v9",
+        judgePromptVersion: "correctness-v5",
+        referenceKind: "required_facts",
+        sourceCount: 1,
+      };
+    },
+  };
+  const withFacts = item({
+    requiredFacts: [
+      {
+        factId: "refund_timing",
+        factText: "3–5 个工作日到账",
+        essentiality: "must_have",
+        sourceRefs: [{ docKey: "refund-policy" }],
+      },
+      {
+        factId: "refund_note",
+        factText: "节假日顺延",
+        essentiality: "supporting",
+        sourceRefs: [{ docKey: "refund-policy" }],
+      },
+    ],
+  });
+
+  const result = await judgeRejudgeCase({
+    admin,
+    item: withFacts,
+    last: withFacts.rounds[0],
+    judgeSpecVersion: "v9",
+  });
+
+  assert.equal(payload.judgeSpecVersion, "v9");
+  assert.equal(payload.requiredFacts.length, 2);
+  assert.equal(payload.requiredFacts[0].essentiality, "must_have");
+  assert.equal(result.goldenAgreement.judgeSpecVersion, "v9");
+  assert.equal(result.goldenAgreement.judgePromptVersion, "correctness-v5");
+  assert.deepEqual(result.goldenAgreement.omittedSupportingFactIds, [
+    "refund_note",
+  ]);
+});

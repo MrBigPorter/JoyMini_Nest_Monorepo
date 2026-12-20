@@ -235,6 +235,65 @@ describe('DatasetPublishPanel', () => {
     );
   });
 
+  it('发布校验失败时展示字段级错误（用例/事实/路径/原因/code）', async () => {
+    mockPublish.mockRejectedValueOnce({
+      response: {
+        data: {
+          message: '发布校验失败：required_facts_v2_invalid（2 条）',
+          issues: [
+            {
+              caseId: 'case-refund',
+              factId: 'fact-1',
+              field: 'sourceRefs',
+              path: 'requiredFacts[0].sourceRefs[0]',
+              code: 'exact_source_incomplete',
+              reason: 'must_have 事实精确来源缺少 chunkId',
+            },
+            {
+              caseId: 'case-shipping',
+              field: 'requiredFacts',
+              path: 'requiredFacts',
+              code: 'must_have_required',
+              reason: '至少需要一条 essentiality=must_have 的事实',
+            },
+          ],
+        },
+      },
+    });
+    render(
+      <DatasetPublishPanel datasetId="ds-1" activeVersionId="dv-1" canWrite />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '发布版本' }));
+    fireEvent.change(await screen.findByLabelText('发布原因'), {
+      target: { value: '校验失败演示' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '确认发布' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(
+      '发布校验失败：required_facts_v2_invalid（2 条）',
+    );
+    const list = screen.getByTestId('publish-field-errors');
+    const items = within(list).getAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    expect(items[0].textContent).toContain('用例 case-refund');
+    expect(items[0].textContent).toContain('事实 fact-1');
+    expect(items[0].textContent).toContain(
+      '字段 requiredFacts[0].sourceRefs[0]',
+    );
+    expect(items[0].textContent).toContain(
+      'must_have 事实精确来源缺少 chunkId',
+    );
+    expect(items[0].textContent).toContain('exact_source_incomplete');
+    expect(items[1].textContent).toContain('用例 case-shipping');
+    expect(items[1].textContent).not.toContain(' · 事实 ');
+    expect(items[1].textContent).toContain('字段 requiredFacts');
+    expect(items[1].textContent).toContain('must_have_required');
+    expect((screen.getByLabelText('发布原因') as HTMLInputElement).value).toBe(
+      '校验失败演示',
+    );
+  });
+
   it('版本历史展示变更、发布信息与运行指标，并可展开明细', async () => {
     const failedRunVersion = {
       ...v2,

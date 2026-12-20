@@ -272,6 +272,9 @@ function attemptsOf(item) {
       ...(Array.isArray(attempt?.gapFactIds)
         ? { gapFactIds: attempt.gapFactIds }
         : {}),
+      ...(Array.isArray(attempt?.omittedSupportingFactIds)
+        ? { omittedSupportingFactIds: attempt.omittedSupportingFactIds }
+        : {}),
       ...(judge?.judgeSpecVersion
         ? { judgeVersion: judge.judgeSpecVersion }
         : {}),

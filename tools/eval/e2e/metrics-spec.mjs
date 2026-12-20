@@ -1,5 +1,5 @@
 /**
- * 指标规范的唯一实现（METRIC_SPEC_VERSION = 7）。
+ * 指标规范的唯一实现（METRIC_SPEC_VERSION = 8）。
  *
  * 任何指标含义、分母或排除项的变化都必须提升版本号；文本定义见
  * `METRICS.md`，报告只负责排版，不再内联公式。
@@ -22,31 +22,43 @@
  *   - v7：契约必答事实口径（`judgeSpecVersion = v8`、提示词 `correctness-v4`）；
  *     指标族 `answer_accuracy-v5` 沿用分层分母，`incomplete` 带 missingFactIds、
  *     `reference_gap` 带 gapFactIds，coverageGate 通过/补写/降级单列。
- *     `answer_accuracy-v4` 及更早族不可直接比较，历史运行不重算。
+ *   - v8：事实分级口径（`judgeSpecVersion = v9`、提示词 `correctness-v5`）；
+ *     指标族 `answer_accuracy-v6` 放行指标 `mustHaveCompleteness` /
+ *     `mustHaveGroundedCorrectRate` / `hitAt3`，诊断指标 `supportingCoverage` /
+ *     `factCoverage`（分母为 0 返回 null，报告显示 N/A）与逐用例
+ *     `omittedSupportingFactIds`；诊断不参与放行/基线。旧族 `answer_accuracy-v5`、
+ *     v4 及更早族保留注册但不可直接比较，历史运行不重算。
  */
 
 import { cannedReplyCheck } from "./judge.mjs";
-import { CORRECTNESS_VERDICTS, verdictOf } from "./judge-normalization.mjs";
+import {
+  CORRECTNESS_VERDICTS,
+  normalizeJudgeStringList,
+  verdictOf,
+} from "./judge-normalization.mjs";
 
 export { CORRECTNESS_VERDICTS, verdictOf } from "./judge-normalization.mjs";
 
-export const METRIC_SPEC_VERSION = 7;
+export const METRIC_SPEC_VERSION = 8;
 
-/** 当前外部答案指标族；与规范版本 7 配对，旧族只读不可比较。 */
-export const METRIC_FAMILY = "answer_accuracy-v5";
+/** 当前外部答案指标族；与规范版本 8 配对，旧族只读不可比较。 */
+export const METRIC_FAMILY = "answer_accuracy-v6";
 
 /**
  * 判官输入规范版本 → 默认指标规范版本。
- * v8 配对当前 v5/spec7；旧判官保持旧默认 answer_accuracy-v4/spec6（回滚口径）。
+ * v9 配对当前 v6/spec8；v8 配对 v5/spec7；旧判官保持旧默认 answer_accuracy-v4/spec6。
  */
 export function metricSpecVersionForJudgeSpec(judgeSpecVersion) {
-  return judgeSpecVersion === "v8" ? String(METRIC_SPEC_VERSION) : "6";
+  if (judgeSpecVersion === "v9") return String(METRIC_SPEC_VERSION);
+  if (judgeSpecVersion === "v8") return "7";
+  return "6";
 }
 
 /** 指标规范版本 → summary 指标族；旧族仅用于回滚与历史读取。 */
 export function metricFamilyForMetricSpec(metricSpecVersion) {
   const version = String(metricSpecVersion ?? "");
   if (version === String(METRIC_SPEC_VERSION)) return METRIC_FAMILY;
+  if (version === "7") return "answer_accuracy-v5";
   if (version === "6") return "answer_accuracy-v4";
   if (version === "3") return "answer_accuracy-v3";
   return METRIC_FAMILY;
@@ -150,14 +162,16 @@ export const isApplicableJudged = (judge) =>
   isJudged(judge) && judge.applicable !== false && !judge.errorKind;
 
 /**
- * 答案分层计数与分维度指标（metric spec 7 / answer_accuracy-v5，兼容读取 v4）。
+ * 答案分层计数与分维度指标（metric spec 8 / answer_accuracy-v6，兼容读取旧族）。
  *
- * - answerCompleteness = complete / (complete + incomplete)
- * - groundedCorrectRate = complete / (complete + incomplete + incorrect)
+ * - mustHaveCompleteness / answerCompleteness = complete / (complete + incomplete)
+ * - mustHaveGroundedCorrectRate / groundedCorrectRate = complete / (complete + incomplete + incorrect)
  * - kbGapCount = reference_gap 条数
  * - referenceGapRate = reference_gap / (complete + incomplete + incorrect + reference_gap)
  *
  * reference_gap / missing_reference / judge_error 都不进两个准确率分母。
+ * v6 中 complete/incomplete 由 correctness-v5 按 must_have 判定，因此
+ * mustHaveCompleteness / mustHaveGroundedCorrectRate 与旧别名同分母。
  */
 export function verdictBreakdown(judges) {
   const list = (judges ?? []).filter(Boolean);
@@ -190,9 +204,127 @@ export function verdictBreakdown(judges) {
       reference_gap: referenceGap,
     },
     answerCompleteness: rate(counts.complete, completenessDenominator),
+    mustHaveCompleteness: rate(counts.complete, completenessDenominator),
     groundedCorrectRate: rate(counts.complete, accuracyDenominator),
+    mustHaveGroundedCorrectRate: rate(counts.complete, accuracyDenominator),
     referenceGapRate: rate(referenceGap, gapDenominator),
   };
+}
+
+const V2_FACT_ESSENTIALITIES = new Set(["must_have", "supporting"]);
+const EQUIVALENT_GOLDEN_DOC_GROUPS = [
+  ["coupon-rules", "coupon-faq"],
+  ["order-troubleshooting", "order-management"],
+];
+
+const goldenJudgeOfCase = (item) =>
+  item?.rejudge?.goldenAgreement ?? item?.judge?.goldenAgreement ?? null;
+
+/**
+ * answer_accuracy-v6 诊断指标（不参与放行/基线判定）：
+ *
+ * - supportingCoverage = 已覆盖 supporting 事实数 / 已判定用例 supporting 事实总数
+ * - factCoverage = 已覆盖全部契约事实数 / 已判定用例契约事实总数
+ * - omittedSupportingFactIds = 逐用例可见的 correctness-v5 遗漏 supporting 事实
+ *
+ * 只统计判官给出 applicable 判定（complete/incomplete/incorrect）且用例
+ * requiredFacts 为 v2（每条事实带合法 essentiality）的用例；分母为 0 时
+ * supportingCoverage / factCoverage 返回 null（报告显示 N/A）。
+ * 与服务端 externalV6Diagnostics 共用同一逐事实归因规则。
+ */
+export function v6Diagnostics(cases) {
+  let supportingTotal = 0;
+  let supportingCovered = 0;
+  let factTotal = 0;
+  let factCovered = 0;
+  const omittedSupportingFactIds = [];
+
+  for (const item of cases ?? []) {
+    const judge = goldenJudgeOfCase(item);
+    const omitted = new Set(
+      normalizeJudgeStringList(judge?.omittedSupportingFactIds),
+    );
+    if (omitted.size > 0) {
+      omittedSupportingFactIds.push({
+        caseId: item?.id ?? null,
+        factIds: [...omitted].sort(),
+      });
+    }
+
+    if (!isApplicableJudged(judge)) continue;
+    const verdict = verdictOf(judge);
+    if (
+      verdict !== "complete" &&
+      verdict !== "incomplete" &&
+      verdict !== "incorrect"
+    ) {
+      continue;
+    }
+    const facts = Array.isArray(item?.requiredFacts) ? item.requiredFacts : [];
+    if (facts.length === 0) continue;
+    const isV2 = facts.every(
+      (fact) =>
+        fact &&
+        typeof fact === "object" &&
+        V2_FACT_ESSENTIALITIES.has(fact.essentiality),
+    );
+    if (!isV2) continue;
+
+    const missing = new Set(
+      normalizeJudgeStringList(judge?.missingFactIds ?? judge?.missingFacts),
+    );
+    const gaps = new Set(
+      normalizeJudgeStringList(judge?.gapFactIds ?? judge?.gapFacts),
+    );
+    // incomplete 但没有任何缺失/缺口归因时无法逐条判断，保守按全未覆盖计。
+    const unattributedIncomplete =
+      verdict === "incomplete" && missing.size === 0 && gaps.size === 0;
+
+    for (const fact of facts) {
+      const factId = typeof fact.factId === "string" ? fact.factId : "";
+      const supporting = fact.essentiality === "supporting";
+      let covered = false;
+      if (verdict === "complete") {
+        covered = !omitted.has(factId);
+      } else if (verdict === "incomplete") {
+        covered =
+          !unattributedIncomplete &&
+          !missing.has(factId) &&
+          !gaps.has(factId) &&
+          !omitted.has(factId);
+      }
+      factTotal += 1;
+      if (covered) factCovered += 1;
+      if (supporting) {
+        supportingTotal += 1;
+        if (covered) supportingCovered += 1;
+      }
+    }
+  }
+
+  const ratioOrNull = (covered, total) =>
+    total > 0 ? Number((covered / total).toFixed(4)) : null;
+  return {
+    supportingCoverage: ratioOrNull(supportingCovered, supportingTotal),
+    factCoverage: ratioOrNull(factCovered, factTotal),
+    supportingCoverageCounts: {
+      covered: supportingCovered,
+      total: supportingTotal,
+    },
+    factCoverageCounts: { covered: factCovered, total: factTotal },
+    omittedSupportingFactIds,
+  };
+}
+
+/**
+ * 跨指标族比较拒绝原因；同族返回 null。缺 metricFamily 的历史运行按
+ * `unknown` 处理，与当前族不同即拒绝（与服务端一致）。
+ */
+export function metricFamilyMismatchReason(currentFamily, baselineFamily) {
+  const current = currentFamily ?? METRIC_FAMILY;
+  const baseline = baselineFamily ?? "unknown";
+  if (String(current) === String(baseline)) return null;
+  return `cross-family comparison: ${current} vs ${baseline}`;
 }
 
 /**
@@ -367,6 +499,9 @@ export function hitAt3Rate(cases) {
   const hits = judged.filter((item) => item.judge.retrieval.hitAt3).length;
   return rate(hits, judged.length);
 }
+
+/** 指标规范中的 `hitAt3` 口径别名，便于按规范名调用。 */
+export const hitAt3 = hitAt3Rate;
 
 /** 单轮时延 95 分位（全部轮次）。 */
 export function p95Latency(casesOrRounds) {

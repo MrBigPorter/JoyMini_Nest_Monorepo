@@ -1,12 +1,23 @@
 import { BadRequestException } from '@nestjs/common';
-import { EvalDatasetVersionService } from './eval-dataset-version.service';
+import {
+  EvalDatasetVersionService,
+  parseDatasetVersionSnapshot,
+} from './eval-dataset-version.service';
 import { hashCanonical } from './eval-canonical-json';
 
 const SAMPLE_FACTS = [
   {
     factId: 'f1',
     factText: '2-4 天',
-    sourceRefs: [{ docKey: 'shipping' }],
+    essentiality: 'must_have',
+    sourceRefs: [
+      {
+        documentVersionId: 'ver-shipping-1',
+        docKey: 'shipping',
+        chunkId: 'chunk-shipping-1',
+        sectionPath: 'Shipping Timeline',
+      },
+    ],
   },
 ];
 
@@ -32,10 +43,42 @@ function makeFakePrisma() {
 
   datasets.set('ds-1', {
     id: 'ds-1',
+    name: '测试集',
     inputSchema: null,
     expectedOutputSchema: null,
+    metadata: null,
     activeVersionId: null,
   });
+
+  const knowledgeDocs = new Map<string, any>([
+    [
+      'doc-shipping',
+      {
+        id: 'doc-shipping',
+        docId: 'shipping',
+        activeVersion: 1,
+        isActive: true,
+        deletedAt: null,
+      },
+    ],
+  ]);
+  const knowledgeVersions = new Map<string, any>([
+    [
+      'ver-shipping-1',
+      { id: 'ver-shipping-1', documentId: 'doc-shipping', version: 1 },
+    ],
+  ]);
+  const documentChunks = new Map<string, any>([
+    [
+      'chunk-shipping-1',
+      {
+        id: 'chunk-shipping-1',
+        documentId: 'doc-shipping',
+        documentVersion: 1,
+        headingPath: 'Shipping Timeline',
+      },
+    ],
+  ]);
 
   const fake: any = {
     datasets,
@@ -43,6 +86,32 @@ function makeFakePrisma() {
     caseVersions,
     datasetVersions,
     admins,
+    knowledgeDocs,
+    knowledgeVersions,
+    documentChunks,
+    knowledgeDocument: {
+      findMany: jest.fn(async ({ where }: any) => {
+        const keys = new Set(where?.docId?.in ?? []);
+        return [...knowledgeDocs.values()].filter(
+          (row) =>
+            keys.has(row.docId) &&
+            row.deletedAt == null &&
+            row.isActive !== false,
+        );
+      }),
+    },
+    knowledgeDocumentVersion: {
+      findMany: jest.fn(async ({ where }: any) => {
+        const ids = new Set(where?.id?.in ?? []);
+        return [...knowledgeVersions.values()].filter((row) => ids.has(row.id));
+      }),
+    },
+    documentChunk: {
+      findMany: jest.fn(async ({ where }: any) => {
+        const ids = new Set(where?.id?.in ?? []);
+        return [...documentChunks.values()].filter((row) => ids.has(row.id));
+      }),
+    },
     adminUser: {
       findMany: jest.fn(async ({ where }: any) => {
         const ids = new Set(where.id.in);
@@ -182,6 +251,7 @@ function addCase(options: {
   answer?: string;
   expectedAnswer?: string | null;
   requiredFacts?: unknown;
+  expectedDocIds?: string[];
   version?: number;
 }) {
   const version = options.version ?? 1;
@@ -200,7 +270,9 @@ function addCase(options: {
     answer: options.answer ?? '交付时间 2-4 个工作日',
     expect: {},
     tags: null,
-    expected: null,
+    expected:
+      options.expectedDocIds ??
+      (requiredFacts != null ? ['shipping', 'k2'] : null),
     expectedAnswer: options.expectedAnswer ?? null,
     requiredFacts,
     metadata: null,
@@ -216,6 +288,7 @@ function addCaseVersion(
     answer?: string;
     expectedAnswer?: string | null;
     requiredFacts?: unknown;
+    expectedDocIds?: string[];
   },
 ) {
   const requiredFacts =
@@ -231,7 +304,9 @@ function addCaseVersion(
     answer: options.answer ?? '交付时间 2-4 个工作日',
     expect: {},
     tags: null,
-    expected: null,
+    expected:
+      options.expectedDocIds ??
+      (requiredFacts != null ? ['shipping', 'k2'] : null),
     expectedAnswer: options.expectedAnswer ?? null,
     requiredFacts,
     metadata: null,
@@ -248,9 +323,11 @@ describe('EvalDatasetVersionService', () => {
     expect(created).toBe(true);
     expect(version.version).toBe(1);
     expect(version.contentHash).toMatch(/^[a-f0-9]{64}$/);
-    expect(version.cases).toEqual([
-      { caseId: 'c1', caseVersion: 1, requiredFacts: SAMPLE_FACTS },
-    ]);
+    expect(parseDatasetVersionSnapshot(version.cases)).toMatchObject({
+      contractVersion: 'required_facts_v2',
+      contractStatus: 'verified',
+      cases: [{ caseId: 'c1', caseVersion: 1, requiredFacts: SAMPLE_FACTS }],
+    });
     expect(fake.datasets.get('ds-1').activeVersionId).toBe(version.id);
   });
 
@@ -292,9 +369,10 @@ describe('EvalDatasetVersionService', () => {
     expect(v2.version.version).toBe(2);
     expect(v2.version.contentHash).not.toBe(v1Hash);
     expect(fake.datasetVersions.get(v1.version.id).contentHash).toBe(v1Hash);
-    expect(fake.datasetVersions.get(v1.version.id).cases).toEqual([
-      { caseId: 'c1', caseVersion: 1, requiredFacts: SAMPLE_FACTS },
-    ]);
+    expect(
+      parseDatasetVersionSnapshot(fake.datasetVersions.get(v1.version.id).cases)
+        .cases,
+    ).toEqual([{ caseId: 'c1', caseVersion: 1, requiredFacts: SAMPLE_FACTS }]);
     expect(fake.datasets.get('ds-1').activeVersionId).toBe(v2.version.id);
 
     const pinnedV1 = await service.readPinnedCases('ds-1', v1.version.id);
@@ -315,9 +393,10 @@ describe('EvalDatasetVersionService', () => {
     const rolledBack = await service.activate('ds-1', v1.version.id);
 
     expect(rolledBack.activeVersionId).toBe(v1.version.id);
-    expect(fake.datasetVersions.get(v2.version.id).cases).toEqual([
-      { caseId: 'c1', caseVersion: 2, requiredFacts: SAMPLE_FACTS },
-    ]);
+    expect(
+      parseDatasetVersionSnapshot(fake.datasetVersions.get(v2.version.id).cases)
+        .cases,
+    ).toEqual([{ caseId: 'c1', caseVersion: 2, requiredFacts: SAMPLE_FACTS }]);
     const pinnedV2 = await service.readPinnedCases('ds-1', v2.version.id);
     expect(pinnedV2[0].question).toBe('v2 问题');
   });
@@ -782,18 +861,45 @@ describe('EvalDatasetVersionService', () => {
 
     const { version } = await service.publish('ds-1');
 
-    expect(version.cases).toEqual([
-      { caseId: 'c1', caseVersion: 1, requiredFacts: SAMPLE_FACTS },
-    ]);
+    expect(parseDatasetVersionSnapshot(version.cases)).toMatchObject({
+      contractVersion: 'required_facts_v2',
+      contractStatus: 'verified',
+      cases: [{ caseId: 'c1', caseVersion: 1, requiredFacts: SAMPLE_FACTS }],
+    });
   });
 
-  it('e2e 外部快照数据集缺 requiredFacts 时允许发布（运行期 missing_reference 兜底）', async () => {
+  it('negative 用例无目标事实，缺少 requiredFacts 仍可发布', async () => {
+    const service = build();
+    addCase({
+      id: 'neg-1',
+      question: '今天天气怎么样',
+      expectedAnswer: null,
+      requiredFacts: null,
+      expectedDocIds: [],
+    });
+    fake.cases.set('neg-1', {
+      ...fake.cases.get('neg-1'),
+      tags: ['negative'],
+      metadata: { e2eCaseId: 'knowledge:n01' },
+    });
+
+    const { version } = await service.publish('ds-1');
+
+    expect(parseDatasetVersionSnapshot(version.cases)).toMatchObject({
+      contractVersion: 'legacy_v1',
+      contractStatus: 'verified',
+      cases: [{ caseId: 'neg-1', caseVersion: 1 }],
+    });
+  });
+
+  it('e2e 名称前缀不再隐式跳过契约校验', async () => {
     const service = build();
     fake.datasets.set('e2e:full', {
       id: 'e2e:full',
       name: 'e2e:full',
       inputSchema: null,
       expectedOutputSchema: null,
+      metadata: null,
       activeVersionId: null,
     });
     const original = fake.aiEvalDataset.findUnique;
@@ -814,20 +920,104 @@ describe('EvalDatasetVersionService', () => {
       expectedAnswer: '答案',
       requiredFacts: null,
     });
-    fake.cases.get('c1').datasetId = 'e2e:full';
-    fake.caseVersions.set('c1:1', {
-      ...fake.caseVersions.get('c1:1'),
-      requiredFacts: null,
-    });
-    // addCase 把数据集写为 ds-1，单独补一份 e2e 用例行
     fake.cases.set('c1', {
       ...fake.cases.get('c1'),
       datasetId: 'e2e:full',
     });
+    fake.caseVersions.set('c1:1', {
+      ...fake.caseVersions.get('c1:1'),
+      requiredFacts: null,
+    });
 
-    const { version, created } = await service.publish('e2e:full');
-    expect(created).toBe(true);
-    expect(version.cases).toEqual([{ caseId: 'c1', caseVersion: 1 }]);
+    await expect(service.publish('e2e:full')).rejects.toMatchObject({
+      response: expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            caseId: 'c1',
+            path: 'requiredFacts',
+            code: 'required',
+          }),
+        ]),
+      }),
+    });
+    expect(fake.datasetVersions.size).toBe(0);
+  });
+
+  it('显式 requiredFactsContractExemption 可发布并标记契约未验证', async () => {
+    const service = build();
+    fake.datasets.set('e2e:full', {
+      id: 'e2e:full',
+      name: 'e2e:full',
+      inputSchema: null,
+      expectedOutputSchema: null,
+      metadata: {
+        requiredFactsContractExemption: {
+          reason: '外部 harness 采集快照暂未迁移',
+          approvedBy: 'admin-1',
+          approvedAt: '2026-12-19T00:00:00.000Z',
+        },
+      },
+      activeVersionId: null,
+    });
+    const original = fake.aiEvalDataset.findUnique;
+    fake.aiEvalDataset.findUnique = jest.fn(async ({ where, include }: any) => {
+      if (where.id === 'e2e:full') {
+        const dataset = fake.datasets.get('e2e:full');
+        if (!dataset) return null;
+        const rows = [...fake.cases.values()].filter(
+          (row) => row.datasetId === dataset.id && !row.isDeleted,
+        );
+        return { ...dataset, cases: rows };
+      }
+      return original({ where, include });
+    });
+    addCase({
+      id: 'c1',
+      question: 'e2e 题',
+      expectedAnswer: '答案',
+      requiredFacts: null,
+    });
+    fake.cases.set('c1', {
+      ...fake.cases.get('c1'),
+      datasetId: 'e2e:full',
+    });
+    fake.caseVersions.set('c1:1', {
+      ...fake.caseVersions.get('c1:1'),
+      requiredFacts: null,
+    });
+
+    const { version } = await service.publish('e2e:full');
+    expect(parseDatasetVersionSnapshot(version.cases)).toMatchObject({
+      contractVersion: 'legacy_v1',
+      contractStatus: 'exempt',
+      requiredFactsContractExemption: {
+        reason: '外部 harness 采集快照暂未迁移',
+        approvedBy: 'admin-1',
+      },
+      cases: [{ caseId: 'c1', caseVersion: 1 }],
+    });
+  });
+
+  it('显式豁免元数据缺批准人时拒绝发布', async () => {
+    const service = build();
+    fake.datasets.get('ds-1').metadata = {
+      requiredFactsContractExemption: {
+        reason: '缺人',
+        approvedAt: '2026-12-19',
+      },
+    };
+    addCase({ id: 'c1', question: '题', expectedAnswer: '答' });
+
+    await expect(service.publish('ds-1')).rejects.toMatchObject({
+      response: expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            path: 'metadata.requiredFactsContractExemption',
+            code: 'invalid_exemption',
+          }),
+        ]),
+      }),
+    });
   });
 
   it('无 requiredFacts 的旧形态用例内容 hash 与旧快照口径一致', async () => {
@@ -853,22 +1043,34 @@ describe('EvalDatasetVersionService', () => {
     const v1Hash = v1.version.contentHash;
 
     fake.cases.get('c1').version = 2;
-    fake.cases.get('c1').requiredFacts = [
-      { factId: 'f1', factText: '答一', sourceRefs: [{ docKey: 'k2' }] },
+    const updatedFacts = [
+      {
+        factId: 'f1',
+        factText: '答一（更新）',
+        essentiality: 'must_have',
+        sourceRefs: [
+          {
+            documentVersionId: 'ver-shipping-1',
+            docKey: 'shipping',
+            chunkId: 'chunk-shipping-1',
+            sectionPath: 'Shipping Timeline',
+          },
+        ],
+      },
     ];
+    fake.cases.get('c1').requiredFacts = updatedFacts;
     addCaseVersion('c1', 2, {
       question: '题一',
       expectedAnswer: '答一',
-      requiredFacts: [
-        { factId: 'f1', factText: '答一', sourceRefs: [{ docKey: 'k2' }] },
-      ],
+      requiredFacts: updatedFacts,
     });
     const v2 = await service.publish('ds-1');
 
     expect(v2.version.contentHash).not.toBe(v1Hash);
-    expect(fake.datasetVersions.get(v1.version.id).cases).toEqual([
-      { caseId: 'c1', caseVersion: 1, requiredFacts: SAMPLE_FACTS },
-    ]);
+    expect(
+      parseDatasetVersionSnapshot(fake.datasetVersions.get(v1.version.id).cases)
+        .cases,
+    ).toEqual([{ caseId: 'c1', caseVersion: 1, requiredFacts: SAMPLE_FACTS }]);
     const changes = await service.readVersionChanges('ds-1', v2.version.id);
     expect(changes.modified).toEqual([
       expect.objectContaining({
@@ -894,5 +1096,371 @@ describe('EvalDatasetVersionService', () => {
     );
     expect(fake.datasetVersions.size).toBe(0);
     expect(fake.datasets.get('ds-deleted').activeVersionId).toBeNull();
+  });
+
+  it('来源分块章节错配时发布校验给出字段级错误', async () => {
+    const service = build();
+    addCase({
+      id: 'c1',
+      question: '多久发货？',
+      expectedAnswer: '2-4 天',
+      requiredFacts: [
+        {
+          ...SAMPLE_FACTS[0],
+          sourceRefs: [
+            { ...SAMPLE_FACTS[0].sourceRefs[0], sectionPath: 'Tracking' },
+          ],
+        },
+      ],
+    });
+
+    await expect(service.publish('ds-1')).rejects.toMatchObject({
+      response: expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            caseId: 'c1',
+            factId: 'f1',
+            path: 'requiredFacts[0].sourceRefs[0].sectionPath',
+            code: 'section_path_mismatch',
+          }),
+        ]),
+      }),
+    });
+  });
+
+  it('来源分块属于其他版本时发布校验拦截', async () => {
+    const service = build();
+    addCase({
+      id: 'c1',
+      question: '多久发货？',
+      expectedAnswer: '2-4 天',
+      requiredFacts: [
+        {
+          ...SAMPLE_FACTS[0],
+          sourceRefs: [
+            {
+              ...SAMPLE_FACTS[0].sourceRefs[0],
+              chunkId: 'chunk-other-version',
+            },
+          ],
+        },
+      ],
+    });
+    fake.documentChunks.set('chunk-other-version', {
+      id: 'chunk-other-version',
+      documentId: 'doc-shipping',
+      documentVersion: 2,
+      headingPath: 'Shipping Timeline',
+    });
+
+    await expect(service.publish('ds-1')).rejects.toMatchObject({
+      response: expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            path: 'requiredFacts[0].sourceRefs[0].chunkId',
+            code: 'chunk_version_mismatch',
+          }),
+        ]),
+      }),
+    });
+  });
+
+  it('文档激活新版本后旧版本来源判定过期', async () => {
+    const service = build();
+    fake.knowledgeDocs.get('doc-shipping').activeVersion = 2;
+    addCase({ id: 'c1', question: '多久发货？', expectedAnswer: '2-4 天' });
+
+    await expect(service.publish('ds-1')).rejects.toMatchObject({
+      response: expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            path: 'requiredFacts[0].sourceRefs[0].documentVersionId',
+            code: 'stale_document_version',
+          }),
+        ]),
+      }),
+    });
+  });
+
+  it('expectedDocIds 为空时发布校验拦截', async () => {
+    const service = build();
+    addCase({
+      id: 'c1',
+      question: '多久发货？',
+      expectedAnswer: '2-4 天',
+      expectedDocIds: [],
+    });
+
+    await expect(service.publish('ds-1')).rejects.toMatchObject({
+      response: expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            caseId: 'c1',
+            path: 'expectedDocIds',
+            code: 'required',
+          }),
+        ]),
+      }),
+    });
+  });
+
+  it('must_have 来源文档不在 expectedDocIds 中时拦截', async () => {
+    const service = build();
+    addCase({
+      id: 'c1',
+      question: '多久发货？',
+      expectedAnswer: '2-4 天',
+      expectedDocIds: ['shipping'],
+      requiredFacts: [
+        {
+          ...SAMPLE_FACTS[0],
+          sourceRefs: [
+            {
+              ...SAMPLE_FACTS[0].sourceRefs[0],
+              docKey: 'refund-policy',
+            },
+          ],
+        },
+      ],
+    });
+
+    await expect(service.publish('ds-1')).rejects.toMatchObject({
+      response: expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            code: 'doc_not_in_expected_doc_ids',
+          }),
+        ]),
+      }),
+    });
+  });
+
+  it('supporting 仅 docKey 可通过，不要求解析到知识库', async () => {
+    const service = build();
+    addCase({
+      id: 'c1',
+      question: '多久发货？',
+      expectedAnswer: '2-4 天',
+      expectedDocIds: ['shipping'],
+      requiredFacts: [
+        SAMPLE_FACTS[0],
+        {
+          factId: 'f2',
+          factText: '偏远地区更久',
+          essentiality: 'supporting',
+          sourceRefs: [{ docKey: 'not-in-kb' }],
+        },
+      ],
+    });
+
+    const { version } = await service.publish('ds-1');
+    expect(parseDatasetVersionSnapshot(version.cases).contractVersion).toBe(
+      'required_facts_v2',
+    );
+  });
+
+  it('supporting 携带错误精确字段仍被拦截', async () => {
+    const service = build();
+    addCase({
+      id: 'c1',
+      question: '多久发货？',
+      expectedAnswer: '2-4 天',
+      expectedDocIds: ['shipping'],
+      requiredFacts: [
+        SAMPLE_FACTS[0],
+        {
+          factId: 'f2',
+          factText: '偏远地区更久',
+          essentiality: 'supporting',
+          sourceRefs: [
+            {
+              documentVersionId: 'ver-shipping-1',
+              docKey: 'shipping',
+              chunkId: 'missing-chunk',
+              sectionPath: 'Shipping Timeline',
+            },
+          ],
+        },
+      ],
+    });
+
+    await expect(service.publish('ds-1')).rejects.toMatchObject({
+      response: expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            factId: 'f2',
+            code: 'chunk_not_found',
+          }),
+        ]),
+      }),
+    });
+  });
+
+  it('知识库更新后列出待复核来源，历史版本仍可读且沿用旧来源发布被拦', async () => {
+    const service = build();
+    addCase({ id: 'c1', question: '多久发货？', expectedAnswer: '2-4 天' });
+    const v1 = await service.publish('ds-1');
+
+    fake.knowledgeDocs.get('doc-shipping').activeVersion = 2;
+    fake.knowledgeVersions.set('ver-shipping-2', {
+      id: 'ver-shipping-2',
+      documentId: 'doc-shipping',
+      version: 2,
+    });
+    fake.documentChunks.set('chunk-shipping-2', {
+      id: 'chunk-shipping-2',
+      documentId: 'doc-shipping',
+      documentVersion: 2,
+      headingPath: 'Shipping Timeline',
+    });
+
+    const review = await service.listSourceReviewItems('ds-1', v1.version.id);
+    expect(review.staleCount).toBeGreaterThanOrEqual(1);
+    expect(review.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          caseId: 'c1',
+          code: 'stale_document_version',
+          stale: true,
+        }),
+      ]),
+    );
+    const pinned = await service.readPinnedCases('ds-1', v1.version.id);
+    expect(pinned[0].requiredFacts).toEqual(SAMPLE_FACTS);
+
+    fake.cases.get('c1').version = 2;
+    addCaseVersion('c1', 2, {
+      question: '多久发货？',
+      expectedAnswer: '2-4 天',
+    });
+    await expect(service.publish('ds-1')).rejects.toMatchObject({
+      response: expect.objectContaining({
+        issues: expect.arrayContaining([
+          expect.objectContaining({ code: 'stale_document_version' }),
+        ]),
+      }),
+    });
+
+    const refreshedFacts = [
+      {
+        ...SAMPLE_FACTS[0],
+        sourceRefs: [
+          {
+            documentVersionId: 'ver-shipping-2',
+            docKey: 'shipping',
+            chunkId: 'chunk-shipping-2',
+            sectionPath: 'Shipping Timeline',
+          },
+        ],
+      },
+    ];
+    fake.cases.get('c1').requiredFacts = refreshedFacts;
+    addCaseVersion('c1', 2, {
+      question: '多久发货？',
+      expectedAnswer: '2-4 天',
+      requiredFacts: refreshedFacts,
+    });
+    const v2 = await service.publish('ds-1');
+    expect(v2.version.version).toBe(2);
+  });
+
+  it('等级变化改变版本内容哈希与 requiredFacts 指纹', async () => {
+    const service = build();
+    const twoFacts = [
+      SAMPLE_FACTS[0],
+      {
+        factId: 'f2',
+        factText: '偏远地区更久',
+        essentiality: 'supporting',
+        sourceRefs: [
+          {
+            documentVersionId: 'ver-shipping-1',
+            docKey: 'shipping',
+            chunkId: 'chunk-shipping-1',
+            sectionPath: 'Shipping Timeline',
+          },
+        ],
+      },
+    ];
+    addCase({
+      id: 'c1',
+      question: '多久发货？',
+      expectedAnswer: '2-4 天',
+      expectedDocIds: ['shipping'],
+      requiredFacts: twoFacts,
+    });
+    const v1 = await service.publish('ds-1');
+
+    const promotedFacts = [
+      twoFacts[0],
+      { ...twoFacts[1], essentiality: 'must_have' },
+    ];
+    fake.cases.get('c1').version = 2;
+    fake.cases.get('c1').requiredFacts = promotedFacts;
+    addCaseVersion('c1', 2, {
+      question: '多久发货？',
+      expectedAnswer: '2-4 天',
+      expectedDocIds: ['shipping'],
+      requiredFacts: promotedFacts,
+    });
+    const v2 = await service.publish('ds-1');
+
+    expect(v2.version.contentHash).not.toBe(v1.version.contentHash);
+    const meta1 = parseDatasetVersionSnapshot(v1.version.cases);
+    const meta2 = parseDatasetVersionSnapshot(v2.version.cases);
+    expect(meta2.requiredFactsFingerprint).not.toBe(
+      meta1.requiredFactsFingerprint,
+    );
+    const history = await service.listVersions('ds-1');
+    expect(history.map((item: any) => item.contractVersion)).toEqual([
+      'required_facts_v2',
+      'required_facts_v2',
+    ]);
+  });
+
+  it('历史数组快照按 legacy_v1 读取且哈希不变', async () => {
+    const service = build();
+    const legacyCases = [
+      {
+        caseId: 'c1',
+        caseVersion: 1,
+        requiredFacts: [
+          {
+            factId: 'f1',
+            factText: '2-4 天',
+            sourceRefs: [{ docKey: 'shipping' }],
+          },
+        ],
+      },
+    ];
+    const legacyHash = hashCanonical({
+      inputSchema: null,
+      expectedOutputSchema: null,
+      cases: legacyCases,
+    });
+    fake.datasetVersions.set('legacy-v1', {
+      id: 'legacy-v1',
+      datasetId: 'ds-1',
+      version: 1,
+      contentHash: legacyHash,
+      cases: legacyCases,
+      reason: null,
+      createdBy: null,
+      createdAt: new Date(),
+    });
+
+    const history = await service.listVersions('ds-1');
+    expect(history[0]).toMatchObject({
+      id: 'legacy-v1',
+      contractVersion: 'legacy_v1',
+      contractStatus: 'verified',
+      requiredFactsFingerprint: expect.any(String),
+      contentHash: legacyHash,
+    });
+    const parsed = parseDatasetVersionSnapshot(history[0].cases);
+    expect(parsed.contractVersion).toBe('legacy_v1');
+    expect(parsed.requiredFactsFingerprint).toBe(
+      history[0].requiredFactsFingerprint,
+    );
   });
 });

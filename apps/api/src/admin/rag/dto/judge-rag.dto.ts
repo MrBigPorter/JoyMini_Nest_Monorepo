@@ -93,6 +93,14 @@ export class JudgeRequiredFactDto {
   conclusion?: string;
 
   @ApiPropertyOptional({
+    description: '契约 v2 事实等级（must_have 决定完整度，supporting 仅诊断）；v9 必填',
+    enum: ['must_have', 'supporting'],
+  })
+  @IsOptional()
+  @IsIn(['must_have', 'supporting'])
+  essentiality?: 'must_have' | 'supporting';
+
+  @ApiPropertyOptional({
     description: '来源引用',
     type: [JudgeRequiredFactSourceRefDto],
   })
@@ -160,7 +168,7 @@ export class JudgeRagDto {
 
   @ApiPropertyOptional({
     description:
-      '预期答案（v5/v6/v7 参照物）。v6/v7 会额外装配 golden/cited 角色证据，但证据不能推翻预期答案；不传且无 sources/docId 时返回 missing_reference。v8 不使用该字段。',
+      '预期答案（v5/v6/v7 参照物）。v6/v7 会额外装配 golden/cited 角色证据，但证据不能推翻预期答案；不传且无 sources/docId 时返回 missing_reference。v8/v9 不使用该字段。',
   })
   @IsOptional()
   @IsString()
@@ -169,7 +177,7 @@ export class JudgeRagDto {
 
   @ApiPropertyOptional({
     description:
-      'v8 契约必答事实列表（判分范围唯一来源）。v8 下缺失或为空时零模型调用返回 missing_reference。',
+      'v8/v9 契约必答事实列表（判分范围唯一来源）。v8 兼容 v1；v9 只接受契约 v2（每条带 essentiality 且至少一条 must_have）。缺失、为空或 v9 遇 legacy_v1 时零模型调用返回 missing_reference。',
     type: [JudgeRequiredFactDto],
   })
   @IsOptional()
@@ -192,10 +200,10 @@ export class JudgeRagDto {
 
   @ApiPropertyOptional({
     description:
-      '判官输入规范版本覆盖（v1–v8）。不传时读 EVAL_JUDGE_SPEC；仍无配置时跟随答案事实契约开关（switches.answerFactContractEnabled）：开启默认 v8，关闭默认 v7。v7 配合 correctness-v3（知识库为唯一权威），v8 配合 correctness-v4（契约必答事实）。',
-    enum: ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8'],
+      '判官输入规范版本覆盖（v1–v9）。不传时读 EVAL_JUDGE_SPEC；仍无配置时跟随答案事实契约开关（switches.answerFactContractEnabled）：开启默认 v9，关闭默认 v7。v7 配合 correctness-v3（知识库为唯一权威），v8 配合 correctness-v4（契约必答事实），v9 配合 correctness-v5（契约 v2 事实分级）。',
+    enum: ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9'],
   })
   @IsOptional()
-  @IsIn(['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8'])
+  @IsIn(['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9'])
   judgeSpecVersion?: string;
 }

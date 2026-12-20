@@ -37,6 +37,7 @@ import {
 } from './judge-input-spec';
 import { resolveJudgeEvidence } from './judge-evidence';
 import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
+import { isRequiredFactsV2 } from '@api/admin/ai-eval/required-facts';
 
 export type { JudgeSource };
 
@@ -56,6 +57,8 @@ export interface FaithfulnessAttempt {
   gapFacts?: string[];
   missingFactIds?: string[];
   gapFactIds?: string[];
+  /** correctness-v5：未被回答覆盖的 supporting 事实 factId（仅诊断）。 */
+  omittedSupportingFactIds?: string[];
   error?: string;
   errorKind?: JudgeErrorKind;
   /** 截断后的原始输出（成功与解析失败都保留），供留痕复盘。 */
@@ -81,6 +84,8 @@ export interface FaithfulnessResult {
   missingFactIds?: string[];
   /** correctness-v4：reference_gap 时无知识库出处的必答事实 factId。 */
   gapFactIds?: string[];
+  /** correctness-v5：未被回答覆盖的 supporting 事实 factId（仅诊断，不影响 verdict）。 */
+  omittedSupportingFactIds?: string[];
   reason: string;
   error?: string;
   /** 仅 `faithful === null` 时出现：判官失败或该用例不判答案准确性。 */
@@ -143,10 +148,11 @@ export interface FaithfulnessJudgeParams {
    */
   expectedAnswer?: string | null;
   /**
-   * v8 correctness 的判定范围（数据集 `requiredFacts`）。
+   * v8/v9 correctness 的判定范围（数据集 `requiredFacts`）。
    *
-   * 存在时走 correctness-v4，判官只按 REQUIRED_FACTS 判定；
-   * 缺失/为空时零模型调用返回 `missing_reference`，不计入准确率分母。
+   * v8 走 correctness-v4，v9 走 correctness-v5 且只接受契约 v2
+   * （每条带 essentiality 且至少一条 must_have）。缺失/为空或 v9 遇到
+   * legacy_v1 时零模型调用返回 `missing_reference`，不计入准确率分母。
    */
   requiredFacts?: JudgeRequiredFact[] | null;
   /** 重复判定次数；不传读 EVAL_JUDGE_REPEATS，默认 3。 */
@@ -195,6 +201,8 @@ export {
   CORRECTNESS_V3_SYSTEM_PROMPT,
   CORRECTNESS_V4_PROMPT_VERSION,
   CORRECTNESS_V4_SYSTEM_PROMPT,
+  CORRECTNESS_V5_PROMPT_VERSION,
+  CORRECTNESS_V5_SYSTEM_PROMPT,
   JUDGE_PROMPT_VERSION,
   JUDGE_SYSTEM_PROMPT,
   correctnessPromptForSpecVersion,
@@ -205,6 +213,7 @@ import {
   CORRECTNESS_V1_SYSTEM_PROMPT,
   CORRECTNESS_V3_SYSTEM_PROMPT,
   CORRECTNESS_V4_SYSTEM_PROMPT,
+  CORRECTNESS_V5_SYSTEM_PROMPT,
   JUDGE_PROMPT_VERSION,
   JUDGE_SYSTEM_PROMPT,
   assertCorrectnessPromptPairing,
@@ -223,6 +232,7 @@ type ParsedFaithfulness = Pick<
   | 'gapFacts'
   | 'missingFactIds'
   | 'gapFactIds'
+  | 'omittedSupportingFactIds'
   | 'reason'
 >;
 
@@ -267,8 +277,13 @@ export function normalizeFaithfulnessVerdict(
   const gapFacts = normalizeJudgeStringList(parsed.gapFacts);
   const hasFactIdFields =
     parsed.missingFactIds !== undefined || parsed.gapFactIds !== undefined;
+  const hasOmittedSupportingField =
+    parsed.omittedSupportingFactIds !== undefined;
   const missingFactIds = normalizeJudgeStringList(parsed.missingFactIds);
   const gapFactIds = normalizeJudgeStringList(parsed.gapFactIds);
+  const omittedSupportingFactIds = normalizeJudgeStringList(
+    parsed.omittedSupportingFactIds,
+  );
 
   return {
     faithful,
@@ -279,6 +294,9 @@ export function normalizeFaithfulnessVerdict(
     ...(verdict !== undefined ? { missingFacts, gapFacts } : {}),
     ...(verdict !== undefined && hasFactIdFields
       ? { missingFactIds, gapFactIds }
+      : {}),
+    ...(verdict !== undefined && hasOmittedSupportingField
+      ? { omittedSupportingFactIds }
       : {}),
     reason: typeof parsed.reason === 'string' ? parsed.reason : '',
   };
@@ -341,12 +359,14 @@ export class RagFaithfulnessService {
   private readonly correctnessV1Chain;
   private readonly correctnessV3Chain;
   private readonly correctnessV4Chain;
+  private readonly correctnessV5Chain;
   private readonly structuredEnabled: boolean;
   private readonly structuredChain?: StructuredJudgeChain;
   private readonly structuredCorrectnessChain?: StructuredJudgeChain;
   private readonly structuredCorrectnessV1Chain?: StructuredJudgeChain;
   private readonly structuredCorrectnessV3Chain?: StructuredJudgeChain;
   private readonly structuredCorrectnessV4Chain?: StructuredJudgeChain;
+  private readonly structuredCorrectnessV5Chain?: StructuredJudgeChain;
 
   constructor(
     private readonly configService: ConfigService,
@@ -370,6 +390,10 @@ export class RagFaithfulnessService {
     this.correctnessV4Chain = this.buildChain(
       model,
       CORRECTNESS_V4_SYSTEM_PROMPT,
+    );
+    this.correctnessV5Chain = this.buildChain(
+      model,
+      CORRECTNESS_V5_SYSTEM_PROMPT,
     );
 
     // 必须显式 jsonMode：@langchain/openai 对非 gpt 模型默认用 jsonSchema，
@@ -397,6 +421,10 @@ export class RagFaithfulnessService {
       this.structuredCorrectnessV4Chain = this.buildStructuredChain(
         model,
         CORRECTNESS_V4_SYSTEM_PROMPT,
+      );
+      this.structuredCorrectnessV5Chain = this.buildStructuredChain(
+        model,
+        CORRECTNESS_V5_SYSTEM_PROMPT,
       );
     }
   }
@@ -431,10 +459,11 @@ export class RagFaithfulnessService {
   }
 
   async judge(params: FaithfulnessJudgeParams): Promise<FaithfulnessResult> {
-    // 默认口径跟随答案事实契约开关：开启时新调用默认输入 v8 / correctness-v4；
-    // 关闭时保持旧默认 v7 / correctness-v3。显式请求/环境变量始终优先。
+    // 默认口径跟随答案事实契约开关：开启时新调用默认输入 v9 / correctness-v5；
+    // 关闭时保持旧默认 v7 / correctness-v3。显式请求/环境变量始终优先，
+    // 显式 v8 / correctness-v4 仍可用于历史回放。
     const switchDefault: JudgeSpecVersion =
-      getAiConfig('switches.answerFactContractEnabled') === true ? 'v8' : 'v7';
+      getAiConfig('switches.answerFactContractEnabled') === true ? 'v9' : 'v7';
     const specVersion = resolveJudgeSpecVersion(
       params.judgeSpecVersion ??
         this.configService.get<string>('EVAL_JUDGE_SPEC'),
@@ -452,12 +481,20 @@ export class RagFaithfulnessService {
       (params.citedDocIds?.length ?? 0) > 0 ||
       (params.citedChunkIds?.length ?? 0) > 0;
 
-    // v8 correctness：判定范围只来自契约必答事实；缺失即缺参照物，
+    // v8/v9 correctness：判定范围只来自契约必答事实；缺失即缺参照物，
     // 既不是判官失败也不是回答错误，零模型调用直接标 missing_reference。
-    if (specVersion === 'v8') {
+    // v9 只接受契约 v2：legacy_v1（缺 essentiality / 无 must_have）同样
+    // 标 missing_reference，绝不推断默认等级或静默降级。
+    if (specVersion === 'v8' || specVersion === 'v9') {
       const hasRequiredFacts =
         Array.isArray(params.requiredFacts) && params.requiredFacts.length > 0;
       if (!hasRequiredFacts) {
+        return this.missingReferenceResult(specVersion);
+      }
+      if (specVersion === 'v9' && !isRequiredFactsV2(params.requiredFacts)) {
+        this.logger.warn(
+          '[faithfulness] v9 requires required_facts_v2; received legacy_v1/invalid facts, marked missing_reference',
+        );
         return this.missingReferenceResult(specVersion);
       }
       return this.judgeCorrectness(params, null, specVersion);
@@ -527,12 +564,13 @@ export class RagFaithfulnessService {
   }
 
   /**
-   * v5–v8 正确性判定。
+   * v5–v9 正确性判定。
    *
    * v5：输入只有问题、回答、预期答案（仅对照，不拼文档）。
    * v6/v7：装配 golden/cited 角色证据；golden 请求了却解析不到时显式
    * `evidence_unavailable`，不调用模型、不静默降级；cited 缺失只计数。
    * v8：输入改为 QUESTION/ANSWER/REQUIRED_FACTS + 角色证据，不含 EXPECTED_ANSWER。
+   * v9：同 v8 的证据与变量结构，REQUIRED_FACTS 带 essentiality 分组。
    */
   private async judgeCorrectness(
     params: FaithfulnessJudgeParams,
@@ -546,7 +584,10 @@ export class RagFaithfulnessService {
     let evidenceRoles: { golden: number; cited: number } | undefined;
     let missingCitedSources: number | undefined;
     const usesEvidence =
-      specVersion === 'v6' || specVersion === 'v7' || specVersion === 'v8';
+      specVersion === 'v6' ||
+      specVersion === 'v7' ||
+      specVersion === 'v8' ||
+      specVersion === 'v9';
 
     if (usesEvidence) {
       const evidence = await resolveJudgeEvidence(this.ragService, params);
@@ -556,7 +597,7 @@ export class RagFaithfulnessService {
       judgeInput = buildJudgeInput({
         question: params.question,
         answer: params.answer,
-        ...(specVersion === 'v8'
+        ...(specVersion === 'v8' || specVersion === 'v9'
           ? { requiredFacts: params.requiredFacts }
           : { expectedAnswer }),
         referenceSources: evidence.golden,
@@ -592,7 +633,9 @@ export class RagFaithfulnessService {
       judgeSpecVersion: specVersion,
       judgePromptVersion: prompt.version,
       referenceKind:
-        specVersion === 'v8' ? 'required_facts' : 'expected_answer',
+        specVersion === 'v8' || specVersion === 'v9'
+          ? 'required_facts'
+          : 'expected_answer',
       sourceCount: judgeInput.sourceCount,
       judgeInputTruncation: judgeInput.truncation,
       evidenceRoles,
@@ -615,7 +658,9 @@ export class RagFaithfulnessService {
       judgeSpecVersion: specVersion,
       judgePromptVersion: correctnessPromptForSpecVersion(specVersion).version,
       referenceKind:
-        specVersion === 'v8' ? 'required_facts' : 'expected_answer',
+        specVersion === 'v8' || specVersion === 'v9'
+          ? 'required_facts'
+          : 'expected_answer',
       evidenceRoles: { golden: 0, cited: 0 },
       sourceCount: 0,
       judgeInputTruncation: {
@@ -726,6 +771,11 @@ export class RagFaithfulnessService {
    */
   private chainsForPromptKind(promptKind: JudgePromptKind) {
     switch (promptKind) {
+      case 'correctness-v5':
+        return {
+          textChain: this.correctnessV5Chain,
+          structuredChain: this.structuredCorrectnessV5Chain,
+        };
       case 'correctness-v4':
         return {
           textChain: this.correctnessV4Chain,
@@ -937,6 +987,9 @@ export class RagFaithfulnessService {
         : {}),
       ...(winner.gapFactIds !== undefined
         ? { gapFactIds: winner.gapFactIds }
+        : {}),
+      ...(winner.omittedSupportingFactIds !== undefined
+        ? { omittedSupportingFactIds: winner.omittedSupportingFactIds }
         : {}),
       reason: winner.reason,
       rawOutput: winner.rawOutput ?? null,

@@ -304,6 +304,7 @@ describe('AiEvalDatasetService', () => {
         judgeInputHash: null,
         missingFactIds: null,
         gapFactIds: null,
+        omittedSupportingFactIds: null,
       },
     ]);
   });

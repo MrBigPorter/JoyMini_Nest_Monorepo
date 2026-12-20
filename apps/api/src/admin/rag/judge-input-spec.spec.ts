@@ -8,6 +8,7 @@ import {
   isV6JudgeInputMapping,
   isV7JudgeInputMapping,
   isV8JudgeInputMapping,
+  isV9JudgeInputMapping,
   JUDGE_INPUT_SPEC_VERSION,
   JUDGE_MAX_SOURCE_CHARS,
   JUDGE_MAX_TOTAL_SOURCE_CHARS,
@@ -22,6 +23,7 @@ import {
   BUILTIN_JUDGE_INPUT_MAPPING_V6,
   BUILTIN_JUDGE_INPUT_MAPPING_V7,
   BUILTIN_JUDGE_INPUT_MAPPING_V8,
+  BUILTIN_JUDGE_INPUT_MAPPING_V9,
 } from './variable-mapping.definitions';
 
 describe('judge-input-spec', () => {
@@ -37,6 +39,7 @@ describe('judge-input-spec', () => {
     expect(resolveJudgeSpecVersion('v6')).toBe('v6');
     expect(resolveJudgeSpecVersion('v7')).toBe('v7');
     expect(resolveJudgeSpecVersion('v8')).toBe('v8');
+    expect(resolveJudgeSpecVersion('v9')).toBe('v9');
   });
 
   it('版本号：可指定兜底版本，显式值仍优先', () => {
@@ -814,5 +817,208 @@ describe('judge-input-spec v8 · 内置映射 judge-input-v8', () => {
     expect(v7.judgeInputHash).toBe(
       'e1ba52b8aabe6d5f47acee4c2a456920fe4b9dcffff23b936ddfd61a268e3eca',
     );
+  });
+});
+
+describe('judge-input-spec v9 · essentiality 分组与内置映射', () => {
+  const referenceSources = [
+    { docId: 'refund', chunkId: 'g1', title: 'Refund', content: 'golden' },
+  ];
+  const citedSources = [
+    { docId: 'help', chunkId: 'c1', title: 'Help', content: 'cited' },
+  ];
+  const requiredFacts = [
+    {
+      factId: 'f-support',
+      factText: 'Supporting tip.',
+      essentiality: 'supporting' as const,
+      sourceRefs: [{ docKey: 'refund-policy', chunkId: 'c1' }],
+    },
+    {
+      factId: 'f-must-1',
+      factText: 'Must fact one.',
+      essentiality: 'must_have' as const,
+      sourceRefs: [
+        {
+          documentVersionId: 'ver-1',
+          docKey: 'refund-policy',
+          chunkId: 'c1',
+          sectionPath: 'Fees',
+        },
+      ],
+    },
+    {
+      factId: 'f-must-2',
+      condition: 'If approved',
+      conclusion: 'Refund in 3-5 days',
+      essentiality: 'must_have' as const,
+      sourceRefs: [{ docKey: 'refund-policy', sectionPath: 'Timeline' }],
+    },
+  ];
+
+  it('v9 输入按 must_have 在前、supporting 在后分组，逐条标注 essentiality', () => {
+    const result = buildJudgeInput({
+      question: '退款多久到账？',
+      answer: '3-5 天。',
+      expectedAnswer: 'EXPECTED-ONLY-REFERENCE',
+      requiredFacts,
+      referenceSources,
+      citedSources,
+      specVersion: 'v9',
+    });
+
+    expect(result.specVersion).toBe('v9');
+    expect(result.input).toContain(
+      [
+        'REQUIRED_FACTS:',
+        'MUST_HAVE:',
+        '- [f-must-1] essentiality=must_have',
+        '  Fact: Must fact one.',
+        '  Source refs: documentVersionId=ver-1 docKey=refund-policy chunkId=c1 sectionPath=Fees',
+        '- [f-must-2] essentiality=must_have',
+        '  Condition: If approved',
+        '  Conclusion: Refund in 3-5 days',
+        '  Source refs: docKey=refund-policy sectionPath=Timeline',
+        'SUPPORTING:',
+        '- [f-support] essentiality=supporting',
+        '  Fact: Supporting tip.',
+        '  Source refs: docKey=refund-policy chunkId=c1',
+      ].join('\n'),
+    );
+    // supporting 组内保持输入顺序在前，但 must_have 组整体在 supporting 之前
+    expect(result.input.indexOf('MUST_HAVE:')).toBeLessThan(
+      result.input.indexOf('SUPPORTING:'),
+    );
+    expect(result.input).not.toContain('EXPECTED_ANSWER');
+    expect(result.input).not.toContain('EXPECTED-ONLY-REFERENCE');
+    expect(result.input).toContain(
+      'REFERENCE_SOURCES:\n[GOLDEN docId=refund chunkId=g1]\ngolden',
+    );
+    expect(result.input).toContain(
+      'CITED_SOURCES:\n[CITED docId=help chunkId=c1]\ncited',
+    );
+  });
+
+  it('v9 缺少 essentiality 或没有 must_have 显式失败，不推断默认等级', () => {
+    expect(() =>
+      buildJudgeInput({
+        question: 'q',
+        answer: 'a',
+        requiredFacts: [
+          {
+            factId: 'f1',
+            factText: 'no level',
+            sourceRefs: [{ docKey: 'd' }],
+          },
+        ],
+        specVersion: 'v9',
+      }),
+    ).toThrow(/essentiality/);
+    expect(() =>
+      buildJudgeInput({
+        question: 'q',
+        answer: 'a',
+        requiredFacts: [
+          {
+            factId: 'f1',
+            factText: 'only supporting',
+            essentiality: 'supporting',
+            sourceRefs: [{ docKey: 'd' }],
+          },
+        ],
+        specVersion: 'v9',
+      }),
+    ).toThrow(/must_have/);
+  });
+
+  it('v9 无 supporting 组时只输出 MUST_HAVE 段', () => {
+    const result = buildJudgeInput({
+      question: 'q',
+      answer: 'a',
+      requiredFacts: [requiredFacts[1]],
+      specVersion: 'v9',
+    });
+    expect(result.input).toContain('MUST_HAVE:');
+    expect(result.input).not.toContain('SUPPORTING:');
+  });
+
+  it('v5–v8 重放逐字不变：v8 输入与哈希锁定', () => {
+    const v8 = buildJudgeInput({
+      question: 'q',
+      answer: 'a',
+      requiredFacts: [
+        {
+          factId: 'f1',
+          factText: 'fact',
+          sourceRefs: [{ docKey: 'd' }],
+        },
+      ],
+      referenceSources,
+      specVersion: 'v8',
+    });
+    expect(v8.input).toBe(
+      'QUESTION:\nq\n\nANSWER:\na\n\nREQUIRED_FACTS:\n- [f1]\n  Fact: fact\n  Source refs: docKey=d\n\nREFERENCE_SOURCES:\n[GOLDEN docId=refund chunkId=g1]\ngolden',
+    );
+    expect(v8.judgeInputHash).toBe(
+      'b6d473f2d9c5a3512f9f14810563c0d6976a8ed1175fddc69fdd81023890a169',
+    );
+    // v8 输出不含 essentiality 标注
+    expect(v8.input).not.toContain('essentiality=');
+  });
+
+  it('内置 v9 映射装配带等级的 REQUIRED_FACTS，与直接构建逐字节一致', () => {
+    const direct = buildJudgeInput({
+      question: '退款多久到账？',
+      answer: '3-5 天。',
+      requiredFacts,
+      referenceSources,
+      citedSources,
+      specVersion: 'v9',
+    });
+    const mapped = buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V9, {
+      case: { question: '退款多久到账？', requiredFacts },
+      result: {
+        answer: '3-5 天。',
+        referenceSources,
+        citedSources,
+        missingCitedSources: 1,
+      },
+    });
+    expect(mapped.specVersion).toBe('v9');
+    expect(mapped.input).toBe(direct.input);
+    expect(mapped.judgeInputHash).toBe(direct.judgeInputHash);
+    expect(mapped.truncation.missingCitedSources).toBe(1);
+    expect(mapped.input).toContain('essentiality=must_have');
+    expect(mapped.input).not.toContain('EXPECTED_ANSWER');
+    expect(isV9JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V9)).toBe(true);
+    expect(isV9JudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V8)).toBe(false);
+    expect(isEvidenceJudgeInputMapping(BUILTIN_JUDGE_INPUT_MAPPING_V9)).toBe(
+      true,
+    );
+  });
+
+  it('内置 v9 映射缺失 REQUIRED_FACTS 仍报错含变量名', () => {
+    expect(() =>
+      buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V9, {
+        case: { question: 'q' },
+        result: { answer: 'a' },
+      }),
+    ).toThrow(/REQUIRED_FACTS/);
+    expect(() =>
+      buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V9, {
+        case: { question: 'q', requiredFacts: [] },
+        result: { answer: 'a' },
+      }),
+    ).toThrow(/REQUIRED_FACTS/);
+  });
+
+  it('v8 旧映射仍可装配且不含 essentiality 标注', () => {
+    const mapped = buildJudgeInputFromMapping(BUILTIN_JUDGE_INPUT_MAPPING_V8, {
+      case: { question: 'q', requiredFacts },
+      result: { answer: 'a', referenceSources, citedSources },
+    });
+    expect(mapped.specVersion).toBe('v8');
+    expect(mapped.input).not.toContain('essentiality=');
+    expect(mapped.input).not.toContain('MUST_HAVE:');
   });
 });

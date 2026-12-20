@@ -8,13 +8,18 @@ import {
   CORRECTNESS_V3_SYSTEM_PROMPT,
   CORRECTNESS_V4_PROMPT_VERSION,
   CORRECTNESS_V4_SYSTEM_PROMPT,
+  CORRECTNESS_V5_PROMPT_VERSION,
+  CORRECTNESS_V5_SYSTEM_PROMPT,
   JUDGE_PROMPT_VERSION,
   JUDGE_SYSTEM_PROMPT,
   assertCorrectnessPromptPairing,
   correctnessPromptForSpecVersion,
   hashPrompt,
 } from './judge-prompts';
-import { BUILTIN_JUDGE_INPUT_MAPPING_V8 } from './variable-mapping.definitions';
+import {
+  BUILTIN_JUDGE_INPUT_MAPPING_V8,
+  BUILTIN_JUDGE_INPUT_MAPPING_V9,
+} from './variable-mapping.definitions';
 
 /**
  * 提示词版本/文本契约：文本变更必须升版本号。
@@ -88,7 +93,38 @@ describe('judge-prompts 版本与文本契约', () => {
     expect(prompt).not.toContain('EXPECTED_ANSWER');
   });
 
+  it('correctness-v5 文本 hash 锁定，覆盖 must_have/supporting 分级与四类判决', () => {
+    expect(CORRECTNESS_V5_PROMPT_VERSION).toBe('correctness-v5');
+    expect(hashPrompt(CORRECTNESS_V5_SYSTEM_PROMPT)).toBe(
+      'dcc33e3201a9bc60f1cae2de418af8fe545649abeb6b16f1b42a8d335f209add',
+    );
+    const prompt = CORRECTNESS_V5_SYSTEM_PROMPT;
+    expect(prompt).toMatch(/Completeness is judged ONLY by the MUST_HAVE facts/i);
+    expect(prompt).toMatch(/SUPPORTING facts\s+are diagnostics only/i);
+    expect(prompt).toMatch(/SUPPORTING facts MUST NOT\s+cause incomplete, reference_gap/i);
+    expect(prompt).toMatch(/SUPPORTING fact that lacks knowledge-base support MUST NOT trigger\s+reference_gap/i);
+    expect(prompt).toMatch(/omittedSupportingFactIds MUST contain only SUPPORTING factIds/i);
+    expect(prompt).toMatch(/missingFactIds and gapFactIds MUST contain only MUST_HAVE/i);
+    expect(prompt).toMatch(/List any uncovered SUPPORTING factIds\s+in omittedSupportingFactIds/i);
+    expect(prompt).toMatch(/omittedSupportingFactIds may be non-empty/i);
+    expect(prompt).toContain('"omittedSupportingFactIds":["..."]');
+    const iIncorrect = prompt.indexOf('1. incorrect');
+    const iGap = prompt.indexOf('2. reference_gap');
+    const iIncomplete = prompt.indexOf('3. incomplete');
+    const iComplete = prompt.indexOf('4. complete');
+    expect(iIncorrect).toBeGreaterThanOrEqual(0);
+    expect(iIncorrect).toBeLessThan(iGap);
+    expect(iGap).toBeLessThan(iIncomplete);
+    expect(iIncomplete).toBeLessThan(iComplete);
+    expect(prompt).not.toContain('EXPECTED_ANSWER');
+  });
+
   it('输入口径与提示词版本配对：v8→v4、v7→v3、v6→v2、v5→v1，错配显式失败', () => {
+    expect(correctnessPromptForSpecVersion('v9')).toEqual({
+      version: CORRECTNESS_V5_PROMPT_VERSION,
+      prompt: CORRECTNESS_V5_SYSTEM_PROMPT,
+      promptKind: 'correctness-v5',
+    });
     expect(correctnessPromptForSpecVersion('v8')).toEqual({
       version: CORRECTNESS_V4_PROMPT_VERSION,
       prompt: CORRECTNESS_V4_SYSTEM_PROMPT,
@@ -109,6 +145,15 @@ describe('judge-prompts 版本与文本契约', () => {
       prompt: CORRECTNESS_V1_SYSTEM_PROMPT,
       promptKind: 'correctness-v1',
     });
+    expect(() =>
+      assertCorrectnessPromptPairing('v9', 'correctness-v5'),
+    ).not.toThrow();
+    expect(() =>
+      assertCorrectnessPromptPairing('v9', 'correctness-v4'),
+    ).toThrow(/v9.*correctness-v5.*correctness-v4/);
+    expect(() =>
+      assertCorrectnessPromptPairing('v8', 'correctness-v5'),
+    ).toThrow(/v8.*correctness-v4.*correctness-v5/);
     expect(() =>
       assertCorrectnessPromptPairing('v8', 'correctness-v4'),
     ).not.toThrow();
@@ -136,6 +181,9 @@ describe('judge-prompts 版本与文本契约', () => {
     const v4 = BUILTIN_EVALUATORS.find(
       (e) => e.key === 'rag-answer-correctness' && e.version === 4,
     );
+    const v5 = BUILTIN_EVALUATORS.find(
+      (e) => e.key === 'rag-answer-correctness' && e.version === 5,
+    );
     expect(v1?.promptTemplate).toBe(CORRECTNESS_V1_SYSTEM_PROMPT);
     expect(v1?.promptHash).toBe(hashPrompt(CORRECTNESS_V1_SYSTEM_PROMPT));
     expect(v2?.promptTemplate).toBe(CORRECTNESS_SYSTEM_PROMPT);
@@ -145,6 +193,23 @@ describe('judge-prompts 版本与文本契约', () => {
     expect(v4?.promptTemplate).toBe(CORRECTNESS_V4_SYSTEM_PROMPT);
     expect(v4?.promptHash).toBe(hashPrompt(CORRECTNESS_V4_SYSTEM_PROMPT));
     expect(v4?.variableMapping).toEqual(BUILTIN_JUDGE_INPUT_MAPPING_V8);
+    expect(v5?.promptTemplate).toBe(CORRECTNESS_V5_SYSTEM_PROMPT);
+    expect(v5?.promptHash).toBe(hashPrompt(CORRECTNESS_V5_SYSTEM_PROMPT));
+    expect(v5?.variableMapping).toEqual(BUILTIN_JUDGE_INPUT_MAPPING_V9);
+    expect(v5?.outputDefinition.fields.map((f) => f.name)).toEqual([
+      'verdict',
+      'score',
+      'missingFactIds',
+      'gapFactIds',
+      'omittedSupportingFactIds',
+      'missingFacts',
+      'gapFacts',
+      'unsupportedClaims',
+      'reason',
+    ]);
+    expect(v5?.model).toBe(v1?.model);
+    expect(v5?.vendor).toBe(v1?.vendor);
+    expect(v5?.modelParams).toEqual(v1?.modelParams);
     expect(v4?.outputDefinition.fields.map((f) => f.name)).toEqual([
       'verdict',
       'score',
