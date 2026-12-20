@@ -48,7 +48,7 @@ export function createCouponSchema(t: TFunc) {
       perUserLimit: z.coerce
         .number()
         .int()
-        .min(1, t('coupon.validationPerUserLimitMin')),
+        .min(-1, t('coupon.validationPerUserLimitMin')),
       validType: z.coerce
         .number()
         .int()

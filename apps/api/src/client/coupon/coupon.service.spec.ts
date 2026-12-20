@@ -352,3 +352,61 @@ describe('ClientCouponService.claimCoupon 有效期', () => {
     expect(tx.coupon.updateMany).not.toHaveBeenCalled();
   });
 });
+
+// ==================================================================
+//  P0-5 后续：perUserLimit = -1 表示不限领
+// ==================================================================
+describe('ClientCouponService.perUserLimit=-1 不限领', () => {
+  it('claimCoupon：已领多张仍可领取', async () => {
+    const { service, tx } = createService();
+    tx.coupon.findUnique.mockResolvedValue({
+      ...activeCoupon,
+      perUserLimit: -1,
+    });
+    tx.coupon.updateMany.mockResolvedValue({ count: 1 });
+    tx.userCoupon.count.mockResolvedValue(5);
+    tx.userCoupon.create.mockResolvedValue({ id: 'uc-6' });
+
+    await expect(service.claimCoupon('u-1', 'coupon-1')).resolves.toEqual({
+      id: 'uc-6',
+    });
+    expect(tx.userCoupon.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('getClaimableCoupons：已领多张仍显示可领取', async () => {
+    const prisma = {
+      coupon: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'unlimited',
+            couponName: 'Unlimited',
+            couponType: 1,
+            discountValue: '10.00',
+            minPurchase: '0.00',
+            totalQuantity: -1,
+            issuedQuantity: 50,
+            perUserLimit: -1,
+            validType: 2,
+            validDays: 7,
+            validStartAt: null,
+            validEndAt: null,
+          },
+        ]),
+      },
+      userCoupon: {
+        findMany: jest.fn().mockResolvedValue([
+          { couponId: 'unlimited' },
+          { couponId: 'unlimited' },
+          { couponId: 'unlimited' },
+        ]),
+      },
+    };
+    const service = new ClientCouponService(prisma as any);
+
+    const [item] = await service.getClaimableCoupons('u1');
+
+    expect(item.canClaim).toBe(true);
+    expect(item.hasReachedLimit).toBe(false);
+    expect(item.isClaimed).toBe(false);
+  });
+});

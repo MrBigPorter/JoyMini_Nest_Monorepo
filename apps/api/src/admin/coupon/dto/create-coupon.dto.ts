@@ -109,13 +109,13 @@ export class CreateCouponDto {
   totalQuantity!: number;
 
   @ApiProperty({
-    description: '每人限领数量',
+    description: '每人限领数量 (-1代表不限)',
     example: 1,
   })
   @IsNotEmpty()
   @ToInt()
   @IsInt()
-  @Min(1)
+  @Min(-1)
   perUserLimit!: number;
 
   @ApiProperty({

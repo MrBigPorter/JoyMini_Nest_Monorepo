@@ -845,6 +845,9 @@ model Coupon {
 }
 
 /// 用户优惠券实例表 (用户手里的券)
+/// 每人限领由数据库触发器 user_coupons_per_user_limit_guard 兜底（迁移 20261220120000）：
+/// 领券/兑换写入时锁券模板行后计数，超过 coupons.per_user_limit 拒绝；perUserLimit 允许 >1/-1，
+/// 因此不建 (userId, couponId) 唯一约束。
 model UserCoupon {
   id             String    @id @default(cuid()) @map("user_coupon_id") @db.VarChar(32)
   createdAt      DateTime  @default(now()) @map("created_at")

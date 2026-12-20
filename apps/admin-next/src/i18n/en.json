@@ -758,7 +758,7 @@
     "validationMaxDiscountMin": "Max discount must be at least 0",
     "validationIssueTypeInvalid": "Issue type must be one of: 1 (System), 2 (Claim), 3 (Redeem Code), 4 (Invite)",
     "validationTotalQuantityMin": "Total quantity must be -1 (unlimited) or greater",
-    "validationPerUserLimitMin": "Per user limit must be at least 1",
+    "validationPerUserLimitMin": "Per user limit must be -1 (unlimited) or at least 1",
     "validationValidTypeInvalid": "Valid type must be one of: 1 (Fixed Date Range), 2 (Days After Claim)",
     "validationValidDaysMin": "Valid days must be at least 1",
     "validationStartDateRequired": "Valid start date is required",
