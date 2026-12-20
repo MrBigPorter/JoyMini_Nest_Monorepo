@@ -419,7 +419,23 @@ describe('handleRagQuery · broad 文档结果直通', () => {
   });
 
   it('resultKind=document 的结果不再按条数均分截断', () => {
-    const bodyA = `DOC-A ${'a'.repeat(5000)}`;
+    const bodyA = `DOC-A ${'a'.repeat(2000)}`;
+    const bodyB = `DOC-B ${'b'.repeat(3500)}`;
+
+    const documents = buildRagDocuments([
+      documentResult('d1', bodyA),
+      documentResult('d2', bodyB),
+    ] as any);
+
+    // 总预算足够时主命中完整保留，其余按长度从小到大完整装入；
+    // 若退回按条数均分，较长的 DOC-B 会被截断。
+    expect(documents).toContain(bodyA);
+    expect(documents).toContain(bodyB);
+    expect(documents).not.toContain('…[truncated]');
+  });
+
+  it('resultKind=document 超出剩余预算时截断并标记，不静默直通', () => {
+    const bodyA = `DOC-A ${'a'.repeat(2000)}`;
     const bodyB = `DOC-B ${'b'.repeat(5000)}`;
 
     const documents = buildRagDocuments([
@@ -427,10 +443,8 @@ describe('handleRagQuery · broad 文档结果直通', () => {
       documentResult('d2', bodyB),
     ] as any);
 
-    // 两条都完整保留：若退回公平份额，单条仅约一半预算，会被截断。
     expect(documents).toContain(bodyA);
-    expect(documents).toContain(bodyB);
-    expect(documents).not.toContain('…[truncated]');
+    expect(documents).toContain('…[truncated]');
   });
 
   it('混合结果时 specific 片段仍在剩余预算内截断', () => {
@@ -443,7 +457,7 @@ describe('handleRagQuery · broad 文档结果直通', () => {
     expect(documents).toContain('…[truncated]');
   });
 
-  it('语义章节扩选结果（preassembled）不再二次截断', () => {
+  it('语义章节扩选结果在预算内完整保留', () => {
     const body = `SEMANTIC ${'s'.repeat(5000)}`;
 
     const documents = buildRagDocuments([
@@ -507,7 +521,7 @@ describe('RAG 交付命中对齐', () => {
     ]);
   });
 
-  it('broad 与 preassembled 直通结果都报告交付', () => {
+  it('broad 与 preassembled 结果共用统一预算，装不下时均截断且不报告交付', () => {
     const detailed = buildRagDocumentsDetailed(
       [
         {
@@ -529,13 +543,11 @@ describe('RAG 交付命中对齐', () => {
       200,
     );
 
-    expect(detailed.deliveredHits.map((hit) => hit.chunkId)).toEqual([
-      'doc:doc-1',
-      'chunk-semantic',
-    ]);
+    expect(detailed.text).toContain('…[truncated]');
+    expect(detailed.deliveredHits).toEqual([]);
   });
 
-  it('turn 段被上下文预算截断时清空 deliveredHits', () => {
+  it('装配阶段超出上下文预算截断时清空 deliveredHits 且不再触发二次截断', () => {
     const prepared = prepareRagContext(state([human('多久发货')], ''), [
       {
         ...chunk,
@@ -547,8 +559,12 @@ describe('RAG 交付命中对齐', () => {
     ] as any);
 
     expect(prepared.documents).toContain('…[truncated]');
-    expect(prepared.report.trimmedSegments).toBeGreaterThan(0);
+    expect(prepared.report.trimmedSegments).toBe(0);
     expect(prepared.deliveredHits).toEqual([]);
+    expect(safeEstimateText(prepared.documents).tokens).toBeLessThanOrEqual(
+      CONTEXT_BUDGET_PROFILES.rag.inputTokenBudget -
+        CONTEXT_BUDGET_PROFILES.rag.safetyMargin,
+    );
   });
 
   it('turn 段未截断时保留 deliveredHits', () => {
@@ -564,5 +580,137 @@ describe('RAG 交付命中对齐', () => {
         includedSections: undefined,
       },
     ]);
+  });
+
+  it('分组文档按章节单元整节装入，省略章节不出现在正文与交付命中中', () => {
+    const intro = {
+      headingPath: 'Intro',
+      content: 'Small intro section.',
+      complete: true,
+      chunkIds: ['chunk-a'],
+    };
+    const details = {
+      headingPath: 'Details',
+      content: `Large details ${'x'.repeat(1200)}`,
+      complete: true,
+      chunkIds: ['chunk-b'],
+    };
+    const header = `## Shipping Policy (domain: order, priority: P0)\n`;
+    const body = `${intro.content}\n\n…\n\n${details.content}`;
+    const budget =
+      safeEstimateText(header).tokens +
+      safeEstimateText(
+        `${intro.content}\n\n…\n\n[omitted: Details]`,
+      ).tokens;
+
+    const detailed = buildRagDocumentsDetailed(
+      [
+        {
+          ...chunk,
+          chunkId: 'chunk-a',
+          content: body,
+          matchedChunkIds: ['chunk-a', 'chunk-b'],
+          includedSections: ['Intro', 'Details'],
+          contentSections: [intro, details],
+          contentSectionSeparator: '\n\n…\n\n',
+        },
+      ] as any,
+      null,
+      budget,
+    );
+
+    expect(detailed.text).toContain(intro.content);
+    expect(detailed.text).toContain('[omitted: Details]');
+    expect(detailed.text).not.toContain('Large details');
+    expect(detailed.deliveredHits).toEqual([
+      {
+        chunkId: '',
+        documentId: 'doc-1',
+        resultKind: undefined,
+        includedSections: ['Intro'],
+        chunkIds: ['chunk-a'],
+      },
+    ]);
+  });
+
+  it('broad 章节单元省略时保留已交付章节范围并带省略标记', () => {
+    const kept = {
+      headingPath: 'Shipping Policy > Processing',
+      content: '### Processing\n1-2 business days',
+      complete: true,
+    };
+    const dropped = {
+      headingPath: 'Shipping Policy > Timeline',
+      content: `### Timeline\n${'t'.repeat(1200)}`,
+      complete: true,
+    };
+    const header = `## Shipping Policy (domain: order, priority: P0)\n`;
+    const prefix = '## Shipping Policy';
+    const budget =
+      safeEstimateText(header).tokens +
+      safeEstimateText(
+        `${prefix}\n\n${kept.content}\n\n[omitted: Shipping Policy > Timeline]`,
+      ).tokens;
+
+    const detailed = buildRagDocumentsDetailed(
+      [
+        {
+          ...chunk,
+          chunkId: 'doc:doc-1',
+          resultKind: 'document',
+          content: `${prefix}\n\n${kept.content}\n\n${dropped.content}`,
+          includedSections: [
+            'Shipping Policy > Processing',
+            'Shipping Policy > Timeline',
+          ],
+          contentSections: [kept, dropped],
+          contentSectionPrefix: prefix,
+          contentSectionSeparator: '\n\n',
+        },
+      ] as any,
+      null,
+      budget,
+    );
+
+    expect(detailed.text).toContain(kept.content);
+    expect(detailed.text).toContain(
+      '[omitted: Shipping Policy > Timeline]',
+    );
+    expect(detailed.text).not.toContain('### Timeline');
+    expect(detailed.deliveredHits).toEqual([
+      {
+        chunkId: '',
+        documentId: 'doc-1',
+        resultKind: 'document',
+        includedSections: ['Shipping Policy > Processing'],
+      },
+    ]);
+  });
+
+  it('分组文档所有章节都放不下时只截断首节兜底，不报告交付', () => {
+    const section = {
+      headingPath: 'Big',
+      content: `Big section ${'y'.repeat(3000)}`,
+      complete: true,
+      chunkIds: ['chunk-big'],
+    };
+    const header = `## Shipping Policy (domain: order, priority: P0)\n`;
+
+    const detailed = buildRagDocumentsDetailed(
+      [
+        {
+          ...chunk,
+          chunkId: 'chunk-big',
+          content: section.content,
+          includedSections: ['Big'],
+          contentSections: [section],
+        },
+      ] as any,
+      null,
+      safeEstimateText(header).tokens + 100,
+    );
+
+    expect(detailed.text).toContain('…[truncated]');
+    expect(detailed.deliveredHits).toEqual([]);
   });
 });

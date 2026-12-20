@@ -198,19 +198,6 @@ export function buildRagDocumentsDetailed(
     (r: any) =>
       `## ${r.title} (domain: ${r.domain}, priority: ${r.priority})\n`,
   );
-  // broad 文档结果已在检索层按 broadBudgetTokens 装配完成；
-  // 语义章节扩选结果也已在检索层按章节预算装配完成。
-  // 两类结果都直通，这里不再二次均分或截断，避免刚补回的整节被切掉。
-  const isPreassembled = (r: any) =>
-    r.resultKind === 'document' || r.preassembled === true;
-  const documentResults = results.filter(isPreassembled);
-  const chunkResults = results.filter((r) => !isPreassembled(r));
-  const documentTokens = documentResults.reduce(
-    (sum, r) => sum + safeEstimateText(r.content ?? '').tokens,
-    0,
-  );
-
-  // 先扣固定开销（版本提示 + 分隔符 + 来源行），剩余预算分给 specific 片段。
   const fixedTokens =
     headers.reduce((sum, header) => sum + safeEstimateText(header).tokens, 0) +
     Math.max(0, results.length - 1) * safeEstimateText(separator).tokens +
@@ -218,30 +205,307 @@ export function buildRagDocumentsDetailed(
       ? safeEstimateText(`${versionNotice}${separator}`).tokens
       : 0);
   const available = Math.max(1, turnBudget - fixedTokens);
-  // 文档结果已占用自己的预算，specific 片段只在剩余空间里分配。
-  const chunkAvailable = Math.max(0, available - documentTokens);
-  const chunkBudgets = distributeChunkBudget(chunkResults, chunkAvailable);
+
+  const items = results.map((r: any, index) => {
+    const sections = assembledSectionsOf(r);
+    return {
+      index,
+      result: r,
+      assembled: sections !== null,
+      fullTokens: safeEstimateText(r.content ?? '').tokens,
+      sections: sections ?? [],
+      prefix: typeof r.contentSectionPrefix === 'string' ? r.contentSectionPrefix : '',
+      separator:
+        typeof r.contentSectionSeparator === 'string'
+          ? r.contentSectionSeparator
+          : '\n\n…\n\n',
+      retrievalOmitted: Array.isArray(r.omittedSections)
+        ? r.omittedSections.filter(
+            (heading: unknown): heading is string =>
+              typeof heading === 'string' && heading.trim().length > 0,
+          )
+        : [],
+    };
+  });
+
+  // 没有已装配文档时完全保留原有 chunk 公平份额分配，避免改变既有路径。
+  if (!items.some((item) => item.assembled)) {
+    const chunkBudgets = distributeChunkBudget(results, available);
+    const deliveredHits: AnswerPlanRetrievalHit[] = [];
+    const blocks = results.map((r: any, index) => {
+      const content = r.content ?? '';
+      const bodyBudget = Math.max(
+        1,
+        Math.min(safeEstimateText(content).tokens, chunkBudgets.get(r) ?? 1),
+      );
+      const truncated = truncateRagTextToTokenBudget(content, bodyBudget);
+      if (!truncated.truncated) deliveredHits.push(toDeliveredHit(r));
+      return `${headers[index]}${truncated.text}`;
+    });
+    return {
+      text: [versionNotice ?? null, ...blocks].filter(Boolean).join(separator),
+      deliveredHits,
+    };
+  }
+
+  // 统一预算：已装配文档（归并 / broad / 章节扩选）与普通 chunk 共用同一份
+  // 剩余预算。主命中优先完整保留，其余按内容长度从小到大完整装入；已装配
+  // 文档装不下整篇时按章节单元整节装入/省略，不再无条件直通，也不做静默
+  // 字符截断（单篇首节都放不下时才按句/表格边界兜底截断并标记）。
+  const plans: Array<ResultBudgetPlan | null> = results.map(() => null);
+  const assignWithBudget = (index: number, budget: number): number => {
+    const item = items[index];
+    if (budget <= 0) {
+      plans[index] = { kind: 'omitted' };
+      return 0;
+    }
+    if (item.fullTokens <= budget) {
+      plans[index] = { kind: 'full' };
+      return item.fullTokens;
+    }
+    if (item.assembled) {
+      const packed = packAssembledSections(item, budget);
+      if (packed.selected.length > 0) {
+        plans[index] = { kind: 'sections', ...packed };
+        return safeEstimateText(packed.text).tokens;
+      }
+      const firstContent = item.sections[0]?.content ?? item.result.content ?? '';
+      const truncated = truncateRagTextToTokenBudget(firstContent, budget);
+      if (truncated.text) {
+        plans[index] = { kind: 'truncated', text: truncated.text, delivered: false };
+        return budget;
+      }
+      plans[index] = { kind: 'omitted' };
+      return 0;
+    }
+    const truncated = truncateRagTextToTokenBudget(
+      item.result.content ?? '',
+      budget,
+    );
+    if (truncated.text || !truncated.truncated) {
+      plans[index] = {
+        kind: 'truncated',
+        text: truncated.text,
+        delivered: !truncated.truncated,
+      };
+      return budget;
+    }
+    plans[index] = { kind: 'omitted' };
+    return 0;
+  };
+
+  let remaining = available;
+  const primary = items[0];
+  if (primary.fullTokens <= remaining) {
+    plans[0] = { kind: 'full' };
+    remaining -= primary.fullTokens;
+    const rest = items
+      .slice(1)
+      .sort((a, b) => a.fullTokens - b.fullTokens || a.index - b.index);
+    for (const item of rest) {
+      if (item.fullTokens <= remaining) {
+        plans[item.index] = { kind: 'full' };
+        remaining -= item.fullTokens;
+        continue;
+      }
+      if (remaining > 0) {
+        assignWithBudget(item.index, remaining);
+      }
+      break;
+    }
+  } else {
+    const sorted = [...items].sort(
+      (a, b) => a.fullTokens - b.fullTokens || a.index - b.index,
+    );
+    let left = sorted.length;
+    for (const item of sorted) {
+      if (remaining <= 0 || left <= 0) break;
+      const share = Math.floor(remaining / left);
+      if (share <= 0) break;
+      const budget = Math.max(1, Math.min(item.fullTokens, share));
+      const consumed = assignWithBudget(item.index, budget);
+      remaining = Math.max(0, remaining - consumed);
+      left -= 1;
+    }
+  }
 
   const deliveredHits: AnswerPlanRetrievalHit[] = [];
-  const blocks = results.map((r: any, index: number) => {
-    const content = r.content ?? '';
-    if (isPreassembled(r)) {
-      // 直通：整节/整表不能在中途被切断。
+  const blocks: string[] = [];
+  for (const item of items) {
+    const plan = plans[item.index];
+    if (!plan || plan.kind === 'omitted') continue;
+    const r = item.result;
+    if (plan.kind === 'full') {
       deliveredHits.push(toDeliveredHit(r));
-      return `${headers[index]}${content}`;
+      blocks.push(`${headers[item.index]}${r.content ?? ''}`);
+      continue;
     }
-    const bodyBudget = Math.max(
-      1,
-      Math.min(safeEstimateText(content).tokens, chunkBudgets.get(r) ?? 1),
-    );
-    const truncated = truncateRagTextToTokenBudget(content, bodyBudget);
-    if (!truncated.truncated) deliveredHits.push(toDeliveredHit(r));
-    return `${headers[index]}${truncated.text}`;
-  });
+    if (plan.kind === 'sections') {
+      const hit = toSectionDeliveredHit(r, plan.selected);
+      if (hit) deliveredHits.push(hit);
+      blocks.push(`${headers[item.index]}${plan.text}`);
+      continue;
+    }
+    if (plan.delivered) deliveredHits.push(toDeliveredHit(r));
+    blocks.push(`${headers[item.index]}${plan.text}`);
+  }
 
   return {
     text: [versionNotice ?? null, ...blocks].filter(Boolean).join(separator),
     deliveredHits,
+  };
+}
+
+interface AssembledSectionUnit {
+  headingPath?: string;
+  content: string;
+  complete?: boolean;
+  chunkIds?: string[];
+}
+
+type ResultBudgetPlan =
+  | { kind: 'full' }
+  | {
+      kind: 'sections';
+      selected: AssembledSectionUnit[];
+      dropped: AssembledSectionUnit[];
+      text: string;
+    }
+  | { kind: 'truncated'; text: string; delivered: boolean }
+  | { kind: 'omitted' };
+
+interface AssembledBudgetItem {
+  index: number;
+  result: any;
+  assembled: boolean;
+  fullTokens: number;
+  sections: AssembledSectionUnit[];
+  prefix: string;
+  separator: string;
+  retrievalOmitted: string[];
+}
+
+/** 取结果的章节单元；旧调用方只带 broad/preassembled 标记时整段视为一个单元。 */
+function assembledSectionsOf(r: any): AssembledSectionUnit[] | null {
+  if (Array.isArray(r.contentSections) && r.contentSections.length > 0) {
+    return r.contentSections.filter(
+      (section: any): section is AssembledSectionUnit =>
+        !!section && typeof section.content === 'string',
+    );
+  }
+  if (r.resultKind === 'document' || r.preassembled === true) {
+    return [
+      {
+        content: r.content ?? '',
+        complete: r.resultKind === 'document',
+        ...(r.includedSections?.length === 1
+          ? { headingPath: r.includedSections[0] }
+          : {}),
+      },
+    ];
+  }
+  return null;
+}
+
+function renderAssembledSections(
+  item: AssembledBudgetItem,
+  selected: AssembledSectionUnit[],
+): string {
+  if (selected.length === 0) return '';
+  const body = selected
+    .map((section) => section.content ?? '')
+    .filter((content) => content.length > 0)
+    .join(item.separator);
+  return item.prefix ? `${item.prefix}${item.separator}${body}` : body;
+}
+
+function renderAssembledWithOmission(
+  item: AssembledBudgetItem,
+  selected: AssembledSectionUnit[],
+  dropped: AssembledSectionUnit[],
+): string {
+  let text = renderAssembledSections(item, selected);
+  const omittedLabels = [
+    ...item.retrievalOmitted,
+    ...dropped
+      .map((section) => section.headingPath?.trim() || '')
+      .filter(Boolean),
+  ];
+  const unnamedDropped = dropped.filter(
+    (section) => !section.headingPath?.trim(),
+  ).length;
+  if (unnamedDropped > 0) omittedLabels.push(`${unnamedDropped} section(s)`);
+  if (omittedLabels.length > 0) {
+    const marker = `[omitted: ${omittedLabels.join('；')}]`;
+    text = text ? `${text}${item.separator}${marker}` : marker;
+  }
+  return text;
+}
+
+/**
+ * 在预算内按章节顺序整节装入（跳过放不下的章节继续尝试后续章节）；
+ * 省略时附 `[omitted: ...]` 标记，且最终正文严格不超过预算。
+ */
+function packAssembledSections(
+  item: AssembledBudgetItem,
+  budget: number,
+): {
+  selected: AssembledSectionUnit[];
+  dropped: AssembledSectionUnit[];
+  text: string;
+} {
+  const selected: AssembledSectionUnit[] = [];
+  for (const section of item.sections) {
+    const candidate = [...selected, section];
+    const text = renderAssembledSections(item, candidate);
+    if (safeEstimateText(text).tokens <= budget) selected.push(section);
+  }
+  const selectedSet = new Set(selected);
+  let dropped = item.sections.filter((section) => !selectedSet.has(section));
+  let text = renderAssembledWithOmission(item, selected, dropped);
+  while (selected.length > 0 && safeEstimateText(text).tokens > budget) {
+    const removed = selected.pop() as AssembledSectionUnit;
+    dropped = [removed, ...dropped];
+    text = renderAssembledWithOmission(item, selected, dropped);
+  }
+  if (selected.length === 0) {
+    return { selected: [], dropped, text: '' };
+  }
+  return { selected, dropped, text };
+}
+
+function toSectionDeliveredHit(
+  r: any,
+  delivered: AssembledSectionUnit[],
+): AnswerPlanRetrievalHit | null {
+  const includedSections = [
+    ...new Set(
+      delivered
+        .filter(
+          (section) =>
+            section.complete &&
+            typeof section.headingPath === 'string' &&
+            section.headingPath.trim().length > 0,
+        )
+        .map((section) => section.headingPath!.trim()),
+    ),
+  ];
+  const chunkIds = [
+    ...new Set(
+      delivered
+        .flatMap((section) => section.chunkIds ?? [])
+        .filter(
+          (id): id is string => typeof id === 'string' && id.length > 0,
+        ),
+    ),
+  ];
+  if (includedSections.length === 0 && chunkIds.length === 0) return null;
+  return {
+    chunkId: '',
+    documentId: r.documentId,
+    resultKind: r.resultKind,
+    ...(includedSections.length > 0 ? { includedSections } : {}),
+    ...(chunkIds.length > 0 ? { chunkIds } : {}),
   };
 }
 

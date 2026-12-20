@@ -420,6 +420,80 @@ describe('RagRetrievalService rerank 开关', () => {
     expect(results[1].score).toBeCloseTo(0.305, 3);
   });
 
+  it('弱变体优势不改写原问句中段排序（r16）', async () => {
+    const { service, aiService } = build();
+    jest
+      .spyOn(service as any, 'vectorSearch')
+      .mockResolvedValue([
+        chunk('refund-policy', 0.14994),
+        chunk('order-troubleshooting', 0.08047),
+        chunk('contact-support', 0.078),
+        chunk('other', 0.04),
+      ]);
+    aiService.rerank.mockImplementation(async (q: string) =>
+      q === '退款多久到账'
+        ? [
+            { index: 0, relevance_score: 0.14994 },
+            { index: 1, relevance_score: 0.08047 },
+            { index: 2, relevance_score: 0.078 },
+            { index: 3, relevance_score: 0.04 },
+          ]
+        : [
+            { index: 0, relevance_score: 0.09 },
+            { index: 1, relevance_score: 0.06 },
+            // 0.08586 仅为原分 0.078 的 1.1 倍，低于 1.2 提升门槛。
+            { index: 2, relevance_score: 0.08586 },
+            { index: 3, relevance_score: 0.03 },
+          ],
+    );
+
+    const { results, debug } = await service.retrieveDetailed('退款多久到账', {
+      topK: 3,
+      queryVariants: ['when will refund arrive'],
+    });
+
+    expect(aiService.rerank).toHaveBeenCalledTimes(2);
+    expect(results.map((r) => r.chunkId)).toEqual([
+      'refund-policy',
+      'order-troubleshooting',
+      'contact-support',
+    ]);
+    expect(results.every((r) => r.rerankSource === 'original')).toBe(true);
+    expect(debug.rerankTimedOut).toBe(false);
+  });
+
+  it('变体分达到原分 1.2 倍时提升并标记来源', async () => {
+    const { service, aiService } = build();
+    jest
+      .spyOn(service as any, 'vectorSearch')
+      .mockResolvedValue([
+        chunk('first', 0.145),
+        chunk('second', 0.08),
+      ]);
+    aiService.rerank.mockImplementation(async (q: string) =>
+      q === '退款多久到账'
+        ? [
+            { index: 0, relevance_score: 0.145 },
+            { index: 1, relevance_score: 0.08 },
+          ]
+        : [
+            { index: 0, relevance_score: 0.18 },
+            { index: 1, relevance_score: 0.08 },
+          ],
+    );
+
+    const { results } = await service.retrieveDetailed('退款多久到账', {
+      topK: 2,
+      queryVariants: ['when will refund arrive'],
+    });
+
+    expect(results.map((r) => r.chunkId)).toEqual(['first', 'second']);
+    expect(results[0].score).toBeCloseTo(0.18, 4);
+    expect(results[0].rerankSource).toBe('variant');
+    expect(results[1].score).toBeCloseTo(0.08, 4);
+    expect(results[1].rerankSource).toBe('original');
+  });
+
   it('原文打分失败时改用变体打分（rz06 降级路径）', async () => {
     const { service, aiService } = build();
     aiService.rerank.mockImplementation(async (q: string) => {
@@ -771,6 +845,14 @@ describe('RagRetrievalService 文档归并', () => {
       'c3',
     ]);
     expect(results[0].includedSections).toEqual(['退款 > 流程']);
+    expect(results[0].contentSections).toEqual([
+      {
+        headingPath: '退款 > 流程',
+        content: sectionContent,
+        complete: true,
+        chunkIds: ['c1', 'c2', 'c3'],
+      },
+    ]);
     expect(debug.groups).toBe(1);
   });
 
@@ -858,6 +940,14 @@ describe('RagRetrievalService 文档归并', () => {
     expect(results[0].matchedChunkIds?.slice().sort()).toEqual(['c1', 'c2']);
     // 仅部分还原的章节不能进入 includedSections，事实计划只按分块承诺。
     expect(results[0].includedSections).toBeUndefined();
+    expect(results[0].contentSections).toEqual([
+      {
+        headingPath: '退款 > 流程',
+        content: `${'A'.repeat(100)}\n…\n${'C'.repeat(20)}`,
+        complete: false,
+        chunkIds: ['c1', 'c2'],
+      },
+    ]);
   });
 
   it('无 sectionId 的历史分块按顺序拼接', async () => {
@@ -2649,6 +2739,19 @@ describe('RagRetrievalService 长文档章节扩展', () => {
     expect(results[0].content).not.toContain('配送范围仅限本地');
     expect(results[0].preassembled).toBe(true);
     expect(results[0].includedSections).toEqual(['订单 > 退款时效']);
+    expect(results[0].contentSections).toEqual([
+      {
+        headingPath: '订单 > 收到错误商品',
+        content: 'content-c1',
+        complete: false,
+        chunkIds: ['c-c1'],
+      },
+      {
+        headingPath: '订单 > 退款时效',
+        content: '### 退款时效\n退货审核 24 小时内完成',
+        complete: true,
+      },
+    ]);
     expect(debug.sectionExpansion).toEqual([
       {
         docId: 'doc-a',
@@ -3383,6 +3486,7 @@ describe('RagRetrievalService 关键词保底入选', () => {
           source: 'keyword',
         },
       ],
+      nearTie: [],
       dropped: 9,
     });
   });
@@ -3409,7 +3513,89 @@ describe('RagRetrievalService 关键词保底入选', () => {
       topK: 3,
       candidates: 13,
       guaranteed: [],
+      nearTie: [],
       dropped: 10,
+    });
+  });
+
+  it('第 k+1 名与第 k 名近似同分 → 近似同分保底入选并记录 selection 调试信息', async () => {
+    const chunks = [
+      chunk('anchor', 0.9, {
+        documentId: 'doc-shipping',
+        docId: 'shipping-policy',
+        title: 'Shipping Policy',
+        keywords: ['shipping', '发货'],
+      }),
+      chunk('second', 0.8),
+      chunk('third', 0.7),
+      chunk('near', 0.6, {
+        documentId: 'doc-troubleshooting',
+        docId: 'order-troubleshooting',
+        title: 'Order Troubleshooting',
+      }),
+      chunk('far', 0.2),
+    ];
+    const { service } = build(chunks, [0.5, 0.4, 0.3, 0.28, 0.1]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      'When will this order be shipped?',
+      { topK: 3 },
+    );
+
+    expect(results.map((r) => r.docId)).toEqual([
+      'shipping-policy',
+      'doc-second',
+      'doc-third',
+      'order-troubleshooting',
+    ]);
+    expect(debug.selection).toEqual({
+      topK: 3,
+      candidates: 5,
+      guaranteed: [],
+      nearTie: [
+        {
+          docId: 'order-troubleshooting',
+          score: 0.28,
+          boundaryScore: 0.3,
+        },
+      ],
+      dropped: 1,
+    });
+  });
+
+  it('第 k+1 名低于近似同分容差 → 不补入', async () => {
+    const chunks = [
+      chunk('anchor', 0.9, {
+        documentId: 'doc-shipping',
+        docId: 'shipping-policy',
+        title: 'Shipping Policy',
+        keywords: ['shipping', '发货'],
+      }),
+      chunk('second', 0.8),
+      chunk('third', 0.7),
+      chunk('far', 0.2, {
+        documentId: 'doc-troubleshooting',
+        docId: 'order-troubleshooting',
+      }),
+    ];
+    const { service } = build(chunks, [0.5, 0.4, 0.3, 0.26]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      'When will this order be shipped?',
+      { topK: 3 },
+    );
+
+    expect(results.map((r) => r.docId)).toEqual([
+      'shipping-policy',
+      'doc-second',
+      'doc-third',
+    ]);
+    expect(debug.selection).toEqual({
+      topK: 3,
+      candidates: 4,
+      guaranteed: [],
+      nearTie: [],
+      dropped: 1,
     });
   });
 
@@ -3462,6 +3648,7 @@ describe('RagRetrievalService 关键词保底入选', () => {
       topK: 3,
       candidates: 0,
       guaranteed: [],
+      nearTie: [],
       dropped: 0,
     });
   });
@@ -3479,5 +3666,6 @@ describe('RagRetrievalService 关键词保底入选', () => {
     expect(results).toHaveLength(3);
     expect(results.map((r) => r.docId)).not.toContain('shipping-policy');
     expect(debug.selection?.guaranteed).toEqual([]);
+    expect(debug.selection?.nearTie).toEqual([]);
   });
 });

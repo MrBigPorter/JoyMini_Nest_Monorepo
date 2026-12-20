@@ -44,6 +44,24 @@ const RRF_K = 60;
 const BROAD_COLLECT_K = 20;
 
 /**
+ * 近似同分容差：第 k+1 名重排分不低于第 k 名分数的 90% 时视为并列，
+ * 在保底名额内补入，避免单次 listwise 重排的微小抖动把正确文档截掉。
+ */
+const SELECTION_NEAR_TIE_RATIO = 0.9;
+
+/**
+ * 变体提升门槛：变体分必须不低于原问句分的 1.2 倍，才允许改写该分块的
+ * 原问句分数与排序。重排分是相对序而非校准概率，1.09 倍这类微弱优势
+ * 不足以证明变体更可信（r16：contact-support 0.0859 仅比
+ * order-troubleshooting 的 0.0805 高 6.7%，却把它挤出前 3）。
+ * 原问句分为 0 或负值、或原问句未返回该分块时视为没有可信原分，直接采用变体。
+ */
+const VARIANT_PROMOTION_MARGIN_RATIO = 1.2;
+
+/** 归并文档内各章节单元拼回正文时使用的分隔符（与历史行为一致）。 */
+const GROUP_SECTION_SEPARATOR = '\n\n…\n\n';
+
+/**
  * 中文停用二元组：只滤掉纯疑问/客套的组合，不按单字过滤，
  * 避免把「问题」「退货」这类有实义的词误杀。
  */
@@ -66,6 +84,20 @@ const CJK_STOP_BIGRAMS = new Set([
 // =============================================================================
 // 检索结果类型
 // =============================================================================
+
+/**
+ * 已装配文档中的一个章节/内容单元。
+ * 上下文装配层按单元整节装入或整节省略，避免把已装配文档当普通 chunk
+ * 在章节或表格中间截断。
+ */
+export interface RetrievedContentSection {
+  headingPath?: string;
+  content: string;
+  /** 整节完整还原时为 true；按字符区间拼接或历史分块为 false，不计入 includedSections。 */
+  complete?: boolean;
+  /** 该单元实际覆盖的命中分块 id，用于部分交付时精确限定事实范围。 */
+  chunkIds?: string[];
+}
 
 /**
  * 检索到的知识片段（chunk 级别，不是整篇文档）。
@@ -107,6 +139,8 @@ export interface RetrievedChunk {
   contentType: string;
   /** 相似度分数（pgvector: 0~1 余弦相似度 / BM25: 0~∞ / 关键字: 0.5 固定值） */
   score: number;
+  /** 最终分数来自原问句还是改写变体（rerank 融合调试用） */
+  rerankSource?: 'original' | 'variant';
   /** RRF 融合分（仅内部降级排序使用；reranker 可用时不参与） */
   rrfScore?: number;
   /**
@@ -135,9 +169,16 @@ export interface RetrievedChunk {
   matchedSectionIds?: string[];
   /**
    * 检索层已按章节预算装配完成（语义章节扩展选中了整节）。
-   * 装配层据此直通，避免把刚补回的整节再次截断。
+   * 仅作装配来源标记；上下文层不再据此无条件直通，而是与所有带
+   * contentSections 的文档走同一预算分配。
    */
   preassembled?: boolean;
+  /** 已装配文档的可整节取舍章节单元（归并、扩选、broad 产出）。 */
+  contentSections?: RetrievedContentSection[];
+  /** 用 contentSections 重新拼接正文时的分隔符（默认 `\n\n…\n\n`）。 */
+  contentSectionSeparator?: string;
+  /** contentSections 前的固定前缀（broad 文档标题）。 */
+  contentSectionPrefix?: string;
 }
 
 /**
@@ -196,12 +237,20 @@ export interface SelectionGuaranteedDebug {
   source: 'keyword' | 'title';
 }
 
-/** 最终入选结果（调试用）：区分 topK 保底与词面保底 */
+/** 近似同分保底入选的单篇文档（调试用） */
+export interface SelectionNearTieDebug {
+  docId: string;
+  score: number;
+  boundaryScore: number;
+}
+
+/** 最终入选结果（调试用）：区分 topK 保底、词面保底与近似同分保底 */
 export interface RetrievalSelectionDebug {
   topK: number;
   /** 门卫接受后的候选文档数 */
   candidates: number;
   guaranteed: SelectionGuaranteedDebug[];
+  nearTie: SelectionNearTieDebug[];
   dropped: number;
 }
 
@@ -925,10 +974,16 @@ export class RagRetrievalService {
         content: assembled.content,
         score: top.score,
         matchedSectionIds,
-        ...(matchedChunkIds.length > 0 ? { matchedChunkIds } : {}),
         ...(assembled.includedSections.length > 0
           ? { includedSections: assembled.includedSections }
           : {}),
+        ...(assembled.sections.length > 0
+          ? {
+              contentSections: assembled.sections,
+              contentSectionSeparator: GROUP_SECTION_SEPARATOR,
+            }
+          : {}),
+        ...(matchedChunkIds.length > 0 ? { matchedChunkIds } : {}),
       });
     }
 
@@ -1069,6 +1124,7 @@ export class RagRetrievalService {
           content: string;
           preassembled?: boolean;
           includedSections?: string[];
+          contentSections?: RetrievedContentSection[];
         }
       >();
       const debugEntries = new Map<string, SectionExpansionDebug>();
@@ -1087,6 +1143,18 @@ export class RagRetrievalService {
         );
         const docHeader = (doc: RetrievedChunk) =>
           `## ${doc.title} (domain: ${doc.domain}, priority: ${doc.priority})\n`;
+        const baseSections = (doc: RetrievedChunk): RetrievedContentSection[] =>
+          doc.contentSections && doc.contentSections.length > 0
+            ? doc.contentSections
+            : [
+                {
+                  content: doc.content ?? '',
+                  complete: false,
+                  ...(doc.matchedChunkIds
+                    ? { chunkIds: doc.matchedChunkIds }
+                    : {}),
+                },
+              ];
         let usedExpansionTokens = 0;
 
         for (const doc of targets) {
@@ -1104,6 +1172,14 @@ export class RagRetrievalService {
             contents.set(doc.documentId, lexical.content);
             patched.set(doc.documentId, {
               content: lexical.content,
+              contentSections: [
+                ...baseSections(doc),
+                ...lexical.appended.map((item) => ({
+                  headingPath: item.headingPath,
+                  content: item.block,
+                  complete: true,
+                })),
+              ],
               includedSections: [
                 ...new Set([
                   ...(doc.includedSections ?? []),
@@ -1194,6 +1270,14 @@ export class RagRetrievalService {
           patched.set(doc.documentId, {
             content: finalContent,
             preassembled: true,
+            contentSections: [
+              ...baseSections(doc),
+              ...sorted.map((item) => ({
+                headingPath: item.headingPath,
+                content: item.block,
+                complete: true,
+              })),
+            ],
             includedSections: [
               ...new Set([
                 ...(doc.includedSections ?? []),
@@ -1218,8 +1302,19 @@ export class RagRetrievalService {
             budgetTokens,
           });
           if (!lexical) continue;
+          const base = doc.contentSections?.length
+            ? doc.contentSections
+            : [{ content: doc.content ?? '', complete: false }];
           patched.set(doc.documentId, {
             content: lexical.content,
+            contentSections: [
+              ...base,
+              ...lexical.appended.map((item) => ({
+                headingPath: item.headingPath,
+                content: item.block,
+                complete: true,
+              })),
+            ],
             includedSections: [
               ...new Set([
                 ...(doc.includedSections ?? []),
@@ -1259,6 +1354,9 @@ export class RagRetrievalService {
                 ...(hit.preassembled ? { preassembled: true } : {}),
                 ...(hit.includedSections && hit.includedSections.length > 0
                   ? { includedSections: hit.includedSections }
+                  : {}),
+                ...(hit.contentSections
+                  ? { contentSections: hit.contentSections }
                   : {}),
               }
             : doc;
@@ -1360,7 +1458,12 @@ export class RagRetrievalService {
     }>;
     tokens: string[];
     budgetTokens: number;
-  }): { content: string; included: string[]; omitted: string[] } | null {
+  }): {
+    content: string;
+    included: string[];
+    omitted: string[];
+    appended: Array<{ headingPath: string; block: string }>;
+  } | null {
     const { doc, sections, tokens, budgetTokens } = input;
     if (sections.length === 0) return null;
     const matched = new Set(doc.matchedSectionIds ?? []);
@@ -1387,6 +1490,7 @@ export class RagRetrievalService {
     const included: string[] = [];
     const omitted: string[] = [];
     const parts: string[] = [];
+    const appended: Array<{ headingPath: string; block: string }> = [];
     for (const { section } of ranked) {
       const heading = section.headingPath || section.title;
       const sectionTokens =
@@ -1397,16 +1501,19 @@ export class RagRetrievalService {
       }
       remaining -= sectionTokens;
       included.push(heading);
-      parts.push(
-        `### ${heading.replace(/^(.+?)\s*>\s*/, '')}\n${section.content}`,
-      );
+      const block = `### ${heading.replace(/^(.+?)\s*>\s*/, '')}\n${section.content}`;
+      parts.push(block);
+      appended.push({ headingPath: heading, block });
     }
     if (included.length === 0) return null;
 
     return {
-      content: [doc.content, parts.join('\n\n…\n\n')].join('\n\n…\n\n'),
+      content: [doc.content, parts.join(GROUP_SECTION_SEPARATOR)].join(
+        GROUP_SECTION_SEPARATOR,
+      ),
       included,
       omitted,
+      appended,
     };
   }
 
@@ -1536,7 +1643,7 @@ export class RagRetrievalService {
   }
 
   /**
-   * 最终入选：topK 保底 + 关键词/标题命中的词面保底。
+   * 最终入选：topK 保底 + 关键词/标题命中的词面保底 + 近似同分保底。
    *
    * 仅在门卫接受且 rerank 成功时启用保底：门卫整体拒绝时仍返回空结果，
    * 不绕过拒答语义；关闭开关时完全回到旧的 slice(0, topK) 行为。
@@ -1553,6 +1660,7 @@ export class RagRetrievalService {
     const selected = postGate.slice(0, topK);
     const selectedIds = new Set(selected.map((doc) => doc.documentId));
     const guaranteed: SelectionGuaranteedDebug[] = [];
+    const nearTie: SelectionNearTieDebug[] = [];
     const extraDocs: RetrievedChunk[] = [];
 
     const enabled =
@@ -1641,6 +1749,38 @@ export class RagRetrievalService {
           });
         }
       }
+
+      // 重排分数是相对序而非校准概率：第 k 名与紧随其后的候补分差很小时，
+      // 硬切 topK 会因单次 listwise 排序抖动丢掉正确文档。词面保底已占满
+      // 名额时不重复补；两者共享开关与 maxExtra 上限。
+      if (extraDocs.length < maxExtra && postGate.length > topK) {
+        const boundaryScore = postGate[topK - 1]?.score;
+        if (typeof boundaryScore === 'number' && boundaryScore > 0) {
+          const minNearTieScore = boundaryScore * SELECTION_NEAR_TIE_RATIO;
+          for (const doc of postGate.slice(topK)) {
+            if (extraDocs.length >= maxExtra) break;
+            if (
+              typeof doc.score !== 'number' ||
+              doc.score <= 0 ||
+              doc.score < minNearTieScore
+            ) {
+              continue;
+            }
+            if (
+              selectedIds.has(doc.documentId) ||
+              extraDocs.some((extra) => extra.documentId === doc.documentId)
+            ) {
+              continue;
+            }
+            extraDocs.push(doc);
+            nearTie.push({
+              docId: doc.docId,
+              score: doc.score,
+              boundaryScore,
+            });
+          }
+        }
+      }
     }
 
     const results = [...selected, ...extraDocs];
@@ -1650,6 +1790,7 @@ export class RagRetrievalService {
         topK,
         candidates: postGate.length,
         guaranteed,
+        nearTie,
         dropped: Math.max(0, postGate.length - results.length),
       },
     };
@@ -1665,8 +1806,13 @@ export class RagRetrievalService {
   private assembleGroupContent(
     ordered: RetrievedChunk[],
     sections: Map<string, { content: string; headingPath?: string }>,
-  ): { content: string; includedSections: string[] } {
+  ): {
+    content: string;
+    includedSections: string[];
+    sections: RetrievedContentSection[];
+  } {
     const parts: string[] = [];
+    const contentSections: RetrievedContentSection[] = [];
     const emittedSections = new Set<string>();
     const includedSections: string[] = [];
     const byRelevance = [...ordered].sort(
@@ -1687,15 +1833,37 @@ export class RagRetrievalService {
         const restored = this.restoreSection(section.content, sectionChunks);
         parts.push(restored.content);
         const headingPath = section.headingPath ?? chunk.headingPath;
-        if (restored.full && headingPath && !includedSections.includes(headingPath)) {
+        if (
+          restored.full &&
+          headingPath &&
+          !includedSections.includes(headingPath)
+        ) {
           includedSections.push(headingPath);
         }
+        contentSections.push({
+          ...(headingPath ? { headingPath } : {}),
+          content: restored.content,
+          complete: restored.full,
+          chunkIds: sectionChunks
+            .map((c) => c.chunkId)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0),
+        });
         continue;
       }
       parts.push(chunk.content);
+      contentSections.push({
+        ...(chunk.headingPath ? { headingPath: chunk.headingPath } : {}),
+        content: chunk.content,
+        complete: false,
+        ...(chunk.chunkId ? { chunkIds: [chunk.chunkId] } : {}),
+      });
     }
 
-    return { content: parts.join('\n\n…\n\n'), includedSections };
+    return {
+      content: parts.join(GROUP_SECTION_SEPARATOR),
+      includedSections,
+      sections: contentSections,
+    };
   }
 
   /**
@@ -2515,34 +2683,94 @@ export class RagRetrievalService {
       };
     }
 
-    // 每个问法都返回 { index, relevance_score }，index 指向同一份 documents：
-    // 同一 chunk 取任一问法下的最高分，再统一排序。
-    const scoreByIndex = new Map<number, number>();
+    // 每个问法都返回 { index, relevance_score }，index 指向同一份 documents。
+    // 原问句排序为主：变体只有在原分不可用、或相对原分有明确优势时才可
+    // 提升/改写该分块；差异不显著的变体高分不参与排序，避免单次 listwise
+    // 抖动改写原问句已排定的中段顺序（r16）。
+    const originalScores = new Map<number, number>();
+    if (originalSucceeded) {
+      for (const item of originalResults) {
+        if (item.index < 0 || item.index >= chunks.length) continue;
+        originalScores.set(item.index, item.relevance_score ?? 0);
+      }
+    }
+    const variantScores = new Map<number, number>();
     for (const outcome of succeeded) {
+      if (outcome === originalOutcome) continue;
       for (const item of outcome.results ?? []) {
         if (item.index < 0 || item.index >= chunks.length) continue;
-        const previous = scoreByIndex.get(item.index);
-        if (previous === undefined || item.relevance_score > previous) {
-          scoreByIndex.set(item.index, item.relevance_score);
+        const score = item.relevance_score ?? 0;
+        const previous = variantScores.get(item.index);
+        if (previous === undefined || score > previous) {
+          variantScores.set(item.index, score);
         }
       }
     }
 
-    const reranked = Array.from(scoreByIndex.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([index, score]) => ({
-        ...chunks[index],
-        score, // 用 reranker 分数覆盖原始分数
-      }));
+    // 候选顺序：先按原问句返回顺序，再追加变体独有的索引，保证同分时
+    // 排序稳定且可复现。
+    const indexOrder: number[] = [];
+    const seenIndexes = new Set<number>();
+    for (const outcome of [originalOutcome, ...outcomes.slice(1)]) {
+      for (const item of outcome.results ?? []) {
+        if (item.index < 0 || item.index >= chunks.length) continue;
+        if (seenIndexes.has(item.index)) continue;
+        seenIndexes.add(item.index);
+        indexOrder.push(item.index);
+      }
+    }
+
+    let variantPromoted = 0;
+    const fused = indexOrder
+      .map((index) => {
+        const originalScore = originalScores.get(index);
+        const variantScore = variantScores.get(index);
+        let score = originalScore ?? -Infinity;
+        let source: 'original' | 'variant' = 'original';
+        if (
+          variantScore !== undefined &&
+          (originalScore === undefined ||
+            this.shouldPromoteWithVariant(originalScore, variantScore))
+        ) {
+          score = variantScore;
+          source = 'variant';
+          variantPromoted += 1;
+        }
+        return { index, score, source };
+      })
+      .filter((entry) => Number.isFinite(entry.score))
+      .sort((a, b) => b.score - a.score);
+
+    const reranked = fused.map(({ index, score, source }) => ({
+      ...chunks[index],
+      score, // 用 reranker 分数覆盖原始分数
+      rerankSource: source,
+    }));
 
     this.logger.log(
       `[rerank] Reranker re-ranked ${chunks.length} chunks → ${reranked.length} candidates ` +
         `(top score: ${reranked[0]?.score.toFixed(4) ?? 'N/A'}` +
         `, selection: ${selection}` +
-        `${queries.length > 1 ? `, queries: ${outcomes.length}` : ''})`,
+        `${queries.length > 1 ? `, queries: ${outcomes.length}` : ''}` +
+        `, variantPromoted: ${variantPromoted})`,
     );
 
     return { results: reranked, used: true, timedOut: anyTimeout };
+  }
+
+  /**
+   * 变体是否足以改写原问句对某分块的打分。
+   * 原分不可用/非正时直接接受变体；否则要求达到明确优势倍数。
+   */
+  private shouldPromoteWithVariant(
+    originalScore: number,
+    variantScore: number,
+  ): boolean {
+    if (!Number.isFinite(variantScore)) return false;
+    if (!Number.isFinite(originalScore)) return true;
+    if (variantScore <= originalScore) return false;
+    if (originalScore <= 0) return true;
+    return variantScore >= originalScore * VARIANT_PROMOTION_MARGIN_RATIO;
   }
 
   /** 重排超时：默认 1800ms，超时回退 RRF 顺序。 */
@@ -3350,6 +3578,13 @@ export class RagRetrievalService {
       resultKind: 'document',
       includedSections: included.map((section) => section.headingPath),
       omittedSections: omitted,
+      contentSectionPrefix: `## ${documentTitle}`,
+      contentSectionSeparator: '\n\n',
+      contentSections: included.map((section) => ({
+        headingPath: section.headingPath,
+        content: `### ${section.headingPath.replace(/^(.+?)\s*>\s*/, '')}\n${section.content}`,
+        complete: true,
+      })),
     };
   }
 
