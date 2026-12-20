@@ -86,6 +86,7 @@ import {
 } from './orchestrator-utils/confirm-utils';
 import { decideMultiIntentWithLLM } from './orchestrator-utils/multi-intent-decider';
 import {
+  generateKnowledgeAnswer,
   handleGeneralChat,
   handleRagQuery,
   retrieveKnowledge,
@@ -249,29 +250,30 @@ const MAX_ITERATIONS_NOTICE: { zh: string; en: string } = {
  * @param ragRetrievalService - RAG 检索服务（可选）
  * @param promptResolver - Prompt 运行时合并服务（可选，向后兼容）
  */
-export const createOrchestratorNode =
-  (
-    llmConfig: LlmProviderConfig,
-    registry: ToolRegistryService,
-    ragRetrievalService?: RagRetrievalService,
-    promptResolver?: PromptResolverService,
-    /**
-     * 跨版本告知：返回该用户需要被提醒的话（没有则 null）。
-     * 只有 RAG 分支会用；拿不到（Redis 故障）就当没有。
-     */
-    getKbVersionNotice?: (userId: string) => Promise<string | null>,
-    /** 查询改写（中文 → 英文）；不传则只用原问句检索 */
-    queryRewriteService?: QueryRewriteService,
-    /** 运行时必答事实计划；仅当答案事实契约开关开启时传入 handleRagQuery */
-    answerPlanService?: AnswerPlanService,
-    /** 覆盖闸门；仅当答案事实契约开关开启且本轮有计划时生效 */
-    coverageGateService?: CoverageGateService,
-    /** 候选事实问题相关性筛选器；仅当答案事实契约开关开启时注入 */
-    answerPlanRelevanceFilter?: AnswerPlanRelevanceFilter,
-    /** 用于语义注入命中落 AiSecurityEvent（失败不阻断回答） */
-    prismaService?: PrismaService,
-  ) =>
-  async (state: typeof AgentState.State): Promise<OrchestratorStateUpdate> => {
+export const createOrchestratorNode = (
+  llmConfig: LlmProviderConfig,
+  registry: ToolRegistryService,
+  ragRetrievalService?: RagRetrievalService,
+  promptResolver?: PromptResolverService,
+  /**
+   * 跨版本告知：返回该用户需要被提醒的话（没有则 null）。
+   * 只有 RAG 分支会用；拿不到（Redis 故障）就当没有。
+   */
+  getKbVersionNotice?: (userId: string) => Promise<string | null>,
+  /** 查询改写（中文 → 英文）；不传则只用原问句检索 */
+  queryRewriteService?: QueryRewriteService,
+  /** 运行时必答事实计划；仅当答案事实契约开关开启时传入 handleRagQuery */
+  answerPlanService?: AnswerPlanService,
+  /** 覆盖闸门；仅当答案事实契约开关开启且本轮有计划时生效 */
+  coverageGateService?: CoverageGateService,
+  /** 候选事实问题相关性筛选器；仅当答案事实契约开关开启时注入 */
+  answerPlanRelevanceFilter?: AnswerPlanRelevanceFilter,
+  /** 用于语义注入命中落 AiSecurityEvent（失败不阻断回答） */
+  prismaService?: PrismaService,
+) => {
+  const runOrchestratorNode = async (
+    state: typeof AgentState.State,
+  ): Promise<OrchestratorStateUpdate> => {
     // 意图决策耗时从这里开始算（#89 FR-3：进入节点 → 决策完成）
     const nodeStartedAt = Date.now();
     const logger = new Logger('Orchestrator');
@@ -1484,6 +1486,7 @@ export const createOrchestratorNode =
     const forcedKnowledgeAvailable = (prefetchedRag?.length ?? 0) > 0;
     // 拒绝话术 / Agent 报错 = 没有可用事实 → KB 替换；有工具事实 → 只追加。
     const noUsableFacts = shouldUseKnowledgeFallback(agentOutputs);
+    const keepAgentOutputs = forcedKnowledgeAvailable && !noUsableFacts;
     const legacyKnowledgeFallback =
       !!ragRetrievalService && ragSources.length === 0 && noUsableFacts;
 
@@ -1494,54 +1497,76 @@ export const createOrchestratorNode =
       (forcedKnowledgeAvailable || legacyKnowledgeFallback)
     ) {
       try {
-        const ragResult = await handleRagQuery(
-          state,
-          llmConfig,
-          ragRetrievalService,
-          null,
-          {
-            queryRewriteService,
-            prefetchedResults: prefetchedRag ?? undefined,
-            ...answerScopeServices,
-          },
-          nextContextState,
-        );
-        const lastMessage = ragResult.messages?.[ragResult.messages.length - 1];
-        const ragContent =
-          typeof lastMessage?.content === 'string' ? lastMessage.content : '';
-        // 覆盖闸门 fail-closed：即使没有可引用来源，也要把转人工信号带出去。
-        if (ragResult.transferToHuman) {
-          hasTransferRequest = true;
-          directTransferReason =
-            ragResult.transferReason || 'coverage_gate_degraded';
-          answerPlanMeta = ragResult.answerPlan ?? answerPlanMeta;
-        }
-        if ((ragResult.ragSources?.length ?? 0) > 0 && ragContent) {
-          // 工具事实 + 知识依据同时进入合成，替换会丢掉余额/订单等事实
-          const keepAgentOutputs = forcedKnowledgeAvailable && !noUsableFacts;
-          finalOutputs = keepAgentOutputs
-            ? [...agentOutputs, { label: 'rag', content: ragContent }]
-            : // 拒绝话术 / Agent 报错 → 没有可用事实，KB 答案替换
-              [{ label: 'rag', content: ragContent }];
-          // Agent 说「我做不了，转人工」只是因为它没有答案；KB 已经给出
-          // 可用回答时，这个转人工标记必须一起撤销，否则服务端会用离线
-          // 留言话术把刚生成的答案覆盖掉（r15/r67 的端到端失败就是这条）。
-          if (!keepAgentOutputs) {
-            hasTransferRequest = false;
-            directTransferReason = '';
+        const knowledgeOptions = {
+          queryRewriteService,
+          prefetchedResults: prefetchedRag ?? undefined,
+          ...answerScopeServices,
+        };
+        if (keepAgentOutputs) {
+          // 补充知识：工具事实已可回答，KB 草稿发布失败只撤下补充内容，
+          // 不把整轮升级为转人工，保留降级元数据供 trace 观测。
+          const knowledge = await generateKnowledgeAnswer(
+            state,
+            llmConfig,
+            ragRetrievalService,
+            null,
+            knowledgeOptions,
+            nextContextState,
+          );
+          answerPlanMeta = knowledge.answerPlan ?? answerPlanMeta;
+          if (knowledge.answer !== null && knowledge.ragSources.length > 0) {
+            finalOutputs = [
+              ...agentOutputs,
+              { label: 'rag', content: knowledge.answer },
+            ];
+            ragSources = knowledge.ragSources;
+            logger.log(
+              `[orchestrator] knowledge forced retrieval used: sources=${ragSources.length}`,
+            );
+          } else if (knowledge.failClosedReason) {
+            logger.warn(
+              `[orchestrator] knowledge supplement withheld: reason=${knowledge.failClosedReason}`,
+            );
           }
-          ragSources = ragResult.ragSources ?? [];
-          answerPlanMeta = ragResult.answerPlan ?? answerPlanMeta;
+        } else {
+          const ragResult = await handleRagQuery(
+            state,
+            llmConfig,
+            ragRetrievalService,
+            null,
+            knowledgeOptions,
+            nextContextState,
+          );
+          const lastMessage =
+            ragResult.messages?.[ragResult.messages.length - 1];
+          const ragContent =
+            typeof lastMessage?.content === 'string' ? lastMessage.content : '';
+          // 覆盖闸门 fail-closed：即使没有可引用来源，也要把转人工信号带出去。
           if (ragResult.transferToHuman) {
             hasTransferRequest = true;
             directTransferReason =
               ragResult.transferReason || 'coverage_gate_degraded';
+            answerPlanMeta = ragResult.answerPlan ?? answerPlanMeta;
           }
-          logger.log(
-            `[orchestrator] knowledge ${
-              forcedKnowledgeAvailable ? 'forced retrieval' : 'fallback'
-            } used: sources=${ragSources.length}`,
-          );
+          if ((ragResult.ragSources?.length ?? 0) > 0 && ragContent) {
+            // 拒绝话术 / Agent 报错 → 没有可用事实，KB 答案替换
+            finalOutputs = [{ label: 'rag', content: ragContent }];
+            // Agent 说「我做不了，转人工」只是因为它没有答案；KB 已经给出
+            // 可用回答时，这个转人工标记必须一起撤销，否则服务端会用离线
+            // 留言话术把刚生成的答案覆盖掉（r15/r67 的端到端失败就是这条）。
+            hasTransferRequest = false;
+            directTransferReason = '';
+            ragSources = ragResult.ragSources ?? [];
+            answerPlanMeta = ragResult.answerPlan ?? answerPlanMeta;
+            if (ragResult.transferToHuman) {
+              hasTransferRequest = true;
+              directTransferReason =
+                ragResult.transferReason || 'coverage_gate_degraded';
+            }
+            logger.log(
+              `[orchestrator] knowledge fallback used: sources=${ragSources.length}`,
+            );
+          }
         }
       } catch (err: any) {
         logger.warn(
@@ -1644,3 +1669,15 @@ export const createOrchestratorNode =
 
     return orchestratorResult;
   };
+
+  return async (
+    state: typeof AgentState.State,
+  ): Promise<OrchestratorStateUpdate> => {
+    const update = await runOrchestratorNode(state);
+    return {
+      transferToHuman: false,
+      transferReason: '',
+      ...update,
+    };
+  };
+};

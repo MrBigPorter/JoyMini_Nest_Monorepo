@@ -730,18 +730,26 @@ export async function retrieveKnowledge(
   });
 }
 
-export async function handleRagQuery(
+export interface KnowledgeAnswerResult {
+  answer: string | null;
+  ragSources: RagCitation[];
+  answerPlan: AnswerPlanTurnMetadata | null;
+  failClosedReason: string | null;
+  promptName: 'rag' | 'rag-fallback';
+}
+
+/**
+ * 生成知识库回答，只负责「这次草稿能不能发布」，不决定整轮是否转人工。
+ * 主知识回答出口与编排层补充知识共用，避免补充失败被误升级为整轮转人工。
+ */
+export async function generateKnowledgeAnswer(
   state: typeof AgentState.State,
   llmConfig: LlmProviderConfig,
   ragRetrievalService: RagRetrievalService,
-  /**
-   * 跨版本告知（可选）：上一轮用的是旧版政策时，提醒模型以本次为准。
-   * 放在文档块最前面，模型会把它当作本次检索的上下文提示。
-   */
   versionNotice?: string | null,
   options?: RagQueryOptions,
   contextState: ConversationContextState | undefined = state.contextState,
-): Promise<OrchestratorStateUpdate> {
+): Promise<KnowledgeAnswerResult> {
   const logger = new Logger('Orchestrator');
   const userInput = extractUserInput(state);
   const results =
@@ -776,20 +784,11 @@ export async function handleRagQuery(
       memory: joinContextSegments(fallbackContext.segments),
     });
     return {
-      messages: [...state.messages, new AIMessage(result)],
-      previousIntent: state.intent,
-      labels: [],
-      pendingConfirm: null,
+      answer: result,
       ragSources: [],
-      promptBinding: {
-        name: 'rag-fallback',
-        version: null,
-        source: 'code',
-        agent: 'rag',
-      },
-      promptBindings: [],
-      maxIterationsReached: false,
       answerPlan: null,
+      failClosedReason: null,
+      promptName: 'rag-fallback',
     };
   }
   const prepared = prepareRagContext(
@@ -832,7 +831,7 @@ export async function handleRagQuery(
 
   let finalContent = draft;
   let answerPlanMetadata: AnswerPlanTurnMetadata | null = null;
-  let failClosedTransferReason: string | null = null;
+  let failClosedReason: string | null = null;
 
   // 覆盖闸门：仅当有计划且注入了闸门时运行；未注入时行为与旧链路完全一致。
   if (plan && options?.coverageGateService) {
@@ -863,34 +862,66 @@ export async function handleRagQuery(
       // passed 时 finalAnswer 与草稿逐字一致；repaired 时发布补写后的受约束答案。
       finalContent = outcome.finalAnswer;
     } else {
-      // fail-closed：不发布草稿，走既有转人工兜底话术；元数据保留真实降级原因。
-      failClosedTransferReason =
+      // fail-closed：不发布草稿；是否转人工由调用方按回答依据分型决定。
+      failClosedReason =
         outcome.gateStatus === 'degraded_missing_facts'
           ? 'coverage_gate_missing_facts'
           : `coverage_gate_${outcome.degradedReason ?? 'degraded'}`;
-      finalContent = handoffReply('no_evidence', userInput);
     }
   }
 
+  return {
+    answer: failClosedReason ? null : finalContent,
+    ragSources: failClosedReason ? [] : toRagCitations(results),
+    answerPlan: answerPlanMetadata,
+    failClosedReason,
+    promptName: 'rag',
+  };
+}
+
+export async function handleRagQuery(
+  state: typeof AgentState.State,
+  llmConfig: LlmProviderConfig,
+  ragRetrievalService: RagRetrievalService,
+  /**
+   * 跨版本告知（可选）：上一轮用的是旧版政策时，提醒模型以本次为准。
+   * 放在文档块最前面，模型会把它当作本次检索的上下文提示。
+   */
+  versionNotice?: string | null,
+  options?: RagQueryOptions,
+  contextState: ConversationContextState | undefined = state.contextState,
+): Promise<OrchestratorStateUpdate> {
+  const userInput = extractUserInput(state);
+  const generated = await generateKnowledgeAnswer(
+    state,
+    llmConfig,
+    ragRetrievalService,
+    versionNotice,
+    options,
+    contextState,
+  );
+  const finalContent = generated.failClosedReason
+    ? handoffReply('no_evidence', userInput)
+    : (generated.answer ?? '');
   const base: OrchestratorStateUpdate = {
     messages: [...state.messages, new AIMessage(finalContent)],
     previousIntent: state.intent,
     labels: [],
     pendingConfirm: null,
-    ragSources: failClosedTransferReason ? [] : toRagCitations(results),
+    ragSources: generated.ragSources,
     promptBinding: {
-      name: 'rag',
+      name: generated.promptName,
       version: null,
       source: 'code',
       agent: 'rag',
     },
     promptBindings: [],
     maxIterationsReached: false,
-    answerPlan: answerPlanMetadata,
+    answerPlan: generated.answerPlan,
   };
-  if (failClosedTransferReason) {
+  if (generated.failClosedReason) {
     base.transferToHuman = true;
-    base.transferReason = failClosedTransferReason;
+    base.transferReason = generated.failClosedReason;
   }
   return base;
 }

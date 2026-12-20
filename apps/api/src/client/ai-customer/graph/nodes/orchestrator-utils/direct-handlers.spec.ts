@@ -1,6 +1,7 @@
 import { HumanMessage } from '@langchain/core/messages';
 import {
   buildGeneralChatContext,
+  generateKnowledgeAnswer,
   handleGeneralChat,
   handleRagQuery,
   prepareRagContext,
@@ -542,6 +543,52 @@ describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
     expect(timeoutResult.answerPlan?.degradedReason).not.toBe(
       missingResult.answerPlan?.degradedReason,
     );
+  });
+
+  it('核心生成函数 fail-closed 不发布草稿，也不携带转人工副作用', async () => {
+    const missingGate = new CoverageGateService({} as any, {
+      runModel: jest.fn(async () =>
+        JSON.stringify({
+          verdicts: [
+            { factId: 'f-refund-fee', status: 'not_covered' },
+            { factId: 'f-refund-time', status: 'covered' },
+          ],
+        }),
+      ),
+      runRepair: jest.fn(async ({ draftAnswer }: any) => draftAnswer),
+    });
+    const ragService = { retrieve: jest.fn(async () => [chunk]) };
+
+    const result = await generateKnowledgeAnswer(
+      state(),
+      {} as any,
+      ragService as any,
+      null,
+      {
+        prefetchedResults: [chunk],
+        answerPlan: plan,
+        coverageGateService: missingGate,
+      },
+    );
+
+    expect(result).toEqual({
+      answer: null,
+      ragSources: [],
+      answerPlan: {
+        planId: 'plan-1',
+        knowledgeVersionId: 'kv-1',
+        factIds: ['f-refund-fee', 'f-refund-time'],
+        gateStatus: 'degraded_missing_facts',
+        missingFactIds: ['f-refund-fee'],
+        repairAttempts: 1,
+        degradedReason: 'missing_facts',
+        checkerVersion: 'coverage-check-v1',
+      },
+      failClosedReason: 'coverage_gate_missing_facts',
+      promptName: 'rag',
+    });
+    expect(result).not.toHaveProperty('transferToHuman');
+    expect(result).not.toHaveProperty('transferReason');
   });
 });
 
