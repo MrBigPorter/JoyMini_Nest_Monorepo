@@ -1,6 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { EvalVariableMappingService } from './eval-variable-mapping.service';
-import { BUILTIN_JUDGE_INPUT_MAPPING } from '@api/admin/rag/variable-mapping.definitions';
+import {
+  BUILTIN_JUDGE_INPUT_MAPPING,
+  BUILTIN_JUDGE_INPUT_MAPPING_V8,
+} from '@api/admin/rag/variable-mapping.definitions';
 
 /**
  * 变量映射服务单测：
@@ -141,6 +144,35 @@ describe('EvalVariableMappingService', () => {
     expect(mapping.activeVersionId).toEqual(expect.any(String));
     const version = [...fake.versions.values()][0];
     expect(version.mapping).toEqual(BUILTIN_JUDGE_INPUT_MAPPING);
+  });
+
+  it('内置 judge-input-v8 幂等预置并保留 specVersion 与 REQUIRED_FACTS', async () => {
+    const service = build();
+
+    const first = await service.ensureBuiltin(
+      'judge-input-v8',
+      BUILTIN_JUDGE_INPUT_MAPPING_V8,
+    );
+    const second = await service.ensureBuiltin(
+      'judge-input-v8',
+      BUILTIN_JUDGE_INPUT_MAPPING_V8,
+    );
+
+    expect(first.created).toBe(true);
+    expect(second.created).toBe(false);
+    expect(fake.versions.size).toBe(1);
+    const version = [...fake.versions.values()][0];
+    expect(version.mapping).toEqual(BUILTIN_JUDGE_INPUT_MAPPING_V8);
+    expect(version.mapping.specVersion).toBe('v8');
+    expect(
+      version.mapping.variables.map((v: any) => v.templateVariable),
+    ).toEqual([
+      'QUESTION',
+      'ANSWER',
+      'REQUIRED_FACTS',
+      'REFERENCE_SOURCES',
+      'CITED_SOURCES',
+    ]);
   });
 
   it('并发执行内置种子只产生一份映射与版本', async () => {

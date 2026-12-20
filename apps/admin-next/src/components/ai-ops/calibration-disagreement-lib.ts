@@ -16,7 +16,7 @@ const EXTRA_VERDICT_LABELS: Record<string, string> = {
   abstain: '看不懂',
 };
 
-const PASSING_VERDICTS = new Set(['solved', 'correct']);
+const PASSING_VERDICTS = new Set(['solved', 'correct', 'complete']);
 
 export function verdictLabel(verdict: string): string {
   return (

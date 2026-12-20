@@ -7,6 +7,8 @@ import { RagIndexReconcileService } from './rag-index-reconcile.service';
 import { PrismaModule } from '@api/common/prisma/prisma.module';
 import { AiModule } from '@api/common/ai/ai.module';
 import { KbVersionService } from '@api/client/ai-customer/knowledge/kb-version.service';
+import { KnowledgeFactExtractor } from './knowledge-fact.extractor';
+import { KnowledgeFactService } from './knowledge-fact.service';
 
 /**
  * RagEmbeddingQueueModule — 知识库文档 Chunk 向量化队列模块
@@ -59,7 +61,14 @@ import { KbVersionService } from '@api/client/ai-customer/knowledge/kb-version.s
     // 由本模块统一提供并导出，避免 RagModule ↔ queue module 循环依赖。
     RagIndexReconcileService,
     KbVersionService,
+    KnowledgeFactExtractor,
+    KnowledgeFactService,
   ],
-  exports: [BullModule, KbVersionService, RagIndexReconcileService],
+  exports: [
+    BullModule,
+    KbVersionService,
+    RagIndexReconcileService,
+    KnowledgeFactService,
+  ],
 })
 export class RagEmbeddingQueueModule {}

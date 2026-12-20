@@ -14,9 +14,17 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import {
+  EXTERNAL_ANSWER_VERDICTS,
+  type ExternalAnswerVerdict,
+} from '@api/common/ai/correctness-verdict';
 import { EVAL_CASE_LIMITS } from './eval-input.validators';
 
-export const ANSWER_VERDICTS = ['correct', 'incorrect', 'judge_error'] as const;
+/**
+ * 外部评测结果兼容词表（入口即归一）：内部 complete 在这里写作 correct。
+ * 业务代码不要直接比较字符串，统一用 correctness-verdict 里的判定函数。
+ */
+export const ANSWER_VERDICTS = EXTERNAL_ANSWER_VERDICTS;
 export const GROUNDING_KINDS = [
   'kb',
   'tool',
@@ -31,6 +39,10 @@ export const JUDGE_ERROR_KINDS = [
   'network',
   'output_format',
   'policy',
+  /**
+   * v6：正确性判官需要的 golden 证据无法解析；算判官失败，不计准确率分母。
+   */
+  'evidence_unavailable',
   /**
    * 以下两类不是「判官失败」，而是「这条用例不参与答案准确性」：
    * - harness：harness 自己没跑完（断线/超时/配额）
@@ -52,6 +64,7 @@ export const JUDGE_FAILURE_KINDS = [
   'network',
   'output_format',
   'policy',
+  'evidence_unavailable',
 ] as const;
 
 /** 判官尝试的三种结局：拿到判定 / 有输出但解析不出 / 调用本身失败。 */
@@ -61,7 +74,7 @@ export const JUDGE_ATTEMPT_OUTCOMES = [
   'call_error',
 ] as const;
 
-export type AnswerVerdict = (typeof ANSWER_VERDICTS)[number];
+export type AnswerVerdict = ExternalAnswerVerdict;
 export type GroundingKind = (typeof GROUNDING_KINDS)[number];
 export type JudgeErrorKind = (typeof JUDGE_ERROR_KINDS)[number];
 export type JudgeAttemptOutcome = (typeof JUDGE_ATTEMPT_OUTCOMES)[number];
@@ -91,6 +104,10 @@ export class ExternalEvalCaseSnapshotDto {
   @IsString()
   @MaxLength(8)
   lang?: string;
+
+  /** 结构化必答事实（CASE_REQUIRED_FACTS_V1）；随运行快照保存用于参照指纹。 */
+  @IsOptional()
+  requiredFacts?: unknown;
 }
 
 export class CreateExternalRunDto {
@@ -124,6 +141,12 @@ export class CreateExternalRunDto {
   @IsString()
   @MaxLength(32)
   judgeSpecVersion!: string;
+
+  /** 正确性提示词版本（可选；缺省按内置配对表从 judgeSpecVersion 派生） */
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  judgePromptVersion?: string;
 
   /** 指标定义版本 */
   @IsString()
@@ -230,6 +253,79 @@ export class ExternalJudgeAttemptDto {
   @IsString()
   @MaxLength(64)
   judgeInputHash?: string;
+
+  /** correctness-v4：incomplete 时缺失的契约必答事实 factId。 */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(128, { each: true })
+  missingFactIds?: string[];
+
+  /** correctness-v4：reference_gap 时无知识库出处的必答事实 factId。 */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(128, { each: true })
+  gapFactIds?: string[];
+
+  /** correctness-v5：未被回答覆盖的 supporting 事实 factId（仅诊断，不影响 verdict）。 */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(128, { each: true })
+  omittedSupportingFactIds?: string[];
+}
+
+/** 外部运行回传的检索证据：只存归因元数据，不存正文。 */
+export class ExternalRetrievalEvidenceChunkDto {
+  @IsString()
+  @MaxLength(64)
+  chunkId!: string;
+
+  @IsString()
+  @MaxLength(64)
+  documentId!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  title?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  domain?: string;
+
+  @IsNumber()
+  score!: number;
+}
+
+export class ExternalRetrievalEvidenceDto {
+  @IsBoolean()
+  attempted!: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  skipReason?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  timedOut?: boolean;
+
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  hitCount!: number;
+
+  @IsArray()
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => ExternalRetrievalEvidenceChunkDto)
+  chunks!: ExternalRetrievalEvidenceChunkDto[];
 }
 
 export class ExternalEvalResultDto {
@@ -312,6 +408,15 @@ export class ExternalEvalResultDto {
   @IsInt()
   @Min(0)
   latencyMs?: number;
+
+  /**
+   * 本轮回答的检索证据（来源列表/是否检索），供知识质量有效性采集。
+   * 旧客户端不传即不落库；没有证据的用例不进入有效性分母。
+   */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ExternalRetrievalEvidenceDto)
+  retrievalEvidence?: ExternalRetrievalEvidenceDto;
 }
 
 export class IngestExternalResultsDto {

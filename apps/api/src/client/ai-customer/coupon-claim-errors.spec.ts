@@ -92,3 +92,15 @@ describe('describeClaimRejection', () => {
     ).toContain('不可领取');
   });
 });
+
+describe('describeClaimRejection · perUserLimit=-1 不限领', () => {
+  it('已领多张也不判为达到上限', () => {
+    const msg = describeClaimRejection({
+      coupon: { ...active, perUserLimit: -1 },
+      claimedCount: 5,
+      now,
+    });
+    expect(msg).not.toContain('领取上限');
+    expect(msg).toContain('不可领取');
+  });
+});

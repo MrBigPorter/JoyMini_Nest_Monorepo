@@ -11,8 +11,7 @@ const CLAIM_ERROR_MESSAGES: Record<string, string> = {
   'This coupon has expired': '这张券已过期，无法领取。',
   'This coupon is not yet valid': '这张券还没有开始，暂时不能领取。',
   'Coupon has no valid period': '这张券没有有效期限，无法领取。',
-  'You have reached the maximum claim limit':
-    '你已达到这张券的领取上限。',
+  'You have reached the maximum claim limit': '你已达到这张券的领取上限。',
   'This coupon has been fully claimed': '这张券已经被领完了。',
   'Coupon is not available or inactive': '这张券已下架或不可领取。',
 };
@@ -39,9 +38,7 @@ export interface ClaimRejectionInput {
 }
 
 /** 守卫拒绝发卡时，按可确认的真实原因返回用户可读提示。 */
-export function describeClaimRejection(
-  input: ClaimRejectionInput,
-): string {
+export function describeClaimRejection(input: ClaimRejectionInput): string {
   const { coupon, claimedCount, now = new Date() } = input;
   if (!coupon || coupon.status !== 1) {
     return '这张券已下架或不可领取。';
@@ -68,7 +65,9 @@ export function describeClaimRejection(
     return '这张券已经被领完了。';
   }
 
-  if (claimedCount >= (coupon.perUserLimit ?? 1)) {
+  // perUserLimit = -1（或任意负数）表示不限领；只有 >= 0 时才判为达到上限
+  const perUserLimit = coupon.perUserLimit ?? 1;
+  if (perUserLimit >= 0 && claimedCount >= perUserLimit) {
     return '你已达到这张券的领取上限。';
   }
 

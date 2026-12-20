@@ -40,4 +40,31 @@ describe('JudgeRagDto expectedAnswer', () => {
 
     expect(errors).toEqual([]);
   });
+
+  it('v6 证据字段：chunkId 与 citedChunkIds 通过校验', async () => {
+    const dto = plainToInstance(JudgeRagDto, {
+      question: 'q',
+      answer: 'a',
+      expectedAnswer: 'expected',
+      expectedDocIds: ['golden'],
+      citedChunkIds: ['c1', 'doc:doc-1'],
+      sources: [{ docId: 'refund', chunkId: 'g1', content: 'c' }],
+    });
+
+    const errors = await validate(dto);
+
+    expect(errors).toEqual([]);
+  });
+
+  it('citedChunkIds 最多 20 条', async () => {
+    const dto = plainToInstance(JudgeRagDto, {
+      question: 'q',
+      answer: 'a',
+      citedChunkIds: Array.from({ length: 21 }, (_, i) => `c${i}`),
+    });
+
+    const errors = await validate(dto);
+
+    expect(errors.map((error) => error.property)).toContain('citedChunkIds');
+  });
 });

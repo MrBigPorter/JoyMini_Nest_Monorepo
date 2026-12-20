@@ -1409,13 +1409,41 @@ export interface AiFeedbackItem {
   traceId?: string | null;
   transferReason?: string | null;
   handlerId?: string | null;
+  /** 会话流量分类；旧后端没有该字段时按未知处理 */
+  trafficKind?: 'real' | 'sim' | 'acceptance';
   createdAt: string;
+}
+
+export type AiTrafficScope = 'business' | 'acceptance' | 'all';
+
+export interface AiTrafficCounts {
+  real: number;
+  sim: number;
+  acceptance: number;
+}
+
+export interface AiAnalysisScopeCounts {
+  trafficScope: AiTrafficScope;
+  included: {
+    events: number;
+    traces: number;
+    conversations: number;
+    byTraffic: AiTrafficCounts;
+  };
+  excluded: {
+    events: number;
+    draftsFiltered: number;
+    traces: number;
+    conversations: number;
+    byTraffic: AiTrafficCounts;
+  };
 }
 
 export interface AiProblemEventRow {
   id: string;
   occurredAt: string;
   windowStart: string;
+  trafficScope: AiTrafficScope;
   type: string;
   severity: number;
   confidence: number;
@@ -1430,6 +1458,7 @@ export interface AiProblemEventRow {
 export interface AiMetricWindowRow {
   id: string;
   windowStart: string;
+  trafficScope: AiTrafficScope;
   metric: string;
   dimension: string;
   dimensionValue: string;
@@ -1443,6 +1472,7 @@ export interface AiMetricWindowRow {
 export interface AiAnalysisMetricExclusion {
   acceptance: {
     events: number;
+    draftsFiltered?: number;
     traces: number;
     conversations: number;
   };
@@ -1451,6 +1481,7 @@ export interface AiAnalysisMetricExclusion {
 
 export interface AiProblemClusterRow {
   id: string;
+  trafficScope: AiTrafficScope;
   signature: string;
   representativeText: string;
   count: number;
@@ -1489,6 +1520,7 @@ export interface AiAnalysisRunRow {
   jobType: string;
   windowStart: string;
   windowEnd: string;
+  trafficScope: AiTrafficScope;
   status: string;
   startedAt: string;
   finishedAt?: string | null;
@@ -1647,6 +1679,8 @@ export interface AiFeedbackSummary {
   pending: number;
   /** 系统信号数；旧后端没有该字段时前端按 0 处理。 */
   signals?: number;
+  /** 本汇总使用的流量口径；旧后端没有该字段时按业务口径处理 */
+  traffic?: 'business' | 'real' | 'sim' | 'acceptance' | 'all';
   byFailureKind: Array<{ failureKind: string | null; count: number }>;
   byResolution: Array<{ resolution: string | null; count: number }>;
   /** 分诊状态计数；旧后端没有该字段时按未采集处理 */
@@ -1662,6 +1696,8 @@ export interface QueryAiFeedbackParams {
   resolution?: string;
   /** TODO = 需要人判断；SIGNAL = 系统信号；不传 = 全部 */
   queue?: 'TODO' | 'SIGNAL';
+  /** 流量口径；后端缺省 business（排除验收流量） */
+  traffic?: 'business' | 'real' | 'sim' | 'acceptance' | 'all';
   from?: string;
   to?: string;
   page?: number;
@@ -2823,6 +2859,8 @@ export interface EvalCase {
   expected?: string | Record<string, any> | null;
   /** 预期答案一等字段（correctness 判官的参考） */
   expectedAnswer?: string | null;
+  /** 结构化必答事实（CASE_REQUIRED_FACTS_V1）；判分范围只取 factId */
+  requiredFacts?: unknown;
   metadata?: Record<string, any> | null;
   sourceFeedbackId?: string | null;
   source?: string | null;
@@ -2843,6 +2881,7 @@ export interface EvalCaseInput {
   expect?: Record<string, any>;
   expected?: string | Record<string, any>;
   expectedAnswer?: string;
+  requiredFacts?: unknown;
   metadata?: Record<string, any>;
   sourceFeedbackId?: string;
   source?: string;
@@ -3013,6 +3052,7 @@ export interface EvalCaseVersion {
   tags: string[] | null;
   expected: string | Record<string, any> | null;
   expectedAnswer: string | null;
+  requiredFacts?: unknown;
   metadata: Record<string, any> | null;
   validFrom: string;
   validTo: string | null;
@@ -3449,8 +3489,15 @@ export interface EvalRun {
     verdict: string | null;
     /** 任务成功率分数；EXTERNAL run 为 null */
     score: number | null;
-    /** 答案准确性（correct | incorrect | judge_error） */
-    answerVerdict?: 'correct' | 'incorrect' | 'judge_error' | null;
+    /** 答案准确性（correct/complete | incomplete | incorrect | reference_gap | judge_error） */
+    answerVerdict?:
+      | 'correct'
+      | 'complete'
+      | 'incomplete'
+      | 'incorrect'
+      | 'reference_gap'
+      | 'judge_error'
+      | null;
     answerScore?: number | null;
     grounding?: string | null;
     judgeErrorKind?: string | null;

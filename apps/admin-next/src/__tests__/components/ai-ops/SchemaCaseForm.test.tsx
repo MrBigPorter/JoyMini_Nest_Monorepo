@@ -222,4 +222,267 @@ describe('SchemaCaseForm', () => {
     const input = screen.getByLabelText('外部键（可选）');
     expect(input).toBeTruthy();
   });
+
+  it('schema 未声明 requiredFacts 时仍渲染并编辑契约 v2 事实，保留 expectedAnswer', () => {
+    const onChangeSpy = vi.fn();
+    function FactsHarness() {
+      const [value, setValue] = useState<Record<string, any>>({
+        question: 'ok',
+        expectedAnswer: '参考答案',
+        requiredFacts: [
+          {
+            factId: 'fact-1',
+            factText: '原事实',
+            essentiality: 'must_have',
+            sourceRefs: [
+              {
+                documentVersionId: 'dv-1',
+                docKey: 'doc-1',
+                chunkId: 'chunk-1',
+                sectionPath: '退款政策 > 到账时间',
+              },
+            ],
+          },
+        ],
+      });
+      return (
+        <SchemaCaseForm
+          schema={schema}
+          value={value}
+          onChange={(next) => {
+            onChangeSpy(next);
+            setValue(next);
+          }}
+        />
+      );
+    }
+    render(<FactsHarness />);
+
+    expect(
+      screen.getByTestId('required-facts-contract-hint').textContent,
+    ).toContain('must_have');
+    expect((screen.getByLabelText('事实等级') as HTMLSelectElement).value).toBe(
+      'must_have',
+    );
+    expect((screen.getByLabelText('事实 ID') as HTMLInputElement).value).toBe(
+      'fact-1',
+    );
+    expect((screen.getByLabelText('事实文本') as HTMLInputElement).value).toBe(
+      '原事实',
+    );
+    expect(
+      (screen.getByLabelText('文档版本 ID') as HTMLInputElement).value,
+    ).toBe('dv-1');
+    expect((screen.getByLabelText('文档 Key') as HTMLInputElement).value).toBe(
+      'doc-1',
+    );
+    expect((screen.getByLabelText('分块 ID') as HTMLInputElement).value).toBe(
+      'chunk-1',
+    );
+    expect((screen.getByLabelText('章节路径') as HTMLInputElement).value).toBe(
+      '退款政策 > 到账时间',
+    );
+
+    fireEvent.change(screen.getByLabelText('事实文本'), {
+      target: { value: '新事实' },
+    });
+    const next = onChangeSpy.mock.calls.at(-1)?.[0];
+    expect(next.expectedAnswer).toBe('参考答案');
+    expect(next.requiredFacts).toEqual([
+      {
+        factId: 'fact-1',
+        factText: '新事实',
+        essentiality: 'must_have',
+        sourceRefs: [
+          {
+            documentVersionId: 'dv-1',
+            docKey: 'doc-1',
+            chunkId: 'chunk-1',
+            sectionPath: '退款政策 > 到账时间',
+          },
+        ],
+      },
+    ]);
+
+    fireEvent.change(screen.getByLabelText('事实等级'), {
+      target: { value: 'supporting' },
+    });
+    expect(
+      onChangeSpy.mock.calls.at(-1)?.[0].requiredFacts[0].essentiality,
+    ).toBe('supporting');
+  });
+
+  it('表单校验 must_have 精确来源与至少一条 must_have 并展示字段级错误', () => {
+    const onSubmit = vi.fn();
+    function ValidationHarness() {
+      const [value, setValue] = useState<Record<string, any>>({
+        question: 'ok',
+        requiredFacts: [
+          {
+            factId: 'fact-1',
+            factText: '退款 1-3 个工作日',
+            essentiality: 'must_have',
+            sourceRefs: [{ docKey: 'doc-1' }],
+          },
+        ],
+      });
+      return (
+        <SchemaCaseForm
+          schema={schema}
+          value={value}
+          onChange={setValue}
+          onSubmit={onSubmit}
+          submitLabel="保存新用例"
+        />
+      );
+    }
+    render(<ValidationHarness />);
+
+    expect(screen.getByText(/must_have 事实至少需要一条同时包含/)).toBeTruthy();
+    expect(
+      screen.getByText(/来源引用（requiredFacts\[0\]\.sourceRefs）/),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '保存新用例' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('事实等级'), {
+      target: { value: 'supporting' },
+    });
+    expect(
+      screen.getByText('至少需要一条 essentiality=must_have 的事实'),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('事实等级'), {
+      target: { value: 'must_have' },
+    });
+
+    fireEvent.change(screen.getByLabelText('文档版本 ID'), {
+      target: { value: 'dv-1' },
+    });
+    expect(
+      screen.getByText(/精确来源必须同时填写 documentVersionId/),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('分块 ID'), {
+      target: { value: 'chunk-1' },
+    });
+    fireEvent.change(screen.getByLabelText('章节路径'), {
+      target: { value: '退款政策 > 到账时间' },
+    });
+    expect(screen.queryByTestId('case-validation-errors')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存新用例' }));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requiredFacts: [
+          {
+            factId: 'fact-1',
+            factText: '退款 1-3 个工作日',
+            essentiality: 'must_have',
+            sourceRefs: [
+              {
+                docKey: 'doc-1',
+                documentVersionId: 'dv-1',
+                chunkId: 'chunk-1',
+                sectionPath: '退款政策 > 到账时间',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+  });
+
+  it('legacy_v1 用例只读展示，显式逐条确认迁移且不自动填入 must_have', () => {
+    const onSubmit = vi.fn();
+    function LegacyHarness() {
+      const [value, setValue] = useState<Record<string, any>>({
+        question: 'ok',
+        requiredFacts: [
+          {
+            factId: 'fact-legacy',
+            factText: '历史事实',
+            sourceRefs: [{ docKey: 'doc-legacy' }],
+          },
+        ],
+      });
+      return (
+        <SchemaCaseForm
+          schema={schema}
+          value={value}
+          onChange={setValue}
+          onSubmit={onSubmit}
+          submitLabel="保存迁移"
+        />
+      );
+    }
+    render(<LegacyHarness />);
+
+    const readonly = screen.getByTestId('legacy-required-facts-readonly');
+    expect(readonly.textContent).toContain('历史契约 v1');
+    expect(readonly.textContent).toContain('fact-legacy');
+    expect(readonly.textContent).toContain('docKey=doc-legacy');
+    expect(readonly.textContent).toContain('documentVersionId=—');
+    expect(screen.queryByLabelText('事实文本')).toBeNull();
+    expect(screen.queryByLabelText('事实等级')).toBeNull();
+    expect(screen.queryByRole('button', { name: '保存迁移' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '开始逐条确认迁移' }));
+    expect((screen.getByLabelText('事实等级') as HTMLSelectElement).value).toBe(
+      '',
+    );
+    expect(
+      screen.getByTestId('legacy-migration-confirm').textContent,
+    ).toContain('不会自动填入 must_have');
+
+    fireEvent.change(screen.getByLabelText('事实文本'), {
+      target: { value: '迁移后事实' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存迁移' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/请逐条确认第 1 条事实的等级与来源后再保存迁移/),
+    ).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('事实等级'), {
+      target: { value: 'supporting' },
+    });
+    expect(
+      screen.getByText('至少需要一条 essentiality=must_have 的事实'),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('事实等级'), {
+      target: { value: 'must_have' },
+    });
+    expect(screen.getByText(/must_have 事实至少需要一条同时包含/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('文档版本 ID'), {
+      target: { value: 'dv-1' },
+    });
+    fireEvent.change(screen.getByLabelText('分块 ID'), {
+      target: { value: 'chunk-1' },
+    });
+    fireEvent.change(screen.getByLabelText('章节路径'), {
+      target: { value: '退款政策 > 到账时间' },
+    });
+    fireEvent.click(screen.getByLabelText('确认第 1 条事实等级与来源'));
+    fireEvent.click(screen.getByRole('button', { name: '保存迁移' }));
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requiredFacts: [
+          {
+            factId: 'fact-legacy',
+            factText: '迁移后事实',
+            essentiality: 'must_have',
+            sourceRefs: [
+              {
+                docKey: 'doc-legacy',
+                documentVersionId: 'dv-1',
+                chunkId: 'chunk-1',
+                sectionPath: '退款政策 > 到账时间',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+  });
 });

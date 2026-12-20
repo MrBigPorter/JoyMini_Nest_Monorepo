@@ -6,15 +6,19 @@ import { createLLM } from '@api/client/ai-customer/graph/llm-factory';
 import { CorpusFingerprintModule } from '@api/common/knowledge/corpus-fingerprint.module';
 import { RedisLockModule } from '@api/common/redis/redis-lock.module';
 import { OperationLogModule } from '../operation-log/operation-log.module';
+import { RagModule } from '@api/admin/rag/rag.module';
+import { RagService } from '@api/admin/rag/rag.service';
 import { AiEvalController } from './ai-eval.controller';
 import { EvalReportsController } from './eval-reports.controller';
 import { AnnotationQueueController } from './annotation-queue.controller';
 import { AnnotationQueueService } from './annotation-queue.service';
 import { EvalReportsService } from './eval-reports.service';
 import { AiEvalJudgeService } from './ai-eval-judge.service';
+import { AiEvalUserSimulatorService } from './ai-eval-user-simulator.service';
 import {
   AI_EVAL_LIVE_AI,
   AiEvalDatasetService,
+  EVAL_JUDGE_EVIDENCE_RAG,
 } from './ai-eval-dataset.service';
 import { AI_EVAL_QUEUE } from './ai-eval.queue';
 import { AiEvalProcessor } from './ai-eval.processor';
@@ -37,7 +41,10 @@ import { EvalScoreService } from './eval-score.service';
 import { EvalDatasetVersionService } from './eval-dataset-version.service';
 import { EvalVariableMappingService } from './eval-variable-mapping.service';
 import { EvalRuleDispatchService } from './eval-rule-dispatch.service';
-import { EvalJudgeInvoker, EVAL_JUDGE_MODEL_FACTORY } from './eval-judge-invoker';
+import {
+  EvalJudgeInvoker,
+  EVAL_JUDGE_MODEL_FACTORY,
+} from './eval-judge-invoker';
 import { EvalAssignmentJudgeService } from './eval-assignment-judge.service';
 
 @Module({
@@ -47,6 +54,7 @@ import { EvalAssignmentJudgeService } from './eval-assignment-judge.service';
     CorpusFingerprintModule,
     RedisLockModule,
     OperationLogModule,
+    RagModule,
     BullModule.registerQueue({ name: AI_EVAL_QUEUE }),
   ],
   controllers: [
@@ -58,6 +66,7 @@ import { EvalAssignmentJudgeService } from './eval-assignment-judge.service';
   exports: [AiEvalDatasetService],
   providers: [
     AiEvalJudgeService,
+    AiEvalUserSimulatorService,
     AiEvalDatasetService,
     EvalReportsService,
     AnnotationQueueService,
@@ -90,6 +99,11 @@ import { EvalAssignmentJudgeService } from './eval-assignment-judge.service';
       provide: AI_EVAL_LIVE_AI,
       useFactory: (aiCustomer: AiCustomerService) => aiCustomer,
       inject: [AiCustomerService],
+    },
+    {
+      provide: EVAL_JUDGE_EVIDENCE_RAG,
+      useFactory: (rag: RagService) => rag,
+      inject: [RagService],
     },
   ],
 })

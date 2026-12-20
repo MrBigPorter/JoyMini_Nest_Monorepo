@@ -9,13 +9,30 @@ import {
 import {
   BUILTIN_JUDGE_INPUT_MAPPING,
   BUILTIN_JUDGE_INPUT_MAPPING_KEY,
+  BUILTIN_JUDGE_INPUT_MAPPING_V6,
+  BUILTIN_JUDGE_INPUT_MAPPING_V6_KEY,
+  BUILTIN_JUDGE_INPUT_MAPPING_V7,
+  BUILTIN_JUDGE_INPUT_MAPPING_V7_KEY,
+  BUILTIN_JUDGE_INPUT_MAPPING_V8,
+  BUILTIN_JUDGE_INPUT_MAPPING_V8_KEY,
+  BUILTIN_JUDGE_INPUT_MAPPING_V9,
+  BUILTIN_JUDGE_INPUT_MAPPING_V9_KEY,
 } from '@api/admin/rag/variable-mapping.definitions';
 import { EvalVariableMappingService } from './eval-variable-mapping.service';
+
+export interface SeedVersionDrift {
+  key: string;
+  version: number;
+  expectedHash: string;
+  actualHash: string;
+}
 
 export interface SeedReport {
   evaluators: number;
   createdVersions: number;
   reusedVersions: number;
+  /** 库中已有内置版本内容与代码常量不一致；按不可变契约只报告、不覆盖。 */
+  driftedVersions: SeedVersionDrift[];
 }
 
 /**
@@ -23,8 +40,9 @@ export interface SeedReport {
  *
  * 设计要点：
  * - 按 `(key, version)` 幂等：重复执行、多实例并发都不产生重复实体或版本。
- * - 版本内容不可变：已存在的版本不覆盖；若库中 prompt hash 与当前常量不一致，
- *   只记 WARN（说明有人改过文本却没升版本）。
+ * - 版本内容不可变：已存在的版本永远不覆盖（包括启动与修复入口）；
+ *   若库中 prompt hash 与当前常量不一致，只记 WARN 并在报告里列出漂移，
+ *   由开发者按新版本号追加内容，不原地修改历史版本。
  * - 启动时执行，失败只记 ERROR，不阻塞应用；管理端修复入口可手动重试。
  */
 @Injectable()
@@ -53,15 +71,38 @@ export class EvalConfigSeedService implements OnApplicationBootstrap {
     }
   }
 
-  /** 幂等写入内置判官输入变量映射 `judge-input-v5`。 */
+  /** 幂等写入内置判官输入变量映射 `judge-input-v5` / `v6` / `v7` / `v8` / `v9`。 */
   async seedBuiltinVariableMapping(
     options: { activate?: boolean } = {},
   ): Promise<{ created: boolean }> {
-    return this.variableMappingService.ensureBuiltin(
+    const v5 = await this.variableMappingService.ensureBuiltin(
       BUILTIN_JUDGE_INPUT_MAPPING_KEY,
       BUILTIN_JUDGE_INPUT_MAPPING,
       options,
     );
+    const v6 = await this.variableMappingService.ensureBuiltin(
+      BUILTIN_JUDGE_INPUT_MAPPING_V6_KEY,
+      BUILTIN_JUDGE_INPUT_MAPPING_V6,
+      options,
+    );
+    const v7 = await this.variableMappingService.ensureBuiltin(
+      BUILTIN_JUDGE_INPUT_MAPPING_V7_KEY,
+      BUILTIN_JUDGE_INPUT_MAPPING_V7,
+      options,
+    );
+    const v8 = await this.variableMappingService.ensureBuiltin(
+      BUILTIN_JUDGE_INPUT_MAPPING_V8_KEY,
+      BUILTIN_JUDGE_INPUT_MAPPING_V8,
+      options,
+    );
+    const v9 = await this.variableMappingService.ensureBuiltin(
+      BUILTIN_JUDGE_INPUT_MAPPING_V9_KEY,
+      BUILTIN_JUDGE_INPUT_MAPPING_V9,
+      options,
+    );
+    return {
+      created: v5.created || v6.created || v7.created || v8.created || v9.created,
+    };
   }
 
   /** 幂等写入全部内置判官，返回本次实际新建的版本数。 */
@@ -70,35 +111,52 @@ export class EvalConfigSeedService implements OnApplicationBootstrap {
   ): Promise<SeedReport> {
     let createdVersions = 0;
     let reusedVersions = 0;
-
+    const driftedVersions: SeedVersionDrift[] = [];
+    const groups = new Map<string, BuiltinEvaluatorDefinition[]>();
     for (const definition of BUILTIN_EVALUATORS) {
-      const { evaluator, created: createdEvaluator } =
-        await this.ensureEvaluator(definition);
-      const { version, created } = await this.ensureVersion(
-        evaluator.id,
-        definition,
-      );
-      createdVersions += created ? 1 : 0;
-      reusedVersions += created ? 0 : 1;
+      const list = groups.get(definition.key) ?? [];
+      list.push(definition);
+      groups.set(definition.key, list);
+    }
 
-      // 新建的判官必须激活（否则空库首次种子后没有可用版本）；
-      // 已存在但被停用的判官只在修复入口显式 activate 时恢复——
-      // 停用是运营动作，不能让每次重启把它悄悄改回来。
+    for (const definitions of groups.values()) {
+      // 同一 key 的多个内置版本必须成组处理：空库首次预置应激活最新版本，
+      // 但已有 evaluator 的库不能静默改写它当前的激活指针。
+      const { evaluator, created: createdEvaluator } =
+        await this.ensureEvaluator(definitions[0]);
+      let defaultVersionId: string | null = null;
+      let defaultVersion = -1;
+      for (const definition of definitions) {
+        const { version, created, drift } = await this.ensureVersion(
+          evaluator.id,
+          definition,
+        );
+        createdVersions += created ? 1 : 0;
+        reusedVersions += created ? 0 : 1;
+        if (drift) driftedVersions.push(drift);
+        if (definition.version > defaultVersion) {
+          defaultVersion = definition.version;
+          defaultVersionId = version.id;
+        }
+      }
+
+      if (!defaultVersionId) continue;
       const shouldActivate =
-        evaluator.activeVersionId !== version.id &&
-        (createdEvaluator || options.activate === true);
-      if (shouldActivate) {
+        options.activate === true ||
+        (createdEvaluator && evaluator.activeVersionId === null);
+      if (shouldActivate && evaluator.activeVersionId !== defaultVersionId) {
         await this.prisma.evalEvaluator.update({
           where: { id: evaluator.id },
-          data: { activeVersionId: version.id },
+          data: { activeVersionId: defaultVersionId },
         });
       }
     }
 
     return {
-      evaluators: BUILTIN_EVALUATORS.length,
+      evaluators: groups.size,
       createdVersions,
       reusedVersions,
+      driftedVersions,
     };
   }
 
@@ -140,10 +198,17 @@ export class EvalConfigSeedService implements OnApplicationBootstrap {
     });
     if (existing) {
       if (existing.promptHash !== definition.promptHash) {
+        const drift: SeedVersionDrift = {
+          key: definition.key,
+          version: definition.version,
+          expectedHash: definition.promptHash,
+          actualHash: existing.promptHash,
+        };
         this.logger.warn(
           `内置判官 ${definition.key} v${definition.version} 的 promptHash 与代码常量不一致：` +
-            '内容不可原地修改，请新增版本而不是改文本',
+            '按不可变契约不覆盖已有版本；请提升版本号追加新版本，而非修改旧文本',
         );
+        return { version: existing, created: false, drift };
       }
       return { version: existing, created: false };
     }

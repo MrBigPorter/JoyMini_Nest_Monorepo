@@ -44,6 +44,10 @@ export class ImportEvalCaseDto {
   @MaxLength(EVAL_CASE_LIMITS.expectedAnswer)
   expectedAnswer?: string;
 
+  /** 结构化必答事实（CASE_REQUIRED_FACTS_V1）；服务层字段级结构化校验。 */
+  @IsOptional()
+  requiredFacts?: unknown;
+
   @IsOptional()
   @IsObject()
   metadata?: Record<string, any>;
@@ -63,7 +67,6 @@ export class ImportEvalCasesDto {
   @Type(() => ImportEvalCaseDto)
   cases!: ImportEvalCaseDto[];
 }
-
 
 /** POST /datasets/:id/precheck：只读预校验，不写库也不写审计。 */
 export class PrecheckEvalDatasetDto {

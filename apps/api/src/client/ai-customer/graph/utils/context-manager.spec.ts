@@ -1,13 +1,13 @@
 import {
+  computeRagPlanTokenBudget,
+  estimateRagBasePromptTokens,
+  estimateRagNonTurnTokens,
   estimateTokens,
   formatContextSummary,
   groupMessages,
   trimContextToBudget,
 } from './context-manager';
-import {
-  MAX_INJECTED_SLOT_CHARS,
-  MAX_INJECTED_SLOT_KEYS,
-} from './slot-schema';
+import { MAX_INJECTED_SLOT_CHARS, MAX_INJECTED_SLOT_KEYS } from './slot-schema';
 
 const human = (content: string) => ({ type: 'human', content });
 const ai = (content: string, toolCalls?: any[]) => ({
@@ -183,9 +183,7 @@ describe('context-manager · 结构化摘要', () => {
       corrections: [],
       unresolved: [],
     });
-    const line = summary
-      .split('\n')
-      .find((item) => item.startsWith('slots '));
+    const line = summary.split('\n').find((item) => item.startsWith('slots '));
     const payload = JSON.parse(line!.slice(line!.indexOf('{')));
 
     expect(Object.keys(payload)).toHaveLength(MAX_INJECTED_SLOT_KEYS);
@@ -205,9 +203,7 @@ describe('context-manager · 结构化摘要', () => {
       corrections: [],
       unresolved: [],
     });
-    const line = summary
-      .split('\n')
-      .find((item) => item.startsWith('slots '))!;
+    const line = summary.split('\n').find((item) => item.startsWith('slots '))!;
     const payload = JSON.parse(line.slice(line.indexOf('{')));
 
     expect(line.length).toBeLessThanOrEqual(
@@ -233,5 +229,60 @@ describe('context-manager · 结构化摘要', () => {
     expect(summary).toContain('第一行 第二行');
     expect(summary).not.toContain(`紫${zeroWidth}色`);
     expect(summary).not.toContain('第一行\n第二行');
+  });
+});
+
+describe('context-manager · RAG 必答计划 token 预算', () => {
+  it('必答计划优先使用文档与计划共享预算，不再先扣固定 minDocs', () => {
+    const result = computeRagPlanTokenBudget({
+      basePromptTokens: 1_400,
+      nonTurnTokens: 300,
+    });
+
+    expect(result.effectiveInputBudget).toBe(4_600);
+    expect(result).not.toHaveProperty('minDocsTokens');
+    expect(result.availableForDocsAndPlan).toBe(2_900);
+    expect(result.planTokenBudget).toBe(2_900);
+  });
+
+  it('nonTurn 越大计划预算越小，且不会小于 0', () => {
+    const small = computeRagPlanTokenBudget({
+      basePromptTokens: 1_000,
+      nonTurnTokens: 100,
+    });
+    const large = computeRagPlanTokenBudget({
+      basePromptTokens: 1_000,
+      nonTurnTokens: 800,
+    });
+    const exhausted = computeRagPlanTokenBudget({
+      basePromptTokens: 4_000,
+      nonTurnTokens: 1_000,
+    });
+
+    expect(small.planTokenBudget).toBe(3_500);
+    expect(large.planTokenBudget).toBe(2_800);
+    expect(large.planTokenBudget).toBeLessThan(small.planTokenBudget);
+    expect(exhausted.planTokenBudget).toBe(0);
+  });
+
+  it('nonTurn 估算按 memory/summary 段上限封顶', () => {
+    const tokens = estimateRagNonTurnTokens({
+      taskContent: '',
+      memoryContent: 'x'.repeat(30_000),
+      summaryContent: 'y'.repeat(30_000),
+    });
+
+    // memory 1600 + summary 500 封顶，不会因超长记忆把预算吃光（task 空串估算 8）。
+    expect(tokens).toBe(2_108);
+  });
+
+  it('base prompt 估算包含无计划 RAG 系统提示与用户问题', () => {
+    const short = estimateRagBasePromptTokens('退款多久到账？');
+    const long = estimateRagBasePromptTokens(
+      `退款多久到账？${'补充说明'.repeat(200)}`,
+    );
+
+    expect(short).toBeGreaterThan(1_000);
+    expect(long).toBeGreaterThan(short);
   });
 });

@@ -845,6 +845,9 @@ model Coupon {
 }
 
 /// 用户优惠券实例表 (用户手里的券)
+/// 每人限领由数据库触发器 user_coupons_per_user_limit_guard 兜底（迁移 20261220120000）：
+/// 领券/兑换写入时锁券模板行后计数，超过 coupons.per_user_limit 拒绝；perUserLimit 允许 >1/-1，
+/// 因此不建 (userId, couponId) 唯一约束。
 model UserCoupon {
   id             String    @id @default(cuid()) @map("user_coupon_id") @db.VarChar(32)
   createdAt      DateTime  @default(now()) @map("created_at")
@@ -967,6 +970,9 @@ model WithdrawOrder {
   channelCode       String?   @map("channel_code") @db.VarChar(50)
   user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  // 注意：迁移 20261219150000_withdraw_single_active_order 维护部分唯一索引
+  // withdraw_orders_one_active_per_user_idx（user_id WHERE withdraw_status IN (1,2,3)）。
+  // Prisma schema 无法声明部分唯一索引，禁止在后续 schema/migration 中删除。
   @@index([userId])
   @@index([withdrawNo])
   @@index([withdrawStatus])
@@ -2072,6 +2078,14 @@ model KnowledgeDocument {
   qualityFlags          String?                    @map("quality_flags") @db.VarChar(200)
   /// 解析质量四项检查明细快照；null=未采集（旧数据），页面显示「未采集」而非 0
   parseChecks           Json?                      @map("parse_checks")
+  /// 人工复核时间；null=未复核。复核绑定 version，正文更新后自动失效
+  qualityReviewedAt     DateTime?                  @map("quality_reviewed_at")
+  /// 复核人（管理员 id）
+  qualityReviewedBy     String?                    @map("quality_reviewed_by") @db.VarChar(32)
+  /// 被复核的文档版本；与 version 不一致说明正文已更新，复核结论失效
+  qualityReviewedVersion Int?                      @map("quality_reviewed_version") @db.SmallInt
+  /// 复核备注（可选，截断 500）
+  qualityReviewNote     String?                    @map("quality_review_note") @db.VarChar(500)
   /// 版本号（每次更新 +1）
   version               Int                        @default(1) @map("version") @db.SmallInt
   /// 当前对外服务的版本。新版本 chunk 写入后，只有 activeVersion 那一版被检索。
@@ -2107,6 +2121,7 @@ model KnowledgeDocument {
   documentChunks        DocumentChunk[]
   sections              DocumentSection[]
   versions              KnowledgeDocumentVersion[]
+  factSets              KnowledgeFactSet[]
 
   /// 唯一约束：同一语言的同一文档只能有一条记录
   @@unique([docId, locale])
@@ -2143,6 +2158,48 @@ model KnowledgeDocumentVersion {
   @@unique([documentId, version])
   @@index([documentId, createdAt])
   @@map("knowledge_document_versions")
+}
+
+/// 文档版本的结构化事实集。状态 ready 才可被运行时引用；
+/// 事实集随文档版本不可变，失败不激活，重复处理幂等。
+model KnowledgeFactSet {
+  id              String    @id @default(cuid()) @db.VarChar(32)
+  documentId      String    @map("document_id") @db.VarChar(32)
+  documentVersion Int       @map("document_version") @db.SmallInt
+  /// pending | ready | failed
+  status          String    @db.VarChar(16)
+  extractorVersion String   @map("extractor_version") @db.VarChar(32)
+  contentHash     String?   @map("content_hash") @db.VarChar(64)
+  error           String?   @db.Text
+  readyAt         DateTime? @map("ready_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  facts    KnowledgeFact[]
+
+  @@unique([documentId, documentVersion], map: "uk_knowledge_fact_sets_doc_version")
+  @@map("knowledge_fact_sets")
+}
+
+/// 单条结构化事实：适用条件/范围 + 结论/数值，来源 chunk 可追溯。
+model KnowledgeFact {
+  id                String   @id @default(cuid()) @db.VarChar(32)
+  factSetId         String   @map("fact_set_id") @db.VarChar(32)
+  /// 稳定标识：同一文档版本内由来源 chunk 与规范化内容确定
+  factId            String   @map("fact_id") @db.VarChar(64)
+  condition         String   @db.Text
+  conclusion        String   @db.Text
+  sourceChunkId     String   @map("source_chunk_id") @db.VarChar(32)
+  sourceSectionPath String?  @map("source_section_path") @db.VarChar(1000)
+  ordinal           Int      @db.SmallInt
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  factSet KnowledgeFactSet @relation(fields: [factSetId], references: [id], onDelete: Cascade)
+
+  @@unique([factSetId, factId], map: "uk_knowledge_facts_set_fact")
+  @@index([factSetId])
+  @@map("knowledge_facts")
 }
 
 model DocumentChunk {
@@ -2681,6 +2738,8 @@ model AiEvalCase {
   expected         Json?
   /// 答案准确性判官的参照；与 expect（任务判分）分开，互不覆盖
   expectedAnswer   String?   @map("expected_answer") @db.Text
+  /// 结构化必答事实（判分范围唯一依据）；旧数据为空
+  requiredFacts    Json?     @map("required_facts")
   metadata         Json?
   sourceFeedbackId String?   @map("source_feedback_id") @db.VarChar(32)
   source           String?   @db.VarChar(16)
@@ -2832,6 +2891,12 @@ model AiEvalJudgeAttempt {
   /// 判官版本（prompt / spec 的组合标识）
   judgeVersion   String?  @map("judge_version") @db.VarChar(64)
   judgeInputHash String?  @map("judge_input_hash") @db.VarChar(64)
+  /// correctness-v4：incomplete 时缺失的契约必答事实 factId
+  missingFactIds Json?    @map("missing_fact_ids")
+  /// correctness-v4：reference_gap 时无知识库出处的必答事实 factId
+  gapFactIds     Json?    @map("gap_fact_ids")
+  /// correctness-v5：未被回答覆盖的 supporting 事实 factId（仅诊断）
+  omittedSupportingFactIds Json? @map("omitted_supporting_fact_ids")
   createdAt      DateTime @default(now()) @map("created_at")
 
   run AiEvalRun @relation(fields: [runId], references: [id], onDelete: Cascade)
@@ -2965,6 +3030,7 @@ model AiEvalCaseVersion {
   tags           Json?
   expected       Json?
   expectedAnswer String?   @map("expected_answer") @db.Text
+  requiredFacts  Json?     @map("required_facts")
   metadata       Json?
   validFrom      DateTime  @map("valid_from")
   validTo        DateTime? @map("valid_to")
@@ -3166,6 +3232,7 @@ model AiProblemEvent {
   occurredAt     DateTime @map("occurred_at")
   windowStart    DateTime @map("window_start")
   windowType     String   @map("window_type") @db.VarChar(8)
+  trafficScope   String   @default("business") @map("traffic_scope") @db.VarChar(16)
   type           String   @db.VarChar(32)
   severity       Int      @db.SmallInt
   confidence     Float    @db.Real
@@ -3182,8 +3249,9 @@ model AiProblemEvent {
   metadata       Json?
   createdAt      DateTime @default(now()) @map("created_at")
 
-  @@unique([type, sourceId])
+  @@unique([trafficScope, type, sourceId], map: "ai_problem_events_scope_type_source_key")
   @@index([windowStart, type])
+  @@index([windowStart, trafficScope], map: "ai_problem_events_window_scope_idx")
   @@index([conversationId])
   @@index([traceId])
   @@index([clusterId])
@@ -3195,6 +3263,7 @@ model AiMetricWindow {
   id             String   @id @default(cuid()) @db.VarChar(32)
   windowStart    DateTime @map("window_start")
   windowType     String   @map("window_type") @db.VarChar(8)
+  trafficScope   String   @default("business") @map("traffic_scope") @db.VarChar(16)
   metric         String   @db.VarChar(40)
   dimension      String   @db.VarChar(16)
   dimensionValue String   @map("dimension_value") @db.VarChar(50)
@@ -3204,8 +3273,9 @@ model AiMetricWindow {
   sampleSize     Int      @map("sample_size")
   createdAt      DateTime @default(now()) @map("created_at")
 
-  @@unique([windowStart, windowType, metric, dimension, dimensionValue])
+  @@unique([windowStart, windowType, trafficScope, metric, dimension, dimensionValue], map: "ai_metric_windows_scope_metric_key")
   @@index([windowStart, metric])
+  @@index([windowStart, trafficScope], map: "ai_metric_windows_window_scope_idx")
   @@map("ai_metric_windows")
 }
 
@@ -3215,6 +3285,7 @@ model AiAnalysisRun {
   jobType         String    @map("job_type") @db.VarChar(24)
   windowStart     DateTime  @map("window_start")
   windowEnd       DateTime  @map("window_end")
+  trafficScope    String    @default("business") @map("traffic_scope") @db.VarChar(16)
   status          String    @default("RUNNING") @db.VarChar(16)
   startedAt       DateTime  @default(now()) @map("started_at")
   finishedAt      DateTime? @map("finished_at")
@@ -3224,16 +3295,18 @@ model AiAnalysisRun {
   error           String?   @db.Text
   metadata        Json?
 
-  @@unique([jobType, windowStart])
+  @@unique([jobType, windowStart, trafficScope], map: "ai_analysis_runs_job_window_scope_key")
   @@index([status, startedAt])
+  @@index([trafficScope, status, windowStart], map: "ai_analysis_runs_scope_status_window_idx")
   @@map("ai_analysis_runs")
 }
 
 /// 问题簇：同一类问题事件的聚合，运营按簇处理而不是逐条。
 model AiProblemCluster {
   id                 String                       @id @default(cuid()) @db.VarChar(32)
+  trafficScope       String                       @default("business") @map("traffic_scope") @db.VarChar(16)
   /// 规范化问题的 hash，精确去重；语义聚类后续再引入
-  signature          String                       @unique @db.VarChar(64)
+  signature          String                       @db.VarChar(64)
   representativeText String                       @map("representative_text") @db.Text
   /// 语义聚类向量（bge-m3 / Jina，1024 维）。Prisma 不支持该类型，
   /// 读写走原生 SQL（见迁移 20261121170000_ai_problem_cluster_embedding，
@@ -3253,8 +3326,10 @@ model AiProblemCluster {
   createdAt          DateTime                     @default(now()) @map("created_at")
   updatedAt          DateTime                     @updatedAt @map("updated_at")
 
+  @@unique([trafficScope, signature], map: "ai_problem_clusters_scope_signature_key")
   @@index([status, lastSeenAt])
   @@index([intent, domain])
+  @@index([trafficScope, status, lastSeenAt], map: "ai_problem_clusters_scope_status_seen_idx")
   @@map("ai_problem_clusters")
 }
 

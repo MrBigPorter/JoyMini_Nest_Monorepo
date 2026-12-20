@@ -211,6 +211,9 @@ export class AiCustomerController {
     res.flushHeaders();
 
     let closed = false;
+    // 断连取消：客户端关闭 SSE 时 abort，让 LangGraph 停止推理、停止扣 token、
+    // 不把半截 AI 回复落库（P1-4）。signal 由 service 透传给 streamEvents。
+    const abortController = new AbortController();
 
     const sendSSE = (type: string, data: any = {}) => {
       if (closed) return;
@@ -225,6 +228,7 @@ export class AiCustomerController {
     // ── 5. 断连清理 ──
     res.on('close', () => {
       closed = true;
+      abortController.abort();
       this.rateLimiter.releaseStream(
         userId,
         reservation.ip,
@@ -259,6 +263,7 @@ export class AiCustomerController {
                 reason,
               });
             },
+            signal: abortController.signal,
           },
           reservation.conversationId,
           reservation.entryPoint,
@@ -423,6 +428,8 @@ export class AiCustomerController {
     // 逐条推送给前端，而不是等全部处理完再返回 JSON。
 
     let closed = false; // 断线标记：客户端关闭连接后不再写入 response
+    // 断连取消：客户端关闭 SSE 时 abort，让 LangGraph 停止推理（P1-4）。
+    const abortController = new AbortController();
 
     /**
      * SSE 推送辅助函数
@@ -444,6 +451,7 @@ export class AiCustomerController {
     // 客户端断开连接时的清理
     res.on('close', () => {
       closed = true;
+      abortController.abort();
       this.rateLimiter.release(userId, ip, device?.deviceId);
       this.logger.log('Client disconnected from chat stream');
     });
@@ -478,6 +486,7 @@ export class AiCustomerController {
             onTransfer: (reason: string) => {
               sendSSE('transfer', { reason });
             },
+            signal: abortController.signal,
           },
         ),
       );

@@ -31,12 +31,12 @@ docs/AI-joymini/             — Feature specs & architecture docs
 
 - **LangGraph**: StateGraph with orchestrator node, 9 intent routing via pgvector
 - **Orchestrator node**: Score Gap Check（阈值见 `graph/config/intent-thresholds.ts`），close-contenders truncation
-- **RAG**: 4-tier retrieval + Meilisearch + Infinity (embedding + reranker) + reranker
-- **Infinity**: Unified embedding (bge-m3) + reranker (bge-reranker-v2-m3), replaced Ollama for embedding
+- **RAG**: 4-tier retrieval + Meilisearch + Infinity embedding (bge-m3) + Jina reranker
+- **Embedding / Reranker**: Embedding 由 API 远程 HTTP 调用线上的 InfinityProvider（bge-m3，1024 维），本地开发不需要也不应该运行本地 embedding 模型/容器；本地配置 `INFINITY_EMBEDDING_BASE_URL=https://api.joyminis.com/infinity` + `INFINITY_EMBEDDING_MODEL=BAAI/bge-m3`（生产容器内直连 `http://joymini-infinity:7997`）。JinaProvider 只做 rerank（`jina-reranker-v3`，配置 `JINA_API_KEY`），不提供 embedding。embedding 不做跨 provider 回退；未配置 `INFINITY_EMBEDDING_BASE_URL` 时 `generateEmbedding()` 返回 null（检索退化到 BM25/RRF），评测指标不可与 bge-m3 基线比较
 - **Chat LLM**: DeepSeek API (cloud), no local LLM needed
 - **SSE**: 5-layer Redis rate limiting + circuit breaker + streamEvents bridge
 - **Auth**: JWT guards (JwtAuthGuard, OptionalJwtGuard)
-- **MemorySaver** (in-memory) — PG Checkpointer not yet implemented
+- **Checkpointer**: PostgresSaver 默认（`AI_CHECKPOINTER=postgres`，跨重启/多实例共享 thread 状态）；`AI_CHECKPOINTER=memory` 或 Postgres 初始化失败时降级到 MemorySaver（显式 WARN/ERROR + `memory-degraded` 状态，不静默降级）
 
 ## Commands
 
@@ -52,8 +52,8 @@ make up-backend     # + backend (~1.5GB)      开发 API
 make up-ai          # + AI 服务 (~4GB)        测试 AI 对话
 
 # Start/stop services
-make start-db / start-redis / start-backend / start-infinity
-make stop-db / stop-redis / stop-backend / stop-infinity
+make start-db / start-redis / start-backend
+make stop-db / stop-redis / stop-backend
 make start-frontend / stop-frontend   # admin + blog + nginx
 make stop-ai      # 停 AI 服务（省内存）
 make stop-extra   # 停全部非核心

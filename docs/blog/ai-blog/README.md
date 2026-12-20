@@ -13,8 +13,6 @@
 | [06-创建-TranslationQualityAgent](06-创建-TranslationQualityAgent.md) | 专业 Agent | ✅ 已完成 |
 | [07-实现-ContentRecommendationAgent](07-实现-ContentRecommendationAgent.md) | 专业 Agent | ✅ 已完成 |
 | [08-实现-MultiAgentSupervisor与编排](08-实现-MultiAgentSupervisor与编排.md) | 编排层 | ✅ 已完成 |
-| [09-实现-文章向量搜索增强](09-实现-文章向量搜索增强.md) | 向量基础设施 | 📝 待实现 |
-| [10-实现-BlogWritingAgent双模式](10-实现-BlogWritingAgent双模式.md) | 管理员 AI 工具 | 📝 待实现 |
 | [11-实现-写作工具集工厂函数](11-实现-写作工具集工厂函数.md) | 管理员 AI 工具 | 📝 待实现 |
 | [12-实现-人机审核与发布SSE](12-实现-人机审核与发布SSE.md) | 管理员 AI 工具 | 📝 待实现 |
 | [13-实现-AI基础设施工程优化](13-实现-AI基础设施工程优化.md) | 基础设施工程优化 | ✅ 文档完成 |
@@ -47,7 +45,7 @@ flowchart TB
     end
 
     subgraph VectorInfra["向量基础设施"]
-        AE["ArticleEmbeddingService<br/>文章嵌入 pgvector(768)"]
+        AE["ArticleEmbeddingService<br/>文章嵌入 pgvector(1024)"]
         KG["KnowledgeGraph<br/>知识库 pgvector"]
     end
 
@@ -112,7 +110,7 @@ flowchart TB
 | 编排框架 | LangGraph StateGraph + Conditional Edges |
 | Agent 模式 | ReAct Agent + Tool 工厂函数 |
 | 向量存储 | pgvector extension |
-| 嵌入模型 | AiService.generateEmbedding / mxbai-embed-large |
+| 嵌入模型 | AiService.generateEmbedding / InfinityProvider bge-m3（远程 HTTP 调用） |
 | LLM 复用 | AiService 多 Provider 路由 |
 | 任务队列 | BullMQ blog-ai queue |
 | 知识库 | KnowledgeDocument 模型 + 语义搜索 |
@@ -167,7 +165,5 @@ apps/api/src/blog/agent/
 7. **翻译质量 Agent** → [`06-创建-TranslationQualityAgent`](06-创建-TranslationQualityAgent.md) — AI 驱动翻译质量保障
 8. **推荐 Agent** → [`07-实现-ContentRecommendationAgent`](07-实现-ContentRecommendationAgent.md) — 基于语义向量的个性化内容推荐
 9. **编排层** → [`08-实现-MultiAgentSupervisor与编排`](08-实现-MultiAgentSupervisor与编排.md) — 多 Agent 编排与 HITL
-10. **向量基础设施** → [`09-实现-文章向量搜索增强`](09-实现-文章向量搜索增强.md) — 文章嵌入生成与同步 Pipeline
-11. **写作 Agent 双模式** → [`10-实现-BlogWritingAgent双模式`](10-实现-BlogWritingAgent双模式.md) — ReAct 快速模式 + Workflow 结构化模式双设计
-12. **写作工具集** → [`11-实现-写作工具集工厂函数`](11-实现-写作工具集工厂函数.md) — 9 个写作工具（研究参考/写作生成/收尾辅助）
-13. **人机审核与 SSE** → [`12-实现-人机审核与发布SSE`](12-实现-人机审核与发布SSE.md) — HITL 审批流程 + SSE 实时写作推送
+10. **写作工具集** → [`11-实现-写作工具集工厂函数`](11-实现-写作工具集工厂函数.md) — 9 个写作工具（研究参考/写作生成/收尾辅助）
+11. **人机审核与 SSE** → [`12-实现-人机审核与发布SSE`](12-实现-人机审核与发布SSE.md) — HITL 审批流程 + SSE 实时写作推送

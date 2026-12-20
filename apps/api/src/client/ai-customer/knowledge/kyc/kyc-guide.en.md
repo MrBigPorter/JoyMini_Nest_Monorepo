@@ -2,6 +2,9 @@
 title: KYC Guide
 domain: kyc
 docId: kyc-guide
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 keywords: [kyc, verification, identity, id, document,认证, 身份验证]
 locale: en
 contentType: how-to
@@ -12,56 +15,45 @@ priority: P0
 
 ## Why Verify Your Account?
 
-| Level | Requirements | Benefits |
-|:------|:-------------|:---------|
-| Level 0 (Unverified) | None | Browse products only |
-| Level 1 (Basic) | Phone number + Email | Place orders, use coupons |
-| Level 2 (Standard) | Level 1 + Valid ID + Selfie | Wallet withdrawal, lucky draw |
-| Level 3 (Advanced) | Level 2 + Proof of address | Higher withdrawal limits |
+KYC (identity verification) checks your identity documents and liveness. An **Approved** KYC status is required to request wallet withdrawals. Other features may also ask you to complete verification when required.
 
 ## Accepted IDs
 
-| ID Type | Front Photo | Back Photo | Remarks |
-|:--------|:-----------|:-----------|:--------|
-| Philippine Passport | ✅ | ❌ | Must be valid |
-| UMID / Unified ID | ✅ | ✅ | Both sides |
-| Driver's License | ✅ | ✅ | Both sides |
-| PRC ID | ✅ | ❌ | Front only |
-| Postal ID | ✅ | ❌ | Front only |
-| Senior Citizen ID | ✅ | ❌ | Front only |
-| National ID (PhilSys) | ✅ | ✅ | Both sides (digital version accepted) |
+The App verification page shows the ID types currently available for verification. Only government-issued IDs are accepted. Company IDs, school IDs, and barangay certificates are not accepted.
 
-## How to Verify (Step by Step)
+Photo requirements (front, and back when required) are shown on the verification page for the selected ID type.
 
-1. Open the app and go to **Account → Verification**.
-2. Choose your verification level.
-3. Upload the required documents.
-4. Take a **live selfie** for face matching.
-5. Submit. Our team will review within **24 hours**.
+## How to Verify
+
+1. Open the App and go to **Account → Verification**.
+2. Select an available government ID type shown on the page.
+3. Upload the requested document photos as instructed (front, and back if the page asks for it).
+4. Complete the liveness / selfie session.
+5. Submit and check your status in the App.
+
+Review may include automated checks and, when needed, manual review. There is no fixed processing time; the status shown in the App is the source of truth.
 
 ## Verification Status
 
-| Status | Meaning |
-|:-------|:--------|
-| Pending | Documents submitted, waiting for review |
-| Verified | All documents approved |
-| Rejected | Documents did not meet requirements (see reason) |
-| Expired | ID has expired, please upload a new one |
+The status shown in the App uses the following meanings:
+
+- **Draft**: verification has not been submitted yet.
+- **Reviewing**: documents have been submitted and are under review.
+- **Rejected**: verification was not approved. Check the reason shown and resubmit if you can correct it.
+- **Need More Info**: additional information or documents are requested. Follow the instructions in the App.
+- **Approved**: verification passed. Wallet withdrawals can be requested.
+- **Auto Rejected (Risk)**: the submission was rejected by an automated risk check. Contact support if you believe this is an error.
 
 ## Common Rejection Reasons
 
-| Reason | Solution |
-|:-------|:---------|
-| Blurry photo | Retake with good lighting, ensure all text is readable |
-| Expired ID | Use a valid, non-expired ID |
-| ID mismatch | The name on the ID must match your account name |
-| Selfie doesn't match | Ensure you are in a well-lit area, no sunglasses or mask |
-| Incomplete document | Upload **both sides** if required |
-| Edited/screensho | Upload the **original photo**, not a screenshot of a photo |
+- Photo is blurry, cropped, has glare, or is not readable.
+- ID is expired or not the ID type shown as accepted in the App.
+- Liveness / selfie check does not pass or does not match the ID photo.
+- Required side of the document is missing.
+- The image is edited or is a screenshot instead of the original photo.
 
-## Privacy & Security
+## Privacy and Security
 
-- Your documents are **encrypted** and stored securely.
-- Documents are only used for **verification purposes**.
-- You can request **deletion** of your KYC data by contacting support.
-- We **never share** your documents with third parties.
+- Submit your documents only through the official verification page in the App.
+- Do not send ID photos or ID numbers in chat.
+- For privacy questions or requests about your verification data, contact support via [Contact Support](../common/contact-support.en.md).

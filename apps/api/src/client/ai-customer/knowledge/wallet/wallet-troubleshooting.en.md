@@ -2,6 +2,9 @@
 title: Wallet Troubleshooting
 domain: wallet
 docId: wallet-troubleshooting
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: faq
 keywords: [wallet problem, deposit failed, withdrawal failed, not credited, balance missing, wallet error,钱包问题, 充值失败, 提现失败]
 locale: en
 contentType: troubleshooting
@@ -14,87 +17,61 @@ priority: P1
 
 ### "Deposit deducted but not credited"
 
-| Possible Cause | What to Do |
-|:---------------|:------------|
-| Network delay | Wait **30 minutes**. Most delays resolve automatically. |
-| Wrong reference number | Check the transaction ID matches in both apps. |
-| Bank/GCash system maintenance | Check GCash/bank status page. Retry after 1 hour. |
-| Amount below minimum | Some methods require minimum ₱50. |
+Possible causes and checks:
 
-**If still not credited after 30 minutes:**
-1. Go to **Wallet → Transactions** and check if the transaction appears as "Pending."
-2. Take a screenshot of the deduction from GCash/bank.
-3. Contact support with: transaction screenshot, amount, date, payment method.
+- The payment may still be awaiting confirmation from the payment provider. Check **Wallet → Transactions** and the payment status.
+- The amount may be outside the minimum or maximum shown for the selected channel in the App.
+- The channel may be delayed or temporarily unavailable. Check whether another deposit method is shown in the App.
+
+If the payment is confirmed by the provider but still not credited, contact support with the receipt or transaction screenshot, transaction ID, amount, date, and payment method.
 
 ### "Deposit method not available"
 
-- Your KYC level may be too low. See [Deposit Guide](deposit-guide.en.md) for limits.
-- The method may be temporarily down for maintenance.
-- Try a different deposit method (e.g., switch from GCash to bank transfer).
+- The channel may be disabled or under maintenance. Only channels currently shown in the App under **Wallet → Deposit** can be used.
+- Try another deposit method shown in the App.
+- Limits and fees are displayed in the App for each available method. See [Deposit Guide](deposit-guide.en.md).
 
 ## Withdrawal Issues
 
-### "Withdrawal failed"
+### "Withdrawal failed or rejected"
 
-| Issue | Solution |
-|:------|:---------|
-| Insufficient balance | Check your available balance in Wallet. |
-| KYC level too low | Complete higher KYC level for larger withdrawals. |
-| Daily limit reached | Wait until the next day (limits reset at midnight). |
-| Bank/GCash error | Retry after 30 minutes. If still failing, contact support. |
+Check the following:
+
+- Your latest KYC status is **Approved**. See [KYC Guide](../kyc/kyc-guide.en.md).
+- Your available wallet balance covers the requested amount.
+- The amount is within the minimum and maximum shown for the selected withdrawal channel.
+- The actual payout after fees is greater than zero. The fee and actual payout are displayed before you confirm; see [Withdrawal Guide](withdrawal-guide.en.md).
+- The selected channel is active. If it is unavailable, choose another method shown in the App.
+
+If the request still fails, contact support with the withdrawal reference number and the error shown.
 
 ### "OTP not received"
 
-1. **Wait 60 seconds** and request again.
-2. Check your mobile signal — poor signal may delay SMS.
+1. Wait for the resend cooldown shown in the App before requesting another OTP.
+2. Check your mobile signal; a weak signal may delay SMS delivery.
 3. Verify your registered mobile number in **Account → Settings**.
-4. Try restarting your phone if the problem persists.
-5. If still not receiving OTP, contact support to update your number.
+4. Restart your phone if the problem persists.
+5. If you still cannot receive the OTP, contact support for help with your registered number.
 
 ### "Wrong amount received"
 
-- Check the withdrawal fee was deducted. See [Withdrawal Guide](withdrawal-guide.en.md) for fee schedule.
-- Verify the exchange rate if withdrawing in a different currency.
-- Contact support with the withdrawal reference number if the amount is incorrect.
+- Check the withdrawal amount, fee, and actual payout shown in the transaction details and in [Withdrawal Guide](withdrawal-guide.en.md).
+- If the payout still does not match the displayed actual payout, contact support with the withdrawal reference number.
 
 ## Balance Issues
 
-### "Balance missing / reduced unexpectedly"
+### "Balance missing or reduced unexpectedly"
 
-| Possible Cause | Check |
-|:---------------|:------|
-| Automated withdrawal | Check your withdrawal history. |
-| Refund processed | Check if a refund was credited and used. |
-| Cashback expired | Some cashback has expiry dates. |
-| Chargeback / fee | Check for any platform fees. |
-
-Go to **Wallet → Transactions** — all balance changes are recorded with timestamps and descriptions.
+Go to **Wallet → Transactions**; all balance changes are recorded with timestamps and descriptions. Check withdrawals, order payments, refunds, and any fees. If you do not recognize a transaction, contact support with the transaction details.
 
 ### "Can't use wallet to pay"
 
-- Wallet balance must be **sufficient** for the order total.
-- Some payment methods (e.g., COD) cannot be combined with wallet payment.
-- Minimum wallet payment: ₱50.
-- Maximum wallet usage per transaction: ₱100,000.
-
-## GCash/Bank-Specific Issues
-
-### GCash
-- GCash service hours: **24/7** (occasional maintenance 2 AM - 4 AM).
-- GCash transaction limit: ₱50,000 per transaction.
-- If GCash is down, try **PayMaya** or **Bank Transfer**.
-
-### Bank Transfer
-- **InstaPay**: Available 24/7. Limit ₱50,000 per transaction.
-- **PESONet**: Available banking hours only. Next-day settlement for late transfers.
-- If the transfer doesn't arrive within the expected time, check with your bank first.
+- Check your available balance in **Wallet**.
+- The checkout page shows which payment methods apply to your order and whether wallet or coin offset is available. Follow the options and amounts displayed at checkout.
+- If a payment option is not shown at checkout, it is not available for that order or your balance is insufficient.
 
 ## Still Having Issues?
 
-If you've tried all solutions above and the problem persists:
+Before contacting support, prepare your **User ID** and any **transaction or reference number**.
 
-1. Prepare your **User ID** and **transaction reference number**.
-2. Contact support via in-app chat or email.
-3. Include screenshots of any error messages.
-
-See [Contact Support](../common/contact-support.en.md) for all contact options.
+Contact support via in-app chat or the options in [Contact Support](../common/contact-support.en.md). Do not send ID documents, passwords, PINs, or OTPs in chat.

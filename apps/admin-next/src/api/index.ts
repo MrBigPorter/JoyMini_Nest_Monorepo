@@ -1347,11 +1347,23 @@ export const knowledgeApi = {
         failed: number;
         notCollected: number;
       };
-      /** 有效性（检索命中与引用正确）尚未采集，不伪造 0 或百分比。 */
+      /** 已复核文档数（复核版本 = 当前版本）。 */
+      reviewed: number;
+      /**
+       * 有效性：来自最近一次已完成评测（LIVE / EXTERNAL）的检索证据。
+       * 没有可用样本时如实标未采集，不伪造 0 或百分比。
+       */
       effectiveness: {
-        status: 'pendingMetric';
+        status: 'pendingMetric' | 'collected';
         collected: boolean;
         note: string;
+        runId?: string;
+        runFinishedAt?: string | null;
+        sampleCount?: number;
+        retrievalHits?: number;
+        retrievalHitRate?: number | null;
+        citationCorrect?: number;
+        citationCorrectRate?: number | null;
       };
       recentFlags: Array<{
         documentId: string;
@@ -1359,6 +1371,10 @@ export const knowledgeApi = {
         score: number | null;
         flags: string | null;
         parsedAt: string;
+        reviewed?: boolean;
+        reviewedAt?: string | null;
+        reviewedBy?: string | null;
+        reviewNote?: string | null;
       }>;
       recentUpdated: Array<{
         documentId: string;
@@ -1377,8 +1393,23 @@ export const knowledgeApi = {
           >
         > | null;
         updatedAt: string;
+        reviewed?: boolean;
+        reviewedAt?: string | null;
+        reviewedBy?: string | null;
+        reviewNote?: string | null;
       }>;
     }>('/v1/admin/rag/documents/quality-stats'),
+
+  /** 对当前正文重跑四项解析质量检查（清除旧复核标记） */
+  recomputeQuality: (documentId: string) =>
+    http.post(`/v1/admin/rag/documents/${documentId}/quality/recompute`, {}),
+
+  /** 标记当前版本已人工复核；正文更新后复核自动失效 */
+  reviewQuality: (documentId: string, data?: { note?: string }) =>
+    http.post(
+      `/v1/admin/rag/documents/${documentId}/quality/review`,
+      data ?? {},
+    ),
 
   /** Get dual-source diff for a document (pdf-parse vs Unstructured) */
   getDiff: (documentId: string) =>
@@ -1811,39 +1842,68 @@ export const aiOpsApi = {
       { days },
     ),
   /** POST /v1/admin/ai-analysis/runs — 跑一个 UTC 日窗口 */
-  runAnalysis: (date?: string) =>
+  runAnalysis: (
+    date?: string,
+    trafficScope?: import('@/type/types').AiTrafficScope,
+  ) =>
     http.post<import('@/type/types').AiAnalysisRunRow>(
       '/v1/admin/ai-analysis/runs',
-      date ? { date } : {},
+      {
+        ...(date ? { date } : {}),
+        ...(trafficScope ? { trafficScope } : {}),
+      },
     ),
   /** GET /v1/admin/ai-analysis/runs — 分析运行记录 */
-  getAnalysisRuns: (limit = 20) =>
+  getAnalysisRuns: (
+    limit = 20,
+    trafficScope?: import('@/type/types').AiTrafficScope,
+  ) =>
     http.get<import('@/type/types').AiAnalysisRunRow[]>(
       '/v1/admin/ai-analysis/runs',
-      { limit },
+      { limit, ...(trafficScope ? { trafficScope } : {}) },
     ),
   /** GET /v1/admin/ai-analysis/metrics — 指标窗口 */
-  getAnalysisMetrics: (date?: string) =>
+  getAnalysisMetrics: (
+    date?: string,
+    trafficScope?: import('@/type/types').AiTrafficScope,
+  ) =>
     http.get<{
       windowStart: string | null;
+      trafficScope?: import('@/type/types').AiTrafficScope;
       metrics: import('@/type/types').AiMetricWindowRow[];
       excluded?: import('@/type/types').AiAnalysisMetricExclusion | null;
-    }>('/v1/admin/ai-analysis/metrics', date ? { date } : undefined),
+      scopeCounts?: import('@/type/types').AiAnalysisScopeCounts | null;
+    }>(
+      '/v1/admin/ai-analysis/metrics',
+      date || trafficScope
+        ? {
+            ...(date ? { date } : {}),
+            ...(trafficScope ? { trafficScope } : {}),
+          }
+        : undefined,
+    ),
   /** GET /v1/admin/ai-analysis/events — 问题事件 */
   getAnalysisEvents: (params: {
     date?: string;
     type?: string;
     page?: number;
     pageSize?: number;
+    trafficScope?: import('@/type/types').AiTrafficScope;
   }) =>
     http.get<{
       windowStart: string | null;
+      trafficScope?: import('@/type/types').AiTrafficScope;
       list: import('@/type/types').AiProblemEventRow[];
       total: number;
     }>('/v1/admin/ai-analysis/events', params),
   /** GET /v1/admin/ai-analysis/clusters — 问题簇 */
-  getAnalysisClusters: (params?: { status?: string; page?: number }) =>
+  getAnalysisClusters: (params?: {
+    status?: string;
+    page?: number;
+    trafficScope?: import('@/type/types').AiTrafficScope;
+  }) =>
     http.get<{
+      trafficScope?: import('@/type/types').AiTrafficScope;
       list: import('@/type/types').AiProblemClusterRow[];
       total: number;
     }>('/v1/admin/ai-analysis/clusters', params),
@@ -2320,6 +2380,7 @@ export const aiQualityApi = {
       expect?: Record<string, any>;
       expected?: string | Record<string, any>;
       expectedAnswer?: string | null;
+      requiredFacts?: unknown;
       metadata?: Record<string, any>;
       tags?: string[];
       /** 前端读到的用例版本；不一致服务端返回 409 */

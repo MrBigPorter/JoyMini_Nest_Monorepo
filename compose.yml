@@ -365,30 +365,6 @@ services:
   #   networks: [app]
 
   # =========================================
-  # ⏸️ Infinity Rerank 服务（已迁移到 Jina AI 线上 API）
-  # 如需切回本地 Infinity，取消下方全部注释（共 15 行）
-  # =========================================
-  # infinity:
-  #   image: michaelf34/infinity:latest
-  #   container_name: joymini-infinity
-  #   command: >
-  #     v2 --model-id BAAI/bge-reranker-v2-m3 --model-id BAAI/bge-m3
-  #   environment:
-  #     - HF_ENDPOINT=https://hf-mirror.com
-  #   ports:
-  #     - "7997:7997"
-  #   volumes:
-  #     - infinity_hf_cache:/root/.cache/huggingface
-  #   healthcheck:
-  #     test: ["CMD", "curl", "-f", "http://localhost:7997/health"]
-  #     interval: 30s
-  #     timeout: 10s
-  #     retries: 20
-  #     start_period: 480s
-  #   restart: unless-stopped
-  #   networks: [app]
-
-  # =========================================
   # Unstructured PDF 解析（手动启停，不上传文档时不开）
   # =========================================
   # 仅在需要解析 PDF 时启动：
@@ -460,4 +436,3 @@ volumes:
   pkg_eslint_nm:
   pkg_tsconfig_nm:
   pkg_config_nm:
-  # infinity_hf_cache:  # 已迁移到 Jina AI，切回时取消注释

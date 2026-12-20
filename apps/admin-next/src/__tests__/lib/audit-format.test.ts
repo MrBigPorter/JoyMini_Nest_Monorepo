@@ -23,7 +23,7 @@ describe('formatAuditValue', () => {
     expect(formatAuditValue('status=ACTIVE')).toBe('状态：生效中');
     expect(formatAuditValue('state=DRAFT')).toBe('状态：草稿');
     expect(formatAuditValue('status=WHATEVER')).toBe('status=WHATEVER');
-    expect(formatAuditValue('PENDING/OPEN')).toBe('待处理 · 待处理');
+    expect(formatAuditValue('PENDING/OPEN')).toBe('待分诊 · 未处理');
     expect(formatAuditValue('enforce')).toBe('强制拦截');
   });
 

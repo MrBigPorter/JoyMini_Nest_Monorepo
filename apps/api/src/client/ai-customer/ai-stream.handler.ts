@@ -6,25 +6,27 @@ import { ToolRegistryService } from '@api/client/ai-customer/graph/tools/tool-re
 import { emitStage } from '@api/common/logger/structured-logger';
 import { runWithContext } from '@api/common/logger/trace-context';
 import { incCounter } from '@api/common/metrics/metrics';
-import { redactPiiText } from '@api/common/utils/pii-redaction';
 import type { ActionContext } from '@api/client/ai-customer/action-context';
 import { ATTRIBUTE_EXTRACT_TAG } from '@api/client/ai-customer/graph/utils/session-attribute-extractor';
+import {
+  type LlmSpanSummary,
+  type ToolSpanSummary,
+  resolveModelName,
+  summarizeLlmOutput,
+  summarizeMessages,
+  summarizeToolArgs,
+  summarizeToolOutput,
+  summarizeTraceError,
+  toolOutputStatus,
+} from './ai-trace-capture';
+
+export type { LlmSpanSummary, ToolSpanSummary };
 
 const logger = new Logger('AiStreamHandler');
 
 export interface StreamHandlerCallbacks {
   onToken: (token: string) => void;
   onStep: (step: string, data?: any) => void;
-}
-
-/** 一次工具调用的落库摘要（用于 ai_spans type=tool）。 */
-export interface ToolSpanSummary {
-  name: string;
-  status: 'OK' | 'ERROR';
-  durationMs: number;
-  /** 已脱敏、截断的参数摘要；绝不含完整手机号/邮箱/证件号。 */
-  argsSummary: string | null;
-  startedAt: number;
 }
 
 /** 一次对话的总 token 用量，回传给 chat.done 记 tokenTotal */
@@ -34,35 +36,8 @@ export interface StreamUsageSummary {
   completionTokens: number;
   /** 本轮工具调用摘要，供 recordReplyTrace 写成 type=tool 的 span */
   toolSpans?: ToolSpanSummary[];
-}
-
-/** 工具输出是否表示失败：兼容 ToolResult JSON 字符串、Error: 文本与对象。 */
-function toolOutputStatus(output: unknown): 'OK' | 'ERROR' {
-  if (typeof output === 'string') {
-    if (output.startsWith('Error:') || /"ok"\s*:\s*false/.test(output)) {
-      return 'ERROR';
-    }
-    return 'OK';
-  }
-  if (output && typeof output === 'object') {
-    if ((output as any).ok === false) return 'ERROR';
-    const content = (output as any).content;
-    if (typeof content === 'string') return toolOutputStatus(content);
-  }
-  return 'OK';
-}
-
-/** 序列化工具参数并脱敏；循环引用等异常降级为 null。 */
-function summarizeToolArgs(input: unknown): string | null {
-  if (input === undefined || input === null) return null;
-  try {
-    const raw = JSON.stringify(input);
-    const safe = redactPiiText(raw);
-    if (!safe) return null;
-    return safe.length > 300 ? `${safe.slice(0, 300)}…` : safe;
-  } catch {
-    return null;
-  }
+  /** 本轮每次 LLM 调用的输入/输出摘要，供 recordReplyTrace 写成 type=llm 的 span */
+  llmSpans?: LlmSpanSummary[];
 }
 
 /**
@@ -142,9 +117,21 @@ export async function handleEventStream(
     // 用 run_id 记"开始时间"，等待对应的 end 事件到达后再相减得出耗时。
     // 比在每层手动传计时器干净：LangGraph 的 start/end 事件天然成对。
     const modelStartedAt = new Map<string, number>();
+    const llmPending = new Map<
+      string,
+      {
+        name: string;
+        model: string | null;
+        node: string | null;
+        messages: LlmSpanSummary['messages'];
+        attributeExtraction: boolean;
+        startedAt: number;
+      }
+    >();
     const toolStartedAt = new Map<string, number>();
     const toolArgsSummary = new Map<string, string | null>();
     const toolSpans: ToolSpanSummary[] = [];
+    const llmSpans: LlmSpanSummary[] = [];
     let totalTokens = 0;
     let promptTokensTotal = 0;
     let completionTokensTotal = 0;
@@ -182,7 +169,28 @@ export async function handleEventStream(
           }
         }
       } else if (eventName === 'on_chat_model_start') {
-        modelStartedAt.set(run_id, Date.now());
+        const startedAt = Date.now();
+        modelStartedAt.set(run_id, startedAt);
+        const rawInput = (data as any)?.input;
+        const rawMessages =
+          rawInput && typeof rawInput === 'object' && 'messages' in rawInput
+            ? rawInput.messages
+            : rawInput;
+        const model = resolveModelName(
+          meta,
+          rawInput && typeof rawInput === 'object'
+            ? (rawInput as any).model
+            : undefined,
+        );
+        llmPending.set(run_id, {
+          name: name || 'llm-call',
+          model,
+          node: node ?? null,
+          messages: summarizeMessages(rawMessages),
+          attributeExtraction:
+            Array.isArray(tags) && tags.includes(ATTRIBUTE_EXTRACT_TAG),
+          startedAt,
+        });
       } else if (eventName === 'on_chat_model_end') {
         // usage 来自 provider 的最后一条 chunk（依赖 streamUsage: true）
         const usage = (data?.output as any)?.usage_metadata;
@@ -204,11 +212,17 @@ export async function handleEventStream(
 
         const startAt = modelStartedAt.get(run_id);
         modelStartedAt.delete(run_id);
+        const pending = llmPending.get(run_id);
+        llmPending.delete(run_id);
+        const model =
+          pending?.model ??
+          resolveModelName(
+            meta,
+            (data?.output as any)?.response_metadata?.model_name,
+          );
 
         emitStage('llm.usage', {
-          model:
-            meta?.ls_model_name ??
-            (data?.output as any)?.response_metadata?.model_name,
+          model: model ?? undefined,
           node: node ?? 'unknown',
           promptTokens,
           completionTokens,
@@ -217,6 +231,46 @@ export async function handleEventStream(
           usageSource: usage ? 'provider' : 'unavailable',
           latencyMs: startAt ? Date.now() - startAt : undefined,
         });
+
+        // LLM 输入上下文与输出一起落 span：排障/评测要能回看这次调用到底喂了什么。
+        const output = summarizeLlmOutput(data?.output);
+        const startedAt = pending?.startedAt ?? startAt ?? Date.now();
+        const rawEndInput =
+          pending === undefined
+            ? (data as any)?.input
+            : undefined;
+        const fallbackMessages =
+          pending === undefined
+            ? summarizeMessages(
+                rawEndInput &&
+                  typeof rawEndInput === 'object' &&
+                  'messages' in rawEndInput
+                  ? rawEndInput.messages
+                  : rawEndInput,
+              )
+            : [];
+        const llmSpan: LlmSpanSummary = {
+          name: pending?.name ?? (name || 'llm-call'),
+          status: 'OK',
+          model,
+          node: pending?.node ?? node ?? null,
+          messages: pending?.messages ?? fallbackMessages,
+          content: output.content,
+          startedAt,
+          durationMs: Date.now() - startedAt,
+        };
+        if (output.toolCalls.length > 0) {
+          llmSpan.toolCalls = output.toolCalls;
+        }
+        if (usage) {
+          llmSpan.promptTokens = promptTokens;
+          llmSpan.completionTokens = completionTokens;
+          llmSpan.totalTokens = eventTokens;
+        }
+        if (pending?.attributeExtraction) {
+          llmSpan.attributeExtraction = true;
+        }
+        llmSpans.push(llmSpan);
       } else if (eventName === 'on_tool_start') {
         // Agent 开始调工具
         toolStartedAt.set(run_id, Date.now());
@@ -247,6 +301,39 @@ export async function handleEventStream(
           status: toolOutputStatus(data?.output),
           durationMs,
           argsSummary: toolArgsSummary.get(run_id) ?? null,
+          outputSummary: summarizeToolOutput(data?.output),
+          node: node ?? null,
+          startedAt,
+        });
+        toolArgsSummary.delete(run_id);
+        emitStage('tool.end', {
+          tool: name,
+          node,
+          durationMs: startAt ? durationMs : undefined,
+        });
+        callbacks.onStep('tool_end', { tool: name });
+        if (conversationId) {
+          eventsGateway.dispatchToConversation(
+            conversationId,
+            memberUserIds,
+            SocketEvents.AI_STEP,
+            { step: 'tool_end', tool: name },
+          );
+        }
+      } else if (eventName === 'on_tool_error') {
+        // 工具抛错走单独事件；也必须落一条 ERROR span，否则时间线缺环。
+        const startAt = toolStartedAt.get(run_id);
+        toolStartedAt.delete(run_id);
+        const startedAt = startAt ?? Date.now();
+        const durationMs = startAt ? Date.now() - startAt : 0;
+        toolSpans.push({
+          name,
+          status: 'ERROR',
+          durationMs,
+          argsSummary: toolArgsSummary.get(run_id) ?? null,
+          outputSummary: null,
+          error: summarizeTraceError((data as any)?.error) ?? 'Tool error',
+          node: node ?? null,
           startedAt,
         });
         toolArgsSummary.delete(run_id);
@@ -272,6 +359,7 @@ export async function handleEventStream(
       promptTokens: promptTokensTotal,
       completionTokens: completionTokensTotal,
       toolSpans,
+      llmSpans,
     };
   });
 }

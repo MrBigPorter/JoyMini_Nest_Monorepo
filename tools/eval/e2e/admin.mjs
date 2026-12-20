@@ -338,6 +338,12 @@ export function createAdminApi(
       return (await token()).source;
     },
 
+    /** 配置中心当前生效值（含来源/版本）；group 缺省读全部，默认只读 switches。 */
+    getAiConfig(group = "switches") {
+      const query = group ? `?group=${encodeURIComponent(group)}` : "";
+      return request(`/v1/admin/ai-config${query}`);
+    },
+
     // ── 会话控制 ──────────────────────────────────────────────
     closeConversation(conversationId, reason = "e2e: rotate conversation") {
       return request(
@@ -406,10 +412,18 @@ export function createAdminApi(
       citedDocIds,
       citedChunkIds,
       expectedAnswer,
+      requiredFacts,
+      judgeSpecVersion,
     }) {
       const body = { question, answer };
+      if (typeof judgeSpecVersion === "string" && judgeSpecVersion) {
+        body.judgeSpecVersion = judgeSpecVersion;
+      }
       if (typeof expectedAnswer === "string" && expectedAnswer.trim().length > 0) {
         body.expectedAnswer = expectedAnswer;
+      }
+      if (Array.isArray(requiredFacts) && requiredFacts.length > 0) {
+        body.requiredFacts = requiredFacts;
       }
       if (Array.isArray(sources) && sources.length > 0) body.sources = sources;
       if (Array.isArray(expectedDocIds) && expectedDocIds.length > 0) {
@@ -431,6 +445,14 @@ export function createAdminApi(
       return request("/v1/admin/ai-eval/judge", {
         method: "POST",
         body: { question, answer, expectTask, pendingConfirm },
+      });
+    },
+
+    /** 评测用户模拟器：按 action/goal/facts/history 生成下一句用户发言或停止。 */
+    simulateUserTurn({ action, goal, facts = {}, history = [] }) {
+      return request("/v1/admin/ai-eval/user-simulator/next", {
+        method: "POST",
+        body: { action, goal, facts, history },
       });
     },
 
@@ -542,12 +564,42 @@ export function createAdminApi(
       );
     },
 
+    /** 只读：文档正文版本快照（含 knowledgeDocumentVersion.id 与 version） */
+    getDocVersions(documentUuid) {
+      return request(
+        `/v1/admin/rag/documents/${encodeURIComponent(documentUuid)}/versions?pageSize=100`,
+      );
+    },
+
     /** 按 docId 直接取 chunk 文本（找不到返回空数组） */
     async getChunksByDocId(docId) {
       const uuid = await this.documentUuid(docId);
       if (!uuid) return [];
       const chunks = await this.getDocChunks(uuid);
       return Array.isArray(chunks) ? chunks : [];
+    },
+
+    /** 按 docId 直接取正文版本快照列表（只读；找不到返回空数组） */
+    async getDocVersionsByDocId(docId) {
+      const uuid = await this.documentUuid(docId);
+      if (!uuid) return [];
+      const data = await this.getDocVersions(uuid);
+      return Array.isArray(data?.list) ? data.list : [];
+    },
+
+    /** 查询指定文档版本的结构化事实集状态与失败原因 */
+    getVersionFacts(documentUuid, version) {
+      return request(
+        `/v1/admin/rag/documents/${encodeURIComponent(documentUuid)}/versions/${encodeURIComponent(version)}/facts`,
+      );
+    },
+
+    /** 触发指定文档版本的事实抽取回填（幂等；长耗时放宽容错超时） */
+    extractVersionFacts(documentUuid, version) {
+      return request(
+        `/v1/admin/rag/documents/${encodeURIComponent(documentUuid)}/versions/${encodeURIComponent(version)}/facts/extract`,
+        { method: "POST", timeoutMs: 300_000 },
+      );
     },
   };
 }

@@ -33,6 +33,8 @@ import {
 import { StringOutputParser } from '@langchain/core/output_parsers';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
 import { Logger } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { PrismaService } from '@api/common/prisma/prisma.service';
 import {
   AgentState,
   DebugAgentExecution,
@@ -45,6 +47,14 @@ import { extractUserInput } from '@api/client/ai-customer/graph/utils/extract-us
 import { formatMessage } from '@api/client/ai-customer/graph/utils/format-message-preview';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-resolver.service';
+import type {
+  AnswerPlanTurnMetadata,
+  CoverageGateService,
+} from '@api/client/ai-customer/knowledge/coverage-gate.service';
+import type {
+  AnswerPlanService,
+  AnswerPlanRelevanceFilter,
+} from '@api/client/ai-customer/knowledge/answer-plan.service';
 import {
   RAG_PROMPT,
   RAG_FALLBACK_PROMPT,
@@ -79,6 +89,7 @@ import {
 } from './orchestrator-utils/confirm-utils';
 import { decideMultiIntentWithLLM } from './orchestrator-utils/multi-intent-decider';
 import {
+  generateKnowledgeAnswer,
   handleGeneralChat,
   handleRagQuery,
   retrieveKnowledge,
@@ -242,21 +253,30 @@ const MAX_ITERATIONS_NOTICE: { zh: string; en: string } = {
  * @param ragRetrievalService - RAG 检索服务（可选）
  * @param promptResolver - Prompt 运行时合并服务（可选，向后兼容）
  */
-export const createOrchestratorNode =
-  (
-    llmConfig: LlmProviderConfig,
-    registry: ToolRegistryService,
-    ragRetrievalService?: RagRetrievalService,
-    promptResolver?: PromptResolverService,
-    /**
-     * 跨版本告知：返回该用户需要被提醒的话（没有则 null）。
-     * 只有 RAG 分支会用；拿不到（Redis 故障）就当没有。
-     */
-    getKbVersionNotice?: (userId: string) => Promise<string | null>,
-    /** 查询改写（中文 → 英文）；不传则只用原问句检索 */
-    queryRewriteService?: QueryRewriteService,
-  ) =>
-  async (state: typeof AgentState.State): Promise<OrchestratorStateUpdate> => {
+export const createOrchestratorNode = (
+  llmConfig: LlmProviderConfig,
+  registry: ToolRegistryService,
+  ragRetrievalService?: RagRetrievalService,
+  promptResolver?: PromptResolverService,
+  /**
+   * 跨版本告知：返回该用户需要被提醒的话（没有则 null）。
+   * 只有 RAG 分支会用；拿不到（Redis 故障）就当没有。
+   */
+  getKbVersionNotice?: (userId: string) => Promise<string | null>,
+  /** 查询改写（中文 → 英文）；不传则只用原问句检索 */
+  queryRewriteService?: QueryRewriteService,
+  /** 运行时必答事实计划；仅当答案事实契约开关开启时传入 handleRagQuery */
+  answerPlanService?: AnswerPlanService,
+  /** 覆盖闸门；仅当答案事实契约开关开启且本轮有计划时生效 */
+  coverageGateService?: CoverageGateService,
+  /** 候选事实问题相关性筛选器；仅当答案事实契约开关开启时注入 */
+  answerPlanRelevanceFilter?: AnswerPlanRelevanceFilter,
+  /** 用于语义注入命中落 AiSecurityEvent（失败不阻断回答） */
+  prismaService?: PrismaService,
+) => {
+  const runOrchestratorNode = async (
+    state: typeof AgentState.State,
+  ): Promise<OrchestratorStateUpdate> => {
     // 意图决策耗时从这里开始算（#89 FR-3：进入节点 → 决策完成）
     const nodeStartedAt = Date.now();
     const logger = new Logger('Orchestrator');
@@ -289,6 +309,30 @@ export const createOrchestratorNode =
      */
     let mainPromptBinding: PromptBinding | null = null;
     let promptBindings: PromptBinding[] = [];
+    /**
+     * 本轮覆盖闸门元数据：仅 RAG direct handler 产出；每条返回路径显式带走，
+     * 防止上一轮的 answerPlan 跨轮残留到 trace。
+     */
+    let answerPlanMeta: AnswerPlanTurnMetadata | null = null;
+
+    /**
+     * 答案事实契约开关（默认关闭）。关闭时不传 Planner/闸门，handleRagQuery
+     * 的 options 与旧链路逐字一致；热读取配置中心，切换无需重启。
+     *
+     * 已搁置（2026-12-20）：方向 A 定向诊断净负（同批 complete 14/15 → 9/15），
+     * 按退出判据保留代码但保持关闭；不要再靠改筛选 prompt 重启，如要上线走方向 B
+     * （用 golden must_have/supporting 标注校准 requiredness），见 docs/AI-joymini/138。
+     */
+    const answerFactContractEnabled =
+      getAiConfig('switches.answerFactContractEnabled') === true;
+    const answerScopeServices =
+      answerFactContractEnabled && answerPlanService && coverageGateService
+        ? {
+            answerPlanService,
+            coverageGateService,
+            ...(answerPlanRelevanceFilter ? { answerPlanRelevanceFilter } : {}),
+          }
+        : {};
 
     // ── flowState 的真正写入起点 ──
     // 上一轮状态在这里恢复；本轮 Agent 的 updateFlowData/updateFlowStatus
@@ -333,40 +377,39 @@ export const createOrchestratorNode =
      * 只要问句是信息类、知识库有命中，就先走 RAG；命不中保持原闲聊路径，
      * `retrievalMeta` 记为「检索了、0 候选」，与「没检索」可区分。
      */
-    const consultKnowledgeBeforeGeneralChat =
-      async (opts?: {
-        force?: boolean;
-      }): Promise<OrchestratorStateUpdate | null> => {
-        if (!ragRetrievalService) return null;
-        // force：咨询客服渠道类问句无论意图标签和信息题判定如何都要检索一次。
-        // 它们常被分类成 general（分数低/无业务意图），普通兜底不会触发检索。
-        if (!opts?.force) {
-          if (!state.intent || !KNOWLEDGE_CONSULT_INTENTS.has(state.intent)) {
-            return null;
-          }
-          if (!isInformationalQuestion(userInput, semantic)) return null;
-        }
-        try {
-          const result = await handleRagQuery(
-            state,
-            llmConfig,
-            ragRetrievalService,
-            null,
-            { queryRewriteService },
-            nextContextState,
-          );
-          retrievalMeta = { attempted: true, skipReason: null };
-          const sources = result.ragSources ?? [];
-          if (sources.length === 0) return null;
-          return { ...result, ragSources: sources, retrievalMeta };
-        } catch (err: any) {
-          logger.warn(
-            `[orchestrator] general-chat knowledge consult failed: ${err?.message ?? err}`,
-          );
-          retrievalMeta = { attempted: false, skipReason: 'service_error' };
+    const consultKnowledgeBeforeGeneralChat = async (opts?: {
+      force?: boolean;
+    }): Promise<OrchestratorStateUpdate | null> => {
+      if (!ragRetrievalService) return null;
+      // force：咨询客服渠道类问句无论意图标签和信息题判定如何都要检索一次。
+      // 它们常被分类成 general（分数低/无业务意图），普通兜底不会触发检索。
+      if (!opts?.force) {
+        if (!state.intent || !KNOWLEDGE_CONSULT_INTENTS.has(state.intent)) {
           return null;
         }
-      };
+        if (!isInformationalQuestion(userInput, semantic)) return null;
+      }
+      try {
+        const result = await handleRagQuery(
+          state,
+          llmConfig,
+          ragRetrievalService,
+          null,
+          { queryRewriteService, ...answerScopeServices },
+          nextContextState,
+        );
+        retrievalMeta = { attempted: true, skipReason: null };
+        const sources = result.ragSources ?? [];
+        if (sources.length === 0 && !result.transferToHuman) return null;
+        return { ...result, ragSources: sources, retrievalMeta };
+      } catch (err: any) {
+        logger.warn(
+          `[orchestrator] general-chat knowledge consult failed: ${err?.message ?? err}`,
+        );
+        retrievalMeta = { attempted: false, skipReason: 'service_error' };
+        return null;
+      }
+    };
 
     // 结构化对话状态每轮更新：改口覆盖旧实体，旧实体只进 corrections。
     //
@@ -406,6 +449,24 @@ export const createOrchestratorNode =
       logger.warn(
         `[orchestrator] semantic injection detected: mode=${injectionMode}, length=${userInput.length}`,
       );
+      // 与正则路径观测对齐：异步落库，失败不阻断回答；不存原文。
+      void prismaService?.aiSecurityEvent
+        .create({
+          data: {
+            type: 'semantic',
+            mode: injectionMode,
+            length: userInput.length,
+            conversationId: state.conversationId || null,
+            userIdHash: state.userId
+              ? createHash('sha256').update(state.userId).digest('hex')
+              : null,
+          },
+        })
+        .catch((err: any) =>
+          logger.warn(
+            `[orchestrator] semantic injection persist failed: ${err?.message ?? err}`,
+          ),
+        );
       if (injectionMode === 'enforce') {
         emitStage('intent', {
           intent: 'general',
@@ -422,6 +483,7 @@ export const createOrchestratorNode =
         );
         return {
           ...generalReply,
+          answerPlan: null,
           transferToHuman: false,
           transferReason: '',
           previousIntent: state.intent,
@@ -468,7 +530,12 @@ export const createOrchestratorNode =
         // 必须显式清掉转人工标记：LangGraph 对返回值里缺失的键不调 reducer，
         // 上一轮转人工留下的 transferToHuman=true 会原样残留到这一轮，
         // 服务端据此走 routeTransfer，把刚拿到的知识答案又推进离线留言。
-        return { ...kbAnswer, transferToHuman: false, transferReason: '' };
+        return {
+          ...kbAnswer,
+          answerPlan: kbAnswer.answerPlan ?? null,
+          transferToHuman: false,
+          transferReason: '',
+        };
       }
 
       if (transfer.reason === 'support_consultation') {
@@ -510,6 +577,7 @@ export const createOrchestratorNode =
             },
             promptBindings: [],
             maxIterationsReached: false,
+            answerPlan: null,
           };
         }
       }
@@ -553,6 +621,7 @@ export const createOrchestratorNode =
         nextContextState = (await sessionAttributesPromise).update.state;
         return {
           messages: [...state.messages, new AIMessage(content)],
+          answerPlan: null,
           transferToHuman: true,
           transferReason: transfer.reason,
           previousIntent: state.intent,
@@ -578,6 +647,7 @@ export const createOrchestratorNode =
         );
         nextContextState = (await sessionAttributesPromise).update.state;
         return {
+          answerPlan: null,
           transferToHuman: true,
           transferReason: transfer.reason,
           previousIntent: state.intent,
@@ -625,6 +695,7 @@ export const createOrchestratorNode =
         promptBinding: null,
         promptBindings: [],
         maxIterationsReached: false,
+        answerPlan: null,
       };
     }
 
@@ -706,6 +777,7 @@ export const createOrchestratorNode =
           },
           promptBindings: [],
           maxIterationsReached: false,
+          answerPlan: null,
         };
       }
     } catch (err: any) {
@@ -734,6 +806,7 @@ export const createOrchestratorNode =
         );
         return {
           ...knowledgeReply,
+          answerPlan: knowledgeReply.answerPlan ?? null,
           previousIntent: state.intent,
           repeatCount: 0,
           flowState: finalizeFlowState(flowAccumulator, targetFlowType),
@@ -825,6 +898,7 @@ export const createOrchestratorNode =
         );
         return {
           ...knowledgeReply,
+          answerPlan: knowledgeReply.answerPlan ?? null,
           previousIntent: state.intent,
           repeatCount: 0,
           flowState: finalizeFlowState(flowAccumulator, targetFlowType),
@@ -933,9 +1007,14 @@ export const createOrchestratorNode =
           {
             queryRewriteService,
             prefetchedResults: prefetched.value,
+            ...answerScopeServices,
           },
           nextContextState,
         );
+        // 覆盖闸门 fail-closed：保留转人工与计划元数据，不再拼接澄清反问。
+        if (ragResult.transferToHuman) {
+          return { ...ragResult, contextState: nextContextState };
+        }
         const lastMessage = ragResult.messages?.[ragResult.messages.length - 1];
         const answer =
           typeof lastMessage?.content === 'string' ? lastMessage.content : '';
@@ -956,6 +1035,7 @@ export const createOrchestratorNode =
           promptBinding: ragResult.promptBinding ?? null,
           promptBindings: ragResult.promptBindings ?? [],
           maxIterationsReached: false,
+          answerPlan: ragResult.answerPlan ?? null,
         };
       } catch (err: any) {
         logger.warn(
@@ -1008,8 +1088,7 @@ export const createOrchestratorNode =
         // 没命中知识才退回只反问（反问问内容不写日志，#89 FR-7）。
         const clarification =
           llmDecision.message ?? 'Could you please clarify your request?';
-        const knowledgeReply =
-          await answerBeforeClarification(clarification);
+        const knowledgeReply = await answerBeforeClarification(clarification);
         if (knowledgeReply) {
           logger.log(
             `[orchestrator] clarification answered from knowledge base: sources=${knowledgeReply.ragSources?.length ?? 0}`,
@@ -1034,6 +1113,7 @@ export const createOrchestratorNode =
           },
           promptBindings: [],
           maxIterationsReached: false,
+          answerPlan: null,
         };
       }
 
@@ -1098,6 +1178,8 @@ export const createOrchestratorNode =
     //   type='agent'  → 标准 Agent 流水线（含 ToolRegistry + runAgentLoop）
     // ──────────────────────────────────────────────────────────────
     let hasTransferRequest = false;
+    // direct handler 自己判定的转人工原因（目前仅覆盖闸门 fail-closed 使用）。
+    let directTransferReason = '';
     let hasPendingConfirm: typeof AgentState.State.pendingConfirm = null;
     // 任一本轮标准 agent 触顶 → 整轮标为截断（多 agent 时取 OR）。
     let maxIterationsReached = false;
@@ -1166,10 +1248,20 @@ export const createOrchestratorNode =
                 llmConfig,
                 ragRetrievalService,
                 versionNotice,
-                { queryRewriteService, prefetchedResults },
+                {
+                  queryRewriteService,
+                  prefetchedResults,
+                  ...answerScopeServices,
+                },
                 nextContextState,
               );
               ragSources = result.ragSources ?? [];
+              answerPlanMeta = result.answerPlan ?? answerPlanMeta;
+              if (result.transferToHuman) {
+                hasTransferRequest = true;
+                directTransferReason =
+                  result.transferReason || 'coverage_gate_degraded';
+              }
               if (!mainPromptBinding && result.promptBinding) {
                 mainPromptBinding = result.promptBinding;
               }
@@ -1367,6 +1459,7 @@ export const createOrchestratorNode =
         promptBinding: mainPromptBinding,
         promptBindings,
         maxIterationsReached,
+        answerPlan: answerPlanMeta,
         flowState: finalizeFlowState(flowAccumulator, targetFlowType, {
           forceStep: 'CONFIRMING',
         }),
@@ -1379,7 +1472,7 @@ export const createOrchestratorNode =
     //   1. 强制检索（业务意图 + 信息类问题）：追加到输出，与工具事实并存
     //   2. 旧知识兜底（所有 Agent 都说不在范围）：替换输出
     let finalOutputs = agentOutputs;
-    // 有界等待：检索比 Agent 慢时最多等 2500ms，超时按「0 候选」继续。
+    // 有界等待：检索比 Agent 慢时按 readPrefetchWaitMs() 预算（默认 3500ms）等待，超时按「0 候选」继续。
     // 否则工具类问题会被检索/改写拖成串行，p95 超预算（见 await-with-timeout.ts）。
     const prefetched = ragPrefetch
       ? await awaitWithTimeout<RetrievedChunk[]>(
@@ -1398,46 +1491,86 @@ export const createOrchestratorNode =
     const forcedKnowledgeAvailable = (prefetchedRag?.length ?? 0) > 0;
     // 拒绝话术 / Agent 报错 = 没有可用事实 → KB 替换；有工具事实 → 只追加。
     const noUsableFacts = shouldUseKnowledgeFallback(agentOutputs);
+    const keepAgentOutputs = forcedKnowledgeAvailable && !noUsableFacts;
     const legacyKnowledgeFallback =
       !!ragRetrievalService && ragSources.length === 0 && noUsableFacts;
 
     if (
+      !directTransferReason &&
       ragRetrievalService &&
       ragSources.length === 0 &&
       (forcedKnowledgeAvailable || legacyKnowledgeFallback)
     ) {
       try {
-        const ragResult = await handleRagQuery(
-          state,
-          llmConfig,
-          ragRetrievalService,
-          null,
-          {
-            queryRewriteService,
-            prefetchedResults: prefetchedRag ?? undefined,
-          },
-          nextContextState,
-        );
-        const lastMessage = ragResult.messages?.[ragResult.messages.length - 1];
-        const ragContent =
-          typeof lastMessage?.content === 'string' ? lastMessage.content : '';
-        if ((ragResult.ragSources?.length ?? 0) > 0 && ragContent) {
-          // 工具事实 + 知识依据同时进入合成，替换会丢掉余额/订单等事实
-          const keepAgentOutputs = forcedKnowledgeAvailable && !noUsableFacts;
-          finalOutputs = keepAgentOutputs
-            ? [...agentOutputs, { label: 'rag', content: ragContent }]
-            : // 拒绝话术 / Agent 报错 → 没有可用事实，KB 答案替换
-              [{ label: 'rag', content: ragContent }];
-          // Agent 说「我做不了，转人工」只是因为它没有答案；KB 已经给出
-          // 可用回答时，这个转人工标记必须一起撤销，否则服务端会用离线
-          // 留言话术把刚生成的答案覆盖掉（r15/r67 的端到端失败就是这条）。
-          if (!keepAgentOutputs) hasTransferRequest = false;
-          ragSources = ragResult.ragSources ?? [];
-          logger.log(
-            `[orchestrator] knowledge ${
-              forcedKnowledgeAvailable ? 'forced retrieval' : 'fallback'
-            } used: sources=${ragSources.length}`,
+        const baseKnowledgeOptions = {
+          queryRewriteService,
+          prefetchedResults: prefetchedRag ?? undefined,
+        };
+        if (keepAgentOutputs) {
+          // 补充知识：工具事实已可回答，不运行知识库必答计划/覆盖闸门，
+          // 沿用无计划 RAG prompt；补充失败只撤下补充内容，不升级转人工。
+          const knowledge = await generateKnowledgeAnswer(
+            state,
+            llmConfig,
+            ragRetrievalService,
+            null,
+            baseKnowledgeOptions,
+            nextContextState,
           );
+          answerPlanMeta = knowledge.answerPlan ?? answerPlanMeta;
+          if (knowledge.answer !== null && knowledge.ragSources.length > 0) {
+            finalOutputs = [
+              ...agentOutputs,
+              { label: 'rag', content: knowledge.answer },
+            ];
+            ragSources = knowledge.ragSources;
+            logger.log(
+              `[orchestrator] knowledge forced retrieval used: sources=${ragSources.length}`,
+            );
+          } else if (knowledge.failClosedReason) {
+            logger.warn(
+              `[orchestrator] knowledge supplement withheld: reason=${knowledge.failClosedReason}`,
+            );
+          }
+        } else {
+          const ragResult = await handleRagQuery(
+            state,
+            llmConfig,
+            ragRetrievalService,
+            null,
+            { ...baseKnowledgeOptions, ...answerScopeServices },
+            nextContextState,
+          );
+          const lastMessage =
+            ragResult.messages?.[ragResult.messages.length - 1];
+          const ragContent =
+            typeof lastMessage?.content === 'string' ? lastMessage.content : '';
+          // 覆盖闸门 fail-closed：即使没有可引用来源，也要把转人工信号带出去。
+          if (ragResult.transferToHuman) {
+            hasTransferRequest = true;
+            directTransferReason =
+              ragResult.transferReason || 'coverage_gate_degraded';
+            answerPlanMeta = ragResult.answerPlan ?? answerPlanMeta;
+          }
+          if ((ragResult.ragSources?.length ?? 0) > 0 && ragContent) {
+            // 拒绝话术 / Agent 报错 → 没有可用事实，KB 答案替换
+            finalOutputs = [{ label: 'rag', content: ragContent }];
+            // Agent 说「我做不了，转人工」只是因为它没有答案；KB 已经给出
+            // 可用回答时，这个转人工标记必须一起撤销，否则服务端会用离线
+            // 留言话术把刚生成的答案覆盖掉（r15/r67 的端到端失败就是这条）。
+            hasTransferRequest = false;
+            directTransferReason = '';
+            ragSources = ragResult.ragSources ?? [];
+            answerPlanMeta = ragResult.answerPlan ?? answerPlanMeta;
+            if (ragResult.transferToHuman) {
+              hasTransferRequest = true;
+              directTransferReason =
+                ragResult.transferReason || 'coverage_gate_degraded';
+            }
+            logger.log(
+              `[orchestrator] knowledge fallback used: sources=${ragSources.length}`,
+            );
+          }
         }
       } catch (err: any) {
         logger.warn(
@@ -1502,7 +1635,9 @@ export const createOrchestratorNode =
       pendingConfirm: null,
       transferToHuman: hasTransferRequest, // 第二条转人工路径：某个 agent 结果带 forceTransfer（工具侧判定要转）
       // 没有这个字段的话，服务端只能记成 'unknown'，转人工原因分布就会多出一个黑洞
-      transferReason: hasTransferRequest ? 'agent_request' : '',
+      transferReason: hasTransferRequest
+        ? directTransferReason || 'agent_request'
+        : '',
       repeatCount: nextRepeatCount(
         state,
         turnFailure.failed,
@@ -1513,6 +1648,7 @@ export const createOrchestratorNode =
       promptBinding: mainPromptBinding,
       promptBindings,
       maxIterationsReached,
+      answerPlan: answerPlanMeta,
       // 转人工的结果仍保留原流程数据，方便人工接手时看到用户填到哪一步。
       flowState: hasTransferRequest
         ? preserveFlowState(state)
@@ -1537,3 +1673,15 @@ export const createOrchestratorNode =
 
     return orchestratorResult;
   };
+
+  return async (
+    state: typeof AgentState.State,
+  ): Promise<OrchestratorStateUpdate> => {
+    const update = await runOrchestratorNode(state);
+    return {
+      transferToHuman: false,
+      transferReason: '',
+      ...update,
+    };
+  };
+};

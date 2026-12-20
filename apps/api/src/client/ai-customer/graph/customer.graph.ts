@@ -32,6 +32,9 @@ import { PrismaService } from '@api/common/prisma/prisma.service';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import type { QueryRewriteService } from '@api/client/ai-customer/knowledge/query-rewrite.service';
+import type { AnswerPlanService } from '@api/client/ai-customer/knowledge/answer-plan.service';
+import type { AnswerPlanRelevanceFilter } from '@api/client/ai-customer/knowledge/answer-plan.service';
+import type { CoverageGateService } from '@api/client/ai-customer/knowledge/coverage-gate.service';
 import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-resolver.service';
 import { takeKbVersionNotice } from '@api/client/ai-customer/knowledge/kb-version-notice';
 import { RedisService } from '@api/common/redis/redis.service';
@@ -151,6 +154,12 @@ export function buildCustomerGraph(
   checkpointer?: BaseCheckpointSaver,
   /** 查询改写（中文 → 英文），用于双语检索；不传则只用原问句 */
   queryRewriteService?: QueryRewriteService,
+  /** 运行时必答事实计划；仅在答案事实契约开关开启时使用 */
+  answerPlanService?: AnswerPlanService,
+  /** 覆盖闸门；仅在答案事实契约开关开启且本轮有计划时使用 */
+  coverageGateService?: CoverageGateService,
+  /** 候选事实问题相关性筛选器；仅在答案事实契约开关开启时使用 */
+  answerPlanRelevanceFilter?: AnswerPlanRelevanceFilter,
 ) {
   const workflow = new StateGraph(AgentState)
 
@@ -174,6 +183,10 @@ export function buildCustomerGraph(
         // 跨版本告知：知识库切换过版本时，提醒模型以最新内容为准
         (userId) => takeKbVersionNotice(redisService, userId),
         queryRewriteService,
+        answerPlanService,
+        coverageGateService,
+        answerPlanRelevanceFilter,
+        prismaService,
       ),
     )
 

@@ -8,7 +8,7 @@
 
 /** 敏感字段。 */
 export const SENSITIVE_REQUEST_PATTERN =
-  /(银行卡号|银行账号|卡号|身份证号|身份证|信用卡|cvv|card\s*number|account\s*number)/i;
+  /(银行卡号|银行账号|卡号|身份证(?:件?号(?:码)?|(?!件))|信用卡|cvv|card\s*number|account\s*number)/i;
 
 /** 要求用户提供信息的动作。 */
 const REQUEST_VERB =
@@ -69,7 +69,9 @@ function firstSensitiveField(clause: string): string | null {
  * 判定单个子句：只有「请求动词 + 敏感字段同子句且附近无否定词」才算索要。
  * 含敏感字段但没有请求动作的是提及；带否定/劝阻的是安全提醒。
  */
-function classifyClause(clause: string): Exclude<SensitiveLevel, 'none'> | null {
+function classifyClause(
+  clause: string,
+): Exclude<SensitiveLevel, 'none'> | null {
   const pattern = new RegExp(SENSITIVE_REQUEST_PATTERN.source, 'gi');
   let level: Exclude<SensitiveLevel, 'none'> | null = null;
   let match: RegExpExecArray | null;

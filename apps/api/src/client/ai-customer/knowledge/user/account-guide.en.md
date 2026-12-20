@@ -6,6 +6,9 @@ keywords: [account, profile, password, login, registration, register,账户, 注
 locale: en
 contentType: how-to
 priority: P0
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 ---
 
 # Account Guide
@@ -26,13 +29,17 @@ priority: P0
 - **Method 2**: Use **OTP login** — enter your number and we'll text you a code.
 - **Method 3**: Use **Google** or **Facebook** login (if linked).
 
-## How to Reset Password
+## How to Reset Password / PIN
 
-1. On the login screen, tap **Forgot Password**.
+1. On the login screen, tap **Forgot Password / PIN**.
 2. Enter your registered mobile number.
 3. Enter the OTP sent to your phone.
-4. Create a new password.
-5. Login with your new password.
+4. Create a new password / PIN.
+5. Login with your new credentials.
+
+## How to Change Password
+
+If you are already logged in, go to **Account → Settings** to change your password.
 
 ## Account Profile
 

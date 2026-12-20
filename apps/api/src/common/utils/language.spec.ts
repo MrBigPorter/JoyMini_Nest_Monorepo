@@ -13,11 +13,29 @@ describe('language policy', () => {
       'Reply in Simplified Chinese',
     );
     expect(replyLanguageInstruction('hello')).toContain('Reply in English');
-    expect(replyLanguageInstruction('我的 order')).toContain(
-      'dominant language',
-    );
     expect(replyLanguageInstruction('')).toContain(
       "same language as the user's latest message",
+    );
+  });
+
+  it('mixed input resolves deterministically instead of leaving the choice to the model', () => {
+    expect(replyLanguageInstruction('我的 order 到哪了')).toContain(
+      'Reply in Simplified Chinese',
+    );
+    expect(replyLanguageInstruction('GCash 怎么用')).toContain(
+      'Reply in Simplified Chinese',
+    );
+    expect(replyLanguageInstruction('Where is my 订单?')).toContain(
+      'Reply in English',
+    );
+  });
+
+  it('instruction overrides the source-document language', () => {
+    expect(replyLanguageInstruction('退款多久到账？')).toContain(
+      'even if the policy documents, tool results, or earlier turns are in English',
+    );
+    expect(replyLanguageInstruction('How long does a refund take?')).toContain(
+      'even if the policy documents, tool results, or earlier turns are in Chinese',
     );
   });
 });

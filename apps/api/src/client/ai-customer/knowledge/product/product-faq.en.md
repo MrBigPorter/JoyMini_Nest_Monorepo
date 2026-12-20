@@ -6,6 +6,9 @@ keywords: [product faq, stock, out of stock, restock, pre-order, warranty, backo
 locale: en
 contentType: faq
 priority: P2
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: faq
 ---
 
 # Product FAQ
@@ -90,9 +93,9 @@ We cannot accommodate custom variant requests. Product variants are determined b
 |:-------------|:---------|
 | **Electronics** | 6 months to 1 year brand warranty |
 | **Appliances** | 6 months to 1 year brand warranty |
-| **Fashion & Accessories** | No warranty (but returnable — see Refund Policy) |
+| **Fashion & Accessories** | No warranty |
 | **Beauty & Personal Care** | No warranty |
-| **Flash Sale / Lucky Draw items** | No warranty (final sale) |
+| **Flash Sale / Lucky Draw items** | No warranty |
 
 Warranty details are shown on each **product page**. If not specified, assume no warranty.
 
@@ -108,21 +111,17 @@ Warranty details are shown on each **product page**. If not specified, assume no
 ### "What if the product arrives damaged?"
 
 1. **Do not use or dispose of the product.**
-2. Take clear photos of the damage **within 48 hours of delivery**.
-3. Contact support via **Order → Report Issue**.
-4. We will arrange a **return and replacement or refund**.
+2. Keep the item and packaging, and take clear photos of the item, packaging, and damage.
+3. Contact support with your order number and photos. Support will review your case and tell you what information or next steps are needed.
+4. **Do not send the item back** unless official support instructs you to do so for your order.
 
-See [Refund Policy](../order/refund-policy.en.md) for details.
+See [Return Shipping FAQ](../order/return-shipping-faq.en.md) and [Refund Policy](../order/refund-policy.en.md) for details.
 
 ### "Can I return a product I don't like?"
 
-Yes, most products can be returned within **7 days of delivery** if you're not satisfied. Conditions apply:
+The App does not currently provide a self-service return flow, return-shipping arrangement, or fixed return window. If you have an item issue, contact support with your order number and photos; support will review your case and confirm whether any return arrangement, cost handling, or refund adjustment applies for that order.
 
-- Item must be **unused, unwashed, and in original packaging**.
-- Some items are non-returnable (underwear, swimwear, perishable goods, Flash Sale items).
-- Return shipping may apply.
-
-See the full [Refund Policy](../order/refund-policy.en.md) for details.
+See the [Refund Policy](../order/refund-policy.en.md) for refund eligibility and [Return Shipping FAQ](../order/return-shipping-faq.en.md) for shipping-cost handling.
 
 ## Product Information
 
@@ -154,9 +153,11 @@ We require sellers to provide **actual product photos**. However:
 
 ### "What if the product I received looks different from the photos?"
 
-1. Document the difference with photos.
-2. Contact support within **48 hours** of delivery.
-3. If the product significantly differs from the listing, you are entitled to a **full refund**.
+1. Keep the item and packaging, and take clear photos showing the difference.
+2. Contact support with your order number, photos, and a description of the difference. Support will review your case and tell you what next steps are needed.
+3. **Do not send the item back** unless official support instructs you to do so for your order.
+
+Refund eligibility follows the [Refund Policy](../order/refund-policy.en.md); see [Return Shipping FAQ](../order/return-shipping-faq.en.md) for return-shipping arrangements.
 
 ### "I'm not sure which size to order"
 
@@ -174,15 +175,15 @@ JoyMini does **not** sell refurbished or second-hand items unless explicitly sta
 |:--------|:---------------:|:------------------:|
 | Price | Standard pricing | Discounted price |
 | Stock | Usually available | Limited stock, time-limited |
-| Warranty | Yes (for electronics/appliances) | No (final sale) |
-| Returns | 7-day return policy | No returns (unless damaged) |
-| Coupons can be applied | Yes | No |
+| Warranty | Yes (for electronics/appliances) | No |
+| Returns | Contact support for item issues; no fixed return window | Contact support for item issues; no fixed return window |
+| Coupons can be applied | Yes | Compared with the Flash Sale price; the lower payable option is applied |
 
-See [Lucky Draw Rules](../lucky-draw/lucky-draw-rules.en.md) for Lucky Draw product rules.
+Return handling follows the [Refund Policy](../order/refund-policy.en.md); there is no fixed return window. See [Lucky Draw Rules](../lucky-draw/lucky-draw-rules.en.md) for Lucky Draw product rules.
 
 ### "Can I use a coupon on Flash Sale items?"
 
-No, Flash Sale and Lucky Draw items are **not eligible** for coupon discounts. See [Coupon Rules](../coupon/coupon-rules.en.md) for details.
+Flash Sale items are not automatically excluded from coupons. If both a Flash Sale price and an eligible coupon are available, checkout compares the two and applies the option with the lower payable amount; on a tie, the Flash Sale price is used and the coupon stays unused. Checkout or checkout preview is the final authority for your order. See [Coupon Rules — Stacking Rules](../coupon/coupon-rules.en.md#stacking-rules) for details.
 
 ## Pricing
 

@@ -10,7 +10,6 @@ import { Order, Prisma } from '@prisma/client';
 import { CheckoutDto } from '@api/client/orders/dto/checkout.dto';
 import {
   BizPrefix,
-  COUPON_TYPE,
   GROUP_STATUS,
   ORDER_STATUS,
   OrderNoHelper,
@@ -18,13 +17,44 @@ import {
   REFUND_STATUS,
   TREASURE_STATE,
 } from '@lucky/shared';
+import {
+  calculateCheckoutPricing,
+  CheckoutPricingResult,
+} from '@api/client/orders/checkout-pricing';
+import {
+  describePromotionPolicy,
+  PromotionReason,
+  PromotionSelection,
+} from '@api/client/orders/promotion-policy';
 import { GroupService } from '@api/common/group/group.service';
 import { ERROR_KEYS } from '@api/common/error-codes.gen';
 import { throwBiz } from '@api/common/exceptions/biz.exception';
 import { RefundApplyDto } from '@api/client/orders/dto/refund-apply.dto';
 import { LuckyDrawService } from '@api/common/lucky-draw/lucky-draw.service';
 
-const D = (n: number | string) => new Prisma.Decimal(n);
+const D = (n: Prisma.Decimal | number | string) => new Prisma.Decimal(n);
+
+export interface CheckoutPreviewResult {
+  selected: PromotionSelection;
+  originalAmount: Prisma.Decimal;
+  couponAmount: Prisma.Decimal;
+  coinAmount: Prisma.Decimal;
+  finalAmount: Prisma.Decimal;
+  unappliedReasons: PromotionReason[];
+}
+
+export interface PromotionContextResult {
+  unusedCouponCount: number;
+  coinBalance: Prisma.Decimal;
+  policy: ReturnType<typeof describePromotionPolicy>;
+}
+
+interface LoadedCheckoutPricing {
+  isSoloBuy: boolean;
+  rate: Prisma.Decimal;
+  now: Date;
+  pricing: CheckoutPricingResult;
+}
 
 export interface IOrderService {
   listOrders(
@@ -32,6 +62,11 @@ export interface IOrderService {
     query: { status?: string; page?: number; pageSize?: number },
   ): Promise<any>;
   getOrderDetail(userId: string, orderId: string): Promise<any>;
+  previewCheckout(
+    userId: string,
+    dto: CheckoutDto,
+  ): Promise<CheckoutPreviewResult>;
+  getPromotionContext(userId: string): Promise<PromotionContextResult>;
 }
 
 @Injectable()
@@ -57,8 +92,240 @@ export class OrderService implements IOrderService {
     return D(cfg?.value ? Number(cfg.value) : 10);
   }
 
+  private validateCheckoutInput(dto: CheckoutDto): void {
+    const { entries, paymentMethod } = dto;
+    if (!entries || entries < 1) {
+      throw new BadRequestException('entries must be at least 1');
+    }
+    if (![1, 2].includes(Number(paymentMethod))) {
+      throw new BadRequestException('invalid payment method');
+    }
+  }
+
+  /**
+   * Shared read-only validation + pricing preparation.
+   * Used by both checkout and checkout preview so validation order,
+   * error messages and pricing inputs can never drift apart.
+   */
+  private async loadCheckoutPricing(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    dto: CheckoutDto,
+  ): Promise<LoadedCheckoutPricing> {
+    const {
+      treasureId,
+      entries,
+      paymentMethod,
+      isGroup,
+      couponId,
+      flashSaleProductId,
+    } = dto;
+    const rate = await this.getExchangeRateTx(tx);
+
+    // Get treasure details, validate availability
+    const treasure = await tx.treasure.findUnique({
+      where: { treasureId: treasureId },
+      select: {
+        treasureId: true,
+        state: true,
+        unitAmount: true,
+        soloAmount: true,
+        seqShelvesQuantity: true,
+        seqBuyQuantity: true,
+        maxPerBuyQuantity: true,
+        maxUnitCoins: true,
+      },
+    });
+
+    // Validate treasure
+    if (!treasure || treasure.state !== TREASURE_STATE.ACTIVE) {
+      throw new BadRequestException('treasure not available for purchase');
+    }
+    if (treasure.maxPerBuyQuantity && entries > treasure.maxPerBuyQuantity) {
+      throw new BadRequestException(
+        `cannot purchase more than ${treasure.maxPerBuyQuantity} entries at once`,
+      );
+    }
+
+    // available stock check will be done at stock deduction step
+    const available =
+      Number(treasure.seqShelvesQuantity) - Number(treasure.seqBuyQuantity);
+
+    if (available <= 0) {
+      throw new BadRequestException('insufficient treasure stock');
+    }
+
+    if (entries > available) {
+      throw new BadRequestException(`only ${available} entries left in stock`);
+    }
+
+    // maxPerBuyQuantity check
+    const cap = treasure.maxPerBuyQuantity
+      ? Number(treasure.maxPerBuyQuantity)
+      : null;
+
+    if (cap && cap > 0) {
+      const agg = await tx.order.aggregate({
+        _sum: { buyQuantity: true },
+        where: {
+          userId,
+          treasureId,
+          payStatus: PAY_STATUS.PAID,
+          orderStatus: ORDER_STATUS.PAID,
+          NOT: {
+            refundStatus: REFUND_STATUS.REFUNDED,
+          },
+        },
+      });
+
+      const alreadyBought = Number(agg._sum.buyQuantity || 0);
+      const leftQuota = cap - alreadyBought;
+      if (leftQuota <= 0) {
+        throw new BadRequestException(
+          `purchase limit of ${cap} entries reached for this treasure`,
+        );
+      }
+      if (entries > leftQuota) {
+        throw new BadRequestException(
+          `can only purchase ${leftQuota} more entries for this treasure`,
+        );
+      }
+    }
+
+    // Default to group price
+    const isSoloBuy = isGroup === false;
+    let baseUnitPrice = treasure.unitAmount as unknown as Prisma.Decimal;
+
+    if (isSoloBuy) {
+      const soloPrice = treasure.soloAmount as unknown as Prisma.Decimal;
+      if (!soloPrice || soloPrice.lte(0)) {
+        throw new BadRequestException(
+          'solo purchase not available for this treasure',
+        );
+      }
+      baseUnitPrice = soloPrice;
+    }
+
+    // Read-only phase: load promotion candidates, then calculate via engine
+    const now = new Date();
+
+    const userCoupon = couponId
+      ? await tx.userCoupon.findFirst({
+          where: { id: couponId, userId },
+          include: { coupon: true },
+        })
+      : null;
+
+    const flashSaleProduct = flashSaleProductId
+      ? await tx.flashSaleProduct.findUnique({
+          where: { id: flashSaleProductId },
+          include: { session: true },
+        })
+      : null;
+
+    const userWallet =
+      paymentMethod === 2
+        ? await tx.userWallet.findUnique({
+            where: { userId },
+            select: { coinBalance: true },
+          })
+        : null;
+
+    const pricingOutcome = calculateCheckoutPricing({
+      treasureId,
+      baseUnitPrice,
+      entries,
+      paymentMethod,
+      exchangeRate: rate,
+      coinBalance: userWallet?.coinBalance ?? D(0),
+      now,
+      couponId: couponId ?? null,
+      coupon: userCoupon
+        ? {
+            userCouponId: userCoupon.id,
+            status: userCoupon.status,
+            discountType: userCoupon.coupon.discountType,
+            discountValue: D(userCoupon.coupon.discountValue),
+            maxDiscount: userCoupon.coupon.maxDiscount
+              ? D(userCoupon.coupon.maxDiscount)
+              : null,
+            minPurchase: D(userCoupon.coupon.minPurchase),
+            validEndAt: userCoupon.validEndAt,
+          }
+        : null,
+      flashSaleProductId: flashSaleProductId ?? null,
+      flashSale: flashSaleProduct
+        ? {
+            productId: flashSaleProduct.id,
+            treasureId: flashSaleProduct.treasureId,
+            flashPrice: D(flashSaleProduct.flashPrice),
+            flashStock: flashSaleProduct.flashStock,
+            sessionStatus: flashSaleProduct.session.status,
+            sessionStartTime: flashSaleProduct.session.startTime,
+            sessionEndTime: flashSaleProduct.session.endTime,
+          }
+        : null,
+    });
+
+    if (!pricingOutcome.ok) {
+      this.logger.debug(
+        `[checkout pricing] promotion rejected: ${pricingOutcome.reason.code} ${pricingOutcome.reason.message}`,
+      );
+      throw new BadRequestException(pricingOutcome.reason.message);
+    }
+
+    return { isSoloBuy, rate, now, pricing: pricingOutcome.pricing };
+  }
+
+  /**
+   * Read-only checkout preview. Shares validation & pricing with checkOut,
+   * and performs no writes (no coupon use, stock deduction, debit or order).
+   */
+  async previewCheckout(
+    userId: string,
+    dto: CheckoutDto,
+  ): Promise<CheckoutPreviewResult> {
+    this.validateCheckoutInput(dto);
+    const { pricing } = await this.prisma.$transaction((tx) =>
+      this.loadCheckoutPricing(tx, userId, dto),
+    );
+    return {
+      selected: pricing.selected,
+      originalAmount: pricing.originalAmount,
+      couponAmount: pricing.couponAmount,
+      coinAmount: pricing.coinAmount,
+      finalAmount: pricing.finalAmount,
+      unappliedReasons: pricing.unappliedReasons,
+    };
+  }
+
+  /**
+   * Read-only promotion context for generic AI questions without a product:
+   * platform policy summary + current user's coupon/coin state.
+   */
+  async getPromotionContext(userId: string): Promise<PromotionContextResult> {
+    const now = new Date();
+    const [unusedCouponCount, wallet] = await Promise.all([
+      this.prisma.userCoupon.count({
+        where: {
+          userId,
+          status: 0,
+          validEndAt: { gt: now },
+        },
+      }),
+      this.prisma.userWallet.findUnique({
+        where: { userId },
+        select: { coinBalance: true },
+      }),
+    ]);
+    return {
+      unusedCouponCount,
+      coinBalance: wallet?.coinBalance ?? D(0),
+      policy: describePromotionPolicy(),
+    };
+  }
+
   async checkOut(userId: string, dto: CheckoutDto) {
-    //  FIX 1: Destructure couponId from DTO
     const {
       treasureId,
       addressId,
@@ -67,6 +334,7 @@ export class OrderService implements IOrderService {
       paymentMethod,
       isGroup,
       couponId,
+      flashSaleProductId,
     } = dto;
 
     // 添加调试日志
@@ -74,200 +342,55 @@ export class OrderService implements IOrderService {
       `[checkOut] userId: ${userId}, paymentMethod: ${paymentMethod}, entries: ${entries}`,
     );
 
-    if (!entries || entries < 1) {
-      throw new BadRequestException('entries must be at least 1');
-    }
-    if (![1, 2].includes(Number(paymentMethod)))
-      throw new BadRequestException('invalid payment method');
+    this.validateCheckoutInput(dto);
 
     try {
       const result = await this.prisma.$transaction(async (tx) => {
-        const rate = await this.getExchangeRateTx(tx);
+        const { isSoloBuy, rate, now, pricing } =
+          await this.loadCheckoutPricing(tx, userId, dto);
+        const {
+          selected: selectedPromotion,
+          originalAmount,
+          couponAmount,
+          coinUsed,
+          coinAmount,
+          finalAmount,
+          discountAmount,
+        } = pricing;
 
-        // Get treasure details, validate availability
-        const treasure = await tx.treasure.findUnique({
-          where: { treasureId: treasureId },
-          select: {
-            treasureId: true,
-            state: true,
-            unitAmount: true,
-            soloAmount: true,
-            seqShelvesQuantity: true,
-            seqBuyQuantity: true,
-            maxPerBuyQuantity: true,
-            maxUnitCoins: true,
-          },
-        });
+        this.logger.debug(
+          `[checkOut] promotion selected: ${selectedPromotion}, originalAmount: ${originalAmount}, couponAmount: ${couponAmount}, remainingAmount: ${originalAmount.sub(couponAmount)}, coinUsed: ${coinUsed}, coinAmount: ${coinAmount}, finalAmount: ${finalAmount}, rate: ${rate}`,
+        );
 
-        // Validate treasure
-        if (!treasure || treasure.state !== TREASURE_STATE.ACTIVE) {
-          throw new BadRequestException('treasure not available for purchase');
-        }
-        if (
-          treasure.maxPerBuyQuantity &&
-          entries > treasure.maxPerBuyQuantity
-        ) {
-          throw new BadRequestException(
-            `cannot purchase more than ${treasure.maxPerBuyQuantity} entries at once`,
-          );
-        }
-
-        // available stock check will be done at stock deduction step
-        const available =
-          Number(treasure.seqShelvesQuantity) - Number(treasure.seqBuyQuantity);
-
-        if (available <= 0) {
-          throw new BadRequestException('insufficient treasure stock');
-        }
-
-        if (entries > available) {
-          throw new BadRequestException(
-            `only ${available} entries left in stock`,
-          );
-        }
-
-        // maxPerBuyQuantity check
-        const cap = treasure.maxPerBuyQuantity
-          ? Number(treasure.maxPerBuyQuantity)
+        // ==========================================
+        // Write phase: only consume resources for applied promotions
+        // ==========================================
+        const appliedCouponId = pricing.consumeCoupon ? couponId! : null;
+        const appliedFlashSaleProductId = pricing.consumeFlashStock
+          ? flashSaleProductId!
           : null;
 
-        if (cap && cap > 0) {
-          const agg = await tx.order.aggregate({
-            _sum: { buyQuantity: true },
-            where: {
-              userId,
-              treasureId,
-              payStatus: PAY_STATUS.PAID,
-              orderStatus: ORDER_STATUS.PAID,
-              NOT: {
-                refundStatus: REFUND_STATUS.REFUNDED,
-              },
-            },
-          });
-
-          const alreadyBought = Number(agg._sum.buyQuantity || 0);
-          const leftQuota = cap - alreadyBought;
-          if (leftQuota <= 0) {
-            throw new BadRequestException(
-              `purchase limit of ${cap} entries reached for this treasure`,
-            );
-          }
-          if (entries > leftQuota) {
-            throw new BadRequestException(
-              `can only purchase ${leftQuota} more entries for this treasure`,
-            );
-          }
-        }
-
-        // Default to group price
-        let finalUnitPrice = treasure.unitAmount as unknown as Prisma.Decimal;
-        const isSoloBuy = isGroup === false;
-
-        if (isSoloBuy) {
-          const soloPrice = treasure.soloAmount as unknown as Prisma.Decimal;
-          if (!soloPrice || soloPrice.lte(0)) {
-            throw new BadRequestException(
-              'solo purchase not available for this treasure',
-            );
-          }
-          finalUnitPrice = soloPrice;
-        }
-
-        // ==========================================
-        // 秒杀价格注入（Flash Sale Price Injection）
-        // ==========================================
-        const { flashSaleProductId } = dto;
-        if (flashSaleProductId) {
-          const fsp = await tx.flashSaleProduct.findUnique({
-            where: { id: flashSaleProductId },
-            include: { session: true },
-          });
-          const now = new Date();
-
-          if (!fsp)
-            throw new BadRequestException('Flash sale product not found');
-          if (fsp.treasureId !== treasureId)
-            throw new BadRequestException('Flash sale product mismatch');
-          if (fsp.session.status !== 1)
-            throw new BadRequestException('Flash sale session is not active');
-          if (now < fsp.session.startTime || now > fsp.session.endTime)
-            throw new BadRequestException('Flash sale is not in progress');
-
+        if (appliedFlashSaleProductId) {
           // 原子扣减秒杀库存（防超卖）
           const deducted = await tx.$executeRaw`
             UPDATE flash_sale_products
                SET flash_stock = flash_stock - ${entries}
-             WHERE id = ${flashSaleProductId}
+             WHERE id = ${appliedFlashSaleProductId}
                AND flash_stock >= ${entries}
           `;
-          if (deducted !== 1)
+          if (deducted !== 1) {
             throw new BadRequestException('Flash sale stock insufficient');
-
-          // 用秒杀价替换
-          finalUnitPrice = fsp.flashPrice as unknown as Prisma.Decimal;
+          }
         }
 
-        // Calculate original total amount
-        const originalAmount = finalUnitPrice.mul(entries);
-
-        let couponAmount = D(0);
-        let coinUsed = D(0);
-        let coinAmount = D(0);
-
-        // ==========================================
-        //  FIX 2: Coupon Deduction Logic (Uncommented & Schema-Aligned)
-        // ==========================================
-        // ==========================================
-        // 1. 优惠券抵扣逻辑 (修复满减漏洞 & TS 类型限制)
-        // ==========================================
-        if (couponId) {
-          const userCoupon = await tx.userCoupon.findFirst({
-            where: { id: couponId, userId: userId, status: 0 },
-            include: { coupon: true },
-          });
-
-          if (!userCoupon) {
-            throw new BadRequestException('Invalid or already used coupon.');
-          }
-          if (userCoupon.validEndAt && new Date() > userCoupon.validEndAt) {
-            throw new BadRequestException('Coupon has expired.');
-          }
-          if (originalAmount.lessThan(userCoupon.coupon.minPurchase)) {
-            throw new BadRequestException(
-              'Order amount does not meet coupon minimum purchase requirement.',
-            );
-          }
-
-          if (userCoupon.coupon.discountType === COUPON_TYPE.FULL_REDUCTION) {
-            // 1 = Fixed amount deduction
-            couponAmount = userCoupon.coupon.discountValue;
-          } else if (userCoupon.coupon.discountType === COUPON_TYPE.DISCOUNT) {
-            // 2 = Percentage discount
-            const discount = originalAmount.mul(
-              userCoupon.coupon.discountValue.div(100),
-            );
-            const maxDiscount = userCoupon.coupon.maxDiscount
-              ? userCoupon.coupon.maxDiscount
-              : null;
-            couponAmount =
-              maxDiscount && discount.greaterThan(maxDiscount)
-                ? maxDiscount
-                : discount;
-          }
-
-          // 核心防御：优惠券抵扣金额【绝不能超过】商品原本的总价！
-          // 例如商品 50 块，满减券 100 块，实际只能抵扣 50 块。
-          if (couponAmount.greaterThan(originalAmount)) {
-            couponAmount = originalAmount;
-          }
-
+        if (appliedCouponId) {
           // 条件更新：只有「此刻仍是未使用」才标记为已使用
           // 并发两单同时用同一张券时，第二个到这里 count = 0 → 整笔事务回滚
           const used = await tx.userCoupon.updateMany({
-            where: { id: couponId, userId: userId, status: 0 },
+            where: { id: appliedCouponId, userId, status: 0 },
             data: {
               status: 1,
-              usedAt: new Date(),
+              usedAt: now,
               discountAmount: couponAmount,
             },
           });
@@ -275,58 +398,6 @@ export class OrderService implements IOrderService {
             throw new BadRequestException('Coupon has already been used.');
           }
         }
-
-        // Calculate remaining amount after applying the coupon
-        let remainingAmount = originalAmount.sub(couponAmount);
-        if (remainingAmount.lt(0)) remainingAmount = D(0);
-
-        // 添加调试日志
-        this.logger.debug(
-          `[checkOut] originalAmount: ${originalAmount}, couponAmount: ${couponAmount}, remainingAmount: ${remainingAmount}, rate: ${rate}`,
-        );
-
-        // ==========================================
-        //  简化Coin扣减逻辑：不限制，先放开
-        // ==========================================
-        if (paymentMethod === 2 && remainingAmount.gt(0)) {
-          this.logger.debug(
-            `[checkOut] paymentMethod is 2, entering coin deduction logic`,
-          );
-          const w = await this.wallet.ensureWallet(userId, tx);
-
-          // 计算需要的coin数（coupon抵扣后剩余金额）
-          const coinsNeededForRemaining = remainingAmount.mul(rate);
-
-          // 简化：不限制maxUnitCoins，用户可以使用全部需要的coin
-          const maxCoinUsable = coinsNeededForRemaining;
-
-          // 实际使用：用户coin余额和需要coin数的较小值
-          const canUseCoins = w.coinBalance.lessThan(maxCoinUsable)
-            ? w.coinBalance
-            : maxCoinUsable;
-
-          coinUsed = canUseCoins;
-          coinAmount = canUseCoins.div(rate);
-
-          // 添加调试日志
-          this.logger.debug(
-            `[checkOut] user coinBalance: ${w.coinBalance}, coinsNeededForRemaining: ${coinsNeededForRemaining}, maxCoinUsable: ${maxCoinUsable}, canUseCoins: ${canUseCoins}, coinUsed: ${coinUsed}, coinAmount: ${coinAmount}`,
-          );
-        } else {
-          this.logger.debug(
-            `[checkOut] paymentMethod: ${paymentMethod}, remainingAmount: ${remainingAmount}, skipping coin deduction`,
-          );
-        }
-
-        //  FIX 4: Final amounts calculation
-        const finalAmount = remainingAmount.sub(coinAmount);
-        // Total discount is the sum of both coupon and coins
-        const discountAmount = couponAmount.add(coinAmount);
-
-        // 添加调试日志
-        this.logger.debug(
-          `[checkOut] finalAmount: ${finalAmount}, coinUsed: ${coinUsed}, will debitCoin: ${paymentMethod == 2 && coinUsed.gt(0)}, will debitCash: ${finalAmount.gt(0)}`,
-        );
 
         const createdTxnIds: string[] = [];
 
@@ -403,7 +474,7 @@ export class OrderService implements IOrderService {
             coinAmount,
             finalAmount,
             buyQuantity: entries,
-            unitPrice: finalUnitPrice,
+            unitPrice: pricing.unitPrice,
             orderStatus: ORDER_STATUS.PAID,
             payStatus: PAY_STATUS.PAID,
             refundStatus: REFUND_STATUS.NO_REFUND,
@@ -411,8 +482,8 @@ export class OrderService implements IOrderService {
             coinUsed,
             groupId: null,
             isGroupOwner: 0,
-            userCouponId: couponId || null,
-            flashSaleProductId: flashSaleProductId || null,
+            userCouponId: appliedCouponId,
+            flashSaleProductId: appliedFlashSaleProductId,
           },
           select: {
             orderId: true,
@@ -465,6 +536,14 @@ export class OrderService implements IOrderService {
           groupId: finalGroupId ?? '',
           isGroupOwner: isOwner,
           alreadyInGroup,
+          promotion: {
+            selected: selectedPromotion,
+            originalAmount,
+            couponAmount,
+            coinAmount,
+            finalAmount,
+            unappliedReasons: pricing.unappliedReasons,
+          },
         };
       });
       // Step 6: fire-and-forget 发放福利抽奖券（仅单独购买时）

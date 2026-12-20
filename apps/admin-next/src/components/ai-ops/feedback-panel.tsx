@@ -12,6 +12,7 @@ import { AiErrorBanner } from '@/components/ai-ops/AiErrorBanner';
 import { useAuthStore } from '@/store/useAuthStore';
 import { canTriageFeedback, useAiOpsRole } from '@/lib/ai-ops-permissions';
 import { defaultTabForRole } from '@/lib/ai-ops-role-view';
+import { formatDateTime } from '@/lib/datetime';
 import {
   formatKnownCount,
   resolveRenderState,
@@ -34,7 +35,9 @@ import {
   hasFeedbackFilters,
   parseFeedbackFilters,
   toLocalDayRangeIso,
+  FEEDBACK_TRAFFIC_VALUES,
   type FeedbackFilters,
+  type FeedbackTraffic,
 } from '@/lib/ai-ops-quality-filters';
 import {
   pickTraceForMessage,
@@ -66,6 +69,7 @@ import {
   EVAL_PAGE_SIZE,
   EvidencePanel,
   FAILURE_KIND_LABELS,
+  FAILURE_KIND_NEXT_STEP,
   FAILURE_KIND_OPTIONS,
   FEEDBACK_PAGE_SIZE,
   HARNESS_DATASET_PREFIX,
@@ -103,6 +107,33 @@ import type {
   ReviewStatus,
   Tab,
 } from './quality-shared';
+const FEEDBACK_TRAFFIC_LABELS: Record<FeedbackTraffic, string> = {
+  business: '业务口径（不含验收）',
+  real: '真实流量',
+  sim: '模拟流量',
+  acceptance: '验收流量',
+  all: '全部流量',
+};
+
+const FEEDBACK_TRAFFIC_KIND_LABELS: Record<
+  'real' | 'sim' | 'acceptance',
+  string
+> = {
+  real: '真实',
+  sim: '模拟',
+  acceptance: '验收',
+};
+
+function trafficBadgeClass(kind?: 'real' | 'sim' | 'acceptance'): string {
+  if (kind === 'acceptance') {
+    return 'bg-purple-100 text-purple-700 dark:bg-purple-500/20 dark:text-purple-300';
+  }
+  if (kind === 'sim') {
+    return 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300';
+  }
+  return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300';
+}
+
 export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
   const searchParams = useSearchParams();
   const pathname = usePathname();
@@ -114,11 +145,20 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
     resolution: resolutionFilter,
     signal: signalFilter,
     queue: queueFilter,
+    traffic: trafficFilter,
     from: fromDate,
     to: toDate,
   } = filters;
   const withRange = (patch: Partial<FeedbackFilters>) =>
-    buildQualityHref({ ...patch, from: fromDate, to: toDate });
+    buildQualityHref({
+      ...patch,
+      // 业务口径是默认值，不写进 URL；非默认口径下钻时保留。
+      ...(trafficFilter && trafficFilter !== 'business'
+        ? { traffic: trafficFilter }
+        : {}),
+      from: fromDate,
+      to: toDate,
+    });
   const [failureKind, setFailureKind] = useState('UNKNOWN');
   const [page, setPage] = useState(1);
   const [actionError, setActionError] = useState('');
@@ -180,6 +220,7 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
     resolutionFilter,
     signalFilter,
     queueFilter,
+    trafficFilter,
     fromDate,
     toDate,
   ]);
@@ -190,9 +231,16 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
     error: summaryError,
     refresh: refreshSummary,
     refreshAsync: refreshSummaryAsync,
-  } = useRequest(() => chatApi.getFeedbackSummary(dayRange), {
-    refreshDeps: [fromDate, toDate],
-  });
+  } = useRequest(
+    () =>
+      chatApi.getFeedbackSummary({
+        ...dayRange,
+        traffic: trafficFilter || 'business',
+      }),
+    {
+      refreshDeps: [fromDate, toDate, trafficFilter],
+    },
+  );
 
   const {
     data,
@@ -210,6 +258,7 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
         ...(resolutionFilter ? { resolution: resolutionFilter } : {}),
         ...(signalFilter ? { signal: signalFilter } : {}),
         ...(queueFilter !== 'ALL' ? { queue: queueFilter } : {}),
+        traffic: trafficFilter || 'business',
         ...dayRange,
       } as any),
     {
@@ -220,6 +269,7 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
         resolutionFilter,
         signalFilter,
         queueFilter,
+        trafficFilter,
         fromDate,
         toDate,
       ],
@@ -830,6 +880,25 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
           </select>
         </label>
         <label className="flex items-center gap-2 text-xs text-gray-500">
+          流量口径
+          <select
+            aria-label="反馈流量口径筛选"
+            className="rounded-lg border px-3 py-1.5 text-sm dark:border-white/10 dark:bg-gray-800"
+            value={trafficFilter}
+            onChange={(e) => {
+              updateFilter({
+                traffic: e.target.value as FeedbackFilters['traffic'],
+              });
+            }}
+          >
+            {FEEDBACK_TRAFFIC_VALUES.map((value) => (
+              <option key={value} value={value}>
+                {FEEDBACK_TRAFFIC_LABELS[value]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center gap-2 text-xs text-gray-500">
           来源信号
           <select
             aria-label="来源信号筛选"
@@ -860,6 +929,7 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
                 resolution: '',
                 signal: '',
                 queue: '',
+                traffic: '',
                 from: '',
                 to: '',
               });
@@ -1177,6 +1247,7 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
               {[
                 '时间',
                 '来源',
+                '流量',
                 '判定/信号',
                 '归因',
                 '处理结果',
@@ -1197,7 +1268,7 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
             {listState.kind === 'loading' ? (
               <tr>
                 <td
-                  colSpan={11}
+                  colSpan={12}
                   className="px-3 py-6 text-center text-gray-400"
                 >
                   加载中…
@@ -1207,7 +1278,7 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
               'empty' ? (
               <tr>
                 <td
-                  colSpan={11}
+                  colSpan={12}
                   className="px-3 py-6 text-center text-gray-400"
                 >
                   暂无反馈
@@ -1220,10 +1291,17 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
                   className="border-t border-gray-100 dark:border-white/5"
                 >
                   <td className="px-3 py-2">
-                    {new Date(item.createdAt).toLocaleString()}
+                    {formatDateTime(item.createdAt)}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2">
                     {labelOf(SOURCE_LABELS, item.source)}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] ${trafficBadgeClass(item.trafficKind)}`}
+                    >
+                      {FEEDBACK_TRAFFIC_KIND_LABELS[item.trafficKind ?? 'real']}
+                    </span>
                   </td>
                   <td className="whitespace-nowrap px-3 py-2">
                     {item.verdict
@@ -1234,6 +1312,11 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
                   </td>
                   <td className="whitespace-nowrap px-3 py-2">
                     {labelOf(FAILURE_KIND_LABELS, item.failureKind)}
+                    {FAILURE_KIND_NEXT_STEP[item.failureKind ?? 'UNKNOWN'] ? (
+                      <div className="mt-0.5 max-w-[240px] whitespace-normal text-[11px] text-gray-500">
+                        {FAILURE_KIND_NEXT_STEP[item.failureKind ?? 'UNKNOWN']}
+                      </div>
+                    ) : null}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2">
                     {feedbackOutcomeLabel(item)}

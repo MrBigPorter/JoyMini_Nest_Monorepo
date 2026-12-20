@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   InternalServerErrorException,
@@ -32,6 +33,44 @@ import {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
+
+/** 在途提现状态：同一用户同一时间只允许存在一笔。 */
+const ACTIVE_WITHDRAW_STATUSES = [
+  WITHDRAW_STATUS.PENDING_AUDIT,
+  WITHDRAW_STATUS.APPROVED,
+  WITHDRAW_STATUS.PROCESSING,
+] as const;
+
+const ACTIVE_WITHDRAW_CONFLICT_MESSAGE =
+  'Active withdrawal request already exists';
+
+const ACTIVE_WITHDRAW_UNIQUE_INDEX = 'withdraw_orders_one_active_per_user_idx';
+
+/**
+ * 判断 Prisma 唯一约束冲突是否来自「同一用户一笔在途提现」部分唯一索引。
+ * 其他唯一冲突（如 withdraw_no 碰撞）必须原样抛出，不能被误翻译为在途冲突。
+ */
+function isActiveWithdrawUniqueConflict(error: unknown): boolean {
+  if (!isRecord(error) || error.code !== 'P2002') return false;
+  const meta = isRecord(error.meta) ? error.meta : undefined;
+  const target = meta?.target;
+  const targetList = Array.isArray(target)
+    ? target.map(String)
+    : typeof target === 'string'
+      ? [target]
+      : [];
+  const message = typeof error.message === 'string' ? error.message : '';
+  const constraint =
+    typeof meta?.constraint === 'string' ? meta.constraint : '';
+  if (
+    [constraint, ...targetList, message].some((text) =>
+      text.includes(ACTIVE_WITHDRAW_UNIQUE_INDEX),
+    )
+  ) {
+    return true;
+  }
+  return targetList.includes('user_id');
+}
 
 type InvoiceWebhookPayload = {
   external_id: string;
@@ -484,41 +523,67 @@ export class ClientWalletService {
       );
     }
 
-    return this.prismaService.$transaction(async (ctx) => {
-      const order = await ctx.withdrawOrder.create({
-        data: {
-          withdrawNo: OrderNoHelper.generate(BizPrefix.WITHDRAW),
-          userId,
-          withdrawAmount: withdrawAmount,
-          actualAmount: actualAmount,
-          feeAmount: calcFee,
-          withdrawStatus: WITHDRAW_STATUS.PENDING_AUDIT,
-          accountName,
-          withdrawAccount: account,
-          channelCode: channel.code, // 'PH_GCASH'
-          // 1. 复用 withdrawMethod 存类型 (假设 channel.type 也是 Int)
-          withdrawMethod: channel.type,
-          // 2. 复用 bankName 存 "GCash" / "BDO" 这种名字
-          // 这样前端历史记录直接读 bankName 显示即可
-          bankName: channel.name,
-        },
-      });
+    try {
+      return await this.prismaService.$transaction(async (ctx) => {
+        // 同一用户串行化：事务级 advisory lock 跨实例生效，随事务提交/回滚释放。
+        // 必须在在途查询之前获取，否则并发请求都查不到对方尚未提交的订单。
+        await ctx.$queryRawUnsafe(
+          'SELECT pg_advisory_xact_lock(hashtext($1))::text',
+          `withdraw:${userId}`,
+        );
 
-      await this.walletService.freezeCash(
-        {
-          userId,
-          amount: withdrawAmount,
-          related: {
-            id: order.withdrawId,
-            type: RelatedType.WITHDRAWAL,
+        const activeOrder = await ctx.withdrawOrder.findFirst({
+          where: {
+            userId,
+            withdrawStatus: { in: [...ACTIVE_WITHDRAW_STATUSES] },
           },
-          desc: ` Apply for withdrawal, freeze amount `,
-        },
-        ctx,
-      );
+          select: { withdrawId: true },
+        });
+        if (activeOrder) {
+          throw new ConflictException(ACTIVE_WITHDRAW_CONFLICT_MESSAGE);
+        }
 
-      return order;
-    });
+        const order = await ctx.withdrawOrder.create({
+          data: {
+            withdrawNo: OrderNoHelper.generate(BizPrefix.WITHDRAW),
+            userId,
+            withdrawAmount: withdrawAmount,
+            actualAmount: actualAmount,
+            feeAmount: calcFee,
+            withdrawStatus: WITHDRAW_STATUS.PENDING_AUDIT,
+            accountName,
+            withdrawAccount: account,
+            channelCode: channel.code, // 'PH_GCASH'
+            // 1. 复用 withdrawMethod 存类型 (假设 channel.type 也是 Int)
+            withdrawMethod: channel.type,
+            // 2. 复用 bankName 存 "GCash" / "BDO" 这种名字
+            // 这样前端历史记录直接读 bankName 显示即可
+            bankName: channel.name,
+          },
+        });
+
+        await this.walletService.freezeCash(
+          {
+            userId,
+            amount: withdrawAmount,
+            related: {
+              id: order.withdrawId,
+              type: RelatedType.WITHDRAWAL,
+            },
+            desc: ` Apply for withdrawal, freeze amount `,
+          },
+          ctx,
+        );
+
+        return order;
+      });
+    } catch (error) {
+      // 数据库部分唯一索引兜底：绕过服务层或锁外写入时，仍翻译为同一冲突错误。
+      if (isActiveWithdrawUniqueConflict(error)) {
+        throw new ConflictException(ACTIVE_WITHDRAW_CONFLICT_MESSAGE);
+      }
+      throw error;
+    }
   }
 
   /** Create a recharge order

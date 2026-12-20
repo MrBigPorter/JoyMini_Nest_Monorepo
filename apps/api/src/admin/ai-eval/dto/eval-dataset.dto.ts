@@ -96,6 +96,10 @@ export class EvalCaseDto {
   @MaxLength(EVAL_CASE_LIMITS.expectedAnswer)
   expectedAnswer?: string;
 
+  /** 结构化必答事实（CASE_REQUIRED_FACTS_V1）；由服务层做字段级结构化校验。 */
+  @IsOptional()
+  requiredFacts?: unknown;
+
   @IsOptional()
   metadata?: Record<string, any>;
 
@@ -155,6 +159,10 @@ export class UpdateEvalCaseDto {
   @MaxLength(EVAL_CASE_LIMITS.expectedAnswer)
   expectedAnswer?: string;
 
+  /** 结构化必答事实（CASE_REQUIRED_FACTS_V1）；传 null 可清空。 */
+  @IsOptional()
+  requiredFacts?: unknown;
+
   @IsOptional()
   metadata?: Record<string, any>;
 
@@ -197,7 +205,6 @@ export class StartEvalRunDto {
   @MaxLength(32)
   baselineRunId?: string | null;
 }
-
 
 /** PATCH /datasets/:id/metadata：治理元数据。 */
 export class UpdateEvalDatasetMetadataDto {
@@ -260,7 +267,6 @@ export class CloneEvalDatasetDto {
   @IsObject()
   metadata?: Record<string, any>;
 }
-
 
 /** GET /datasets/:id/draft-diff 字段级变化条目。 */
 export interface DatasetDraftDiffEntry {

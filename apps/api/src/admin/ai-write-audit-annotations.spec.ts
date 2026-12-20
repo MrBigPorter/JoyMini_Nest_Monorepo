@@ -473,6 +473,13 @@ const WRITE_CASES: WriteCase[] = [
     module: 'ai-eval',
   },
   {
+    controller: AnnotationQueueController,
+    label: 'AnnotationQueueController',
+    method: 'remove',
+    action: 'annotation-delete',
+    module: 'ai-eval',
+  },
+  {
     controller: FlowVersioningController,
     label: 'FlowVersioningController',
     method: 'registerDefinition',

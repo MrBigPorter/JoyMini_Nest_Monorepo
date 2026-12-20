@@ -11,7 +11,9 @@ jest.mock('@api/client/ai-customer/graph/llm-factory', () => ({
 }));
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { createLlmFromConfig } = require('@api/client/ai-customer/graph/llm-factory');
+const {
+  createLlmFromConfig,
+} = require('@api/client/ai-customer/graph/llm-factory');
 
 /**
  * 确认卡片协议：目录驱动执行、结果事件、取消端点、令牌重放/过期。
@@ -915,6 +917,43 @@ describe('guardCompletionClaims · 发布事实闸门', () => {
     ]);
 
     expect(out[0].content).toBe('提现需要 1-3 个工作日');
+  });
+
+  it('知识库引用回答里的状态释义不改写，且不查询动作记录', async () => {
+    const { service, prisma } = makeService();
+    const content =
+      '确认优惠券已领取并兑换到当前账号。\n- **Pending audit**: the request has been submitted and is waiting for review or processing.';
+
+    const out = await (service as any).guardCompletionClaims(
+      'c1',
+      Date.now(),
+      [{ type: 'ai', content }],
+      { intent: 'wallet', pendingConfirm: null, ragSourceCount: 3 },
+    );
+
+    expect(out[0].content).toBe(content);
+    expect(prisma.aiActionRequest.findMany).not.toHaveBeenCalled();
+  });
+
+  it('知识回答同时有待确认卡片时仍执行完成语守卫', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiActionRequest.findMany.mockResolvedValue([
+      { status: 'CONFIRM_CREATED', action: 'withdraw' },
+    ]);
+
+    const out = await (service as any).guardCompletionClaims(
+      'c1',
+      Date.now(),
+      [{ type: 'ai', content: '提现申请已提交' }],
+      {
+        intent: 'wallet',
+        pendingConfirm: { action: 'withdraw' },
+        ragSourceCount: 3,
+      },
+    );
+
+    expect(out[0].content).toContain('确认卡片');
+    expect(prisma.aiActionRequest.findMany).toHaveBeenCalled();
   });
 
   it('证据查询失败时 fail-open 保留原文', async () => {

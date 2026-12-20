@@ -64,6 +64,25 @@ describe('ai-config.registry', () => {
     expect(ok).toEqual({ ok: true, value: 0.42 });
   });
 
+  it('语义章节扩选配置默认值与边界', () => {
+    expect(
+      defOf('retrieval.sectionExpansion.semanticEnabled').defaultValue,
+    ).toBe(true);
+    const threshold = defOf('retrieval.sectionExpansion.semanticThreshold');
+    expect(threshold.defaultValue).toBe(0.45);
+    expect(validateAiConfigValue(threshold, 0.45).ok).toBe(true);
+    expect(validateAiConfigValue(threshold, 1.2).ok).toBe(false);
+    expect(
+      defOf('retrieval.sectionExpansion.semanticSectionMaxTokens').defaultValue,
+    ).toBe(700);
+    expect(
+      defOf('retrieval.sectionExpansion.semanticDocMaxTokens').defaultValue,
+    ).toBe(2000);
+    expect(
+      defOf('retrieval.sectionExpansion.semanticTotalMaxTokens').defaultValue,
+    ).toBe(2500);
+  });
+
   it('枚举外取值被拒绝，大小写归一', () => {
     const def = defOf('security.injectionMode');
     expect(validateAiConfigValue(def, 'strict').ok).toBe(false);
@@ -397,6 +416,22 @@ describe('ai-config.registry', () => {
     });
 
     process.env.AI_CHECKPOINT_RETENTION_ENABLED = 'true';
+    expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'env' });
+  });
+
+  it('答案事实契约开关默认关闭、热生效，可用 env 兜底', () => {
+    const def = defOf('switches.answerFactContractEnabled');
+    expect(def.type).toBe('boolean');
+    expect(def.defaultValue).toBe(false);
+    expect(def.highRisk).toBe(true);
+    expect(def.appliesAt).toBe('runtime');
+    expect(def.env).toBe('AI_ANSWER_FACT_CONTRACT_ENABLED');
+    expect(validateAiConfigValue(def, 'true')).toEqual({
+      ok: true,
+      value: true,
+    });
+
+    process.env.AI_ANSWER_FACT_CONTRACT_ENABLED = 'true';
     expect(resolveFallbackValue(def)).toEqual({ value: true, source: 'env' });
   });
 

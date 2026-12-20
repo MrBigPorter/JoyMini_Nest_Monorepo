@@ -363,7 +363,7 @@ Production
 | 80, 443 | local | `lucky-nginx-dev` | `0.0.0.0` |
 | 80, 443 | prod | `lucky-nginx-prod` | 公网 |
 | 3000 | prod | `lucky-backend-prod` | 仅 compose 内网 `expose` |
-| 7997 | prod | `joymini-infinity`（可选，当前未启用） | 仅内网 |
+| 7997 | prod | `joymini-infinity`（bge-m3 embedding，线上远程调用） | 仅内网 |
 
 ### B. env 文件表
 

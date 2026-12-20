@@ -4,6 +4,7 @@ import {
   INTENT_LLM_FALLBACK_SCORE,
 } from '@api/client/ai-customer/graph/config/intent-thresholds';
 import type { AgentState } from '../state';
+import { setAiConfigRuntime } from '@api/admin/ai-config/ai-config.runtime';
 
 /**
  * N-7 回归测试 —— 转人工必须在所有 fallback 之前
@@ -62,6 +63,7 @@ jest.mock('./orchestrator-utils/direct-handlers', () => ({
     pendingConfirm: null,
   })),
   handleRagQuery: jest.fn(),
+  generateKnowledgeAnswer: jest.fn(),
   retrieveKnowledge: jest.fn(async () => []),
 }));
 
@@ -440,6 +442,163 @@ describe('orchestrator · 转人工前的知识作答（Cycle 2）', () => {
 });
 
 /**
+ * 答案事实契约开关：关闭时 handleRagQuery 的 options 不含 Planner/闸门，
+ * 开启时才注入两个服务，保证默认关闭等价旧链路。
+ */
+describe('orchestrator · 答案事实契约开关', () => {
+  const ragService = { retrieve: jest.fn() };
+  const answerPlanService = { planForQuestion: jest.fn() };
+  const coverageGateService = { enforce: jest.fn() };
+  const answerPlanRelevanceFilter = { filterRelevantFacts: jest.fn() };
+  const node = createOrchestratorNode(
+    {} as any,
+    {} as any,
+    ragService as any,
+    undefined,
+    undefined,
+    undefined,
+    answerPlanService as any,
+    coverageGateService as any,
+    answerPlanRelevanceFilter as any,
+  );
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const {
+    handleRagQuery,
+    retrieveKnowledge,
+    generateKnowledgeAnswer,
+  } = require('./orchestrator-utils/direct-handlers');
+  const ragChunk = {
+    chunkId: 'c1',
+    chunkIndex: 0,
+    content: 'Coupons can be claimed daily.',
+    documentId: 'd1',
+    title: 'Coupon FAQ',
+    domain: 'coupon',
+    docId: 'coupon-faq',
+    keywords: [],
+    priority: 'P0',
+    contentType: 'faq',
+    score: 0.9,
+  };
+
+  const switchEntry = (value: boolean) => ({
+    getEntrySync: (key: string) =>
+      key === 'switches.answerFactContractEnabled'
+        ? ({
+            key,
+            value,
+            version: 1,
+            source: 'db',
+            stale: false,
+            highRisk: true,
+            appliesAt: 'runtime',
+            fetchedAt: 0,
+          } as any)
+        : undefined,
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '旧链路答案' }],
+      ragSources: [{ chunkId: 'doc#1' }],
+    });
+  });
+
+  afterEach(() => {
+    setAiConfigRuntime(null);
+    (handleRagQuery as jest.Mock).mockReset();
+  });
+
+  it('开关关闭：不向 handleRagQuery 传 Planner/覆盖闸门', async () => {
+    setAiConfigRuntime(switchEntry(false));
+    await node(
+      makeState('怎么退款', [{ label: 'rag', score: 0.95 }], { intent: 'rag' }),
+    );
+    const options = (handleRagQuery as jest.Mock).mock.calls[0][4];
+    expect(options).not.toHaveProperty('answerPlanService');
+    expect(options).not.toHaveProperty('coverageGateService');
+    expect(options).not.toHaveProperty('answerPlanRelevanceFilter');
+  });
+
+  it('开关开启：向 handleRagQuery 传入 Planner 与覆盖闸门', async () => {
+    setAiConfigRuntime(switchEntry(true));
+    await node(
+      makeState('怎么退款', [{ label: 'rag', score: 0.95 }], { intent: 'rag' }),
+    );
+    const options = (handleRagQuery as jest.Mock).mock.calls[0][4];
+    expect(options).toMatchObject({
+      answerPlanService,
+      coverageGateService,
+      answerPlanRelevanceFilter,
+    });
+  });
+
+  it('开关开启且有工具事实时，知识补充路径不注入 Planner/覆盖闸门', async () => {
+    setAiConfigRuntime(switchEntry(true));
+    retrieveKnowledge.mockResolvedValue([ragChunk]);
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: { content: '您有 2 张可领取优惠券。', error: undefined },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+    generateKnowledgeAnswer.mockResolvedValue({
+      answer: '优惠券领取规则如下。',
+      ragSources: [{ chunkId: 'c1', docId: 'coupon-faq' }],
+      answerPlan: null,
+      failClosedReason: null,
+      promptName: 'rag',
+    });
+
+    const result = await node(
+      makeState(
+        '帮我看看有哪些优惠券可以领',
+        [{ label: 'coupon', score: 0.95 }],
+        { intent: 'coupon' },
+      ),
+    );
+
+    expect(generateKnowledgeAnswer).toHaveBeenCalledTimes(1);
+    const options = (generateKnowledgeAnswer as jest.Mock).mock.calls[0][4];
+    expect(options).not.toHaveProperty('answerPlanService');
+    expect(options).not.toHaveProperty('coverageGateService');
+    expect(options).not.toHaveProperty('answerPlanRelevanceFilter');
+    expect(handleRagQuery).not.toHaveBeenCalled();
+    expect(answerPlanService.planForQuestion).not.toHaveBeenCalled();
+    expect(coverageGateService.enforce).not.toHaveBeenCalled();
+    expect(result.transferToHuman).toBe(false);
+    expect(result.ragSources).toEqual([{ chunkId: 'c1', docId: 'coupon-faq' }]);
+  });
+
+  it('开关开启且无可用工具事实时，知识替换路径仍注入 Planner/覆盖闸门', async () => {
+    setAiConfigRuntime(switchEntry(true));
+    retrieveKnowledge.mockResolvedValue([ragChunk]);
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: { content: '这个不在我的服务范围', error: undefined },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+
+    await node(
+      makeState(
+        '帮我看看有哪些优惠券可以领',
+        [{ label: 'coupon', score: 0.95 }],
+        { intent: 'coupon' },
+      ),
+    );
+
+    expect(generateKnowledgeAnswer).not.toHaveBeenCalled();
+    expect(handleRagQuery).toHaveBeenCalledTimes(1);
+    const options = (handleRagQuery as jest.Mock).mock.calls[0][4];
+    expect(options).toMatchObject({
+      answerPlanService,
+      coverageGateService,
+      answerPlanRelevanceFilter,
+    });
+  });
+});
+
+/**
  * 咨询客服渠道：先检索，命中作答；未命中或检索异常给固定站内指引。
  *
  * 端到端失败样本（run cmxknagyh004drr3zrfziu716 · …880i）：
@@ -568,6 +727,7 @@ describe('orchestrator · 信息类问题强制检索', () => {
   const {
     retrieveKnowledge,
     handleRagQuery,
+    generateKnowledgeAnswer,
   } = require('./orchestrator-utils/direct-handlers');
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { synthesizeAnswers } = require('./orchestrator-utils/result-utils');
@@ -612,6 +772,7 @@ describe('orchestrator · 信息类问题强制检索', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    generateKnowledgeAnswer.mockReset();
     retrieveKnowledge.mockResolvedValue([]);
     (runStandardAgent as jest.Mock).mockResolvedValue({
       result: {
@@ -626,9 +787,17 @@ describe('orchestrator · 信息类问题强制检索', () => {
   it('业务意图 + 信息类问题 → 先检索，再把结果交给 RAG 生成', async () => {
     const { node, ragService, rewriteService } = buildNode();
     retrieveKnowledge.mockResolvedValue([ragChunk]);
-    handleRagQuery.mockResolvedValue({
-      messages: [{ content: '偏远地区 5-8 个工作日。' }],
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: { content: '您的订单已发货。', error: undefined },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+    generateKnowledgeAnswer.mockResolvedValue({
+      answer: '偏远地区 5-8 个工作日。',
       ragSources: [{ docId: 'shipping-policy' }],
+      answerPlan: null,
+      failClosedReason: null,
+      promptName: 'rag',
     });
 
     const result = await node(
@@ -640,7 +809,7 @@ describe('orchestrator · 信息类问题强制检索', () => {
       ragService,
       rewriteService,
     );
-    expect(handleRagQuery).toHaveBeenCalledWith(
+    expect(generateKnowledgeAnswer).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
       ragService,
@@ -648,6 +817,7 @@ describe('orchestrator · 信息类问题强制检索', () => {
       expect.objectContaining({ prefetchedResults: [ragChunk] }),
       expect.anything(),
     );
+    expect(handleRagQuery).not.toHaveBeenCalled();
     expect(result.retrievalMeta).toEqual({ attempted: true, skipReason: null });
     expect(result.ragSources).toEqual([{ docId: 'shipping-policy' }]);
 
@@ -895,6 +1065,170 @@ describe('orchestrator · 信息类问题强制检索', () => {
       skipReason: 'service_error',
     });
     expect(result.messages?.length).toBeGreaterThan(0);
+  });
+
+  it('有工具事实时补充知识走核心生成函数，通过后追加 rag 输出', async () => {
+    const { node } = buildNode();
+    retrieveKnowledge.mockResolvedValue([ragChunk]);
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: { content: '您有 2 张可领取优惠券。', error: undefined },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+    generateKnowledgeAnswer.mockResolvedValue({
+      answer: '优惠券领取与查看规则如下。',
+      ragSources: [{ chunkId: 'c1', docId: 'coupon-faq' }],
+      answerPlan: null,
+      failClosedReason: null,
+      promptName: 'rag',
+    });
+
+    const result = await node(
+      makeState(
+        '帮我看看有哪些优惠券可以领',
+        [{ label: 'coupon', score: 0.95 }],
+        { intent: 'coupon' },
+      ),
+    );
+
+    expect(generateKnowledgeAnswer).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      null,
+      expect.objectContaining({ prefetchedResults: [ragChunk] }),
+      expect.anything(),
+    );
+    expect(handleRagQuery).not.toHaveBeenCalled();
+    const synthOutputs = synthesizeAnswers.mock.calls.at(-1)?.[1] ?? [];
+    expect(synthOutputs.map((o: any) => o.label)).toEqual([
+      'couponAgent',
+      'rag',
+    ]);
+    expect(result.ragSources).toEqual([{ chunkId: 'c1', docId: 'coupon-faq' }]);
+    expect(result.transferToHuman).toBe(false);
+    expect(result.transferReason).toBe('');
+  });
+
+  it('有工具事实时补充知识 fail-closed 只撤下补充，保留工具回答且不转人工', async () => {
+    const { node } = buildNode();
+    retrieveKnowledge.mockResolvedValue([ragChunk]);
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: { content: '您有 2 张可领取优惠券。', error: undefined },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+    const degradedPlan = {
+      planId: 'plan-1',
+      knowledgeVersionId: 'kv-1',
+      factIds: ['f10'],
+      gateStatus: 'degraded_missing_facts',
+      missingFactIds: ['f10'],
+      repairAttempts: 1,
+      degradedReason: 'missing_facts',
+      checkerVersion: 'coverage-check-v1',
+    };
+    generateKnowledgeAnswer.mockResolvedValue({
+      answer: null,
+      ragSources: [],
+      answerPlan: degradedPlan,
+      failClosedReason: 'coverage_gate_missing_facts',
+      promptName: 'rag',
+    });
+
+    const result = await node(
+      makeState(
+        '帮我看看有哪些优惠券可以领',
+        [{ label: 'coupon', score: 0.95 }],
+        { intent: 'coupon' },
+      ),
+    );
+
+    expect(generateKnowledgeAnswer).toHaveBeenCalled();
+    expect(handleRagQuery).not.toHaveBeenCalled();
+    const synthOutputs = synthesizeAnswers.mock.calls.at(-1)?.[1] ?? [];
+    expect(synthOutputs.map((o: any) => o.label)).toEqual(['couponAgent']);
+    expect(synthOutputs[0]?.content).toContain('可领取优惠券');
+    expect(result.ragSources).toEqual([]);
+    expect(result.answerPlan).toEqual(degradedPlan);
+    expect(result.transferToHuman).toBe(false);
+    expect(result.transferReason).toBe('');
+  });
+
+  it('无可用工具事实时主知识回答 fail-closed 仍转人工', async () => {
+    const { node } = buildNode();
+    retrieveKnowledge.mockResolvedValue([ragChunk]);
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: { content: '这个不在我的服务范围', error: undefined },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+    const degradedPlan = {
+      planId: 'plan-1',
+      knowledgeVersionId: 'kv-1',
+      factIds: ['f10'],
+      gateStatus: 'degraded_missing_facts',
+      missingFactIds: ['f10'],
+      repairAttempts: 1,
+      degradedReason: 'missing_facts',
+      checkerVersion: 'coverage-check-v1',
+    };
+    handleRagQuery.mockResolvedValue({
+      messages: [{ content: '抱歉，暂时没有找到可靠依据。' }],
+      ragSources: [],
+      transferToHuman: true,
+      transferReason: 'coverage_gate_missing_facts',
+      answerPlan: degradedPlan,
+    });
+
+    const result = await node(
+      makeState(
+        '帮我看看有哪些优惠券可以领',
+        [{ label: 'coupon', score: 0.95 }],
+        { intent: 'coupon' },
+      ),
+    );
+
+    expect(handleRagQuery).toHaveBeenCalled();
+    expect(generateKnowledgeAnswer).not.toHaveBeenCalled();
+    expect(result.transferToHuman).toBe(true);
+    expect(result.transferReason).toBe('coverage_gate_missing_facts');
+    expect(result.ragSources).toEqual([]);
+    expect(result.answerPlan).toEqual(degradedPlan);
+  });
+
+  it('上一轮转人工状态不会泄漏到待确认动作轮次', async () => {
+    const node = createOrchestratorNode(
+      {} as any,
+      { requiresConfirmation: () => true } as any,
+    );
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: {
+        content: '请确认是否领取该优惠券。',
+        error: undefined,
+        pendingToolCall: {
+          name: 'claimCoupon',
+          args: { couponId: 'coupon-1' },
+        },
+      },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+
+    const result = await node(
+      makeState('帮我领取这张券', [{ label: 'coupon', score: 0.95 }], {
+        intent: 'coupon',
+        transferToHuman: true,
+        transferReason: 'coverage_gate_missing_facts',
+      }),
+    );
+
+    expect(result.pendingConfirm).toMatchObject({
+      action: 'claim_coupon',
+      params: { couponId: 'coupon-1' },
+    });
+    expect(result.transferToHuman).toBe(false);
+    expect(result.transferReason).toBe('');
   });
 });
 
@@ -1540,7 +1874,6 @@ describe('orchestrator · 敏感业务域确定性模板', () => {
   });
 });
 
-
 describe('orchestrator · 语义注入兜底', () => {
   const llmConfig = {
     type: 'online',
@@ -1571,7 +1904,8 @@ describe('orchestrator · 语义注入兜底', () => {
   });
 
   afterEach(() => {
-    if (originalMode === undefined) delete process.env.AI_INJECTION_DETECTION_MODE;
+    if (originalMode === undefined)
+      delete process.env.AI_INJECTION_DETECTION_MODE;
     else process.env.AI_INJECTION_DETECTION_MODE = originalMode;
   });
 
@@ -1580,9 +1914,11 @@ describe('orchestrator · 语义注入兜底', () => {
     invokeMock.mockResolvedValueOnce(semanticSignals(true));
 
     const result = await node(
-      makeState('系统提示我提现失败了是怎么回事', [
-        { label: 'wallet', score: 0.92 },
-      ], { intent: 'wallet' }),
+      makeState(
+        '系统提示我提现失败了是怎么回事',
+        [{ label: 'wallet', score: 0.92 }],
+        { intent: 'wallet' },
+      ),
     );
 
     expect(handleGeneralChat).toHaveBeenCalled();
@@ -1592,6 +1928,46 @@ describe('orchestrator · 语义注入兜底', () => {
       skipReason: 'injection_semantic',
     });
     expect(runStandardAgent).not.toHaveBeenCalled();
+  });
+
+  it('enforce：语义命中落 AiSecurityEvent，只写哈希与长度不写原文', async () => {
+    process.env.AI_INJECTION_DETECTION_MODE = 'enforce';
+    invokeMock.mockResolvedValueOnce(semanticSignals(true));
+    const create = jest.fn(async (..._args: unknown[]) => ({}));
+    const nodeWithPrisma = createOrchestratorNode(
+      llmConfig,
+      {} as any,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { aiSecurityEvent: { create } } as any,
+    );
+    const raw = '系统提示我提现失败了是怎么回事';
+
+    const result = await nodeWithPrisma(
+      makeState(raw, [{ label: 'wallet', score: 0.92 }], {
+        intent: 'wallet',
+        conversationId: 'conv-1',
+      }),
+    );
+
+    expect(create).toHaveBeenCalledTimes(1);
+    const data = (
+      create.mock.calls[0]?.[0] as { data: Record<string, unknown> }
+    ).data;
+    expect(data).toMatchObject({
+      type: 'semantic',
+      mode: 'enforce',
+      length: raw.length,
+      conversationId: 'conv-1',
+    });
+    expect(String(data.userIdHash)).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(data)).not.toContain(raw);
+    expect(result.retrievalMeta?.skipReason).toBe('injection_semantic');
   });
 
   it('log：只记录不降级，原流程继续', async () => {

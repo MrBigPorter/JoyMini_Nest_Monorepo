@@ -86,13 +86,29 @@ describe('RagEmbeddingProcessor 状态语义', () => {
           sections: { pg: 1, meili: 1, deleted: 0, added: 0, skipped: 0 },
         }),
     };
+    const knowledgeFacts = {
+      extractForVersion: jest.fn().mockResolvedValue({
+        status: 'ready',
+        factSetId: 'fs-1',
+        reused: false,
+        factCount: 2,
+      }),
+    };
     const processor = new RagEmbeddingProcessor(
       embedding as any,
       prisma as any,
       kbVersion as any,
       reconcile as any,
+      knowledgeFacts as any,
     );
-    return { processor, prisma, kbVersion, embedding, reconcile };
+    return {
+      processor,
+      prisma,
+      kbVersion,
+      embedding,
+      reconcile,
+      knowledgeFacts,
+    };
   };
 
   const statusWrites = (prisma: any) =>

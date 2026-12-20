@@ -13,11 +13,14 @@
  * 兜底；后台 promise 仍会跑完，其 rejection 已经在调用方 `.catch` 里消化，
  * 不会产生未处理的 rejection。
  *
- * 等待上限默认 2500ms，可用 `AI_GROUNDING_PREFETCH_WAIT_MS` 覆盖（用于联调和测试），
+ * 等待上限默认 3500ms，可用 `AI_GROUNDING_PREFETCH_WAIT_MS` 覆盖（用于联调和测试），
  * 非法值回落默认——宁可恢复一个确定的预算，也不要因为拼写错误变成无限等待。
+ * 默认值按实测收敛：查询向量复用后并发检索 p95 2755ms、r16 实测 2805ms，
+ * 叠加 ask 裁决约 440–510ms 后，2500ms 在并发波动下仅剩约 200ms 余量；
+ * 3500ms 留出约 1.2s 余量，也能覆盖修复前 r16 的 3265ms 最坏值。
  */
 
-export const DEFAULT_PREFETCH_WAIT_MS = 2500;
+export const DEFAULT_PREFETCH_WAIT_MS = 3500;
 
 export function readPrefetchWaitMs(
   raw: string | undefined = process.env.AI_GROUNDING_PREFETCH_WAIT_MS,

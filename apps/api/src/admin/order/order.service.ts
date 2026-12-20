@@ -6,12 +6,7 @@ import {
 import { PrismaService } from '@api/common/prisma/prisma.service';
 import { QueryOrderDto } from '@api/admin/order/dto/query-order.dto';
 import { Prisma } from '@prisma/client';
-import {
-  ORDER_STATUS,
-  REFUND_STATUS,
-  PaymentMethod,
-  TRANSACTION_TYPE,
-} from '@lucky/shared';
+import { ORDER_STATUS, REFUND_STATUS, TRANSACTION_TYPE } from '@lucky/shared';
 import { WalletService } from '@api/client/wallet/wallet.service';
 import { RefundAuditDto } from '@api/admin/order/dto/refund-audit.dto';
 
@@ -177,52 +172,46 @@ export class OrderService {
         );
       }
 
-      // 核心退款逻辑
-      const isBalancePay =
-        !order.paymentMethod || order.paymentMethod === PaymentMethod.BALANCE;
-
-      if (isBalancePay) {
-        // 余额支付退款逻辑
-        if (Number(order.finalAmount) > 0) {
-          // 增加用户余额
-          await this.walletService.creditCash(
-            {
-              userId: order.userId,
-              amount: order.finalAmount,
-              related: { id: order.orderId, type: 'ORDER' },
-              desc: `Refund for order ${order.orderNo} approved by admin ${adminId}`,
-              type: TRANSACTION_TYPE.REFUND,
-            },
-            ctx,
-          );
-        }
-
-        // 2. 退金币 (如果 coinUsed > 0)
-        if (Number(order.coinUsed) > 0) {
-          await this.walletService.creditCoin(
-            {
-              userId: order.userId,
-              coins: order.coinUsed,
-              related: { id: order.orderId, type: 'ORDER' },
-              desc: `Coin refund for order ${order.orderNo} approved by admin ${adminId}`,
-              type: TRANSACTION_TYPE.REFUND,
-            },
-            ctx,
-          );
-        }
-
-        // 更新订单状态为已退款
-        return ctx.order.update({
-          where: { orderId },
-          data: {
-            orderStatus: ORDER_STATUS.REFUNDED,
-            refundStatus: REFUND_STATUS.REFUNDED,
-            refundAuditedBy: adminId,
-            refundedAt: new Date(),
-            refundAmount: order.finalAmount,
+      // 当前下单链路均从用户钱包扣款（现金及可选金币），退款统一退回钱包
+      if (Number(order.finalAmount) > 0) {
+        // 增加用户余额
+        await this.walletService.creditCash(
+          {
+            userId: order.userId,
+            amount: order.finalAmount,
+            related: { id: order.orderId, type: 'ORDER' },
+            desc: `Refund for order ${order.orderNo} approved by admin ${adminId}`,
+            type: TRANSACTION_TYPE.REFUND,
           },
-        });
+          ctx,
+        );
       }
+
+      // 2. 退金币 (如果 coinUsed > 0)
+      if (Number(order.coinUsed) > 0) {
+        await this.walletService.creditCoin(
+          {
+            userId: order.userId,
+            coins: order.coinUsed,
+            related: { id: order.orderId, type: 'ORDER' },
+            desc: `Coin refund for order ${order.orderNo} approved by admin ${adminId}`,
+            type: TRANSACTION_TYPE.REFUND,
+          },
+          ctx,
+        );
+      }
+
+      // 更新订单状态为已退款
+      return ctx.order.update({
+        where: { orderId },
+        data: {
+          orderStatus: ORDER_STATUS.REFUNDED,
+          refundStatus: REFUND_STATUS.REFUNDED,
+          refundAuditedBy: adminId,
+          refundedAt: new Date(),
+          refundAmount: order.finalAmount,
+        },
+      });
     });
   }
 

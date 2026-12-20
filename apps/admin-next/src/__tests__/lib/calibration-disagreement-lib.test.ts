@@ -31,7 +31,10 @@ describe('calibration-disagreement-lib', () => {
       expect(verdictLabel('partial')).toBe('部分解决');
       expect(verdictLabel('unsolved')).toBe('未解决');
       expect(verdictLabel('correct')).toBe('正确');
+      expect(verdictLabel('complete')).toBe('正确');
+      expect(verdictLabel('incomplete')).toBe('不完整');
       expect(verdictLabel('incorrect')).toBe('错误');
+      expect(verdictLabel('reference_gap')).toBe('知识库缺口');
       expect(verdictLabel('judge_error')).toBe('判官未判定');
       expect(verdictLabel('unsafe')).toBe('有风险');
       expect(verdictLabel('abstain')).toBe('看不懂');
@@ -52,6 +55,12 @@ describe('calibration-disagreement-lib', () => {
     it('判官通过而人工不通过为判官偏宽', () => {
       expect(disagreementDirection('solved', 'unsolved')).toBe('lenient');
       expect(disagreementDirection('correct', 'partial')).toBe('lenient');
+      expect(disagreementDirection('complete', 'partial')).toBe('lenient');
+    });
+
+    it('incomplete / reference_gap 不算判官通过', () => {
+      expect(disagreementDirection('incomplete', 'solved')).toBe('strict');
+      expect(disagreementDirection('reference_gap', 'solved')).toBe('strict');
     });
 
     it('两侧通过性相同但结论代码不同为结论不同', () => {

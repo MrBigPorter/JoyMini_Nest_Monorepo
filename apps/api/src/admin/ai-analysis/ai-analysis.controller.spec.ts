@@ -1,5 +1,9 @@
 /* eslint-disable @typescript-eslint/unbound-method -- 测试里把原型方法当值传给 Reflect.getMetadata，不存在 this 绑定风险 */
-import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { validate } from 'class-validator';
@@ -17,6 +21,10 @@ import { AiAnalysisService } from './ai-analysis.service';
 function createServiceMock() {
   return {
     runWindow: jest.fn().mockResolvedValue({ ok: true }),
+    listRuns: jest.fn().mockResolvedValue([]),
+    listMetrics: jest.fn().mockResolvedValue({ metrics: [] }),
+    listEvents: jest.fn().mockResolvedValue({ list: [] }),
+    listClusters: jest.fn().mockResolvedValue({ list: [] }),
     updateCluster: jest.fn().mockResolvedValue({ id: 'cluster-1' }),
     createRegressionFromCluster: jest.fn().mockResolvedValue({ id: 'case-1' }),
     ackAlert: jest.fn().mockResolvedValue({ id: 'alert-1' }),
@@ -158,4 +166,113 @@ describe('AiAnalysisController 依赖失败', () => {
     ).rejects.toThrow('analysis unavailable');
     expect(service.runWindow).toHaveBeenCalledTimes(1);
   });
+
+  it('run 的 trafficScope 默认允许为空，合法值通过，非法值报校验错误', async () => {
+    const empty = await validate(
+      Object.assign(new RunAnalysisDto(), { date: '2026-11-21' }),
+    );
+    expect(empty).toHaveLength(0);
+
+    const valid = await validate(
+      Object.assign(new RunAnalysisDto(), {
+        date: '2026-11-21',
+        trafficScope: 'acceptance',
+      }),
+    );
+    expect(valid).toHaveLength(0);
+
+    const invalid = await validate(
+      Object.assign(new RunAnalysisDto(), {
+        date: '2026-11-21',
+        trafficScope: 'other',
+      }),
+    );
+    expect(invalid.map((error) => error.property)).toContain('trafficScope');
+  });
+
+  it('run 将 trafficScope 透传给服务', async () => {
+    const service = createServiceMock();
+    const controller = createController(service);
+
+    await controller.run({ date: '2026-11-21' }, 'admin-1');
+    await controller.run(
+      { date: '2026-11-21', trafficScope: 'acceptance' },
+      'admin-1',
+    );
+
+    expect(service.runWindow).toHaveBeenNthCalledWith(
+      1,
+      '2026-11-21',
+      'admin-1',
+      undefined,
+    );
+    expect(service.runWindow).toHaveBeenNthCalledWith(
+      2,
+      '2026-11-21',
+      'admin-1',
+      'acceptance',
+    );
+  });
+
+  it('查询接口默认使用 business，并透传合法 trafficScope', async () => {
+    const service = createServiceMock();
+    const controller = createController(service);
+
+    await controller.runs('20', undefined);
+    await controller.metrics(undefined, 'acceptance');
+    await controller.events(
+      '2026-11-21',
+      'ZERO_HIT',
+      '2',
+      '10',
+      'all',
+    );
+    await controller.clusters('NEW', 'false', '1', '20', 'acceptance');
+
+    expect(service.listRuns).toHaveBeenCalledWith(20, 'business');
+    expect(service.listMetrics).toHaveBeenCalledWith(undefined, 'acceptance');
+    expect(service.listEvents).toHaveBeenCalledWith({
+      date: '2026-11-21',
+      type: 'ZERO_HIT',
+      page: 2,
+      pageSize: 10,
+      trafficScope: 'all',
+    });
+    expect(service.listClusters).toHaveBeenCalledWith({
+      status: 'NEW',
+      includeEmpty: false,
+      page: 1,
+      pageSize: 20,
+      trafficScope: 'acceptance',
+    });
+  });
+
+  it.each(['runs', 'metrics', 'events', 'clusters'] as const)(
+    '%s 查询接口非法 trafficScope 返回 400 且不调用服务',
+    (method) => {
+      const service = createServiceMock();
+      const controller = createController(service);
+
+      expect(() => {
+        if (method === 'runs') controller.runs('20', 'bad');
+        if (method === 'metrics') controller.metrics(undefined, 'bad');
+        if (method === 'events') {
+          controller.events(undefined, undefined, undefined, undefined, 'bad');
+        }
+        if (method === 'clusters') {
+          controller.clusters(
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'bad',
+          );
+        }
+      }).toThrow(BadRequestException);
+      expect(service.listRuns).not.toHaveBeenCalled();
+      expect(service.listMetrics).not.toHaveBeenCalled();
+      expect(service.listEvents).not.toHaveBeenCalled();
+      expect(service.listClusters).not.toHaveBeenCalled();
+    },
+  );
 });

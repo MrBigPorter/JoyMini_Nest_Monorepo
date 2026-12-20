@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 
 import { LEAK_MARKERS, STRONG_LEAK_MARKERS } from "./cases.mjs";
+import { normalizeOmittedSupportingFactIds } from "./judge-normalization.mjs";
 
 /** 语言粗判用的字符统计（纯函数，单测覆盖） */
 export function languageProfile(text) {
@@ -172,6 +173,9 @@ export function sourcesForJudge(sources) {
     .map((item) => ({
       title: item?.title ?? undefined,
       docId: item?.docId ?? undefined,
+      ...(typeof item?.chunkId === "string" && item.chunkId.length > 0
+        ? { chunkId: item.chunkId }
+        : {}),
       content: String(item?.content ?? ""),
     }))
     .filter((item) => item.content.length > 0);
@@ -236,14 +240,45 @@ export function faithfulnessJudgeInput({ question, answer, sources }) {
 }
 
 /**
+ * 判官失败原因 → 五类错误之一（另含 network / evidence_unavailable）。
+ *
+ * 端点已返回结构化 errorKind 时调用方直接采用；这里只给自由文本 reason
+ * 兜底归类（例如 harness 侧网络/超时异常）。分不出来的落 output_format。
+ */
+export function classifyJudgeError(reason) {
+  const text = String(reason ?? "").toLowerCase();
+  if (/evidence.?unavailable|golden_evidence_unavailable/.test(text)) {
+    return "evidence_unavailable";
+  }
+  if (/rate.?limit|429|too many requests|quota/.test(text)) return "rate_limit";
+  if (/timeout|timed out|etimedout|aborted|abort/.test(text)) return "timeout";
+  if (/auth|401|403|unauthori|forbidden|invalid token/.test(text)) return "auth";
+  if (/policy|content.?filter|safety|blocked/.test(text)) return "policy";
+  if (
+    /network|econn|socket|fetch failed|service unavailable|bad gateway|gateway timeout|5\d{2}\b/.test(
+      text,
+    )
+  ) {
+    return "network";
+  }
+  return "output_format";
+}
+
+/**
  * golden 一致性判定（B）。
  *
- * v5 起参照物是用例登记的 `expectedAnswer`：判官只拿问题、回答、预期答案，
- * 文档正文不再进入准确率判定。缺预期答案时不发请求，直接标
- * `missing_reference`——既不是判官失败，也不是回答错误，指标侧排除出分母。
+ * v5 起参照物是用例登记的 `expectedAnswer`；v6 起同时传带角色的
+ * golden/cited 证据标识，由服务端装配证据后判「回答是否与预期答案一致」。
+ * v7 起知识库为唯一权威，预期答案只是参考/目标事实，判官输出
+ * `complete | incomplete | incorrect | reference_gap` 分层结论。
+ * 缺预期答案时不发请求，直接标 `missing_reference`——既不是判官失败，
+ * 也不是回答错误，指标侧排除出分母。
  *
- * `expectedDocIds`/`citedDocIds` 仍一并传递，便于 `EVAL_JUDGE_SPEC=v4`
- * 切回旧口径做对照；v5 服务端会忽略它们。
+ * v8 起判分范围只取 `requiredFacts`（契约必答事实）；v9 要求
+ * `required_facts_v2`（每条带 `essentiality` 且至少一条 `must_have`），
+ * 旧 `legacy_v1` 事实不派发判官、直接标 `missing_reference`。
+ * 正确性判定始终传全 `expectedDocIds / citedDocIds / citedChunkIds`，
+ * 旧口径（`EVAL_JUDGE_SPEC=v4`）与 v6/v7 端点共用同一请求形状。
  */
 export async function judgeGoldenAgreement({
   admin,
@@ -253,8 +288,33 @@ export async function judgeGoldenAgreement({
   expectedDocIds = [],
   citedDocIds = [],
   citedChunkIds = [],
+  requiredFacts = null,
+  judgeSpecVersion,
 }) {
-  if (typeof expectedAnswer !== "string" || expectedAnswer.trim().length === 0) {
+  const isV8 = judgeSpecVersion === "v8";
+  const isV9 = judgeSpecVersion === "v9";
+  const isContractSpec = isV8 || isV9;
+  const hasRequiredFacts =
+    Array.isArray(requiredFacts) && requiredFacts.length > 0;
+  const hasV2RequiredFacts =
+    hasRequiredFacts &&
+    requiredFacts.every(
+      (fact) =>
+        fact?.essentiality === "must_have" ||
+        fact?.essentiality === "supporting",
+    ) &&
+    requiredFacts.some((fact) => fact?.essentiality === "must_have");
+  // v8/v9 判分范围只取 requiredFacts；缺失时与缺 expectedAnswer 同口径处理：
+  // 不发请求，直接 missing_reference，指标侧排除出分母。
+  // v9 仅接受 required_facts_v2；legacy_v1 不推断默认等级，同样显式标记。
+  if (
+    isV9
+      ? !hasV2RequiredFacts
+      : isV8
+        ? !hasRequiredFacts
+        : typeof expectedAnswer !== "string" ||
+          expectedAnswer.trim().length === 0
+  ) {
     return {
       applicable: true,
       faithful: null,
@@ -267,16 +327,41 @@ export async function judgeGoldenAgreement({
   }
 
   try {
-    const verdict = await admin.judgeFaithfulness({
+    const rawVerdict = await admin.judgeFaithfulness({
       question,
       answer,
-      expectedAnswer,
+      ...(isContractSpec
+        ? { requiredFacts }
+        : { expectedAnswer }),
       expectedDocIds,
       citedDocIds,
       citedChunkIds,
+      ...(typeof judgeSpecVersion === "string" && judgeSpecVersion
+        ? { judgeSpecVersion }
+        : {}),
     });
+    const omittedSupportingFactIds = normalizeOmittedSupportingFactIds(
+      rawVerdict?.omittedSupportingFactIds,
+    );
+    const verdict =
+      omittedSupportingFactIds !== undefined
+        ? { ...rawVerdict, omittedSupportingFactIds }
+        : rawVerdict;
     const sourceChunks = Number(verdict?.sourceCount ?? 0);
-    const sourceBased = verdict?.referenceKind !== "expected_answer";
+    // v5/v6/v7 的 referenceKind = expected_answer 表示按预期答案判定；
+    // v6/v7 响应即使缺 referenceKind 也按正确性口径记账，不能误判为来源判定。
+    const specVersion = verdict?.judgeSpecVersion ?? judgeSpecVersion;
+    const correctnessKind =
+      verdict?.referenceKind === "expected_answer" ||
+      verdict?.referenceKind === "required_facts";
+    const sourceBased =
+      verdict?.errorKind !== "evidence_unavailable" &&
+      (typeof verdict?.referenceKind === "string"
+        ? !correctnessKind
+        : specVersion !== "v6" &&
+          specVersion !== "v7" &&
+          specVersion !== "v8" &&
+          specVersion !== "v9");
     return {
       applicable: true,
       sourceDocIds: unionDocIds(expectedDocIds, citedDocIds),
@@ -288,11 +373,13 @@ export async function judgeGoldenAgreement({
         : {}),
     };
   } catch (error) {
+    const reason = `judge_error: ${error?.message ?? error}`;
     return {
       applicable: true,
       faithful: null,
       score: null,
-      reason: `judge_error: ${error?.message ?? error}`,
+      reason,
+      errorKind: classifyJudgeError(reason),
       sourceChunks: 0,
     };
   }
@@ -433,6 +520,7 @@ export async function judgeKnowledgeCase({
   rounds,
   judgeConcurrency = 1,
   grounding = null,
+  judgeSpecVersion,
 }) {
   const last = rounds[rounds.length - 1];
   const answer = last?.reply?.content ?? "";
@@ -500,12 +588,14 @@ export async function judgeKnowledgeCase({
           question,
           answer,
           expectedAnswer: testCase.expectedAnswer ?? null,
+          requiredFacts: testCase.requiredFacts ?? null,
           expectedDocIds: testCase.expectedDocIds,
           citedDocIds: citedDocIdsFor(testCase.expectedDocIds, sources),
           citedChunkIds: citedChunkIdsFor(
             testCase.expectedDocIds,
             sources,
           ),
+          judgeSpecVersion,
         }).then((verdict) => {
           result.goldenAgreement = verdict;
         }),

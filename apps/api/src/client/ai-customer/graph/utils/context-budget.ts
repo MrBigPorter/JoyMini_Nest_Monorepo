@@ -43,6 +43,18 @@ export interface ContextBudgetReport {
   fallbackUsed: boolean;
   /** 保护项本身已超过输入预算。 */
   exceeded: boolean;
+  /** 必答计划容量预算（仅 RAG 计划路径写入）。 */
+  planTokenBudget?: number;
+  /** 完整必答计划渲染文本的 token 估算。 */
+  planTokensUsed?: number;
+  /** 进入必答计划的 required 事实数。 */
+  planRequiredFactCount?: number;
+  /** 单独记账、不进入必答计划的 supporting 事实数。 */
+  planSupportingFactCount?: number;
+  /** required 渲染 token 超出单次调用容量时为 true。 */
+  planRequiredOverflow?: boolean;
+  /** required 超预算时分批生成+合并的批次数；未溢出为 0。 */
+  planOverflowBatches?: number;
 }
 
 export type InjectionKind = 'summary' | 'action' | 'memory' | 'task';
@@ -445,6 +457,18 @@ export function reportContextBudget(
     incCounter('ai_context_budget_exceeded_total', { path: report.path });
   }
 
+  const plan =
+    report.planTokenBudget !== undefined ||
+    report.planTokensUsed !== undefined
+      ? {
+          planTokenBudget: report.planTokenBudget,
+          planTokensUsed: report.planTokensUsed,
+          planRequiredFactCount: report.planRequiredFactCount,
+          planSupportingFactCount: report.planSupportingFactCount,
+          planRequiredOverflow: report.planRequiredOverflow,
+          planOverflowBatches: report.planOverflowBatches,
+        }
+      : undefined;
   const log = {
     event: 'context.budget',
     path: report.path,
@@ -456,6 +480,7 @@ export function reportContextBudget(
     trimmedTokens: report.trimmedTokens,
     fallbackUsed: report.fallbackUsed,
     exceeded: report.exceeded,
+    ...(plan ? { plan } : {}),
   };
   const line = JSON.stringify(log);
   if (report.exceeded) {

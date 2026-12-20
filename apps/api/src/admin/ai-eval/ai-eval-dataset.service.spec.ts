@@ -1,3 +1,5 @@
+jest.mock('meilisearch', () => ({ Meilisearch: class {} }));
+
 import {
   BadRequestException,
   ConflictException,
@@ -16,6 +18,10 @@ import {
   snapshotHashOfCaseIds,
 } from './ai-eval-dataset.service';
 import { computeIndexVersion } from './release-version.util';
+import {
+  BUILTIN_JUDGE_INPUT_MAPPING_V6,
+  BUILTIN_JUDGE_INPUT_MAPPING_V8,
+} from '@api/admin/rag/variable-mapping.definitions';
 
 /**
  * 评测执行链路单测：
@@ -67,7 +73,7 @@ function verdictOf(verdict: string) {
   };
 }
 
-function makeService() {
+function makeService(options: { rag?: any } = {}) {
   const prisma = {
     aiScore: { create: jest.fn().mockResolvedValue({ id: 'score-1' }) },
     aiEvalDataset: {
@@ -194,6 +200,7 @@ function makeService() {
     assignments as any,
     scores as any,
     datasetVersions as any,
+    options.rag as any,
   );
   return {
     service,
@@ -295,6 +302,9 @@ describe('AiEvalDatasetService', () => {
         rawTruncated: false,
         judgeVersion: 'task-judge-v2',
         judgeInputHash: null,
+        missingFactIds: null,
+        gapFactIds: null,
+        omittedSupportingFactIds: null,
       },
     ]);
   });
@@ -415,8 +425,15 @@ describe('AiEvalDatasetService', () => {
       expect.any(String),
       false,
       expect.stringContaining('eval-run-1-c1'),
-      // 用量采集器随调用传入（task 5.1 / 5.2）。
-      { usageCollector: expect.objectContaining({ role: 'chat' }) },
+      // 用量采集器与评测 trace 上下文随调用传入。
+      {
+        usageCollector: expect.objectContaining({ role: 'chat' }),
+        trace: {
+          conversationId: expect.stringContaining('eval-run-1-c1'),
+          source: 'evaluation',
+          metadata: { evalRunId: 'run-1', evalCaseId: 'c1' },
+        },
+      },
     );
     expect(judge.judge).toHaveBeenCalledWith({
       question: '怎么退款',
@@ -431,6 +448,25 @@ describe('AiEvalDatasetService', () => {
       mode: 'LIVE',
       total: 1,
       solved: 1,
+    });
+  });
+
+  it('LIVE 把 testChat 返回的 traceId 写进结果与 AiScore', async () => {
+    const { service, prisma, judge, aiCustomer } = makeService();
+    const cases = [makeCase('c1', '怎么退款', '旧的历史回答')];
+    prisma.aiEvalRun.findUnique.mockResolvedValue(makeRun('LIVE', cases));
+    aiCustomer.testChat.mockResolvedValue({
+      agentOutput: '实时回答：请点申请退款',
+      traceId: 'trace-eval-1',
+    });
+    judge.judge.mockResolvedValue(verdictOf('solved'));
+
+    await (service as any).executeRun('run-1');
+
+    const result = prisma.aiEvalResult.create.mock.calls[0][0].data;
+    expect(result.traceId).toBe('trace-eval-1');
+    expect(prisma.aiScore.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ traceId: 'trace-eval-1' }),
     });
   });
 
@@ -477,6 +513,22 @@ describe('AiEvalDatasetService', () => {
     expect(JSON.stringify(result.retrievalEvidence)).not.toContain(
       '正文预览不应落进证据',
     );
+  });
+
+  it('LIVE 失败且 testChat 已落 trace 时结果仍回链 traceId', async () => {
+    const { service, prisma, aiCustomer } = makeService();
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      makeRun('LIVE', [makeCase('c1', '会失败的问题', '历史回答')]),
+    );
+    const err = new Error('provider down') as Error & { traceId?: string };
+    err.traceId = 'trace-live-error-1';
+    aiCustomer.testChat.mockRejectedValue(err);
+
+    await (service as any).executeRun('run-1');
+
+    const result = prisma.aiEvalResult.create.mock.calls[0][0].data;
+    expect(result.verdict).toBeNull();
+    expect(result.traceId).toBe('trace-live-error-1');
   });
 
   it('LIVE 单条执行失败单独记账，不污染回答准确性', async () => {
@@ -573,7 +625,7 @@ describe('AiEvalDatasetService', () => {
       .mockResolvedValueOnce(makeRun('STORED', cases, 'baseline-ext'))
       .mockResolvedValueOnce({
         // 外部族的同名 key 是准确率，拿来当任务通过率基线会算出假的 delta。
-        summary: { metricFamily: 'answer_accuracy-v3', accuracy: 0.9 },
+        summary: { metricFamily: 'answer_accuracy-v4', accuracy: 0.9 },
         results: [{ caseId: 'c1', verdict: null }],
       });
     judge.judge.mockResolvedValue(verdictOf('solved'));
@@ -1455,6 +1507,45 @@ describe('AiEvalDatasetService', () => {
         take: 10,
       });
     });
+
+    it('updateCase 编辑 requiredFacts 产生新版本且旧版本行不被改写', async () => {
+      const { service, prisma } = makeService();
+      wireCaseDataset(prisma, {
+        requiredFacts: [
+          { factId: 'f1', factText: '旧事实', sourceRefs: [{ docKey: 'k1' }] },
+        ],
+      });
+      const nextFacts = [
+        { factId: 'f1', factText: '新事实', sourceRefs: [{ docKey: 'k2' }] },
+      ];
+
+      await service.updateCase('ds-1', 'case-1', {
+        expectedAnswer: '新预期',
+        requiredFacts: nextFacts,
+      });
+
+      expect(prisma.aiEvalCaseVersion.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          caseId: 'case-1',
+          version: 3,
+          expectedAnswer: '新预期',
+          requiredFacts: nextFacts,
+        }),
+      });
+      expect(prisma.aiEvalCase.update).toHaveBeenCalledWith({
+        where: { id: 'case-1' },
+        data: expect.objectContaining({
+          expectedAnswer: '新预期',
+          requiredFacts: nextFacts,
+          version: 3,
+        }),
+      });
+      // 旧版本仅关闭有效区间，不更新内容字段。
+      expect(prisma.aiEvalCaseVersion.updateMany).toHaveBeenCalledWith({
+        where: { caseId: 'case-1', validTo: null },
+        data: { validTo: expect.any(Date) },
+      });
+    });
   });
 
   describe('数据集 schema 与期望答案', () => {
@@ -1606,6 +1697,117 @@ describe('AiEvalDatasetService', () => {
         { id: 'case-1', question: '怎么退款' },
       ]);
     });
+
+    it('addCases 写入 requiredFacts 并校验 factId 唯一与 sourceRefs 非空', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiEvalDataset.findUnique.mockResolvedValue({
+        id: 'ds-1',
+        name: 'qa',
+        inputSchema: null,
+      });
+      const facts = [
+        {
+          factId: 'f1',
+          factText: '7 天无理由退款',
+          sourceRefs: [{ docKey: 'refund-policy', sectionPath: '退货' }],
+        },
+      ];
+      prisma.aiEvalCase.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          {
+            id: 'case-1',
+            question: '怎么退款',
+            answer: '订单页申请',
+            expect: {},
+            tags: [],
+            expected: null,
+            expectedAnswer: '7 天无理由退款',
+            requiredFacts: facts,
+            metadata: null,
+            version: 1,
+            createdAt: new Date('2026-12-12T00:00:00Z'),
+          },
+        ]);
+      prisma.aiEvalDataset.findUnique
+        .mockResolvedValueOnce({ id: 'ds-1', name: 'qa', inputSchema: null })
+        .mockResolvedValueOnce({
+          id: 'ds-1',
+          cases: [],
+          runs: [],
+          _count: { cases: 1, runs: 0 },
+        });
+
+      await service.addCases('ds-1', {
+        cases: [
+          {
+            question: '怎么退款',
+            answer: '订单页申请',
+            expectedAnswer: '7 天无理由退款',
+            requiredFacts: facts,
+          },
+        ],
+      });
+
+      expect(prisma.aiEvalCase.createMany).toHaveBeenCalledWith({
+        data: [expect.objectContaining({ requiredFacts: facts })],
+      });
+      expect(prisma.aiEvalCaseVersion.createMany).toHaveBeenCalledWith({
+        data: [expect.objectContaining({ version: 1, requiredFacts: facts })],
+      });
+
+      const { service: service2, prisma: prisma2 } = makeService();
+      prisma2.aiEvalDataset.findUnique.mockResolvedValue({
+        id: 'ds-1',
+        name: 'qa',
+        inputSchema: null,
+      });
+      await expect(
+        service2.addCases('ds-1', {
+          cases: [
+            {
+              question: '重复 factId',
+              answer: '旧答案',
+              requiredFacts: [
+                { factId: 'dup', factText: 'a', sourceRefs: [{ docKey: 'k' }] },
+                { factId: 'dup', factText: 'b', sourceRefs: [{ docKey: 'k' }] },
+              ],
+            },
+          ],
+        }),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({
+          issues: expect.arrayContaining([
+            expect.objectContaining({
+              path: 'requiredFacts[1].factId',
+              code: 'duplicate',
+            }),
+          ]),
+        }),
+      });
+      expect(prisma2.aiEvalCase.createMany).not.toHaveBeenCalled();
+
+      const { service: service3, prisma: prisma3 } = makeService();
+      prisma3.aiEvalDataset.findUnique.mockResolvedValue({
+        id: 'ds-1',
+        name: 'qa',
+        inputSchema: null,
+      });
+      await expect(
+        service3.addCases('ds-1', {
+          cases: [
+            {
+              question: '缺 sourceRefs',
+              answer: '旧答案',
+              requiredFacts: [
+                { factId: 'f1', factText: '文本', sourceRefs: [] },
+              ],
+            },
+          ],
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prisma3.aiEvalCase.createMany).not.toHaveBeenCalled();
+    });
   });
 
   describe('幂等导入', () => {
@@ -1692,6 +1894,54 @@ describe('AiEvalDatasetService', () => {
           expectedAnswer: '7 天无理由退款',
         }),
       });
+    });
+
+    it('导入写入 requiredFacts，旧用例未传时保留已有 requiredFacts', async () => {
+      const { service, prisma } = makeService();
+      const facts = [
+        {
+          factId: 'f1',
+          factText: '7 天无理由退款',
+          sourceRefs: [{ docKey: 'refund-policy' }],
+        },
+      ];
+      wireImport(prisma);
+
+      await service.importCases('ds-1', {
+        cases: [
+          {
+            externalKey: 'knowledge:r01',
+            question: '怎么退款',
+            expected: ['refund-policy'],
+            expectedAnswer: '7 天无理由退款',
+            requiredFacts: facts,
+          },
+        ],
+      });
+
+      expect(prisma.aiEvalCase.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ requiredFacts: facts }),
+      });
+      expect(prisma.aiEvalCaseVersion.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ requiredFacts: facts }),
+      });
+
+      const { service: service2, prisma: prisma2 } = makeService();
+      wireImport(prisma2, {
+        existing: { ...existingGolden, requiredFacts: facts },
+      });
+      await service2.importCases('ds-1', {
+        cases: [
+          {
+            externalKey: 'knowledge:r01',
+            question: '怎么退款',
+            expected: ['refund-policy'],
+            expectedAnswer: '7 天无理由退款',
+          },
+        ],
+      });
+      // 内容未变：跳过且不改写。
+      expect(prisma2.aiEvalCase.update).not.toHaveBeenCalled();
     });
 
     it('重导内容不变时跳过，不写库', async () => {
@@ -2724,7 +2974,7 @@ describe('AiEvalDatasetService', () => {
           datasetId: 'ds-1',
           baselineRunId: 'run-2',
           mode: 'EXTERNAL',
-          summary: { metricFamily: 'answer_accuracy-v3' },
+          summary: { metricFamily: 'answer_accuracy-v4' },
           results: currentResults,
         })
         .mockResolvedValueOnce({
@@ -2732,7 +2982,7 @@ describe('AiEvalDatasetService', () => {
           datasetId: 'ds-1',
           mode: 'EXTERNAL',
           createdAt: new Date('2026-11-02T00:00:00Z'),
-          summary: { metricFamily: 'answer_accuracy-v3' },
+          summary: { metricFamily: 'answer_accuracy-v4' },
           results: [
             answerResult('c-new', 'correct'),
             answerResult('c-regressed', 'correct'),
@@ -2776,7 +3026,7 @@ describe('AiEvalDatasetService', () => {
       const diff = await service.getRunDiff('run-3');
 
       expect(diff.baselineRunId).toBe('run-2');
-      expect(diff.metricFamily).toBe('answer_accuracy-v3');
+      expect(diff.metricFamily).toBe('answer_accuracy-v4');
       expect(diff.counts!).toEqual({
         newFailure: 1,
         fixed: 1,
@@ -2812,7 +3062,7 @@ describe('AiEvalDatasetService', () => {
         datasetId: 'ds-1',
         baselineRunId: 'run-2',
         mode: 'EXTERNAL',
-        summary: { metricFamily: 'answer_accuracy-v3' },
+        summary: { metricFamily: 'answer_accuracy-v4' },
         results: [],
       });
 
@@ -2828,7 +3078,7 @@ describe('AiEvalDatasetService', () => {
         datasetId: 'ds-1',
         baselineRunId: null,
         mode: 'EXTERNAL',
-        summary: { metricFamily: 'answer_accuracy-v3' },
+        summary: { metricFamily: 'answer_accuracy-v4' },
       });
 
       await expect(service.getRunDiff('run-3')).rejects.toThrow(
@@ -2844,13 +3094,13 @@ describe('AiEvalDatasetService', () => {
           datasetId: 'ds-1',
           baselineRunId: 'run-2',
           mode: 'EXTERNAL',
-          summary: { metricFamily: 'answer_accuracy-v3' },
+          summary: { metricFamily: 'answer_accuracy-v4' },
         })
         .mockResolvedValueOnce({
           id: 'run-2',
           datasetId: 'ds-2',
           mode: 'EXTERNAL',
-          summary: { metricFamily: 'answer_accuracy-v3' },
+          summary: { metricFamily: 'answer_accuracy-v4' },
           results: [],
         });
 
@@ -3031,7 +3281,7 @@ describe('AiEvalDatasetService', () => {
         id: 'run-cal',
         datasetId: 'ds-ext',
         mode: 'EXTERNAL',
-        summary: { metricFamily: 'answer_accuracy-v3' },
+        summary: { metricFamily: 'answer_accuracy-v4' },
         results: [
           ...Array.from({ length: 20 }, (_, i) => ({
             caseId: `c${i}`,
@@ -3072,7 +3322,7 @@ describe('AiEvalDatasetService', () => {
 
       const calibration = await service.getRunCalibration('run-cal');
 
-      expect(calibration.metricFamily).toBe('answer_accuracy-v3');
+      expect(calibration.metricFamily).toBe('answer_accuracy-v4');
       expect(calibration.status).toBe('ok');
       expect(calibration.n).toBe(22);
       expect(calibration.unavailable).toBe(1);
@@ -3094,7 +3344,7 @@ describe('AiEvalDatasetService', () => {
         id: 'run-cal',
         datasetId: 'ds-ext',
         mode: 'EXTERNAL',
-        summary: { metricFamily: 'answer_accuracy-v3' },
+        summary: { metricFamily: 'answer_accuracy-v4' },
         results: Array.from({ length: 20 }, (_, i) => ({
           caseId: `c${i}`,
           verdict: null,
@@ -3390,7 +3640,7 @@ describe('AiEvalDatasetService', () => {
         {
           id: 'run-ext',
           mode: 'EXTERNAL',
-          summary: { metricFamily: 'answer_accuracy-v3' },
+          summary: { metricFamily: 'answer_accuracy-v4' },
         },
       ]);
       prisma.aiEvalResult.findMany.mockResolvedValueOnce([
@@ -3410,7 +3660,7 @@ describe('AiEvalDatasetService', () => {
 
       expect(calibration.groups).toHaveLength(2);
       expect(calibration.groups.map((group) => group.metricFamily)).toEqual([
-        'answer_accuracy-v3',
+        'answer_accuracy-v4',
         'verdict3',
       ]);
       for (const group of calibration.groups) {
@@ -3705,7 +3955,7 @@ describe('AiEvalDatasetService', () => {
         ids.map((id) =>
           sampleResult(id, 1, null, { answerVerdict: 'correct' }),
         ),
-        'answer_accuracy-v3',
+        'answer_accuracy-v4',
       );
       prisma.aiEvalCase.findMany.mockResolvedValueOnce(
         ids.map((id) => ({ sourceConversationId: id, sourceTurn: 1 })),
@@ -3718,7 +3968,7 @@ describe('AiEvalDatasetService', () => {
 
       expect(calibration).toMatchObject({
         status: 'ok',
-        metricFamily: 'answer_accuracy-v3',
+        metricFamily: 'answer_accuracy-v4',
         n: 20,
         humanPassRate: 100,
         judgePassRate: 100,
@@ -4421,7 +4671,7 @@ describe('AiEvalDatasetService · getRunDiff 可比性与抖动', () => {
     variableMappingVersionId: 'mapv-3',
     datasetSnapshot: { hash: 'fp-1' },
     startedAt: new Date('2026-11-03T00:00:00Z'),
-    summary: { metricFamily: 'answer_accuracy-v3', metricSpecVersion: '3' },
+    summary: { metricFamily: 'answer_accuracy-v4', metricSpecVersion: '3' },
     results: [],
     ...overrides,
   });
@@ -4471,13 +4721,16 @@ describe('AiEvalDatasetService · getRunDiff 可比性与抖动', () => {
       judgeNondeterminismLikely: true,
       lowSample: true,
     });
+    // 历史 v4 运行只读可查，不因新指标族存在而被重算或回写。
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+    expect(prisma.aiEvalRun.updateMany).not.toHaveBeenCalled();
   });
 
   it.each([
     [
       'metricSpecVersion',
       {
-        summary: { metricFamily: 'answer_accuracy-v3', metricSpecVersion: '4' },
+        summary: { metricFamily: 'answer_accuracy-v4', metricSpecVersion: '4' },
       },
       'metricSpecVersion mismatch',
     ],
@@ -4512,6 +4765,84 @@ describe('AiEvalDatasetService · getRunDiff 可比性与抖动', () => {
       expect(diff.classes).toBeNull();
     },
   );
+
+  it('v5 与历史 v4 比较拒绝相减并给可读原因，两端元数据仍可读', async () => {
+    const { service, prisma } = makeService();
+    stubRuns(
+      prisma,
+      {
+        summary: { metricFamily: 'answer_accuracy-v5', metricSpecVersion: '7' },
+        results: [extResult('c1', 'incorrect')],
+      },
+      {
+        summary: { metricFamily: 'answer_accuracy-v4', metricSpecVersion: '6' },
+        results: [extResult('c1', 'correct')],
+      },
+    );
+
+    const diff = await service.getRunDiff('run-3');
+
+    expect(diff.comparable).toBe(false);
+    expect(diff.incomparableReasons).toEqual([
+      'cross-family comparison: answer_accuracy-v5 vs answer_accuracy-v4',
+    ]);
+    expect(diff.drift).toBeNull();
+    expect(diff.counts).toBeNull();
+    expect(diff.classes).toBeNull();
+    expect(diff.metricFamily).toBe('answer_accuracy-v5');
+    expect(diff.runs.current).toMatchObject({
+      id: 'run-3',
+      metricFamily: 'answer_accuracy-v5',
+      metricSpecVersion: '7',
+    });
+    expect(diff.runs.baseline).toMatchObject({
+      id: 'run-2',
+      metricFamily: 'answer_accuracy-v4',
+      metricSpecVersion: '6',
+    });
+    expect(prisma.aiEvalRun.update).not.toHaveBeenCalled();
+    expect(prisma.aiEvalRun.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('requiredFacts 指纹不同拒绝相减并给可读原因', async () => {
+    const { service, prisma } = makeService();
+    const snapshot = (text: string) => ({
+      hash: 'fp-1',
+      cases: [
+        {
+          caseId: 'c1',
+          requiredFacts: [
+            {
+              factId: 'f1',
+              factText: text,
+              sourceRefs: [{ docKey: 'refund-policy' }],
+            },
+          ],
+        },
+      ],
+    });
+    stubRuns(
+      prisma,
+      {
+        datasetSnapshot: snapshot('新口径'),
+        results: [extResult('c1', 'incorrect')],
+      },
+      {
+        datasetSnapshot: snapshot('旧口径'),
+        results: [extResult('c1', 'correct')],
+      },
+    );
+
+    const diff = await service.getRunDiff('run-3');
+
+    expect(diff.comparable).toBe(false);
+    expect(diff.incomparableReasons).toContain(
+      'requiredFacts fingerprint mismatch',
+    );
+    expect(diff.drift).toBeNull();
+    expect(diff.counts).toBeNull();
+    expect(diff.classes).toBeNull();
+  });
 
   it('元数据缺失只降级为警告，仍给差异数字', async () => {
     const { service, prisma } = makeService();
@@ -4908,6 +5239,7 @@ describe('getRunEvidence 版本清单接线', () => {
       attempts: 1,
       success: 0,
       failed: 1,
+      failedKinds: { timeout: 1 },
       status: 'unavailable',
     });
     expect(summary.judgeModelAgreement).toEqual({
@@ -4920,6 +5252,233 @@ describe('getRunEvidence 版本清单接线', () => {
       .map((call: any) => call[0]?.data?.status)
       .filter(Boolean);
     expect(statuses).toContain('COMPLETED');
+  });
+
+  it('v6 映射指派：LIVE 引用 chunk + golden 文档装配为角色证据输入', async () => {
+    const rag = {
+      getChunksByDocId: jest.fn(async (docId: string) =>
+        docId === 'golden-doc'
+          ? [
+              {
+                docId: 'golden-doc',
+                chunkId: 'g1',
+                title: '退款政策',
+                content: 'golden 正文',
+              },
+            ]
+          : [],
+      ),
+      getChunksByIds: jest.fn(async (chunkIds: string[]) =>
+        chunkIds
+          .filter((id) => id === 'c1')
+          .map((id) => ({
+            docId: 'cited-doc',
+            chunkId: id,
+            title: '帮助中心',
+            content: 'cited 正文',
+          })),
+      ),
+    };
+    const { service, prisma, judge, aiCustomer, dispatch, assignments } =
+      makeService({ rag });
+    const baseCase = makeCase('c1', '怎么退款', '历史回答');
+    const cases = [
+      {
+        ...baseCase,
+        expected: ['golden-doc'],
+        expectedAnswer: '退款 3–5 个工作日到账',
+      },
+    ];
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      makeRun('LIVE', cases as any),
+    );
+    aiCustomer.testChat.mockResolvedValue({
+      agentOutput: '实时回答：3–5 个工作日',
+      sources: [
+        {
+          chunkId: 'c1',
+          docId: 'cited-doc',
+          documentId: 'cited-doc',
+          title: '帮助中心',
+          content: '不应直传正文',
+        },
+      ],
+    });
+    judge.judge.mockResolvedValue(verdictOf('solved'));
+    dispatch.resolve.mockResolvedValue([
+      {
+        ruleId: 'rule-1',
+        ruleKey: 'v6-judge',
+        ruleVersion: 1,
+        status: 'dispatched',
+        reason: null,
+        appliedDelayMs: 0,
+        assignments: [
+          {
+            assignmentId: 'asg-v6',
+            evaluatorVersionId: 'ver-v6',
+            evaluatorVersion: {
+              id: 'ver-v6',
+              promptTemplate: 'prompt v6',
+              model: 'model-a',
+              vendor: 'groq',
+              modelParams: null,
+              outputDefinition: { type: 'BOOLEAN' },
+              variableMapping: BUILTIN_JUDGE_INPUT_MAPPING_V6,
+            },
+          },
+        ],
+      },
+    ]);
+    assignments.run.mockResolvedValue({
+      status: 'scored',
+      ruleId: 'rule-1',
+      assignmentId: 'asg-v6',
+      evaluatorVersionId: 'ver-v6',
+      scoreType: 'BOOLEAN',
+      created: true,
+      clamped: false,
+    });
+    (prisma as any).evalScore.findMany.mockResolvedValue([]);
+
+    await (service as any).executeRun('run-1');
+
+    expect(rag.getChunksByDocId).toHaveBeenCalledWith('golden-doc');
+    expect(rag.getChunksByIds).toHaveBeenCalledWith(['c1']);
+    const input = assignments.run.mock.calls[0][0].input as string;
+    expect(input).toContain('EXPECTED_ANSWER:');
+    expect(input).toContain('退款 3–5 个工作日到账');
+    expect(input).toContain('REFERENCE_SOURCES:');
+    expect(input).toContain('[GOLDEN docId=golden-doc chunkId=g1]');
+    expect(input).toContain('golden 正文');
+    expect(input).toContain('CITED_SOURCES:');
+    expect(input).toContain('[CITED docId=cited-doc chunkId=c1]');
+    expect(input).toContain('cited 正文');
+    expect(input).not.toContain('不应直传正文');
+    expect(summaryOf(prisma).evaluatorStats).toEqual([
+      {
+        evaluatorVersionId: 'ver-v6',
+        attempts: 1,
+        success: 1,
+        failed: 0,
+        status: 'available',
+      },
+    ]);
+  });
+
+  it('v6 映射指派：golden 不可用时跳过判定并记 evidence_unavailable', async () => {
+    const rag = {
+      getChunksByDocId: jest.fn(async () => []),
+      getChunksByIds: jest.fn(async () => []),
+    };
+    const { service, prisma, judge, dispatch, assignments } = makeService({
+      rag,
+    });
+    const cases = [
+      {
+        ...makeCase('c1', '怎么退款', '历史回答'),
+        expected: ['missing-golden'],
+        expectedAnswer: '退款 3–5 个工作日到账',
+      },
+    ];
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      makeRun('STORED', cases as any),
+    );
+    judge.judge.mockResolvedValue(verdictOf('solved'));
+    dispatch.resolve.mockResolvedValue([
+      {
+        ruleId: 'rule-1',
+        ruleKey: 'v6-judge',
+        ruleVersion: 1,
+        status: 'dispatched',
+        reason: null,
+        appliedDelayMs: 0,
+        assignments: [
+          {
+            assignmentId: 'asg-v6',
+            evaluatorVersionId: 'ver-v6',
+            evaluatorVersion: {
+              id: 'ver-v6',
+              promptTemplate: 'prompt v6',
+              model: 'model-a',
+              vendor: 'groq',
+              modelParams: null,
+              outputDefinition: { type: 'BOOLEAN' },
+              variableMapping: BUILTIN_JUDGE_INPUT_MAPPING_V6,
+            },
+          },
+        ],
+      },
+    ]);
+
+    await (service as any).executeRun('run-1');
+
+    expect(assignments.run).not.toHaveBeenCalled();
+    expect(summaryOf(prisma).evaluatorStats).toEqual([
+      {
+        evaluatorVersionId: 'ver-v6',
+        attempts: 1,
+        success: 0,
+        failed: 1,
+        failedKinds: { evidence_unavailable: 1 },
+        status: 'unavailable',
+      },
+    ]);
+  });
+
+  it('v8 映射指派：缺 requiredFacts 时零判官调用并记 missing_reference', async () => {
+    const { service, prisma, judge, dispatch, assignments } = makeService();
+    const cases = [
+      {
+        ...makeCase('c1', '怎么退款', '历史回答'),
+        expected: ['golden-doc'],
+        expectedAnswer: '退款 3–5 个工作日到账',
+        requiredFacts: [],
+      },
+    ];
+    prisma.aiEvalRun.findUnique.mockResolvedValue(
+      makeRun('STORED', cases as any),
+    );
+    judge.judge.mockResolvedValue(verdictOf('solved'));
+    dispatch.resolve.mockResolvedValue([
+      {
+        ruleId: 'rule-1',
+        ruleKey: 'v8-judge',
+        ruleVersion: 1,
+        status: 'dispatched',
+        reason: null,
+        appliedDelayMs: 0,
+        assignments: [
+          {
+            assignmentId: 'asg-v8',
+            evaluatorVersionId: 'ver-v8',
+            evaluatorVersion: {
+              id: 'ver-v8',
+              promptTemplate: 'prompt v8',
+              model: 'model-a',
+              vendor: 'groq',
+              modelParams: null,
+              outputDefinition: { type: 'BOOLEAN' },
+              variableMapping: BUILTIN_JUDGE_INPUT_MAPPING_V8,
+            },
+          },
+        ],
+      },
+    ]);
+
+    await (service as any).executeRun('run-1');
+
+    expect(assignments.run).not.toHaveBeenCalled();
+    expect(summaryOf(prisma).evaluatorStats).toEqual([
+      {
+        evaluatorVersionId: 'ver-v8',
+        attempts: 1,
+        success: 0,
+        failed: 1,
+        failedKinds: { missing_reference: 1 },
+        status: 'unavailable',
+      },
+    ]);
   });
 });
 

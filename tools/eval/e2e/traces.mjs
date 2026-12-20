@@ -31,12 +31,60 @@ export function groundingSql(messageIds) {
     "       coalesce(string_agg(distinct s.name, ',') filter (where s.type = 'tool'), ''),",
     "       coalesce(t.metadata->>'grounding', ''),",
     "       coalesce(t.metadata->'groundingGate'->>'mode', ''),",
-    "       coalesce(t.metadata->'groundingGate'->>'decision', '')",
+    "       coalesce(t.metadata->'groundingGate'->>'decision', ''),",
+    "       coalesce((t.metadata->'answerPlan')::text, '')",
     "from ai_traces t",
     "left join ai_spans s on s.trace_id = t.id",
     `where t.ai_message_id in (${list})`,
     "group by t.ai_message_id, t.intent, t.metadata",
   ].join("\n");
+}
+
+/**
+ * 解析运行时落库的 answerPlan 元数据（D3 可观测记录）。
+ * 空串或畸形 JSON 返回 null，不猜测字段；依赖失败与缺项由 gateStatus /
+ * degradedReason / missingFactIds 分别表达，调用方按原值分账。
+ */
+export function parseAnswerPlan(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  return {
+    planId: typeof parsed.planId === "string" ? parsed.planId : null,
+    knowledgeVersionId:
+      typeof parsed.knowledgeVersionId === "string"
+        ? parsed.knowledgeVersionId
+        : null,
+    factIds: Array.isArray(parsed.factIds)
+      ? parsed.factIds.filter((item) => typeof item === "string")
+      : [],
+    gateStatus:
+      typeof parsed.gateStatus === "string" ? parsed.gateStatus : null,
+    missingFactIds: Array.isArray(parsed.missingFactIds)
+      ? parsed.missingFactIds.filter((item) => typeof item === "string")
+      : [],
+    repairAttempts:
+      typeof parsed.repairAttempts === "number" &&
+      Number.isFinite(parsed.repairAttempts)
+        ? parsed.repairAttempts
+        : 0,
+    degradedReason:
+      typeof parsed.degradedReason === "string"
+        ? parsed.degradedReason
+        : null,
+    checkerVersion:
+      typeof parsed.checkerVersion === "string"
+        ? parsed.checkerVersion
+        : null,
+  };
 }
 
 /** 解析 `psql -tA` 的 `|` 分隔输出（跳过 SET 之类的命令行标记）。 */
@@ -54,6 +102,7 @@ export function parseGroundingRows(stdout) {
       grounding,
       gateMode,
       gateDecision,
+      answerPlanRaw,
     ] = parts;
     map.set(messageId, {
       intent: intent || null,
@@ -70,6 +119,8 @@ export function parseGroundingRows(stdout) {
         gateMode && gateDecision
           ? { mode: gateMode, decision: gateDecision }
           : null,
+      // 必答事实计划与覆盖闸门结果（旧 trace 没有这一列 → null）
+      answerPlan: parseAnswerPlan(answerPlanRaw),
     });
   }
   return map;
@@ -97,6 +148,21 @@ export function lastReplyMessageId(testCase) {
 }
 
 /**
+ * 用例最后一次真正进入覆盖闸门的 answerPlan。
+ * 动作/多轮用例后续可能接兜底或转人工轮次（answerPlan=null），
+ * 不能只看最后一轮，否则前面的缺项降级会被汇总漏掉。
+ */
+function lastAnswerPlanOf(testCase, groundingByMessageId) {
+  const rounds = testCase?.rounds ?? [];
+  for (let index = rounds.length - 1; index >= 0; index -= 1) {
+    const messageId = rounds[index]?.reply?.messageId;
+    const trace = messageId ? groundingByMessageId?.get(messageId) : null;
+    if (trace?.answerPlan) return trace.answerPlan;
+  }
+  return null;
+}
+
+/**
  * 给用例补上 `grounding`，并按依据来源修正 `goldenAgreement` 是否可判。
  *
  * 纯函数：返回新数组，不改入参。分类优先级 **fallback > tool > kb > none**
@@ -109,11 +175,22 @@ export function lastReplyMessageId(testCase) {
  */
 export function applyGrounding(cases, groundingByMessageId) {
   return (cases ?? []).map((item) => {
-    // 只有知识/多轮这类做了 golden 判定的用例才需要标依据来源
-    if (!item?.judge || !("goldenAgreement" in item.judge)) return item;
     const messageId = lastReplyMessageId(item);
     const trace = messageId ? groundingByMessageId?.get(messageId) : null;
-    if (!trace) return item;
+    const answerPlan = lastAnswerPlanOf(item, groundingByMessageId);
+    if (!trace && !answerPlan) return item;
+
+    const traceMetadata = {
+      groundingGate: trace?.groundingGate ?? null,
+      answerPlan,
+    };
+
+    // action/read 等非 golden 路径没有 goldenAgreement，但仍附着 trace 元数据，
+    // 否则覆盖闸门汇总会漏掉非知识路径的缺项降级/依赖失败。
+    // 只有知识/多轮这类做了 golden 判定的用例才需要标依据来源并改写 judge。
+    if (!trace || !item?.judge || !("goldenAgreement" in item.judge)) {
+      return { ...item, ...traceMetadata };
+    }
 
     const last = item.rounds?.at(-1);
     const content = String(last?.reply?.content ?? "");
@@ -132,10 +209,10 @@ export function applyGrounding(cases, groundingByMessageId) {
     // inferred 是按 traces/spans 反推的旧口径，两者混用时报告要标注。
     const grounding = {
       ...trace,
+      ...traceMetadata,
       kind,
       source: declared ? "trace_metadata" : "inferred",
     };
-    const groundingGate = trace.groundingGate ?? null;
 
     let goldenAgreement;
     if (kind === "kb") {
@@ -169,7 +246,7 @@ export function applyGrounding(cases, groundingByMessageId) {
     return {
       ...item,
       grounding,
-      groundingGate,
+      ...traceMetadata,
       judge: {
         ...item.judge,
         grounding,

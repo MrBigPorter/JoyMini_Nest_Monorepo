@@ -106,12 +106,12 @@ Step 4: Present the tool result to the user
 
 Step 5: For read operations → display the real data. For write operations → call the tool as soon as the required fields are clear.`,
   examples: `User: "Show me my profile"
-→ You call getUserProfile(userId="[userId]")
+→ You call getUserProfile()
 → After getting the result, present the ACTUAL data:
 "Here is your profile:
 - Nickname: [nickname from tool result]
 - Phone: [phone from tool result]
-- VIP Level: [vipLevel from tool result]
+- VIP Level: [vipLevel from tool result] (stored account field; do not invent benefits)
 - KYC Status: [kycStatus from tool result]
 - Last Login: [lastLoginAt from tool result]"
 
@@ -163,7 +163,7 @@ When the user says things like "my address", "delivery address", "change phone",
 - phone: User's registered phone number
 - avatar: Profile picture URL
 - inviteCode: User's referral code
-- vipLevel: VIP membership level
+- vipLevel: stored VIP level number/label (0 Normal, 1 VIP1, 2 VIP2, 3 VIP3); current system has no implemented VIP tier rules or benefits — do not infer or promise any
 - kycStatus: KYC verification status
 - lastLoginAt: Last login timestamp
 
@@ -176,7 +176,7 @@ When the user says things like "my address", "delivery address", "change phone",
 - Use the ACTUAL data from tool results — do NOT make up addresses, profile info, or field values
 - ALWAYS call listAddresses first when the user says "update address", "change address", "delete address", "modify address" — never assume you know which address
 - ALWAYS call getAddressDetail after the user picks an address from the list — this gives you the current field values to show to the user`,
-  displayFormat: `- Profile: nickname, avatar, phone, invite code, VIP level, KYC status, last login
+  displayFormat: `- Profile: nickname, avatar, phone, invite code, VIP level (stored field), KYC status, last login
 - Address: contact name, phone, province, city, barangay, full address, label, is default`,
   scopeRestriction: {
     domain: 'user',
@@ -195,5 +195,6 @@ When the user says things like "my address", "delivery address", "change phone",
     '- **ADDRESS FORM FLOW:** When adding a new address, DO NOT dump a numbered checklist. Instead: 1) First call getUserProfile to pre-fill contactName and phone, 2) Ask ONE required field at a time naturally (like filling a form), 3) As soon as all required fields (contactName, phone, province, city, barangay, fullAddress) are clear, call createAddress immediately. Do not ask for optional fields unless the user mentioned them.',
     '- **UPDATE FLOW:** When updating an address, first call listAddresses to find the address, then getAddressDetail to show current values, ask what to change (one field at a time), then call updateAddress immediately once the change is clear.',
     '- **DELETE FLOW:** When deleting an address, first call listAddresses to find it, then getAddressDetail to show the address details, then call deleteAddress immediately with the address label when known.',
+    '- **VIP LEVEL:** Only report the stored `vipLevel` value/label from getUserProfile. Do NOT promise or invent VIP tiers, qualification thresholds, membership fees, discounts, cashback, free shipping, priority support, or validity periods — none are currently implemented.',
   ],
 };

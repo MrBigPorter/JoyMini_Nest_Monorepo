@@ -5,10 +5,12 @@ import {
   buildQueryList,
   isNonEnglishQuery,
   mergeChunksByChunkId,
+  normalizeEnglishQuery,
   normalizeNonEnglishQuery,
   RagRetrievalService,
 } from './rag-retrieval.service';
 import { setAiConfigRuntime } from '@api/admin/ai-config/ai-config.runtime';
+import { safeEstimateText } from '../graph/utils/context-manager';
 
 /**
  * Task 5：检索必须只看「当前对外版本」。
@@ -379,10 +381,13 @@ describe('RagRetrievalService rerank 开关', () => {
           ],
     );
 
-    const { results, debug } = await service.retrieveDetailed('一般多久发货？', {
-      topK: 2,
-      queryVariants: ['How long does shipping take?'],
-    });
+    const { results, debug } = await service.retrieveDetailed(
+      '一般多久发货？',
+      {
+        topK: 2,
+        queryVariants: ['How long does shipping take?'],
+      },
+    );
 
     expect(aiService.rerank).toHaveBeenCalledTimes(1);
     expect(results.map((r) => r.chunkId)).toEqual(['high', 'low']);
@@ -413,6 +418,80 @@ describe('RagRetrievalService rerank 开关', () => {
     expect(results.map((r) => r.chunkId)).toEqual(['high', 'low']);
     expect(results[0].score).toBeCloseTo(0.488, 3);
     expect(results[1].score).toBeCloseTo(0.305, 3);
+  });
+
+  it('弱变体优势不改写原问句中段排序（r16）', async () => {
+    const { service, aiService } = build();
+    jest
+      .spyOn(service as any, 'vectorSearch')
+      .mockResolvedValue([
+        chunk('refund-policy', 0.14994),
+        chunk('order-troubleshooting', 0.08047),
+        chunk('contact-support', 0.078),
+        chunk('other', 0.04),
+      ]);
+    aiService.rerank.mockImplementation(async (q: string) =>
+      q === '退款多久到账'
+        ? [
+            { index: 0, relevance_score: 0.14994 },
+            { index: 1, relevance_score: 0.08047 },
+            { index: 2, relevance_score: 0.078 },
+            { index: 3, relevance_score: 0.04 },
+          ]
+        : [
+            { index: 0, relevance_score: 0.09 },
+            { index: 1, relevance_score: 0.06 },
+            // 0.08586 仅为原分 0.078 的 1.1 倍，低于 1.2 提升门槛。
+            { index: 2, relevance_score: 0.08586 },
+            { index: 3, relevance_score: 0.03 },
+          ],
+    );
+
+    const { results, debug } = await service.retrieveDetailed('退款多久到账', {
+      topK: 3,
+      queryVariants: ['when will refund arrive'],
+    });
+
+    expect(aiService.rerank).toHaveBeenCalledTimes(2);
+    expect(results.map((r) => r.chunkId)).toEqual([
+      'refund-policy',
+      'order-troubleshooting',
+      'contact-support',
+    ]);
+    expect(results.every((r) => r.rerankSource === 'original')).toBe(true);
+    expect(debug.rerankTimedOut).toBe(false);
+  });
+
+  it('变体分达到原分 1.2 倍时提升并标记来源', async () => {
+    const { service, aiService } = build();
+    jest
+      .spyOn(service as any, 'vectorSearch')
+      .mockResolvedValue([
+        chunk('first', 0.145),
+        chunk('second', 0.08),
+      ]);
+    aiService.rerank.mockImplementation(async (q: string) =>
+      q === '退款多久到账'
+        ? [
+            { index: 0, relevance_score: 0.145 },
+            { index: 1, relevance_score: 0.08 },
+          ]
+        : [
+            { index: 0, relevance_score: 0.18 },
+            { index: 1, relevance_score: 0.08 },
+          ],
+    );
+
+    const { results } = await service.retrieveDetailed('退款多久到账', {
+      topK: 2,
+      queryVariants: ['when will refund arrive'],
+    });
+
+    expect(results.map((r) => r.chunkId)).toEqual(['first', 'second']);
+    expect(results[0].score).toBeCloseTo(0.18, 4);
+    expect(results[0].rerankSource).toBe('variant');
+    expect(results[1].score).toBeCloseTo(0.08, 4);
+    expect(results[1].rerankSource).toBe('original');
   });
 
   it('原文打分失败时改用变体打分（rz06 降级路径）', async () => {
@@ -493,6 +572,25 @@ describe('RagRetrievalService 全池重排', () => {
     expect(documents[0]).toBe('title-0\nH1 > H2\ncontent-0');
   });
 
+  it('rerank 文档文本包含文档 keywords（空关键词时不增加空行）', async () => {
+    const service: any = build();
+    const pool = [
+      {
+        ...chunk('0', 0.8, 'H1 > H2'),
+        keywords: ['shipping', 'shipping time', '发货'],
+      },
+    ];
+    jest.spyOn(service, 'vectorSearch').mockResolvedValue(pool);
+    service.aiService.rerank.mockResolvedValue([]);
+
+    await service.retrieve('退款', { topK: 3 });
+
+    const [, documents] = service.aiService.rerank.mock.calls[0];
+    expect(documents[0]).toBe(
+      'title-0\nH1 > H2\nshipping, shipping time, 发货\ncontent-0',
+    );
+  });
+
   it('重排超时 → 回退 RRF 排序并标记 rerankTimedOut', async () => {
     const service: any = build();
     jest
@@ -508,42 +606,76 @@ describe('RagRetrievalService 全池重排', () => {
     expect(debug.rerankTimedOut).toBe(true);
     expect(debug.rerank).toBe(true);
     expect(debug.rerankInput).toBe(2);
+    expect(debug.relevanceGate.applied).toBe(false);
+    expect(debug.relevanceGate.reason).toBe('rerank_unavailable');
     expect(results.map((r: any) => r.docId)).toEqual(['doc-a', 'doc-b']);
   });
 
-  it('重排超时且最高分低于阈值 → 仍拒答', async () => {
-    const service: any = build();
+  it('重排超时与 reranker 失败语义一致：都按 rerank_unavailable 放行 RRF 结果', async () => {
+    const timedOutService: any = build();
     jest
-      .spyOn(service, 'vectorSearch')
+      .spyOn(timedOutService, 'vectorSearch')
       .mockResolvedValue([
         { ...chunk('noise', 0.01), content: 'unrelated content' },
       ]);
-    jest.spyOn(service, 'rerankTimeoutMs').mockReturnValue(10);
-    service.aiService.rerank.mockReturnValue(new Promise(() => undefined));
-
-    const { results, debug } = await service.retrieveDetailed(
+    jest.spyOn(timedOutService, 'rerankTimeoutMs').mockReturnValue(10);
+    timedOutService.aiService.rerank.mockReturnValue(
+      new Promise(() => undefined),
+    );
+    const timedOut = await timedOutService.retrieveDetailed(
       'what is the weather today',
       { topK: 3 },
     );
 
-    expect(debug.rerankTimedOut).toBe(true);
-    expect(results).toEqual([]);
+    const failedService: any = build();
+    jest
+      .spyOn(failedService, 'vectorSearch')
+      .mockResolvedValue([
+        { ...chunk('noise', 0.01), content: 'unrelated content' },
+      ]);
+    failedService.aiService.rerank.mockResolvedValue(null);
+    const failed = await failedService.retrieveDetailed(
+      'what is the weather today',
+      { topK: 3 },
+    );
+
+    expect(timedOut.debug.rerankTimedOut).toBe(true);
+    expect(failed.debug.rerankTimedOut).toBe(false);
+    expect(timedOut.debug.relevanceGate.reason).toBe('rerank_unavailable');
+    expect(failed.debug.relevanceGate.reason).toBe('rerank_unavailable');
+    expect(timedOut.results.map((r: any) => r.docId)).toEqual(
+      failed.results.map((r: any) => r.docId),
+    );
   });
 
-  it('重排超时但最高分达到阈值且带词面锚点 → 正常回答', async () => {
+  it('fallbackSort 同 RRF 分时按 chunkId 稳定排序', () => {
     const service: any = build();
-    jest
-      .spyOn(service, 'vectorSearch')
-      .mockResolvedValue([chunk('refund', 0.6)]);
-    jest.spyOn(service, 'rerankTimeoutMs').mockReturnValue(10);
-    service.aiService.rerank.mockReturnValue(new Promise(() => undefined));
-
-    const { results, debug } = await service.retrieveDetailed('refund status', {
-      topK: 3,
+    const mk = (chunkId: string) => ({
+      ...chunk(chunkId, 0.5),
+      rrfScore: 0.1,
     });
+    const input = [mk('c'), mk('a'), mk('b')];
+    const sorted = service.fallbackSort(input);
+    expect(sorted.map((r: any) => r.chunkId)).toEqual(
+      input.map((r: any) => r.chunkId).sort(),
+    );
+  });
 
-    expect(debug.rerankTimedOut).toBe(true);
-    expect(results.map((r: any) => r.docId)).toEqual(['doc-refund']);
+  it('门卫按候选最高分判断，不受排序首条低分影响', () => {
+    const service: any = build();
+    const gate = service.applyRelevanceGate(
+      'refund policy',
+      [
+        { ...chunk('low', 0.01), content: 'unrelated content' },
+        { ...chunk('high', 0.9), content: 'refund policy details' },
+      ],
+      true,
+      false,
+      0,
+    );
+    expect(gate.applied).toBe(true);
+    expect(gate.reason).toBe('accepted');
+    expect(gate.results).toHaveLength(2);
   });
 });
 
@@ -558,12 +690,14 @@ describe('RagRetrievalService 文档归并', () => {
     chunkIndex?: number;
     charStart?: number;
     charEnd?: number;
+    headingPath?: string;
   }) => ({
     chunkId: input.id,
     chunkIndex: input.chunkIndex ?? 0,
     content: input.content,
     sectionId: input.sectionId,
     sectionIndex: input.sectionIndex,
+    headingPath: input.headingPath,
     charStart: input.charStart,
     charEnd: input.charEnd,
     documentId: input.documentId,
@@ -691,7 +825,11 @@ describe('RagRetrievalService 文档归并', () => {
       }),
     ]);
     service.prisma.documentSection.findMany.mockResolvedValue([
-      { id: 'sec_1', content: sectionContent },
+      {
+        id: 'sec_1',
+        content: sectionContent,
+        headingPath: '退款 > 流程',
+      },
     ]);
 
     const { results, debug } = await service.retrieveDetailed('退款', {
@@ -701,6 +839,20 @@ describe('RagRetrievalService 文档归并', () => {
     expect(results).toHaveLength(1);
     expect(results[0].content).toBe(sectionContent);
     expect(results[0].score).toBe(0.9);
+    expect(results[0].matchedChunkIds?.slice().sort()).toEqual([
+      'c1',
+      'c2',
+      'c3',
+    ]);
+    expect(results[0].includedSections).toEqual(['退款 > 流程']);
+    expect(results[0].contentSections).toEqual([
+      {
+        headingPath: '退款 > 流程',
+        content: sectionContent,
+        complete: true,
+        chunkIds: ['c1', 'c2', 'c3'],
+      },
+    ]);
     expect(debug.groups).toBe(1);
   });
 
@@ -774,13 +926,28 @@ describe('RagRetrievalService 文档归并', () => {
       }),
     ]);
     service.prisma.documentSection.findMany.mockResolvedValue([
-      { id: 'sec_1', content: sectionContent },
+      {
+        id: 'sec_1',
+        content: sectionContent,
+        headingPath: '退款 > 流程',
+      },
     ]);
 
     const { results } = await service.retrieveDetailed('退款', { topK: 3 });
 
     expect(results).toHaveLength(1);
     expect(results[0].content).toBe(`${'A'.repeat(100)}\n…\n${'C'.repeat(20)}`);
+    expect(results[0].matchedChunkIds?.slice().sort()).toEqual(['c1', 'c2']);
+    // 仅部分还原的章节不能进入 includedSections，事实计划只按分块承诺。
+    expect(results[0].includedSections).toBeUndefined();
+    expect(results[0].contentSections).toEqual([
+      {
+        headingPath: '退款 > 流程',
+        content: `${'A'.repeat(100)}\n…\n${'C'.repeat(20)}`,
+        complete: false,
+        chunkIds: ['c1', 'c2'],
+      },
+    ]);
   });
 
   it('无 sectionId 的历史分块按顺序拼接', async () => {
@@ -1732,6 +1899,34 @@ describe('RagRetrievalService 非英文查询归一化', () => {
     );
   });
 
+  it('纯英文问句归一化移除助词，保留实词', () => {
+    expect(normalizeEnglishQuery('When will this order be shipped?')).toBe(
+      'order shipped',
+    );
+    expect(normalizeEnglishQuery('Where is my refund?')).toBe('refund');
+    // 非英文归一化契约保持不变：纯英文仍返回 null。
+    expect(normalizeNonEnglishQuery('When will this order be shipped?')).toBe(
+      null,
+    );
+  });
+
+  it('纯英文物流问句移除疑问填充词，保留检索实词', () => {
+    expect(normalizeEnglishQuery('How much is shipping?')).toBe('shipping');
+    expect(normalizeEnglishQuery('How long does delivery take?')).toBe(
+      'delivery',
+    );
+    expect(
+      normalizeEnglishQuery('How long does it usually take to ship?'),
+    ).toBe('ship');
+    // 非英文归一化契约保持不变：纯英文仍返回 null。
+    expect(normalizeNonEnglishQuery('How much is shipping?')).toBeNull();
+  });
+
+  it('无停用词的英文查询（如带编号）不做归一化', () => {
+    expect(normalizeEnglishQuery('order #A123 delivery')).toBeNull();
+    expect(normalizeEnglishQuery('怎么退货')).toBeNull();
+  });
+
   it('归一化命中时不再搜原串', async () => {
     const { service, meilisearchService } = build();
     meilisearchService.searchChunks.mockResolvedValue([
@@ -1768,14 +1963,57 @@ describe('RagRetrievalService 非英文查询归一化', () => {
     );
   });
 
-  it('纯英文只搜原串一次', async () => {
+  it('纯英文问句先搜归一化串，命中后不再搜原串', async () => {
     const { service, meilisearchService } = build();
+    meilisearchService.searchChunks.mockResolvedValue([
+      { chunkId: 'c1', score: 0.8 },
+    ] as any);
 
-    await (service as any).searchFulltext('Where is my refund?', undefined, 30);
+    await (service as any).searchFulltext(
+      'When will this order be shipped?',
+      undefined,
+      30,
+    );
 
     expect(meilisearchService.searchChunks).toHaveBeenCalledTimes(1);
     expect(meilisearchService.searchChunks.mock.calls[0][0]).toBe(
-      'Where is my refund?',
+      'order shipped',
+    );
+  });
+
+  it('纯英文归一化 0 命中时回退原串', async () => {
+    const { service, meilisearchService } = build();
+    meilisearchService.searchChunks
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ chunkId: 'c1', score: 0.5 }] as any);
+
+    await (service as any).searchFulltext(
+      'When will this order be shipped?',
+      undefined,
+      30,
+    );
+
+    expect(meilisearchService.searchChunks).toHaveBeenCalledTimes(2);
+    expect(meilisearchService.searchChunks.mock.calls[0][0]).toBe(
+      'order shipped',
+    );
+    expect(meilisearchService.searchChunks.mock.calls[1][0]).toBe(
+      'When will this order be shipped?',
+    );
+  });
+
+  it('无停用词的英文查询只搜原串一次', async () => {
+    const { service, meilisearchService } = build();
+
+    await (service as any).searchFulltext(
+      'order #A123 delivery',
+      undefined,
+      30,
+    );
+
+    expect(meilisearchService.searchChunks).toHaveBeenCalledTimes(1);
+    expect(meilisearchService.searchChunks.mock.calls[0][0]).toBe(
+      'order #A123 delivery',
     );
   });
 });
@@ -2378,15 +2616,34 @@ describe('RagRetrievalService 长文档章节扩展', () => {
     content,
   });
 
+  const semanticRow = (
+    id: string,
+    index: number,
+    title: string,
+    content: string,
+    similarity: number,
+  ) => ({
+    id,
+    document_id: 'doc-a',
+    section_index: index,
+    heading_path: `订单 > ${title}`,
+    title,
+    content,
+    similarity,
+  });
+
   const build = (opts?: {
     chunks?: any[];
     sections?: any[];
     sectionRows?: (() => Promise<any[]>) | any[];
+    semanticRows?: any[];
     config?: Record<string, unknown>;
   }) => {
     const sections = opts?.sections ?? [];
     const prisma = {
-      $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+      $queryRawUnsafe: jest
+        .fn()
+        .mockImplementation(async () => opts?.semanticRows ?? []),
       knowledgeDocument: {
         findMany: jest
           .fn()
@@ -2444,10 +2701,367 @@ describe('RagRetrievalService 长文档章节扩展', () => {
     setAiConfigRuntime(null);
   });
 
-  it('配置默认：扩展开启，单文档预算 800 token', () => {
+  it('配置默认：扩展开启，单文档预算 800 token，语义扩选开启', () => {
     const { service } = build();
     expect((service as any).sectionExpansionEnabled()).toBe(true);
     expect((service as any).sectionExpansionMaxTokens()).toBe(800);
+    expect((service as any).sectionExpansionSemanticEnabled()).toBe(true);
+    expect((service as any).sectionExpansionSemanticThreshold()).toBe(0.45);
+    expect((service as any).sectionExpansionSemanticSectionMaxTokens()).toBe(
+      700,
+    );
+    expect((service as any).sectionExpansionSemanticDocMaxTokens()).toBe(2000);
+    expect((service as any).sectionExpansionSemanticTotalMaxTokens()).toBe(
+      2500,
+    );
+  });
+
+  it('语义扩选：按摘要向量补回未命中整节并标记直通', async () => {
+    const { service, aiService, prisma } = build({
+      semanticRows: [
+        semanticRow('s1', 0, '收到错误商品', '错货处理流程', 0.9),
+        semanticRow('s2', 1, '退款时效', '退货审核 24 小时内完成', 0.7),
+        semanticRow('s3', 2, '配送说明', '配送范围仅限本地', 0.1),
+      ],
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(aiService.generateEmbedding).toHaveBeenCalledWith(
+      '退款时效',
+      expect.objectContaining({ task: 'retrieval.query' }),
+    );
+    expect(prisma.$queryRawUnsafe).toHaveBeenCalled();
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].content).toContain('退货审核 24 小时内完成');
+    expect(results[0].content).not.toContain('配送范围仅限本地');
+    expect(results[0].preassembled).toBe(true);
+    expect(results[0].includedSections).toEqual(['订单 > 退款时效']);
+    expect(results[0].contentSections).toEqual([
+      {
+        headingPath: '订单 > 收到错误商品',
+        content: 'content-c1',
+        complete: false,
+        chunkIds: ['c-c1'],
+      },
+      {
+        headingPath: '订单 > 退款时效',
+        content: '### 退款时效\n退货审核 24 小时内完成',
+        complete: true,
+      },
+    ]);
+    expect(debug.sectionExpansion).toEqual([
+      {
+        docId: 'doc-a',
+        included: ['订单 > 退款时效'],
+        omitted: [],
+        strategy: 'semantic',
+      },
+    ]);
+  });
+
+  it('语义扩选复用召回阶段的查询向量：原问句只生成一次 embedding', async () => {
+    const { service, aiService, prisma } = build({
+      chunks: [
+        chunk('c1', 0.9, {
+          sectionId: 's1',
+          sectionIndex: 0,
+          headingPath: '订单 > 收到错误商品',
+        }),
+      ],
+      sections: [section('s1', 0, '收到错误商品', '错货处理流程')],
+      semanticRows: [
+        semanticRow('s2', 1, '退款时效', '退货审核 24 小时内完成', 0.7),
+      ],
+    });
+    // 走真实 vectorSearch，验证召回阶段生成的查询向量被语义扩选复用。
+    (service as any).vectorSearch.mockRestore();
+    prisma.$queryRawUnsafe.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM document_chunks')) {
+        return [
+          {
+            chunk_id: 'c-c1',
+            chunk_index: 0,
+            content: 'content-c1',
+            section_id: 's1',
+            section_index: 0,
+            heading_path: '订单 > 收到错误商品',
+            char_start: 0,
+            char_end: 10,
+            document_id: 'doc-a',
+            title: '订单问题',
+            domain: 'order',
+            doc_id: 'doc-a',
+            keywords: [],
+            priority: 'P0',
+            content_type: 'policy',
+            similarity: 0.9,
+          },
+        ];
+      }
+      if (sql.includes('FROM document_sections')) {
+        return [
+          {
+            id: 's2',
+            document_id: 'doc-a',
+            section_index: 1,
+            heading_path: '订单 > 退款时效',
+            title: '退款时效',
+            content: '退货审核 24 小时内完成',
+            similarity: 0.7,
+          },
+        ];
+      }
+      return [];
+    });
+
+    const { results } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+      useRerank: false,
+      queryVariants: ['refund timing'],
+    });
+
+    // 原问句与变体各生成一次向量；语义扩选复用原问句向量，不发起第三次远程调用。
+    expect(aiService.generateEmbedding).toHaveBeenCalledTimes(2);
+    expect(
+      aiService.generateEmbedding.mock.calls.map((call: any[]) => call[0]),
+    ).toEqual(['退款时效', 'refund timing']);
+    expect(results[0].content).toContain('### 退款时效');
+  });
+
+  it('语义扩选：命中整节与补入章节合并进入 includedSections', async () => {
+    const { service } = build({
+      chunks: [
+        chunk('c1', 0.9, {
+          content: '错货处理流程',
+          sectionId: 's1',
+          sectionIndex: 0,
+          headingPath: '订单 > 收到错误商品',
+        }),
+      ],
+      sections: [section('s1', 0, '收到错误商品', '错货处理流程')],
+      semanticRows: [
+        semanticRow('s1', 0, '收到错误商品', '错货处理流程', 0.9),
+        semanticRow('s2', 1, '退款时效', '退货审核 24 小时内完成', 0.7),
+      ],
+    });
+
+    const { results } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].matchedChunkIds).toEqual(['c-c1']);
+    expect(results[0].includedSections).toEqual([
+      '订单 > 收到错误商品',
+      '订单 > 退款时效',
+    ]);
+  });
+
+  it('语义扩选：低于阈值不补章节，也不回退词面噪声', async () => {
+    const { service } = build({
+      sections: [
+        section('s1', 0, '收到错误商品', '错货处理流程'),
+        section('s2', 1, '退款时效', '退款 退款 退款'),
+      ],
+      semanticRows: [
+        semanticRow('s1', 0, '收到错误商品', '错货处理流程', 0.9),
+        semanticRow('s2', 1, '退款时效', '退款 退款 退款', 0.2),
+      ],
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].content).not.toContain('### 退款时效');
+    expect(results[0].preassembled).toBeUndefined();
+    expect(debug.sectionExpansion).toEqual([]);
+  });
+
+  it('语义扩选失败：embedding 不可用时回退词面扩展', async () => {
+    const { service, aiService } = build({
+      sections: [
+        section('s1', 0, '收到错误商品', '错货处理流程'),
+        section('s2', 1, '退款时效', '退货审核 24 小时内完成'),
+      ],
+    });
+    aiService.generateEmbedding.mockResolvedValue(null);
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].preassembled).toBeUndefined();
+    expect(results[0].includedSections).toEqual([
+      '订单 > 收到错误商品',
+      '订单 > 退款时效',
+    ]);
+    expect(debug.sectionExpansion?.[0].strategy).toBeUndefined();
+  });
+
+  it('语义扩选失败：摘要相似度查询异常时回退词面扩展', async () => {
+    const { service, prisma } = build({
+      sections: [
+        section('s1', 0, '收到错误商品', '错货处理流程'),
+        section('s2', 1, '退款时效', '退货审核 24 小时内完成'),
+      ],
+    });
+    prisma.$queryRawUnsafe.mockRejectedValue(new Error('vector query down'));
+
+    const { results } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].preassembled).toBeUndefined();
+  });
+
+  it('语义扩选：超单节上限整节省略并记录，命中节不重复', async () => {
+    const longContent = '很长的章节'.repeat(20);
+    const { service } = build({
+      semanticRows: [
+        semanticRow('s1', 0, '收到错误商品', '错货处理流程', 0.9),
+        semanticRow('s2', 1, '退款到账', longContent, 0.8),
+        semanticRow('s3', 2, '退款时效', '退货审核 24 小时内完成', 0.7),
+      ],
+      config: {
+        'retrieval.sectionExpansion.semanticSectionMaxTokens': 20,
+      },
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款', {
+      topK: 2,
+    });
+
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].content).not.toContain(longContent);
+    expect(debug.sectionExpansion).toEqual([
+      {
+        docId: 'doc-a',
+        included: ['订单 > 退款时效'],
+        omitted: ['订单 > 退款到账'],
+        strategy: 'semantic',
+      },
+    ]);
+  });
+
+  it('语义扩选：原文已超总预算仍可补入符合条件的未命中章节', async () => {
+    const longOriginal = '原文内容'.repeat(1000);
+    const { service } = build({
+      chunks: [chunk('c1', 0.9, { content: longOriginal })],
+      sections: [section('s2', 1, '退款时效', '退货审核 24 小时内完成')],
+      semanticRows: [
+        semanticRow('s2', 1, '退款时效', '退货审核 24 小时内完成', 0.7),
+      ],
+      config: {
+        'retrieval.sectionExpansion.semanticDocMaxTokens': 10000,
+      },
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].preassembled).toBe(true);
+    expect(debug.sectionExpansion).toEqual([
+      {
+        docId: 'doc-a',
+        included: ['订单 > 退款时效'],
+        omitted: [],
+        strategy: 'semantic',
+      },
+    ]);
+  });
+
+  it('语义扩选：新增章节合计超总预算 → 保留先装入章节，后续整节省略并记录', async () => {
+    const block = '退款时效说明'.repeat(10);
+    const oneBlockTokens = safeEstimateText(
+      `\n\n### 退款时效\n${block}`,
+    ).tokens;
+    const { service } = build({
+      sections: [
+        section('s2', 1, '退款时效', block),
+        section('s3', 2, '退款到账', block),
+      ],
+      semanticRows: [
+        semanticRow('s2', 1, '退款时效', block, 0.8),
+        semanticRow('s3', 2, '退款到账', block, 0.7),
+      ],
+      config: {
+        'retrieval.sectionExpansion.semanticTotalMaxTokens':
+          oneBlockTokens + Math.floor(oneBlockTokens / 2),
+      },
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款', {
+      topK: 2,
+    });
+
+    expect(results[0].content).toContain('### 退款时效');
+    expect(results[0].content).not.toContain('### 退款到账');
+    expect(debug.sectionExpansion).toEqual([
+      {
+        docId: 'doc-a',
+        included: ['订单 > 退款时效'],
+        omitted: ['订单 > 退款到账'],
+        strategy: 'semantic',
+      },
+    ]);
+  });
+
+  it('语义扩选：原文加新增超单文档上限 → 整节省略并输出 omitted', async () => {
+    const { service } = build({
+      chunks: [chunk('c1', 0.9, { content: '原文内容'.repeat(50) })],
+      sections: [section('s2', 1, '退款时效', '退货审核 24 小时内完成')],
+      semanticRows: [
+        semanticRow('s2', 1, '退款时效', '退货审核 24 小时内完成', 0.7),
+      ],
+      config: {
+        'retrieval.sectionExpansion.semanticDocMaxTokens': 20,
+      },
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款', {
+      topK: 2,
+    });
+
+    expect(results[0].content).not.toContain('### 退款时效');
+    expect(results[0].preassembled).toBeUndefined();
+    expect(results[0].includedSections).toBeUndefined();
+    expect(debug.sectionExpansion).toEqual([
+      {
+        docId: 'doc-a',
+        included: [],
+        omitted: ['订单 > 退款时效'],
+        strategy: 'semantic',
+      },
+    ]);
+  });
+
+  it('关闭语义扩选 → 回退旧词面扩展', async () => {
+    const { service, aiService } = build({
+      sections: [
+        section('s1', 0, '收到错误商品', '错货处理流程'),
+        section('s2', 1, '退款时效', '退货审核 24 小时内完成'),
+      ],
+      semanticRows: [
+        semanticRow('s1', 0, '收到错误商品', '错货处理流程', 0.9),
+        semanticRow('s2', 1, '退款时效', '退货审核 24 小时内完成', 0.7),
+      ],
+      config: { 'retrieval.sectionExpansion.semanticEnabled': false },
+    });
+
+    const { results, debug } = await service.retrieveDetailed('退款时效', {
+      topK: 2,
+    });
+
+    expect(aiService.generateEmbedding).not.toHaveBeenCalled();
+    expect(results[0].content).toContain('### 退款时效');
+    expect(debug.sectionExpansion?.[0].strategy).toBeUndefined();
   });
 
   it('长文档命中 1 节 → 补充相关未命中节，命中节不重复', async () => {
@@ -2554,5 +3168,573 @@ describe('RagRetrievalService 长文档章节扩展', () => {
 
     expect(results[0].content).not.toContain('### 退款时效');
     expect(debug.sectionExpansion).toEqual([]);
+  });
+
+  it('英文改写变体 + 词形归一 + 正文匹配 → 找回 Shipping Timeline / Shipping Partners', async () => {
+    const { service } = build({
+      chunks: [
+        chunk('c1', 0.9, {
+          documentId: 'doc-shipping',
+          docId: 'shipping-policy',
+          title: 'Shipping Policy',
+          sectionId: 's1',
+          sectionIndex: 1,
+          headingPath: 'Shipping Policy > Tracking',
+          content: '发货后可在订单页查看追踪号',
+        }),
+      ],
+      sections: [
+        {
+          ...section(
+            's1',
+            1,
+            'Tracking',
+            '发货后可在订单页查看追踪号',
+            '发货后追踪号',
+          ),
+          documentId: 'doc-shipping',
+          headingPath: 'Shipping Policy > Tracking',
+        },
+        {
+          ...section(
+            's0',
+            0,
+            'Shipping Timeline',
+            'Orders are shipped within 1-2 business days.',
+            '标准订单处理需1-2个工作日',
+          ),
+          documentId: 'doc-shipping',
+          headingPath: 'Shipping Policy > Shipping Timeline',
+        },
+        {
+          ...section(
+            's2',
+            2,
+            'Shipping Partners',
+            'We ship via J&T Express and LBC.',
+            '订单发货后由 J&T / LBC 配送',
+          ),
+          documentId: 'doc-shipping',
+          headingPath: 'Shipping Policy > Shipping Partners',
+        },
+        {
+          ...section(
+            's3',
+            3,
+            'Processing Schedule',
+            'Orders are shipped within 1-2 business days.',
+            null,
+          ),
+          documentId: 'doc-shipping',
+          headingPath: 'Shipping Policy > Processing Schedule',
+        },
+      ],
+    });
+    // build() 默认把 documentSection 查文档绑定在 doc-a，这里改为多文档兼容。
+    (service as any).prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'doc-shipping', activeVersion: 1 },
+    ]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      '这个订单什么时候发货？',
+      {
+        topK: 2,
+        queryVariants: ['When will this order be shipped?'],
+      },
+    );
+
+    const entry = debug.sectionExpansion?.[0];
+    expect(entry?.included).toEqual(
+      expect.arrayContaining([
+        'Shipping Policy > Shipping Timeline',
+        'Shipping Policy > Shipping Partners',
+        'Shipping Policy > Processing Schedule',
+      ]),
+    );
+    expect(results[0].content).toContain('### Shipping Timeline');
+    expect(results[0].content).toContain('### Shipping Partners');
+    expect(results[0].content).not.toContain('### Tracking');
+  });
+
+  it('正文单个非标题命中仍补回 Shipping Timeline（宿务/几天问句）', async () => {
+    const shippingSections = [
+      {
+        ...section(
+          'timeline',
+          0,
+          'Shipping Timeline',
+          '| Order Type | Processing Time | Shipping Time (Metro Manila) | Shipping Time (Provincial) |\n|:-----------|:----------------|:----------------------------|:---------------------------|\n| Standard | 1-2 business days | 2-4 business days | 5-8 business days |',
+          '标准订单处理需1-2个工作日，大马尼拉配送2-4个工作日，外省5-8个工作日。',
+        ),
+        documentId: 'doc-shipping',
+        headingPath: 'Shipping Policy > Shipping Timeline',
+      },
+      {
+        ...section(
+          'partners',
+          2,
+          'Shipping Partners',
+          '- **J&T Express** — Standard delivery (nationwide)\n- **2GO** — Palawan, Visayas, Mindanao remote areas',
+          '配送合作伙伴包括：J&T Express负责全国标准配送，2GO负责巴拉望、米沙鄢和棉兰老偏远地区。',
+        ),
+        documentId: 'doc-shipping',
+        headingPath: 'Shipping Policy > Shipping Partners',
+      },
+      {
+        ...section(
+          'tracking',
+          4,
+          'Tracking',
+          '- Tracking number will be sent via **SMS** and **email** once shipped.\n- If no tracking update for **7 days**, contact our support team.',
+          '发货后追踪号将通过短信和邮件发送；若7天内无追踪更新，请联系客服团队。',
+        ),
+        documentId: 'doc-shipping',
+        headingPath: 'Shipping Policy > Tracking',
+      },
+    ];
+    const { service } = build({
+      chunks: [
+        chunk('c1', 0.9, {
+          documentId: 'doc-shipping',
+          docId: 'shipping-policy',
+          title: 'Shipping Policy',
+          sectionId: 'tracking',
+          sectionIndex: 4,
+          headingPath: 'Shipping Policy > Tracking',
+          content:
+            '- Tracking number will be sent via **SMS** and **email** once shipped.\n- If no tracking update for **7 days**, contact our support team.',
+        }),
+      ],
+      sections: shippingSections,
+    });
+    (service as any).prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'doc-shipping', activeVersion: 1 },
+    ]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      '能送到宿务吗？大概几天？',
+      {
+        topK: 2,
+        queryVariants: ['Can it be delivered to Cebu? About how many days?'],
+      },
+    );
+
+    const entry = debug.sectionExpansion?.[0];
+    expect(entry?.included).toEqual(
+      expect.arrayContaining([
+        'Shipping Policy > Shipping Timeline',
+        'Shipping Policy > Shipping Partners',
+      ]),
+    );
+    expect(results[0].content).toContain('### Shipping Timeline');
+    expect(results[0].content).toContain('5-8 business days');
+    expect(results[0].content).not.toContain('### Tracking');
+  });
+
+  it('文档标题重复词不单独触发章节扩展', async () => {
+    const { service } = build({
+      chunks: [
+        chunk('c1', 0.9, {
+          documentId: 'doc-wd',
+          docId: 'withdrawal-guide',
+          title: 'Withdrawal Guide',
+          sectionId: 's2',
+          sectionIndex: 2,
+          headingPath: 'Withdrawal Guide > Withdrawal Status',
+          content: 'Pending audit means waiting for review or processing.',
+        }),
+      ],
+      sections: [
+        {
+          ...section(
+            's2',
+            2,
+            'Withdrawal Status',
+            'Pending audit means waiting for review or processing.',
+            'Pending audit 表示等待审核',
+          ),
+          documentId: 'doc-wd',
+          headingPath: 'Withdrawal Guide > Withdrawal Status',
+        },
+        {
+          ...section(
+            's0',
+            0,
+            'Withdrawal Methods',
+            'Withdrawal methods are configured in the App.',
+            '提现方式在 App 查看',
+          ),
+          documentId: 'doc-wd',
+          headingPath: 'Withdrawal Guide > Withdrawal Methods',
+        },
+        {
+          ...section(
+            's1',
+            1,
+            'Withdrawal Fee and Actual Payout',
+            'Each withdrawal channel has its own fee.',
+            '每个提现渠道有各自费率',
+          ),
+          documentId: 'doc-wd',
+          headingPath: 'Withdrawal Guide > Withdrawal Fee and Actual Payout',
+        },
+      ],
+    });
+    (service as any).prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'doc-wd', activeVersion: 1 },
+    ]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      'bakit pending ang withdrawal ko?',
+      {
+        topK: 2,
+        queryVariants: ['why is my withdrawal pending?'],
+      },
+    );
+
+    expect(debug.sectionExpansion).toEqual([]);
+    expect(results[0].content).not.toContain('###');
+  });
+
+  it('仅命中单个泛化摘要词不触发章节扩展', async () => {
+    const { service } = build({
+      chunks: [
+        chunk('c1', 0.9, {
+          documentId: 'doc-support',
+          docId: 'contact-support',
+          title: 'Contact Support',
+          sectionId: 's0',
+          sectionIndex: 0,
+          headingPath: 'Contact Support > How to Reach Us',
+          content: 'In-App Chat is available 24/7.',
+        }),
+      ],
+      sections: [
+        {
+          ...section(
+            's0',
+            0,
+            'How to Reach Us',
+            'In-App Chat is available 24/7.',
+            '客服渠道包括应用内聊天',
+          ),
+          documentId: 'doc-support',
+          headingPath: 'Contact Support > How to Reach Us',
+        },
+        {
+          ...section(
+            's1',
+            1,
+            'What to Prepare',
+            'When contacting support, please have the following ready: order number.',
+            '联系客服前需准备：订单号、付款凭证',
+          ),
+          documentId: 'doc-support',
+          headingPath: 'Contact Support > What to Prepare',
+        },
+      ],
+    });
+    (service as any).prisma.knowledgeDocument.findMany.mockResolvedValue([
+      { id: 'doc-support', activeVersion: 1 },
+    ]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      'KYC 需要准备什么证件？',
+      {
+        topK: 2,
+        queryVariants: ['What documents are needed for KYC?'],
+      },
+    );
+
+    expect(debug.sectionExpansion).toEqual([]);
+    expect(results[0].content).not.toContain('###');
+  });
+});
+
+describe('RagRetrievalService 关键词保底入选', () => {
+  const chunk = (
+    id: string,
+    score: number,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    chunkId: `c-${id}`,
+    chunkIndex: 0,
+    content: `content-${id}`,
+    documentId: `doc-${id}`,
+    title: `Service ${id}`,
+    domain: 'order',
+    docId: `doc-${id}`,
+    keywords: [],
+    priority: 'P0',
+    contentType: 'policy',
+    score,
+    ...extra,
+  });
+
+  const build = (
+    chunks: any[],
+    scores: number[],
+    config: Record<string, unknown> = {},
+  ) => {
+    const prisma = {
+      $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+      knowledgeDocument: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const aiService = {
+      generateEmbedding: jest.fn().mockResolvedValue([0.1]),
+      rerank: jest.fn().mockImplementation(async () =>
+        scores.map((relevance_score, index) => ({
+          index,
+          relevance_score,
+        })),
+      ),
+    };
+    const meilisearchService = {
+      searchChunks: jest.fn().mockResolvedValue([]),
+      isAvailable: true,
+    };
+    setAiConfigRuntime({
+      getEntrySync: (key: string) =>
+        key in config ? ({ value: config[key] } as any) : undefined,
+    });
+    const service = new RagRetrievalService(
+      prisma as any,
+      aiService as any,
+      meilisearchService as any,
+      { get: jest.fn().mockReturnValue(undefined) } as any,
+    );
+    jest.spyOn(service as any, 'vectorSearch').mockResolvedValue(chunks);
+    return { service, aiService };
+  };
+
+  // shipping-policy 排第 12 名：前 11 篇分数更高，最后 1 篇更低。
+  // 其中两篇也命中泛词 order，用于验证词项区分度优先于列表顺序。
+  const pool = () => [
+    ...Array.from({ length: 11 }, (_, i) =>
+      i === 3 || i === 4
+        ? chunk(String(i), 0.9 - i * 0.01, {
+            title: 'Order Management',
+            keywords: ['order', '订单'],
+          })
+        : chunk(String(i), 0.9 - i * 0.01),
+    ),
+    chunk('lowest', 0.1),
+    chunk('shipping', 0.9, {
+      documentId: 'doc-shipping',
+      docId: 'shipping-policy',
+      title: 'Shipping Policy',
+      keywords: ['shipping', 'delivery', 'shipping time', '发货'],
+    }),
+  ];
+  const scores = () => [
+    0.5, 0.4, 0.3, 0.2, 0.1, 0.0, -0.01, -0.02, -0.03, -0.04, -0.05, -0.09,
+    -0.084,
+  ];
+
+  afterEach(() => {
+    setAiConfigRuntime(null);
+  });
+
+  it('rerank 后第 12 名但关键词命中 → 保底入选并记录 selection 调试信息', async () => {
+    const { service } = build(pool(), scores());
+
+    const { results, debug } = await service.retrieveDetailed(
+      'When will this order be shipped?',
+      { topK: 3 },
+    );
+
+    expect(results).toHaveLength(4);
+    expect(results.map((r) => r.docId)).toContain('shipping-policy');
+    expect(debug.selection).toEqual({
+      topK: 3,
+      candidates: 13,
+      guaranteed: [
+        {
+          docId: 'shipping-policy',
+          matchedTokens: ['ship'],
+          source: 'keyword',
+        },
+      ],
+      nearTie: [],
+      dropped: 9,
+    });
+  });
+
+  it('topK 已有词面锚点时不再额外补入：避免次要文档挤占 turn 预算', async () => {
+    const chunks = pool().map((doc, index) =>
+      index === 0
+        ? chunk('0', 0.9, {
+            title: 'Order Management',
+            keywords: ['order', '订单'],
+          })
+        : doc,
+    );
+    const { service } = build(chunks, scores());
+
+    const { results, debug } = await service.retrieveDetailed(
+      'When will this order be shipped?',
+      { topK: 3 },
+    );
+
+    expect(results).toHaveLength(3);
+    expect(results.map((r) => r.docId)).not.toContain('shipping-policy');
+    expect(debug.selection).toEqual({
+      topK: 3,
+      candidates: 13,
+      guaranteed: [],
+      nearTie: [],
+      dropped: 10,
+    });
+  });
+
+  it('第 k+1 名与第 k 名近似同分 → 近似同分保底入选并记录 selection 调试信息', async () => {
+    const chunks = [
+      chunk('anchor', 0.9, {
+        documentId: 'doc-shipping',
+        docId: 'shipping-policy',
+        title: 'Shipping Policy',
+        keywords: ['shipping', '发货'],
+      }),
+      chunk('second', 0.8),
+      chunk('third', 0.7),
+      chunk('near', 0.6, {
+        documentId: 'doc-troubleshooting',
+        docId: 'order-troubleshooting',
+        title: 'Order Troubleshooting',
+      }),
+      chunk('far', 0.2),
+    ];
+    const { service } = build(chunks, [0.5, 0.4, 0.3, 0.28, 0.1]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      'When will this order be shipped?',
+      { topK: 3 },
+    );
+
+    expect(results.map((r) => r.docId)).toEqual([
+      'shipping-policy',
+      'doc-second',
+      'doc-third',
+      'order-troubleshooting',
+    ]);
+    expect(debug.selection).toEqual({
+      topK: 3,
+      candidates: 5,
+      guaranteed: [],
+      nearTie: [
+        {
+          docId: 'order-troubleshooting',
+          score: 0.28,
+          boundaryScore: 0.3,
+        },
+      ],
+      dropped: 1,
+    });
+  });
+
+  it('第 k+1 名低于近似同分容差 → 不补入', async () => {
+    const chunks = [
+      chunk('anchor', 0.9, {
+        documentId: 'doc-shipping',
+        docId: 'shipping-policy',
+        title: 'Shipping Policy',
+        keywords: ['shipping', '发货'],
+      }),
+      chunk('second', 0.8),
+      chunk('third', 0.7),
+      chunk('far', 0.2, {
+        documentId: 'doc-troubleshooting',
+        docId: 'order-troubleshooting',
+      }),
+    ];
+    const { service } = build(chunks, [0.5, 0.4, 0.3, 0.26]);
+
+    const { results, debug } = await service.retrieveDetailed(
+      'When will this order be shipped?',
+      { topK: 3 },
+    );
+
+    expect(results.map((r) => r.docId)).toEqual([
+      'shipping-policy',
+      'doc-second',
+      'doc-third',
+    ]);
+    expect(debug.selection).toEqual({
+      topK: 3,
+      candidates: 4,
+      guaranteed: [],
+      nearTie: [],
+      dropped: 1,
+    });
+  });
+
+  it('原问句 + 改写变体合并匹配：罕见词与多词命中压过泛词与 return shipping', async () => {
+    const chunks = pool().map((doc, index) =>
+      index === 5
+        ? chunk('5', 0.85, {
+            documentId: 'doc-return',
+            docId: 'return-shipping-faq',
+            title: 'Return Shipping FAQ',
+            keywords: ['return shipping', 'return fee'],
+          })
+        : doc,
+    );
+    const { service } = build(chunks, scores());
+
+    const { results, debug } = await service.retrieveDetailed(
+      '这个订单什么时候发货？',
+      {
+        topK: 3,
+        queryVariants: ['When will this order be shipped?'],
+      },
+    );
+
+    expect(results).toHaveLength(4);
+    expect(results.map((r) => r.docId)).toContain('shipping-policy');
+    expect(debug.selection?.guaranteed).toHaveLength(1);
+    expect(debug.selection?.guaranteed[0]).toMatchObject({
+      docId: 'shipping-policy',
+      source: 'keyword',
+    });
+    expect(debug.selection?.guaranteed[0].matchedTokens).toEqual(
+      expect.arrayContaining(['发货', 'ship']),
+    );
+  });
+
+  it('相关性门卫整体拒绝时保底不生效', async () => {
+    const { service } = build(
+      pool(),
+      Array.from({ length: 13 }, () => 0.01),
+    );
+
+    const { results, debug } = await service.retrieveDetailed(
+      'When will this order be shipped?',
+      { topK: 3 },
+    );
+
+    expect(results).toEqual([]);
+    expect(debug.selection).toEqual({
+      topK: 3,
+      candidates: 0,
+      guaranteed: [],
+      nearTie: [],
+      dropped: 0,
+    });
+  });
+
+  it('关闭关键词保底开关 → 回到纯 topK 截断', async () => {
+    const { service } = build(pool(), scores(), {
+      'retrieval.lexicalGuarantee.enabled': false,
+    });
+
+    const { results, debug } = await service.retrieveDetailed(
+      'When will this order be shipped?',
+      { topK: 3 },
+    );
+
+    expect(results).toHaveLength(3);
+    expect(results.map((r) => r.docId)).not.toContain('shipping-policy');
+    expect(debug.selection?.guaranteed).toEqual([]);
+    expect(debug.selection?.nearTie).toEqual([]);
   });
 });

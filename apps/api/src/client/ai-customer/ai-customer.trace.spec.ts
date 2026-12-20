@@ -95,6 +95,83 @@ describe('AiCustomerService · trace coverage', () => {
     );
   });
 
+  it('工具 span 带返回 payload，LLM span 带输入上下文与输出', async () => {
+    const recordTrace = jest.fn(async (_input: any) => ({ id: 'trace-1' }));
+    const { service } = makeService(recordTrace);
+
+    await (service as any).recordReplyTrace({
+      message: '查订单',
+      userId: 'u1',
+      conversationId: 'c1',
+      startedAt: Date.now() - 20,
+      status: 'SUCCESS',
+      finalState: { values: { intent: 'order' } },
+      newMessages: [{ content: '已查到订单 ORD-1' }],
+      ragSources: [],
+      streamUsage: {
+        promptTokens: 12,
+        completionTokens: 3,
+        totalTokens: 15,
+        toolSpans: [
+          {
+            name: 'queryOrder',
+            status: 'OK',
+            durationMs: 5,
+            argsSummary: '{"orderNo":"ORD-1"}',
+            outputSummary: '{"ok":true,"data":{"orderNo":"ORD-1"}}',
+            node: 'orderAgent',
+            startedAt: Date.now() - 15,
+          },
+        ],
+        llmSpans: [
+          {
+            name: 'ChatOpenAI',
+            status: 'OK',
+            model: 'deepseek-chat',
+            node: 'orderAgent',
+            messages: [
+              { role: 'system', content: '你是客服' },
+              { role: 'user', content: '查订单' },
+            ],
+            content: '',
+            toolCalls: [{ name: 'queryOrder', argsSummary: '{"orderNo":"ORD-1"}' }],
+            promptTokens: 12,
+            completionTokens: 3,
+            totalTokens: 15,
+            startedAt: Date.now() - 18,
+            durationMs: 18,
+          },
+        ],
+      },
+    });
+
+    const input = recordTrace.mock.calls[0]![0] as any;
+    const toolSpan = input.spans.find((span: any) => span.type === 'tool');
+    expect(toolSpan.input).toEqual({ argsSummary: '{"orderNo":"ORD-1"}' });
+    expect(toolSpan.output).toEqual({
+      payload: '{"ok":true,"data":{"orderNo":"ORD-1"}}',
+    });
+    expect(toolSpan.metadata).toEqual({ node: 'orderAgent' });
+    const llmSpans = input.spans.filter((span: any) => span.type === 'llm');
+    expect(llmSpans).toHaveLength(2);
+    expect(llmSpans[0]).toMatchObject({
+      name: 'ChatOpenAI',
+      status: 'OK',
+      input: { model: 'deepseek-chat', node: 'orderAgent' },
+      output: {
+        content: '',
+        totalTokens: 15,
+        toolCalls: [{ name: 'queryOrder', argsSummary: '{"orderNo":"ORD-1"}' }],
+      },
+      metadata: { model: 'deepseek-chat', node: 'orderAgent' },
+    });
+    expect(llmSpans[0].input.messages).toEqual([
+      { role: 'system', content: '你是客服' },
+      { role: 'user', content: '查订单' },
+    ]);
+    expect(llmSpans[1]).toMatchObject({ name: 'llm-response', status: 'OK' });
+  });
+
   it('trace 写入失败不影响对话，并记录 error 指标', async () => {
     const recordTrace = jest.fn(async (_input: any) => {
       throw new Error('db down');
@@ -634,5 +711,61 @@ describe('AiCustomerService · 状态持久化标记', () => {
     expect(
       (recordTrace.mock.calls[1]![0] as any).metadata.statePersisted,
     ).toBeUndefined();
+  });
+});
+
+describe('AiCustomerService · answerPlan 轮次元数据', () => {
+  beforeEach(() => resetMetricsForTest());
+
+  it('完整记录 answerPlan 且不改变回答正文', async () => {
+    const recordTrace = jest.fn(async (_input: any) => ({ id: 'trace-9' }));
+    const { service } = makeService(recordTrace);
+    const answerPlan = {
+      planId: 'plan-1',
+      knowledgeVersionId: 'kv-1',
+      factIds: ['f-1', 'f-2'],
+      gateStatus: 'repaired',
+      missingFactIds: ['f-2'],
+      repairAttempts: 1,
+      degradedReason: null,
+      checkerVersion: 'coverage-check-v1',
+    };
+    const reply = '退款审核通过后 1-3 个工作日原路退回，银行转账退款手续费为 0。';
+
+    await (service as any).recordReplyTrace({
+      message: '退款多久到账？',
+      userId: 'u1',
+      conversationId: 'c1',
+      triggerMessageId: 'm1',
+      startedAt: Date.now() - 10,
+      status: 'SUCCESS',
+      finalState: { values: { intent: 'rag', answerPlan } },
+      newMessages: [{ content: reply }],
+      ragSources: [],
+    });
+
+    const input = recordTrace.mock.calls[0]![0] as any;
+    expect(input.metadata.answerPlan).toEqual(answerPlan);
+    expect(input.output).toBe(reply);
+  });
+
+  it('未被覆盖闸门处理的轮次不写 answerPlan 字段', async () => {
+    const recordTrace = jest.fn(async (_input: any) => ({ id: 'trace-10' }));
+    const { service } = makeService(recordTrace);
+
+    await (service as any).recordReplyTrace({
+      message: '你好',
+      userId: 'u1',
+      conversationId: 'c1',
+      triggerMessageId: 'm1',
+      startedAt: Date.now(),
+      status: 'SUCCESS',
+      finalState: { values: { intent: 'general' } },
+      newMessages: [{ content: '你好' }],
+      ragSources: [],
+    });
+
+    const input = recordTrace.mock.calls[0]![0] as any;
+    expect(input.metadata.answerPlan).toBeUndefined();
   });
 });

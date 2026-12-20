@@ -756,7 +756,7 @@
     "validationMaxDiscountMin": "最大折扣至少为0",
     "validationIssueTypeInvalid": "发放方式必须为：1（系统）、2（领取）、3（兑换码）、4（邀请）",
     "validationTotalQuantityMin": "总数量必须为-1（不限量）或更大",
-    "validationPerUserLimitMin": "每人限领至少为1",
+    "validationPerUserLimitMin": "每人限领必须为-1（不限领）或至少为1",
     "validationValidTypeInvalid": "有效期类型必须为：1（固定日期范围）、2（领取后天数）",
     "validationValidDaysMin": "有效天数至少为1",
     "validationStartDateRequired": "有效开始日期为必填项",

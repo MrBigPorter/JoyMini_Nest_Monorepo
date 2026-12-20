@@ -9,6 +9,10 @@ describe('readPrefetchWaitMs · 预取等待上限', () => {
     expect(readPrefetchWaitMs(undefined)).toBe(DEFAULT_PREFETCH_WAIT_MS);
   });
 
+  it('默认等待上限为 3500ms（覆盖并发检索 p95 与 ask 裁决余量）', () => {
+    expect(readPrefetchWaitMs(undefined)).toBe(3500);
+  });
+
   it.each(['', '  ', 'abc', '0', '-5', '2.5'])(
     '非法值 %s 回落默认',
     (raw) => {

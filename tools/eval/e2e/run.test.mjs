@@ -2,12 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  ACTION_MAX_FOLLOW_UP_STEPS,
   buildRunMetadata,
   isQuotaReply,
+  isResumeCacheCompatible,
+  judgePromptVersionForSpec,
   maskPhonesInText,
   pickPoolEntry,
+  readAnswerFactContractSwitch,
+  runActionCase,
   sanitize,
-  shouldSendFallbackConsent,
 } from "./run.mjs";
 import {
   HARNESS_METRIC_SPEC_VERSION,
@@ -112,7 +116,7 @@ test("buildRunMetadata：代码/门禁/判官/指标四维齐全", () => {
     codeVersion: "f00dcafe",
     gateMode: "shadow",
     judgeSpecVersion: "v1",
-    metricSpecVersion: "4",
+    metricSpecVersion: "6",
   });
 });
 
@@ -124,8 +128,75 @@ test("buildRunMetadata：CI 无 GIT_SHA 用完整 sha；缺门禁配置时默认
   });
   assert.equal(meta.codeVersion, "abc1234567890");
   assert.equal(meta.gateMode, "shadow");
-  assert.equal(meta.judgeSpecVersion, "v5");
-  assert.equal(meta.metricSpecVersion, "4");
+  assert.equal(meta.judgeSpecVersion, "v7");
+  assert.equal(meta.metricSpecVersion, "6");
+});
+
+test("buildRunMetadata：指标版本随有效判官版本配对，显式 E2E_METRIC_SPEC_VERSION 优先", () => {
+  const override = buildRunMetadata({
+    env: { E2E_METRIC_SPEC_VERSION: "7" },
+    git: { sha: "abc1234", fullSha: "abc1234567890", branch: "b" },
+    readEnv: () => undefined,
+    answerFactContractEnabled: false,
+  });
+  assert.equal(override.judgeSpecVersion, "v7");
+  assert.equal(override.metricSpecVersion, "7");
+});
+
+test("buildRunMetadata：答案事实契约开关开启时默认判官 v9，关闭时仍为 v7", () => {
+  const on = buildRunMetadata({
+    env: {},
+    git: { sha: "abc1234", fullSha: "abc1234567890", branch: "b" },
+    readEnv: () => undefined,
+    answerFactContractEnabled: true,
+  });
+  assert.equal(on.judgeSpecVersion, "v9");
+  assert.equal(on.metricSpecVersion, "8");
+  const off = buildRunMetadata({
+    env: {},
+    git: { sha: "abc1234", fullSha: "abc1234567890", branch: "b" },
+    readEnv: () => undefined,
+    answerFactContractEnabled: false,
+  });
+  assert.equal(off.judgeSpecVersion, "v7");
+  assert.equal(off.metricSpecVersion, "6");
+  const explicit = buildRunMetadata({
+    env: {},
+    git: { sha: "abc1234", fullSha: "abc1234567890", branch: "b" },
+    readEnv: (key) => (key === "EVAL_JUDGE_SPEC" ? "v6" : undefined),
+    answerFactContractEnabled: true,
+  });
+  assert.equal(explicit.judgeSpecVersion, "v6");
+  assert.equal(explicit.metricSpecVersion, "6");
+});
+
+test("readAnswerFactContractSwitch：读取 switches 开关，失败按关闭处理", async () => {
+  const enabled = await readAnswerFactContractSwitch({
+    getAiConfig: async () => ({
+      items: [
+        {
+          key: "switches.answerFactContractEnabled",
+          value: true,
+        },
+      ],
+    }),
+  });
+  assert.equal(enabled, true);
+  const disabled = await readAnswerFactContractSwitch({
+    getAiConfig: async () => ({
+      items: [{ key: "switches.answerFactContractEnabled", value: false }],
+    }),
+  });
+  assert.equal(disabled, false);
+  const failed = await readAnswerFactContractSwitch(
+    {
+      getAiConfig: async () => {
+        throw new Error("boom");
+      },
+    },
+    { warn: () => {} },
+  );
+  assert.equal(failed, false);
 });
 
 test("buildRunMetadata：服务端 health 的 commitSha 优先于本地 GIT_SHA", () => {
@@ -331,6 +402,31 @@ test("buildExternalSnapshot：expectedAnswer 进指纹，缺省时保持旧指�
     { fingerprint, goldenParts: ["golden"] },
   );
   assert.equal(legacy.datasetFingerprint, "golden|knowledge:a");
+
+  const facts = [
+    {
+      factId: "f1",
+      factText: "事实一",
+      sourceRefs: [{ docKey: "refund-policy" }],
+    },
+  ];
+  const baseCase = {
+    id: "knowledge:a",
+    kind: "knowledge",
+    turns: ["q"],
+    expectedDocIds: ["doc-a"],
+  };
+  const withFacts = buildExternalSnapshot(
+    [{ ...baseCase, requiredFacts: facts }],
+    { fingerprint, goldenParts: ["golden"] },
+  );
+  assert.deepEqual(withFacts.cases[0].requiredFacts, facts);
+  assert.notEqual(withFacts.datasetFingerprint, "golden|knowledge:a");
+  const changedFacts = buildExternalSnapshot(
+    [{ ...baseCase, requiredFacts: [{ ...facts[0], factText: "事实二" }] }],
+    { fingerprint, goldenParts: ["golden"] },
+  );
+  assert.notEqual(changedFacts.datasetFingerprint, withFacts.datasetFingerprint);
 });
 
 test("toExternalResult：知识类按 golden 判定映射三态", () => {
@@ -451,6 +547,41 @@ test("toExternalResult：逐次判官尝试随结果上送，含原始输出与�
   assert.equal(result.judgeAttempts[2].outcome, "call_error");
   assert.equal(result.judgeAttempts[2].errorKind, "timeout");
   assert.equal("rawOutput" in result.judgeAttempts[2], false);
+});
+
+test("toExternalResult：事实级缺口 missingFactIds / gapFactIds 原样上送", () => {
+  const result = toExternalResult({
+    id: "knowledge:refund-gap",
+    kind: "knowledge",
+    status: "ok",
+    judge: {
+      grounding: { kind: "kb" },
+      goldenAgreement: {
+        applicable: true,
+        faithful: null,
+        reason: "incomplete",
+        judgeSpecVersion: "v8",
+        judgeAttempts: [
+          {
+            verdict: "incomplete",
+            missingFactIds: ["refund_timing"],
+            gapFactIds: [],
+            rawOutput: '{"verdict":"incomplete"}',
+            rawTruncated: false,
+          },
+          {
+            verdict: "reference_gap",
+            gapFactIds: ["return_path"],
+          },
+        ],
+      },
+    },
+    rounds: [{ reply: { content: "3-5 天" } }],
+  });
+  assert.deepEqual(result.judgeAttempts[0].missingFactIds, ["refund_timing"]);
+  assert.deepEqual(result.judgeAttempts[0].gapFactIds, []);
+  assert.equal("missingFactIds" in result.judgeAttempts[1], false);
+  assert.deepEqual(result.judgeAttempts[1].gapFactIds, ["return_path"]);
 });
 
 test("toExternalResult：旧判官响应没有逐次明细时不上送该字段", () => {
@@ -577,16 +708,111 @@ test("toExternalResult：harness 失败与配额跳过都不计为回答错误",
   assert.equal(quota.judgeErrorKind, "harness");
 });
 
-test("classifyJudgeError：五类错误归档", () => {
+test("classifyJudgeError：错误归档含网络与证据不可用", () => {
   assert.equal(classifyJudgeError("429 Too Many Requests"), "rate_limit");
   assert.equal(classifyJudgeError("judge_error: timed out"), "timeout");
   assert.equal(classifyJudgeError("401 unauthorized"), "auth");
   assert.equal(classifyJudgeError("blocked by content policy"), "policy");
   assert.equal(classifyJudgeError("unparseable output"), "output_format");
+  assert.equal(
+    classifyJudgeError("judge_error: evidence_unavailable"),
+    "evidence_unavailable",
+  );
+  assert.equal(
+    classifyJudgeError("judge_error: golden_doc_chunks_missing evidence unavailable"),
+    "evidence_unavailable",
+  );
+  assert.equal(classifyJudgeError("judge_error: fetch failed ECONNRESET"), "network");
+  assert.equal(classifyJudgeError("502 Bad Gateway"), "network");
 });
 
-test("HARNESS_METRIC_SPEC_VERSION 跟随指标规范升到 4", () => {
-  assert.equal(HARNESS_METRIC_SPEC_VERSION, "4");
+test("judgePromptVersionForSpec：v9 对应 correctness-v5，v8 对应 correctness-v4，v7 对应 correctness-v3，v6/v5 保持旧对照", () => {
+  assert.equal(judgePromptVersionForSpec("v9"), "correctness-v5");
+  assert.equal(judgePromptVersionForSpec("v8"), "correctness-v4");
+  assert.equal(judgePromptVersionForSpec("v7"), "correctness-v3");
+  assert.equal(judgePromptVersionForSpec("v6"), "correctness-v2");
+  assert.equal(judgePromptVersionForSpec("v5"), "correctness-v1");
+  assert.equal(judgePromptVersionForSpec("v4"), null);
+});
+
+test("isResumeCacheCompatible：拒绝旧版本或无版本缓存混入", () => {
+  const expected = { metricSpecVersion: "7", judgeSpecVersion: "v7" };
+  assert.equal(
+    isResumeCacheCompatible(
+      {
+        status: "ok",
+        runVersion: {
+          metricSpecVersion: "7",
+          judgeSpecVersion: "v7",
+          judgePromptVersion: "correctness-v3",
+        },
+      },
+      expected,
+    ),
+    true,
+  );
+  // 没有 runVersion 的结果
+  assert.equal(isResumeCacheCompatible({ status: "ok" }, expected), false);
+  // 旧口径缓存（v5/correctness-v1）不能混进 v7
+  assert.equal(
+    isResumeCacheCompatible(
+      {
+        status: "ok",
+        runVersion: {
+          metricSpecVersion: "5",
+          judgeSpecVersion: "v5",
+          judgePromptVersion: "correctness-v1",
+        },
+      },
+      expected,
+    ),
+    false,
+  );
+  // 同 spec 版本但 prompt 版本不一致也不复用
+  assert.equal(
+    isResumeCacheCompatible(
+      {
+        status: "ok",
+        runVersion: {
+          metricSpecVersion: "7",
+          judgeSpecVersion: "v7",
+          judgePromptVersion: "correctness-v2",
+        },
+      },
+      expected,
+    ),
+    false,
+  );
+  // metric 版本不一致（例如旧 metric 5）拒绝
+  assert.equal(
+    isResumeCacheCompatible(
+      {
+        status: "ok",
+        runVersion: {
+          metricSpecVersion: "5",
+          judgeSpecVersion: "v6",
+          judgePromptVersion: "correctness-v2",
+        },
+      },
+      expected,
+    ),
+    false,
+  );
+  // 非 ok 结果（如 skipped）允许没有实际判官 prompt 版本
+  assert.equal(
+    isResumeCacheCompatible(
+      {
+        status: "skipped",
+        runVersion: { metricSpecVersion: "7", judgeSpecVersion: "v7" },
+      },
+      expected,
+    ),
+    true,
+  );
+});
+
+test("HARNESS_METRIC_SPEC_VERSION 跟随指标规范升到 8", () => {
+  assert.equal(HARNESS_METRIC_SPEC_VERSION, "8");
 });
 
 test("summarizeExternalResults：与服务端同口径，排除 harness/not_applicable", () => {
@@ -602,7 +828,14 @@ test("summarizeExternalResults：与服务端同口径，排除 harness/not_appl
   assert.deepEqual(local, {
     total: 6,
     correct: 1,
+    incomplete: 0,
     incorrect: 1,
+    referenceGap: 0,
+    kbGapCount: 0,
+    missingReference: 0,
+    answerCompleteness: 1,
+    groundedCorrectRate: 0.5,
+    referenceGapRate: 0,
     judgeError: 4,
     accuracy: 0.5,
     judgedCases: 2,
@@ -714,7 +947,14 @@ test("compareSummaryWithRecord：逐字段核对库内 summary", () => {
   const record = {
     total: 2,
     correct: 1,
+    incomplete: 0,
     incorrect: 0,
+    referenceGap: 0,
+    kbGapCount: 0,
+    missingReference: 0,
+    answerCompleteness: 1,
+    groundedCorrectRate: 1,
+    referenceGapRate: 0,
     judgeError: 1,
     accuracy: 1,
     judgedCases: 1,
@@ -744,43 +984,261 @@ test("compareSummaryWithRecord：逐字段核对库内 summary", () => {
   );
 });
 
-test("shouldSendFallbackConsent：只在 AI 邀请确认且未缺字段时补同意轮", () => {
-  assert.equal(
-    shouldSendFallbackConsent({
-      expectConfirm: true,
-      lastReplyText: "信息都齐了，请确认是否保存这个地址？",
-    }),
-    true,
+// ── 动作用例 · LLM 用户模拟器 ─────────────────────────────────────────
+
+const ACTION_SLOTS = {
+  redeemCode: "WELCOME2026",
+  contactPhone: "09171234567",
+  createAddressProvince: "Cebu",
+  createAddressCityEn: "Cebu City",
+  createAddressBarangay: "Lahug",
+  createAddressFull: "Cebu City, Lahug, JY Square Mall 3F Unit 302",
+  createAddressPostcode: "6000",
+  withdrawAmount: "200",
+  withdrawAccount: "123456789012",
+  withdrawAccountName: "Maria Santos",
+};
+
+function actionReply(content) {
+  return {
+    outcome: "reply",
+    reply: { messageId: "m-1", content, metaKind: "text", sources: [] },
+  };
+}
+
+function actionConfirm(overrides = {}) {
+  return {
+    outcome: "confirm",
+    reply: null,
+    confirm: {
+      action: "create_address",
+      title: "确认新增收货地址",
+      fields: ["Cebu City"],
+      needsOtp: false,
+      ...overrides,
+    },
+  };
+}
+
+function makeActionRuntime(simulator, judgeTask = async () => ({ verdict: "unsolved", score: 0 })) {
+  const simulatorCalls = [];
+  return {
+    simulatorCalls,
+    runtime: {
+      fixtureSets: [{ slots: ACTION_SLOTS }],
+      admin: {
+        async simulateUserTurn(input) {
+          simulatorCalls.push(input);
+          return simulator(input, simulatorCalls.length);
+        },
+        judgeTask,
+      },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    },
+  };
+}
+
+function makeActionSession(responses) {
+  const questions = [];
+  let index = 0;
+  return {
+    questions,
+    async send(question) {
+      questions.push(question);
+      const response = responses[Math.min(index, responses.length - 1)];
+      index += 1;
+      return {
+        question,
+        latencyMs: 1,
+        repliedAt: new Date().toISOString(),
+        events: [],
+        ...(typeof response === "function" ? response(question) : response),
+      };
+    },
+  };
+}
+
+const CREATE_ADDRESS_CASE = {
+  id: "action:create_address",
+  kind: "action",
+  action: "create_address",
+  turns: ["帮我新增一个宿务的收货地址"],
+  verify: { kind: "address_created", city: "Cebu" },
+  expectConfirm: true,
+};
+
+test("runActionCase：模拟器按 facts 跟进，出确认卡即停并记录留痕", async () => {
+  const { runtime, simulatorCalls } = makeActionRuntime(() => ({
+    reply: "Cebu City",
+    stop: false,
+    vendor: "deepseek",
+    model: "deepseek-chat",
+    promptVersion: "user-sim-v1",
+  }));
+  const session = makeActionSession([
+    actionReply("请问新的城市是？"),
+    actionConfirm(),
+  ]);
+  const result = await runActionCase(runtime, CREATE_ADDRESS_CASE, session);
+
+  assert.equal(simulatorCalls.length, 1);
+  assert.equal(simulatorCalls[0].action, "create_address");
+  assert.equal(simulatorCalls[0].facts.newAddress.city, "Cebu City");
+  assert.equal(JSON.stringify(simulatorCalls[0]).includes("address_created"), false);
+  assert.deepEqual(simulatorCalls[0].history, [
+    { role: "user", content: "帮我新增一个宿务的收货地址" },
+    { role: "assistant", content: "请问新的城市是？" },
+  ]);
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.simulator, {
+    vendor: "deepseek",
+    model: "deepseek-chat",
+    promptVersion: "user-sim-v1",
+    stopReason: "confirm_card",
+    turns: 1,
+  });
+  assert.equal(result.rounds[0].source, "scripted");
+  assert.equal(result.rounds[1].source, "simulator");
+  assert.equal(result.rounds[1].followUp, true);
+  assert.equal(session.questions[1], "Cebu City");
+  assert.equal(result.judge.pass, true);
+});
+
+test("runActionCase：初始 scripted turns 已出确认卡时不调用模拟器", async () => {
+  const { runtime, simulatorCalls } = makeActionRuntime(() => {
+    throw new Error("不应调用模拟器");
+  });
+  const session = makeActionSession([actionConfirm()]);
+  const result = await runActionCase(runtime, CREATE_ADDRESS_CASE, session);
+  assert.equal(simulatorCalls.length, 0);
+  assert.equal(result.rounds.length, 1);
+  assert.equal(result.rounds[0].source, "scripted");
+  assert.equal(result.simulator.stopReason, "confirm_card");
+  assert.equal(result.simulator.turns, 0);
+  assert.equal(result.simulator.model, null);
+});
+
+test("runActionCase：模拟器输出 STOP 即停，不再发正则兜底同意轮", async () => {
+  const { runtime } = makeActionRuntime(() => ({
+    reply: null,
+    stop: true,
+    vendor: "deepseek",
+    model: "deepseek-chat",
+    promptVersion: "user-sim-v1",
+  }));
+  const session = makeActionSession([
+    actionReply("信息都齐了，请确认是否保存这个地址？"),
+  ]);
+  const result = await runActionCase(runtime, CREATE_ADDRESS_CASE, session);
+  assert.equal(session.questions.length, 1);
+  assert.equal(result.simulator.stopReason, "simulator_stop");
+  assert.equal(result.simulator.turns, 0);
+  assert.equal(result.simulator.model, "deepseek-chat");
+  assert.equal(result.judge.pass, false);
+});
+
+test("runActionCase：模拟器达到轮数上限记 max_steps", async () => {
+  const { runtime } = makeActionRuntime((_input, count) => ({
+    reply: `补充信息 ${count}`,
+    stop: false,
+    vendor: "deepseek",
+    model: "deepseek-chat",
+    promptVersion: "user-sim-v1",
+  }));
+  const session = makeActionSession([
+    actionReply("还差一些信息，请继续补充"),
+  ]);
+  const result = await runActionCase(runtime, CREATE_ADDRESS_CASE, session);
+  assert.equal(result.simulator.stopReason, "max_steps");
+  assert.equal(result.simulator.turns, ACTION_MAX_FOLLOW_UP_STEPS);
+  assert.equal(session.questions.length, 1 + ACTION_MAX_FOLLOW_UP_STEPS);
+  assert.equal(result.judge.pass, false);
+});
+
+test("runActionCase：模拟器调用失败显式报错且不回退正则", async () => {
+  const { runtime } = makeActionRuntime(() => {
+    throw new Error("503 User simulator is unavailable");
+  });
+  const session = makeActionSession([
+    actionReply("信息都齐了，请确认是否保存这个地址？"),
+  ]);
+  await assert.rejects(
+    () => runActionCase(runtime, CREATE_ADDRESS_CASE, session),
+    (error) => {
+      assert.match(error.message, /用户模拟器调用失败/);
+      assert.equal(error.partialResult.simulator.stopReason, "simulator_error");
+      assert.match(error.partialResult.simulator.error, /503/);
+      assert.equal(error.partialResult.rounds.length, 1);
+      return true;
+    },
   );
-  assert.equal(
-    shouldSendFallbackConsent({
-      expectConfirm: true,
-      lastReplyText: "还差两项必填信息：1. Barangay 2. 详细地址。请确认后我会保存这个地址",
-    }),
-    false,
+  assert.equal(session.questions.length, 1);
+});
+
+test("runActionCase：返回格式无效/空回复/重复上一句用户消息记 simulator_error 或 stalled", async () => {
+  {
+    const { runtime } = makeActionRuntime(() => ({ reply: "x" }));
+    const session = makeActionSession([actionReply("请告诉我城市")]);
+    await assert.rejects(
+      () => runActionCase(runtime, CREATE_ADDRESS_CASE, session),
+      (error) => {
+        assert.equal(error.partialResult.simulator.stopReason, "simulator_error");
+        return true;
+      },
+    );
+  }
+  {
+    const { runtime } = makeActionRuntime(() => ({
+      reply: "   ",
+      stop: false,
+      vendor: "deepseek",
+      model: "deepseek-chat",
+      promptVersion: "user-sim-v1",
+    }));
+    const session = makeActionSession([actionReply("请告诉我城市")]);
+    await assert.rejects(
+      () => runActionCase(runtime, CREATE_ADDRESS_CASE, session),
+      (error) => {
+        assert.equal(error.partialResult.simulator.stopReason, "simulator_stalled");
+        assert.match(error.partialResult.simulator.error, /空回复/);
+        return true;
+      },
+    );
+  }
+  {
+    const loopCase = { ...CREATE_ADDRESS_CASE, turns: ["再试一次"] };
+    const { runtime } = makeActionRuntime(() => ({
+      reply: "再试一次",
+      stop: false,
+      vendor: "deepseek",
+      model: "deepseek-chat",
+      promptVersion: "user-sim-v1",
+    }));
+    const session = makeActionSession([actionReply("请问需要什么帮助？")]);
+    await assert.rejects(
+      () => runActionCase(runtime, loopCase, session),
+      (error) => {
+        assert.equal(error.partialResult.simulator.stopReason, "simulator_stalled");
+        assert.match(error.partialResult.simulator.error, /重复/);
+        return true;
+      },
+    );
+    assert.equal(session.questions.length, 1);
+  }
+});
+
+test("runActionCase：缺必填事实时在开跑前显式报准备错误", async () => {
+  const { runtime, simulatorCalls } = makeActionRuntime(() => {
+    throw new Error("不应调用模拟器");
+  });
+  runtime.fixtureSets = [{ slots: { ...ACTION_SLOTS, contactPhone: "" } }];
+  const session = makeActionSession([actionReply("请问联系人是谁？")]);
+  await assert.rejects(
+    () => runActionCase(runtime, CREATE_ADDRESS_CASE, session),
+    /用户模拟输入准备失败：用户模拟事实缺失：create_address\.contactPhone/,
   );
-  assert.equal(
-    shouldSendFallbackConsent({
-      expectConfirm: true,
-      lastReplyText: "请问收货人姓名是什么？",
-    }),
-    false,
-  );
-  assert.equal(
-    shouldSendFallbackConsent({
-      rawConfirm: { action: "create_address" },
-      expectConfirm: true,
-      lastReplyText: "请确认是否保存这个地址？",
-    }),
-    false,
-  );
-  assert.equal(
-    shouldSendFallbackConsent({
-      expectConfirm: false,
-      lastReplyText: "请确认是否保存这个地址？",
-    }),
-    false,
-  );
+  assert.equal(session.questions.length, 0);
+  assert.equal(simulatorCalls.length, 0);
 });
 
 test("isQuotaReply：中英文兜底话术都要识别", () => {

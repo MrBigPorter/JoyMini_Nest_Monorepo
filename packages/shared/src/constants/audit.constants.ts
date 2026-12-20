@@ -52,6 +52,8 @@ export const AUDIT_ACTION = {
   KNOWLEDGE_ROLLBACK: "rollback",
   KNOWLEDGE_UPDATE_CONTENT: "update-content",
   KNOWLEDGE_PROCESS: "process",
+  KNOWLEDGE_QUALITY_RECOMPUTE: "quality-recompute",
+  KNOWLEDGE_QUALITY_REVIEW: "quality-review",
   // KB 候选
   KB_CANDIDATE_REVIEW: "review",
   KB_CANDIDATE_BATCH_APPROVE: "batch-approve",
@@ -108,6 +110,7 @@ export const AUDIT_ACTION = {
   EVAL_VARIABLE_MAPPING_ACTIVATE: "variable-mapping-activate",
   EVAL_CONFIG_SEED_REPAIR: "config-seed-repair",
   ANNOTATION_SAVE: "annotation-save",
+  ANNOTATION_DELETE: "annotation-delete",
   // Prompt 其余动作
   PROMPT_CREATE: "create",
   PROMPT_UPDATE: "update",
@@ -198,6 +201,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   "dataset-delete": "删除数据集",
   run: "运行",
   "annotation-save": "保存标注",
+  "annotation-delete": "删除标注",
   sync: "同步",
   "register-definition": "登记流程定义",
   bind: "绑定",

@@ -6,6 +6,9 @@ keywords: [platform rules, prohibited items, banned, suspension, prohibited, pla
 locale: en
 contentType: policy
 priority: P2
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 ---
 
 # Platform Rules
@@ -18,6 +21,7 @@ The following items **may not** be listed, sold, or purchased on JoyMini:
 - Drugs, narcotics, and drug paraphernalia
 - Firearms, weapons, and ammunition
 - Stolen goods
+- Counterfeit goods and counterfeit merchandise
 - Counterfeit currency and stamps
 - Endangered species and wildlife products
 

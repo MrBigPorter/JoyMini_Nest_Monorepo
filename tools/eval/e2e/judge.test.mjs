@@ -125,6 +125,15 @@ test("sourcesForJudge：空 content 的 source 不进判定", () => {
   assert.equal(sources[0].content, "有内容");
 });
 
+test("sourcesForJudge：保留 chunkId，供 v6 cited 证据精确取段", () => {
+  const sources = sourcesForJudge([
+    { title: "a", docId: "d1", chunkId: "c1", content: "有内容" },
+    { title: "b", docId: "d2", chunkId: "", content: "空 chunkId" },
+  ]);
+  assert.equal(sources[0].chunkId, "c1");
+  assert.equal("chunkId" in sources[1], false);
+});
+
 test("sourceDocIdsFor/faithfulnessJudgeInput：全带 docId 时传 citedDocIds，不发预览", () => {
   const sources = [
     { docId: "d1", content: "预览一" },
@@ -725,6 +734,165 @@ test("judgeGoldenAgreement：v5 correctness 不因 sourceCount=0 改写原因", 
   assert.equal(result.referenceKind, "expected_answer");
 });
 
+test("judgeGoldenAgreement：v6 不因 sourceCount=0 或 evidence_unavailable 改写原因", async () => {
+  const missingReason = await judgeGoldenAgreement({
+    admin: {
+      judgeFaithfulness: async () => ({
+        faithful: null,
+        score: null,
+        reason: "judge_error: evidence_unavailable",
+        errorKind: "evidence_unavailable",
+        judgeSpecVersion: "v6",
+        judgePromptVersion: "correctness-v2",
+        sourceCount: 0,
+      }),
+    },
+    question: "q",
+    answer: "a",
+    expectedAnswer: "预期答案",
+    expectedDocIds: ["golden-doc"],
+  });
+  assert.equal(missingReason.reason, "judge_error: evidence_unavailable");
+  assert.equal(missingReason.errorKind, "evidence_unavailable");
+
+  // v6 响应缺 referenceKind 时仍按正确性口径记账，不改写成来源缺失
+  const noKind = await judgeGoldenAgreement({
+    admin: {
+      judgeFaithfulness: async () => ({
+        faithful: true,
+        score: 1,
+        reason: "matches",
+        judgeSpecVersion: "v6",
+        evidenceRoles: { golden: 0, cited: 1 },
+        missingCitedSources: 0,
+        sourceCount: 0,
+      }),
+    },
+    question: "q",
+    answer: "a",
+    expectedAnswer: "预期答案",
+    expectedDocIds: ["golden-doc"],
+  });
+  assert.equal(noKind.reason, "matches");
+  assert.deepEqual(noKind.evidenceRoles, { golden: 0, cited: 1 });
+  assert.equal(noKind.missingCitedSources, 0);
+});
+
+test("judgeGoldenAgreement：旧来源口径下 sourceCount=0 仍标 golden_doc_chunks_missing", async () => {
+  const result = await judgeGoldenAgreement({
+    admin: {
+      judgeFaithfulness: async () => ({
+        faithful: true,
+        score: 1,
+        reason: "ok",
+        judgeSpecVersion: "v3",
+        referenceKind: "source_documents",
+        sourceCount: 0,
+      }),
+    },
+    question: "q",
+    answer: "a",
+    expectedAnswer: "预期答案",
+    expectedDocIds: ["golden-doc"],
+  });
+  assert.equal(result.reason, "golden_doc_chunks_missing");
+});
+
+test("judgeGoldenAgreement：网络/证据不可用异常归类到 errorKind", async () => {
+  const result = await judgeGoldenAgreement({
+    admin: {
+      judgeFaithfulness: async () => {
+        throw new Error("judge_error: evidence_unavailable");
+      },
+    },
+    question: "q",
+    answer: "a",
+    expectedAnswer: "预期答案",
+    expectedDocIds: ["doc-1"],
+  });
+  assert.equal(result.faithful, null);
+  assert.equal(result.errorKind, "evidence_unavailable");
+  assert.equal(result.reason, "judge_error: judge_error: evidence_unavailable");
+});
+
+test("judgeKnowledgeCase：正确性判定带上 citedChunkIds", async () => {
+  let payload = null;
+  const admin = {
+    judgeFaithfulness: async (input) => {
+      if (Array.isArray(input.expectedDocIds)) payload = input;
+      return { faithful: true, score: 1, reason: "ok", sourceCount: 1 };
+    },
+  };
+  await judgeKnowledgeCase({
+    admin,
+    testCase: {
+      id: "k-chunks",
+      lang: "zh",
+      expectedDocIds: ["golden"],
+      expectedAnswer: "标准答案",
+    },
+    rounds: [
+      round("q", "a", {
+        sources: [
+          { docId: "golden", chunkId: "g1", content: "g" },
+          { docId: "cited", chunkId: "c1", content: "c" },
+        ],
+      }),
+    ],
+    grounding: { kind: "kb" },
+  });
+  assert.deepEqual(payload.expectedDocIds, ["golden"]);
+  assert.deepEqual(payload.citedDocIds, ["cited"]);
+  assert.deepEqual(payload.citedChunkIds, ["c1"]);
+});
+
+test("judgeKnowledgeCase：v6 判官输入完整（预期答案 + 三类证据标识）", async () => {
+  let payload = null;
+  const admin = {
+    judgeFaithfulness: async (input) => {
+      if (input.expectedAnswer === "标准答案") payload = input;
+      return {
+        faithful: true,
+        score: 1,
+        reason: "ok",
+        judgeSpecVersion: "v6",
+        judgePromptVersion: "correctness-v2",
+        referenceKind: "expected_answer",
+        evidenceRoles: { golden: 1, cited: 1 },
+        sourceCount: 2,
+      };
+    },
+  };
+  const result = await judgeKnowledgeCase({
+    admin,
+    testCase: {
+      id: "k-v6",
+      lang: "zh",
+      expectedDocIds: ["golden"],
+      expectedAnswer: "标准答案",
+    },
+    rounds: [
+      round("q", "a", {
+        sources: [
+          { docId: "golden", chunkId: "g1", title: "G", content: "g" },
+          { docId: "cited", chunkId: "c1", title: "C", content: "c" },
+        ],
+      }),
+    ],
+    grounding: { kind: "kb" },
+  });
+  assert.deepEqual(payload, {
+    question: "q",
+    answer: "a",
+    expectedAnswer: "标准答案",
+    expectedDocIds: ["golden"],
+    citedDocIds: ["cited"],
+    citedChunkIds: ["c1"],
+  });
+  assert.equal(result.goldenAgreement.judgePromptVersion, "correctness-v2");
+  assert.deepEqual(result.goldenAgreement.evidenceRoles, { golden: 1, cited: 1 });
+});
+
 test("judgeGoldenAgreement：缺预期答案时不请求判官，直接 missing_reference", async () => {
   let called = 0;
   const admin = {
@@ -850,4 +1018,178 @@ test("judgeGoldenAgreement：citedChunkIds 透传给判官端点", async () => {
   });
   assert.deepEqual(payload.citedChunkIds, ["chunk-1", "chunk-2"]);
   assert.equal(payload.expectedAnswer, "预期答案");
+});
+
+test("judgeGoldenAgreement：v8 缺 requiredFacts 时不请求判官，直接 missing_reference", async () => {
+  let called = 0;
+  const admin = {
+    judgeFaithfulness: async () => {
+      called += 1;
+      return { faithful: true, score: 1, reason: "ok" };
+    },
+  };
+  for (const requiredFacts of [undefined, null, []]) {
+    const result = await judgeGoldenAgreement({
+      admin,
+      question: "q",
+      answer: "a",
+      expectedAnswer: "预期答案",
+      requiredFacts,
+      judgeSpecVersion: "v8",
+    });
+    assert.equal(result.reason, "missing_reference");
+    assert.equal(result.referenceKind, "missing");
+    assert.equal(result.faithful, null);
+    assert.equal(result.score, null);
+  }
+  assert.equal(called, 0);
+});
+
+test("judgeGoldenAgreement：v8 传 requiredFacts 且按 correctness 口径不改写原因", async () => {
+  let payload = null;
+  const requiredFacts = [
+    {
+      factId: "refund_timing",
+      factText: "退款审核通过后 3–5 个工作日到账",
+      sourceRefs: [{ docKey: "refund-policy" }],
+    },
+  ];
+  const admin = {
+    judgeFaithfulness: async (input) => {
+      payload = input;
+      return {
+        faithful: null,
+        score: 0.5,
+        verdict: "incomplete",
+        missingFactIds: ["refund_timing"],
+        reason: "漏了时效",
+        referenceKind: "required_facts",
+        judgeSpecVersion: "v8",
+        sourceCount: 0,
+      };
+    },
+  };
+  const result = await judgeGoldenAgreement({
+    admin,
+    question: "退款多久到账？",
+    answer: "会尽快处理。",
+    expectedAnswer: "预期答案",
+    requiredFacts,
+    expectedDocIds: ["golden-doc"],
+    judgeSpecVersion: "v8",
+  });
+  assert.deepEqual(payload.requiredFacts, requiredFacts);
+  assert.equal("expectedAnswer" in payload, false);
+  assert.equal(payload.judgeSpecVersion, "v8");
+  assert.equal(result.reason, "漏了时效");
+  assert.equal(result.referenceKind, "required_facts");
+  assert.deepEqual(result.missingFactIds, ["refund_timing"]);
+});
+
+test("judgeGoldenAgreement：v9 传 v2 requiredFacts，归一化 omittedSupportingFactIds 且不改写原因", async () => {
+  let payload = null;
+  const requiredFacts = [
+    {
+      factId: "refund_timing",
+      factText: "退款审核通过后 3–5 个工作日到账",
+      essentiality: "must_have",
+      sourceRefs: [{ docKey: "refund-policy" }],
+    },
+    {
+      factId: "refund_note",
+      factText: "节假日顺延",
+      essentiality: "supporting",
+      sourceRefs: [{ docKey: "refund-policy" }],
+    },
+  ];
+  const admin = {
+    judgeFaithfulness: async (input) => {
+      payload = input;
+      return {
+        faithful: true,
+        score: 1,
+        verdict: "complete",
+        missingFactIds: [],
+        gapFactIds: [],
+        omittedSupportingFactIds: [" refund_note ", "refund_note"],
+        reason: "必答覆盖，可选未提",
+        referenceKind: "required_facts",
+        judgeSpecVersion: "v9",
+        judgePromptVersion: "correctness-v5",
+        sourceCount: 0,
+      };
+    },
+  };
+  const result = await judgeGoldenAgreement({
+    admin,
+    question: "退款多久到账？",
+    answer: "3–5 个工作日到账。",
+    expectedAnswer: "预期答案",
+    requiredFacts,
+    expectedDocIds: ["refund-policy"],
+    judgeSpecVersion: "v9",
+  });
+  assert.deepEqual(payload.requiredFacts, requiredFacts);
+  assert.equal("expectedAnswer" in payload, false);
+  assert.equal(payload.judgeSpecVersion, "v9");
+  assert.equal(result.verdict, "complete");
+  assert.equal(result.judgeSpecVersion, "v9");
+  assert.equal(result.judgePromptVersion, "correctness-v5");
+  assert.deepEqual(result.omittedSupportingFactIds, ["refund_note"]);
+  assert.equal("golden_doc_chunks_missing" in result, false);
+});
+
+test("judgeGoldenAgreement：v9 遇到 legacy_v1 requiredFacts 不派发判官，标 missing_reference", async () => {
+  let called = 0;
+  const admin = {
+    judgeFaithfulness: async () => {
+      called += 1;
+      return { faithful: true };
+    },
+  };
+  const result = await judgeGoldenAgreement({
+    admin,
+    question: "退款多久到账？",
+    answer: "3–5 个工作日",
+    expectedAnswer: "预期答案",
+    requiredFacts: [
+      {
+        factId: "refund_timing",
+        factText: "退款审核通过后 3–5 个工作日到账",
+        sourceRefs: [{ docKey: "refund-policy" }],
+      },
+    ],
+    judgeSpecVersion: "v9",
+  });
+  assert.equal(called, 0);
+  assert.equal(result.reason, "missing_reference");
+  assert.equal(result.referenceKind, "missing");
+  assert.equal(result.faithful, null);
+});
+
+test("judgeGoldenAgreement：v8 旧输出无 omittedSupportingFactIds 时不凭空补字段", async () => {
+  const admin = {
+    judgeFaithfulness: async () => ({
+      faithful: true,
+      score: 1,
+      verdict: "complete",
+      missingFactIds: [],
+      gapFactIds: [],
+      reason: "ok",
+      referenceKind: "required_facts",
+      judgeSpecVersion: "v8",
+      judgePromptVersion: "correctness-v4",
+      sourceCount: 0,
+    }),
+  };
+  const result = await judgeGoldenAgreement({
+    admin,
+    question: "q",
+    answer: "a",
+    requiredFacts: [{ factId: "f1", factText: "事实" }],
+    judgeSpecVersion: "v8",
+  });
+  assert.equal("omittedSupportingFactIds" in result, false);
+  assert.equal(result.judgeSpecVersion, "v8");
+  assert.equal(result.judgePromptVersion, "correctness-v4");
 });

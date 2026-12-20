@@ -15,7 +15,7 @@ jest.mock('meilisearch', () => ({ Meilisearch: class {} }));
  * 洞 3：params 必须走 class-validator；手搓 DTO 不执行装饰器，
  *   amount="abc" / amount=50 会一路流到 applyWithdrawVerified（NaN 比较全 false）。
  */
-function makeService() {
+function makeService(traceService?: any) {
   const prisma = {
     user: { findUnique: jest.fn(async () => ({ phone: '13800000000' })) },
     aiActionRequest: {
@@ -62,6 +62,7 @@ function makeService() {
     unused(), // AiFeedbackService
     unused(), // FlowStateVersioningService
     unused(), // AiConversationDebugService
+    traceService,
   );
 
   return { service, prisma, confirm, wallet, otp, usage };
@@ -242,6 +243,125 @@ describe('testChat · 用量采集器接线', () => {
     expect(config.callbacks).toEqual([collector]);
     expect(config.configurable).toEqual({ thread_id: 's1' });
   });
+  it('传 trace 选项：挂采集器并把 LLM 输入/输出与工具 payload 写入 trace', async () => {
+    const recordTrace = jest.fn(async (_input: any) => ({ id: 'trace-eval-1' }));
+    const { service } = makeService({ recordTrace });
+    const usageCollector = new LlmUsageCollector('chat');
+    const graph = {
+      invoke: jest.fn(async (_input: any, config: any) => {
+        const collector = (config.callbacks as any[]).find(
+          (cb) => cb?.name === 'ai-trace-collector',
+        );
+        collector.handleChatModelStart(
+          { model: 'deepseek-chat' },
+          [
+            [
+              { _getType: () => 'system', content: '你是 JoyMini 客服' },
+              { _getType: () => 'human', content: '查询手机号 09991234567 的订单' },
+            ],
+          ],
+          'run-llm-1',
+          undefined,
+          undefined,
+          [],
+          { langgraph_node: 'orderAgent' },
+          'ChatOpenAI',
+        );
+        collector.handleLLMEnd(
+          {
+            generations: [
+              [
+                {
+                  message: {
+                    content: '',
+                    tool_calls: [
+                      {
+                        name: 'queryOrder',
+                        args: { phone: '09991234567' },
+                      },
+                    ],
+                    usage_metadata: {
+                      input_tokens: 20,
+                      output_tokens: 5,
+                      total_tokens: 25,
+                    },
+                  },
+                },
+              ],
+            ],
+          },
+          'run-llm-1',
+        );
+        collector.handleToolStart(
+          { name: 'queryOrder' },
+          { phone: '09991234567' },
+          'run-tool-1',
+          undefined,
+          undefined,
+          { langgraph_node: 'orderAgent' },
+          'queryOrder',
+        );
+        collector.handleToolEnd(
+          '{"ok":true,"data":{"orderNo":"ORD-1"}}',
+          'run-tool-1',
+        );
+        return {
+          messages: [{ content: '已为您查询到订单 ORD-1' }],
+          intent: 'order',
+          ragSources: [],
+          pendingConfirm: null,
+        };
+      }),
+    };
+    (service as any).compiledGraph = graph;
+
+    const result = await service.testChat('查询订单', 'u1', false, 's1', {
+      usageCollector,
+      trace: {
+        conversationId: 'eval-run-1-c1',
+        source: 'evaluation',
+        metadata: { evalRunId: 'run-1', evalCaseId: 'c1' },
+      },
+    });
+
+    const config = graph.invoke.mock.calls[0][1] as any;
+    expect(config.callbacks).toHaveLength(2);
+    expect(config.callbacks[0]).toBe(usageCollector);
+    expect(config.callbacks[1].name).toBe('ai-trace-collector');
+    expect(result.traceId).toBe('trace-eval-1');
+    expect(recordTrace).toHaveBeenCalledTimes(1);
+    const input = recordTrace.mock.calls[0]![0] as any;
+    expect(input).toMatchObject({
+      conversationId: 'eval-run-1-c1',
+      source: 'evaluation',
+      status: 'SUCCESS',
+      promptTokens: 20,
+      completionTokens: 5,
+      metadata: { evalRunId: 'run-1', evalCaseId: 'c1' },
+    });
+    const toolSpan = input.spans.find((span: any) => span.type === 'tool');
+    expect(toolSpan).toMatchObject({
+      name: 'queryOrder',
+      status: 'OK',
+    });
+    expect(toolSpan.output.payload).toContain('ORD-1');
+    expect(toolSpan.input.argsSummary).not.toContain('09991234567');
+    const llmSpan = input.spans.find(
+      (span: any) => span.type === 'llm' && span.metadata?.node === 'orderAgent',
+    );
+    expect(llmSpan.input.model).toBe('deepseek-chat');
+    expect(llmSpan.input.messages).toHaveLength(2);
+    expect(llmSpan.input.messages[0]).toMatchObject({
+      role: 'system',
+      content: '你是 JoyMini 客服',
+    });
+    expect(llmSpan.input.messages[1].role).toBe('user');
+    expect(llmSpan.input.messages[1].content).not.toContain('09991234567');
+    expect(llmSpan.output.toolCalls[0].name).toBe('queryOrder');
+    expect(llmSpan.metadata.node).toBe('orderAgent');
+    expect(llmSpan.output.totalTokens).toBe(25);
+  });
+
 });
 
 describe('inspectConversationState · 槽位只读分类', () => {

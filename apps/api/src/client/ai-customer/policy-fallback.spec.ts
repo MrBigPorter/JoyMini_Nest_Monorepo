@@ -1,8 +1,10 @@
 import { policyFallback } from './policy-fallback';
 
 describe('policyFallback', () => {
-  it('KYC 时长给 SLA 和草稿下一步', () => {
-    expect(policyFallback('重新认证要多久？')).toContain('1–3 个工作日');
+  it('KYC 时长以 App 状态为准且给草稿下一步，不承诺固定工作日', () => {
+    const reply = policyFallback('重新认证要多久？');
+    expect(reply).toContain('以 App 当前显示状态为准');
+    expect(reply).not.toContain('工作日');
     expect(policyFallback('审核需要多长时间')).toContain('草稿');
   });
 

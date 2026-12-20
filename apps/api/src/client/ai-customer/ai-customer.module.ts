@@ -17,6 +17,7 @@ import { AiCustomerService } from '@api/client/ai-customer/ai-customer.service';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import { RagQueryRouterService } from '@api/client/ai-customer/knowledge/rag-query-router.service';
 import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-resolver.service';
+import { AnswerPlanService } from '@api/client/ai-customer/knowledge/answer-plan.service';
 import { AiCustomerController } from '@api/client/ai-customer/ai-customer.controller';
 import { AiMessageListener } from '@api/client/ai-customer/ai-message.listener';
 import { ToolRegistryService } from '@api/client/ai-customer/graph/tools/tool-registry.service';
@@ -75,6 +76,7 @@ const EXPECTED_AGENT_TAGS = AGENT_TAGS_FOR_TOOLS;
     RagRetrievalService,
     RagQueryRouterService,
     PromptResolverService,
+    AnswerPlanService,
     StreamReservationStore,
     AiActionConfirmService,
     AiActionLifecycleService,

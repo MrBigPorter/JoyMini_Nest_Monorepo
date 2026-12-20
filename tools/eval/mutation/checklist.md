@@ -36,3 +36,4 @@ node tools/eval/mutation/run-offline.mjs \
 | 日期 | 类型 | 输入/版本 | 基线 | 变异后 | 结论 | 报告 |
 | --- | --- | --- | ---: | ---: | --- | --- |
 | 2026-12-16 | 离线回答层 | detail `20261216-004820` / `offline-answer-swap-v1` / judge v5 | 10/10 = 100% | 0/10 = 0% | PASS（分数下降，尺子有效） | `tools/eval/mutation/reports/20261216-024440/report.md` |
+| 2026-12-19 | 实时关检索 | 固定 3 题 knowledge（r01/r02/r03）；基线 run `cmxu10izj000ew7s2uzuwb9nx` / 变异 run `cmxu10yu2003dw7s2p9soicc3`；`retrieval.relevanceFloor=1` + `retrieval.cjkVectorAnchor=1`，跑完已 reset 回 default v0 | complete 3/3、Hit@3 3/3、KB 引用 3/3 | complete 0/3、Hit@3 0/3、KB 引用 0/3、无依据 3（grounded 分母 `—` 0/0） | PASS（关检索后无引用/无依据，complete 3→0；配置已恢复 default v0） | `tools/eval/e2e/reports/20261219-141836/summary.md`、`tools/eval/e2e/reports/20261219-141857/summary.md` |

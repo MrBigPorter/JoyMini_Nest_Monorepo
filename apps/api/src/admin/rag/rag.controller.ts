@@ -56,7 +56,9 @@ import { RejectRagContentGuard } from './reject-rag-content.guard';
 import { KbVersionService } from '@api/client/ai-customer/knowledge/kb-version.service';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import { CorpusFingerprintService } from '@api/common/knowledge/corpus-fingerprint.service';
+import { KnowledgeFactService } from './knowledge-fact.service';
 import { RagFaithfulnessService } from './rag-faithfulness.service';
+import { ReviewQualityDto } from './dto/review-quality.dto';
 import {
   RagDocResponseDto,
   RagDocListResponseDto,
@@ -75,12 +77,14 @@ export class RagController {
     private readonly ragFaithfulnessService: RagFaithfulnessService,
     private readonly corpusFingerprintService: CorpusFingerprintService,
     private readonly documentVersionService: RagDocumentVersionService,
+    private readonly knowledgeFactService: KnowledgeFactService,
   ) {}
 
   // ==================== Retrieval Eval ====================
 
   /**
-   * LLM-as-Judge：判断回答是否被 sources 支持（faithfulness）。
+   * LLM-as-Judge：判断回答质量（v6 默认按预期答案 + 角色证据做正确性判定；
+   * 无 expectedAnswer 且无来源时返回 not_applicable/missing_reference）。
    */
   @Post('judge')
   @Roles(Role.SUPER_ADMIN, Role.ADMIN)
@@ -95,7 +99,9 @@ export class RagController {
       citedDocIds: dto.citedDocIds,
       citedChunkIds: dto.citedChunkIds,
       expectedAnswer: dto.expectedAnswer,
+      requiredFacts: dto.requiredFacts,
       repeats: dto.repeats,
+      judgeSpecVersion: dto.judgeSpecVersion,
     });
   }
 
@@ -171,6 +177,43 @@ export class RagController {
   @ApiOperation({ summary: 'Get quality statistics overview' })
   async getQualityStats() {
     return this.ragService.getQualityStats();
+  }
+
+  @Post(':id/quality/recompute')
+  @HttpCode(HttpStatus.OK)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_QUALITY_RECOMPUTE,
+    targetParam: 'id',
+  })
+  @ApiOperation({
+    summary: 'Recompute parse quality checks for current document',
+  })
+  async recomputeQuality(
+    @Param('id') id: string,
+    @CurrentUserId() actorId?: string,
+  ) {
+    return this.ragService.recomputeQuality(id, actorId);
+  }
+
+  @Post(':id/quality/review')
+  @HttpCode(HttpStatus.OK)
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_QUALITY_REVIEW,
+    targetParam: 'id',
+  })
+  @ApiOperation({
+    summary: 'Mark current document version as quality-reviewed',
+  })
+  async reviewQuality(
+    @Param('id') id: string,
+    @Body() dto: ReviewQualityDto,
+    @CurrentUserId() actorId?: string,
+  ) {
+    return this.ragService.reviewQuality(id, actorId, dto?.note);
   }
 
   @Get('meta/domains')
@@ -467,6 +510,50 @@ export class RagController {
     @Param('version', ParseIntPipe) version: number,
   ) {
     return this.documentVersionService.getVersion(id, version);
+  }
+
+  @Get(':id/versions/:version/facts')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN, Role.VIEWER)
+  @ApiOperation({
+    summary: 'Get structured fact set status and facts of a document version',
+  })
+  @ApiParam({ name: 'id', description: 'Document ID' })
+  @ApiParam({ name: 'version', description: 'Snapshot version' })
+  async getVersionFacts(
+    @Param('id') id: string,
+    @Param('version', ParseIntPipe) version: number,
+  ) {
+    return this.knowledgeFactService.getVersionFacts(id, version);
+  }
+
+  /**
+   * 事实抽取回填：对指定文档版本触发一次结构化事实集抽取。
+   * 幂等：已有 ready 事实集直接复用；`force=true` 时强制重抽；
+   * 失败会落 failed 与原因供查询。
+   */
+  @Post(':id/versions/:version/facts/extract')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @Audit({
+    module: AUDIT_MODULE.KNOWLEDGE,
+    action: AUDIT_ACTION.KNOWLEDGE_PROCESS,
+    targetParam: 'id',
+  })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Extract/backfill structured fact set for a document version',
+  })
+  @ApiParam({ name: 'id', description: 'Document ID' })
+  @ApiParam({ name: 'version', description: 'Snapshot version' })
+  async extractVersionFacts(
+    @Param('id') id: string,
+    @Param('version', ParseIntPipe) version: number,
+    @Query('force') force?: string,
+  ) {
+    // 先确认文档存在且未删除，避免为无效 id 创建孤儿事实集。
+    await this.ragService.getById(id);
+    return this.knowledgeFactService.extractForVersion(id, version, {
+      force: force === 'true' || force === '1',
+    });
   }
 
   @Get(':id/versions/:version/diff')

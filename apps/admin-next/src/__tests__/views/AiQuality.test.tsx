@@ -38,6 +38,8 @@ const mockStartRun = vi.hoisted(() => vi.fn());
 const mockCancelRun = vi.hoisted(() => vi.fn());
 const mockRagSearch = vi.hoisted(() => vi.fn());
 const mockQualityStats = vi.hoisted(() => vi.fn());
+const mockRecomputeQuality = vi.hoisted(() => vi.fn());
+const mockReviewQuality = vi.hoisted(() => vi.fn());
 const mockGetChunksDiff = vi.hoisted(() => vi.fn());
 const mockCanTriage = vi.hoisted(() => vi.fn(() => true));
 const mockKbStatus = vi.hoisted(() => vi.fn());
@@ -93,6 +95,8 @@ vi.mock('@/api', () => ({
   },
   knowledgeApi: {
     qualityStats: (...args: unknown[]) => mockQualityStats(...args),
+    recomputeQuality: (...args: unknown[]) => mockRecomputeQuality(...args),
+    reviewQuality: (...args: unknown[]) => mockReviewQuality(...args),
     getChunksDiff: (...args: unknown[]) => mockGetChunksDiff(...args),
   },
 }));
@@ -104,6 +108,8 @@ vi.mock('@/api/http', () => ({
 vi.mock('@/lib/ai-ops-permissions', () => ({
   useAiOpsRole: () => mockRole.current,
   canTriageFeedback: () => mockCanTriage(),
+  canManageKnowledge: (role: string) =>
+    role === 'SUPER_ADMIN' || role === 'ADMIN',
 }));
 
 vi.mock('@/store/useAuthStore', () => ({
@@ -655,6 +661,36 @@ describe('AiQualityPage', () => {
     expect(mockGetFeedbackSummary).toHaveBeenCalled();
   });
 
+  it('反馈行按故障类型展示下一步行动提示', () => {
+    render(<AiQualityPage />);
+
+    const row = screen
+      .getByText('我的券怎么还不发')
+      .closest('tr') as HTMLElement;
+    expect(within(row).getByText('误转')).toBeTruthy();
+    expect(
+      within(row).getByText('确认后加入回归，排查转人工判定'),
+    ).toBeTruthy();
+  });
+
+  it('UNKNOWN 归因显示为待判断并给出行动提示', () => {
+    wireFeedback({
+      listData: {
+        list: [{ ...feedback, failureKind: 'UNKNOWN' }],
+        total: 1,
+      },
+    });
+    render(<AiQualityPage />);
+
+    const row = screen
+      .getByText('我的券怎么还不发')
+      .closest('tr') as HTMLElement;
+    expect(within(row).getByText('待判断')).toBeTruthy();
+    expect(
+      within(row).getByText('先认领并查看上下文，判断类型后再分诊'),
+    ).toBeTruthy();
+  });
+
   it('opens on the TODO queue so the pending KPI matches the list total', () => {
     render(<AiQualityPage />);
 
@@ -669,6 +705,21 @@ describe('AiQualityPage', () => {
     expect(
       Array.from(queueSelect.options).map((option) => option.value),
     ).toEqual(['TODO', 'SIGNAL', 'ALL']);
+  });
+
+  it('默认请求业务口径，可从 URL 切换流量口径并同时传给 summary 与 list', () => {
+    (useSearchParams as any).mockReturnValue(
+      new URLSearchParams('traffic=acceptance'),
+    );
+
+    render(<AiQualityPage />);
+
+    expect(mockGetFeedbackList).toHaveBeenCalledWith(
+      expect.objectContaining({ traffic: 'acceptance' }),
+    );
+    expect(mockGetFeedbackSummary).toHaveBeenCalledWith(
+      expect.objectContaining({ traffic: 'acceptance' }),
+    );
   });
 
   it('does not send the ALL sentinel to the feedback list endpoint', () => {
@@ -715,7 +766,10 @@ describe('AiQualityPage', () => {
     expect(mockGetFeedbackList).toHaveBeenCalledWith(
       expect.objectContaining(expected),
     );
-    expect(mockGetFeedbackSummary).toHaveBeenCalledWith(expected);
+    expect(mockGetFeedbackSummary).toHaveBeenCalledWith({
+      ...expected,
+      traffic: 'business',
+    });
   });
 
   it('KPI cards link to the matching filtered list', () => {
@@ -1980,6 +2034,196 @@ describe('AiQualityPage', () => {
     );
   });
 
+  it('结构化编辑保留 expectedAnswer 与 requiredFacts 并无损提交', async () => {
+    const facts = [
+      {
+        factId: 'fact-refund-time',
+        factText: '退款 7 天内原路退回',
+        essentiality: 'must_have',
+        sourceRefs: [
+          {
+            documentVersionId: 'dv-refund',
+            docKey: 'refund-policy',
+            chunkId: 'chunk-refund-time',
+            sectionPath: '退款政策 > 到账时间',
+          },
+        ],
+      },
+    ];
+    const detail = {
+      ...evalDatasetDetail,
+      inputSchema: {
+        type: 'object',
+        required: ['question'],
+        properties: {
+          question: { type: 'string', title: '题干' },
+          answer: { type: 'string', title: '回答' },
+          expectedAnswer: { type: 'string', title: '预期答案' },
+        },
+      },
+      cases: [
+        {
+          ...evalDatasetDetail.cases[0],
+          id: 'case-structured',
+          version: 3,
+          expectedAnswer: '7 天内原路退回',
+          requiredFacts: facts,
+          expect: { mustMention: ['3 个工作日'] },
+          tags: ['refund'],
+        },
+      ],
+    };
+    const enterEval = wireEvalTab(detail);
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    selectEvalDataset('售后退款回归集');
+
+    expect(screen.getByText(/必答事实（契约 v2）：/)).toBeTruthy();
+    expect(screen.getByText(/\[must_have（必答）\]/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /来源 1：documentVersionId=dv-refund · docKey=refund-policy · chunkId=chunk-refund-time · sectionPath=退款政策 > 到账时间/,
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '结构化编辑' }));
+    expect((screen.getByLabelText('预期答案') as HTMLInputElement).value).toBe(
+      '7 天内原路退回',
+    );
+    expect((screen.getByLabelText('事实文本') as HTMLInputElement).value).toBe(
+      '退款 7 天内原路退回',
+    );
+    fireEvent.change(screen.getByLabelText('事实文本'), {
+      target: { value: '退款 7 天内原路退回（已更新）' },
+    });
+    fireEvent.change(screen.getByLabelText('结构化编辑变更原因'), {
+      target: { value: '更新必答事实' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存用例' }));
+
+    await waitFor(() => expect(mockUpdateCase).toHaveBeenCalled());
+    const payload = mockUpdateCase.mock.calls[0][2];
+    expect(mockUpdateCase.mock.calls[0].slice(0, 2)).toEqual([
+      'ds-1',
+      'case-structured',
+    ]);
+    expect(payload.expectedAnswer).toBe('7 天内原路退回');
+    expect(payload.requiredFacts).toEqual([
+      {
+        factId: 'fact-refund-time',
+        factText: '退款 7 天内原路退回（已更新）',
+        essentiality: 'must_have',
+        sourceRefs: [
+          {
+            documentVersionId: 'dv-refund',
+            docKey: 'refund-policy',
+            chunkId: 'chunk-refund-time',
+            sectionPath: '退款政策 > 到账时间',
+          },
+        ],
+      },
+    ]);
+    expect(payload.expectedCaseVersion).toBe(3);
+    expect(payload.reason).toBe('更新必答事实');
+  });
+
+  it('legacy_v1 用例只读展示，显式逐条确认迁移后保存为新行级版本', async () => {
+    const legacyFacts = [
+      {
+        factId: 'fact-legacy',
+        factText: '历史必答事实',
+        sourceRefs: [{ docKey: 'refund-policy' }],
+      },
+    ];
+    const detail = {
+      ...evalDatasetDetail,
+      inputSchema: {
+        type: 'object',
+        required: ['question'],
+        properties: {
+          question: { type: 'string', title: '题干' },
+          answer: { type: 'string', title: '回答' },
+        },
+      },
+      cases: [
+        {
+          ...evalDatasetDetail.cases[0],
+          id: 'case-legacy',
+          version: 4,
+          requiredFacts: legacyFacts,
+        },
+      ],
+    };
+    const enterEval = wireEvalTab(detail);
+    render(<AiQualityPage />);
+    enterEval();
+    openTab('回归测试');
+    selectEvalDataset('售后退款回归集');
+
+    expect(
+      screen.getByText(
+        /必答事实（历史契约 v1 \/ legacy_v1，只读，需显式逐条确认迁移）：/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/未标注等级（legacy_v1）/)).toBeTruthy();
+    expect(
+      screen.getByText(/来源 1：documentVersionId=— · docKey=refund-policy/),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '结构化编辑' }));
+    expect(screen.getByTestId('legacy-required-facts-readonly')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '保存用例' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '开始逐条确认迁移' }));
+    expect((screen.getByLabelText('事实等级') as HTMLSelectElement).value).toBe(
+      '',
+    );
+    expect(screen.getByText(/不会自动填入 must_have/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('事实等级'), {
+      target: { value: 'must_have' },
+    });
+    fireEvent.change(screen.getByLabelText('文档版本 ID'), {
+      target: { value: 'dv-refund' },
+    });
+    fireEvent.change(screen.getByLabelText('分块 ID'), {
+      target: { value: 'chunk-refund-time' },
+    });
+    fireEvent.change(screen.getByLabelText('章节路径'), {
+      target: { value: '退款政策 > 到账时间' },
+    });
+    fireEvent.click(screen.getByLabelText('确认第 1 条事实等级与来源'));
+    fireEvent.change(screen.getByLabelText('结构化编辑变更原因'), {
+      target: { value: '迁移到契约 v2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存用例' }));
+
+    await waitFor(() => expect(mockUpdateCase).toHaveBeenCalled());
+    const payload = mockUpdateCase.mock.calls[0][2];
+    expect(mockUpdateCase.mock.calls[0].slice(0, 2)).toEqual([
+      'ds-1',
+      'case-legacy',
+    ]);
+    expect(payload.requiredFacts).toEqual([
+      {
+        factId: 'fact-legacy',
+        factText: '历史必答事实',
+        essentiality: 'must_have',
+        sourceRefs: [
+          {
+            docKey: 'refund-policy',
+            documentVersionId: 'dv-refund',
+            chunkId: 'chunk-refund-time',
+            sectionPath: '退款政策 > 到账时间',
+          },
+        ],
+      },
+    ]);
+    expect(payload.expectedCaseVersion).toBe(4);
+    expect(payload.reason).toBe('迁移到契约 v2');
+  });
+
   it('题干重复被拒绝时展示后端原因且保留编辑表单', async () => {
     mockUpdateCase.mockRejectedValueOnce(
       new Error('题干与数据集内已有用例重复：怎么退款'),
@@ -3017,10 +3261,12 @@ describe('AiQualityPage', () => {
     expect(screen.getByText(/依据分型：未检查/)).toBeTruthy();
   });
 
-  it('外部运行单条结果按 correct / incorrect / judge_error 显示中文结论', () => {
+  it('外部运行单条结果按全部答案结论显示中文', () => {
     const cases = [
       { id: 'r-ok', answerVerdict: 'correct', answerScore: 0.9 },
+      { id: 'r-incomplete', answerVerdict: 'incomplete', answerScore: 0.4 },
       { id: 'r-bad', answerVerdict: 'incorrect', answerScore: 0.2 },
+      { id: 'r-gap', answerVerdict: 'reference_gap', answerScore: 0 },
       { id: 'r-err', answerVerdict: 'judge_error', answerScore: null },
     ];
     const enterEval = wireEvalTab(evalDatasetDetail, {
@@ -3030,7 +3276,14 @@ describe('AiQualityPage', () => {
       mode: 'EXTERNAL',
       baselineRunId: null,
       createdBy: 'admin',
-      summary: { total: 3, correct: 1, incorrect: 1, judgeError: 1 },
+      summary: {
+        total: 5,
+        correct: 1,
+        incomplete: 1,
+        incorrect: 1,
+        referenceGap: 1,
+        judgeError: 1,
+      },
       startedAt: '2026-01-02T00:00:00.000Z',
       finishedAt: '2026-01-02T00:10:00.000Z',
       results: cases.map((item) => ({
@@ -3048,7 +3301,9 @@ describe('AiQualityPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /base-run/ }));
 
     expect(screen.getByText(/^正确 · 分数 0\.9/)).toBeTruthy();
+    expect(screen.getByText(/^不完整 · 分数 0\.4/)).toBeTruthy();
     expect(screen.getByText(/^错误 · 分数 0\.2/)).toBeTruthy();
+    expect(screen.getByText(/^知识库缺口 · 分数 0/)).toBeTruthy();
     expect(screen.getByText(/^判官未判定 · 分数 -/)).toBeTruthy();
   });
 
@@ -3509,7 +3764,7 @@ describe('AiQualityPage', () => {
     openTab('知识质量');
 
     expect(screen.getByText('文档总数')).toBeTruthy();
-    expect(screen.getByText('待复核')).toBeTruthy();
+    expect(screen.getByText('待复核文档')).toBeTruthy();
     expect(screen.getByText('优秀')).toBeTruthy();
     expect(screen.getByText('良好')).toBeTruthy();
     expect(screen.getByText('一般')).toBeTruthy();
@@ -3717,6 +3972,115 @@ describe('AiQualityPage', () => {
       expect(screen.getByText(/检索命中与引用正确率尚未采集/)).toBeTruthy();
     });
 
+    it('有效性已采集时展示检索命中、引用正确率与样本数', () => {
+      mockUseRequest.mockReturnValue(
+        makeUseRequest({
+          ...stats,
+          parseQuality: { collected: 0, passed: 0, failed: 0, notCollected: 1 },
+          effectiveness: {
+            status: 'collected',
+            collected: true,
+            note: '基于最近一次已完成评测（run run-1，样本 3 条）',
+            runId: 'run-1',
+            sampleCount: 3,
+            retrievalHits: 2,
+            retrievalHitRate: 0.6667,
+            citationCorrect: 1,
+            citationCorrectRate: 0.3333,
+          },
+          recentFlags: [],
+          recentUpdated: [],
+        }),
+      );
+      render(<AiQualityPage />);
+      openTab('知识质量');
+
+      expect(screen.getByText('检索命中 66.7%')).toBeTruthy();
+      expect(screen.getByText('引用正确 33.3%')).toBeTruthy();
+      expect(screen.getByText('样本 3 条')).toBeTruthy();
+      expect(screen.queryByText('未采集')).toBeNull();
+    });
+
+    it('待复核文档给有写权限的角色提供重算与标记已复核入口', async () => {
+      mockRecomputeQuality.mockResolvedValue({});
+      mockReviewQuality.mockResolvedValue({});
+      renderKnowledgeTab();
+
+      const row = screen
+        .getByText('生效 v2 · 最新 v3')
+        .closest('tr') as HTMLElement;
+      expect(within(row).getByText('待复核')).toBeTruthy();
+
+      fireEvent.click(within(row).getByRole('button', { name: '重算' }));
+      await waitFor(() =>
+        expect(mockRecomputeQuality).toHaveBeenCalledWith('doc-1'),
+      );
+      expect(
+        await screen.findByText(/已按当前正文重算四项解析检查/),
+      ).toBeTruthy();
+
+      fireEvent.click(within(row).getByRole('button', { name: '标记已复核' }));
+      await waitFor(() =>
+        expect(mockReviewQuality).toHaveBeenCalledWith('doc-1'),
+      );
+    });
+
+    it('重算遇到版本冲突时展示后端提示', async () => {
+      mockRecomputeQuality.mockRejectedValue(
+        new Error('文档正文已更新，请刷新后重试'),
+      );
+      renderKnowledgeTab();
+
+      const row = screen
+        .getByText('生效 v2 · 最新 v3')
+        .closest('tr') as HTMLElement;
+      fireEvent.click(within(row).getByRole('button', { name: '重算' }));
+
+      expect(
+        await screen.findByText('文档正文已更新，请刷新后重试'),
+      ).toBeTruthy();
+    });
+
+    it('只读角色不显示重算与标记已复核按钮', () => {
+      mockRole.current = 'VIEWER';
+      renderKnowledgeTab();
+
+      expect(screen.queryByRole('button', { name: '重算' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '标记已复核' })).toBeNull();
+      expect(screen.getAllByText('待复核').length).toBeGreaterThan(0);
+    });
+
+    it('已复核文档展示已复核状态', () => {
+      mockUseRequest.mockReturnValue(
+        makeUseRequest({
+          ...stats,
+          reviewed: 1,
+          recentFlags: [],
+          recentUpdated: [
+            {
+              documentId: 'doc-1',
+              title: '退换货政策',
+              score: 75,
+              flags: null,
+              activeVersion: 2,
+              version: 2,
+              updatedAt: '2026-01-03T00:00:00.000Z',
+              parseChecks,
+              reviewed: true,
+              reviewedAt: '2026-01-04T00:00:00.000Z',
+              reviewedBy: 'admin-1',
+              reviewNote: '已人工核对',
+            },
+          ],
+        }),
+      );
+      render(<AiQualityPage />);
+      openTab('知识质量');
+
+      expect(screen.getByText('已复核')).toBeTruthy();
+      expect(screen.queryByText('待复核')).toBeNull();
+    });
+
     it('检索调试展示 rerank 与相关性门卫结论', async () => {
       mockQualityStats.mockResolvedValue(stats);
       mockRagSearch.mockResolvedValue({
@@ -3751,6 +4115,42 @@ describe('AiQualityPage', () => {
       expect(await screen.findByText(/rerank：开/)).toBeTruthy();
       expect(screen.getByText(/相关性门卫：通过/)).toBeTruthy();
       expect(screen.queryByText(/top score above floor/)).toBeNull();
+    });
+
+    it('知识质量标记渲染为中文，未知标记保留原文', () => {
+      mockUseRequest.mockReturnValue(
+        makeUseRequest({
+          ...stats,
+          recentUpdated: [
+            {
+              documentId: 'doc-1',
+              title: '退换货政策',
+              score: 75,
+              flags: 'truncation,low_retention,legacy_code',
+              activeVersion: 2,
+              version: 3,
+              updatedAt: '2026-01-03T00:00:00.000Z',
+              parseChecks,
+            },
+          ],
+          recentFlags: [
+            {
+              documentId: 'doc-2',
+              title: '尺码表',
+              score: 50,
+              flags: 'encoding_issue,empty_content',
+              parsedAt: '2026-01-02T00:00:00.000Z',
+            },
+          ],
+        }),
+      );
+      render(<AiQualityPage />);
+      openTab('知识质量');
+
+      expect(screen.getByText('截断、保留率偏低、legacy_code')).toBeTruthy();
+      expect(screen.getByText('编码异常、内容为空')).toBeTruthy();
+      expect(screen.queryByText('low_retention')).toBeNull();
+      expect(screen.queryByText('encoding_issue')).toBeNull();
     });
   });
 

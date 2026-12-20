@@ -74,7 +74,7 @@ import {
   MISSING_USER_CONTEXT,
   requireToolUserId,
 } from '@api/client/ai-customer/graph/tools/tool-identity';
-import { toResultChain } from '@lucky/shared';
+import { KYC_STATUS_LABEL, toResultChain } from '@lucky/shared';
 import { z } from 'zod';
 
 /**
@@ -115,8 +115,9 @@ export const createKycTools = (kycService: KycService): TaggedTool[] => {
         {
           name: 'getKycDetail',
           schema: z.object({}),
-          description:
-            'Check the user KYC (real-name verification) status. Returns: kycStatus (0=draft/not-submitted, 1=pending-review, 2=approved, 3=rejected), idType, riskLevel, and timestamps. Use this to answer user questions about their KYC verification progress.',
+          description: `Check the user KYC (real-name verification) status. Returns: kycStatus (${Object.entries(KYC_STATUS_LABEL)
+            .map(([value, label]) => `${value}=${label}`)
+            .join(', ')}), idType, riskLevel, rejectReason, and timestamps. Use this to answer user questions about their KYC verification progress.`,
         },
       ),
       displayName: 'Checking verification status...',

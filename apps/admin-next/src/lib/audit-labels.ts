@@ -83,6 +83,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'dataset-delete': '删除数据集',
   run: '运行',
   'annotation-save': '保存标注',
+  'annotation-delete': '删除标注',
   sync: '同步',
   'register-definition': '登记流程定义',
   bind: '绑定',

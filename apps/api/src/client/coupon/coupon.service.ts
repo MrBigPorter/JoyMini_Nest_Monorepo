@@ -174,7 +174,8 @@ export class ClientCouponService {
       const userClaimedCount = await tx.userCoupon.count({
         where: { userId, couponId },
       });
-      if (userClaimedCount >= coupon.perUserLimit) {
+      // perUserLimit = -1（或任意负数）表示不限领；只有 >= 0 时才校验上限
+      if (coupon.perUserLimit >= 0 && userClaimedCount >= coupon.perUserLimit) {
         // 这里抛错会回滚整个事务，上面扣掉的库存也一起还原
         throw new BadRequestException(
           'You have reached the maximum claim limit',
@@ -275,7 +276,9 @@ export class ClientCouponService {
         coupon.totalQuantity === -1 ||
         coupon.issuedQuantity < coupon.totalQuantity;
 
-      const hasReachedLimit = myClaimedCount >= coupon.perUserLimit;
+      // perUserLimit = -1（或任意负数）表示不限领；只有 >= 0 时才算达到上限
+      const hasReachedLimit =
+        coupon.perUserLimit >= 0 && myClaimedCount >= coupon.perUserLimit;
       const canClaim = isStockAvailable && !hasReachedLimit;
 
       const isClaimed = hasReachedLimit;

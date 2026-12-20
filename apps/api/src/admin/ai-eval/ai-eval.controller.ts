@@ -21,6 +21,8 @@ import { AdminJwtAuthGuard } from '../auth/admin-jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { AiEvalJudgeService } from './ai-eval-judge.service';
+import { AiEvalUserSimulatorService } from './ai-eval-user-simulator.service';
+import { UserSimulatorNextDto } from './dto/user-simulator.dto';
 import { KbRegressionTriggerService } from './kb-regression-trigger.service';
 import { RealIP } from '@api/common/decorators/real-ip.decorator';
 import { AiEvalJudgeAttemptService } from './ai-eval-judge-attempt.service';
@@ -67,6 +69,7 @@ export class AiEvalController {
     private readonly datasetService: AiEvalDatasetService,
     private readonly attemptService: AiEvalJudgeAttemptService,
     private readonly triggerService: KbRegressionTriggerService,
+    private readonly userSimulatorService: AiEvalUserSimulatorService,
   ) {}
 
   /**
@@ -161,6 +164,7 @@ export class AiEvalController {
       'cases.answer',
       'cases.expected',
       'cases.expectedAnswer',
+      'cases.requiredFacts',
       'cases.expect',
     ]);
   }
@@ -359,6 +363,7 @@ export class AiEvalController {
       'versions.answer',
       'versions.expected',
       'versions.expectedAnswer',
+      'versions.requiredFacts',
       'versions.expect',
     ]);
   }
@@ -616,5 +621,14 @@ export class AiEvalController {
       expectTask: dto.expectTask,
       pendingConfirm: dto.pendingConfirm,
     });
+  }
+
+  @Post('user-simulator/next')
+  @Roles(Role.SUPER_ADMIN, Role.ADMIN)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: '评测用户模拟器下一句回复（仅评测环境）' })
+  async userSimulatorNext(@Body() dto: UserSimulatorNextDto) {
+    this.assertEnabled();
+    return this.userSimulatorService.next(dto);
   }
 }

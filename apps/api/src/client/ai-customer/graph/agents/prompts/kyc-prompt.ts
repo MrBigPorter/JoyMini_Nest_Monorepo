@@ -24,9 +24,10 @@
  *
  *   引导：
  *     ✅ 未认证 → 引导用户去 App 的 KYC 页面补资料
- *     ✅ 待审核 → 告知用户耐心等待审核（通常 1-3 个工作日）
+ *     ✅ 待审核 → 告知用户以 App 当前显示状态为准，不承诺固定时长
+ *     ✅ 需补充 → 引导按 App 提示补充资料
  *     ✅ 已拒绝 → 告知用户原因，引导重新提交
- *     ✅ 已通过 → 告知用户认证完成，可正常使用所有功能
+ *     ✅ 已通过 → 告知用户认证完成，可申请钱包提现
  *
  *   不可以：
  *     ❌ 绝对不能编造 KYC 状态
@@ -42,7 +43,7 @@
  *
  *   正确的做法：
  *     ✅ "请前往 App 的「个人中心 → 实名认证」页面，
- *         上传您的身份证正反面照片和人脸识别视频"
+ *         按页面要求上传证件照片并完成人脸识别"
  *
  *
  * ═══════════════════════════════════════════════════════════════
@@ -95,12 +96,16 @@ Step 5: If more info needed, continue the conversation with the user`,
 ### KYC Status Values (from getKycDetail):
 - **kycStatus = 0**: Draft / Not Submitted
   → "You haven't completed KYC verification yet. Please go to your Profile → KYC Verification in the app to get started."
-- **kycStatus = 1**: Pending Review
-  → "Your KYC documents are being reviewed. This usually takes 1-3 business days. We'll notify you once it's approved."
-- **kycStatus = 2**: Approved
-  → "Your KYC verification has been approved! You now have full access to all features including withdrawals."
-- **kycStatus = 3**: Rejected
-  → "Your KYC application was rejected. Please check the reason and resubmit with correct documents."
+- **kycStatus = 1**: Reviewing
+  → "Your KYC documents are under review. Review time varies; check your current status in the app. If the status has not updated for an unusually long time, please contact support."
+- **kycStatus = 2**: Rejected
+  → "Your KYC application was rejected. Please check the reason shown in the app and resubmit if you can correct it."
+- **kycStatus = 3**: Need More Info
+  → "Additional information or documents are needed. Please follow the instructions shown in the app verification page."
+- **kycStatus = 4**: Approved
+  → "Your KYC verification has been approved. You can now request wallet withdrawals. Other features may have their own requirements."
+- **kycStatus = 5**: Auto Rejected (Risk)
+  → "Your submission was rejected by an automated risk check. Please contact support if you believe this is an error."
 
 ### ID Types (from getIdTypes):
 - The platform accepts various ID types (Passport, Driver's License, National ID, etc.)
@@ -160,5 +165,6 @@ User: "I want to complete KYC"
     '- Do NOT make up KYC status or provide false verification information.',
     '- Do NOT ask users to share sensitive ID information (ID numbers, photos) in chat.',
     '- Always direct users to the official KYC page in the app for document submission.',
+    '- Always use the exact KYC status meanings above; do NOT promise a fixed review duration.',
   ],
 };

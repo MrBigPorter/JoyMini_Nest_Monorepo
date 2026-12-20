@@ -12,7 +12,16 @@
  * 在那之前，reason 字段保留原始判定文本，便于回查。
  */
 
+import { classifyJudgeError } from "./judge.mjs";
+import {
+  EXTERNAL_ANSWER_VERDICTS,
+  isJudgeErrorVerdict,
+  normalizeExternalAnswerVerdict,
+  verdictOf,
+} from "./judge-normalization.mjs";
 import { JUDGE_FAILURE_KINDS, METRIC_SPEC_VERSION } from "./metrics-spec.mjs";
+
+export { classifyJudgeError };
 
 /** 外部运行写入的指标定义版本；与报告/服务端共用同一个版本号。 */
 export const HARNESS_METRIC_SPEC_VERSION = String(METRIC_SPEC_VERSION);
@@ -32,26 +41,24 @@ function truncateQuestion(text) {
 }
 
 /**
- * 判官失败原因 → 五类错误之一。
- *
- * 判定端点目前只返回自由文本 reason（Phase 2 才会返回结构化 errorKind），
- * 所以这里做一次保守归类；分不出来的落 output_format，避免拿错误分类
- * 去解释别的问题。
+ * 判官失败原因 → 结构化类别由 `judge.mjs#classifyJudgeError` 统一实现并在此
+ * 转出；端点返回结构化 errorKind 时调用方优先直接采用（见 answerVerdictOf）。
  */
-export function classifyJudgeError(reason) {
-  const text = String(reason ?? "").toLowerCase();
-  if (/rate.?limit|429|too many requests|quota/.test(text)) return "rate_limit";
-  if (/timeout|timed out|etimedout|aborted|abort/.test(text)) return "timeout";
-  if (/auth|401|403|unauthori|forbidden|invalid token/.test(text)) return "auth";
-  if (/policy|content.?filter|safety|blocked/.test(text)) return "policy";
-  return "output_format";
-}
 
 function verdict(result, reason, answerScore) {
   return {
     ...result,
     answerVerdict: "correct",
     ...(answerScore !== undefined ? { answerScore } : {}),
+    reason,
+  };
+}
+
+function incomplete(result, reason, answerScore) {
+  return {
+    ...result,
+    answerVerdict: "incomplete",
+    answerScore: answerScore ?? 0,
     reason,
   };
 }
@@ -65,11 +72,29 @@ function incorrect(result, reason, answerScore) {
   };
 }
 
+/** KB 缺口：成功判定，不算回答错误，也不算判官失败，不进准确率分母。 */
+function referenceGap(result, reason) {
+  return {
+    ...result,
+    answerVerdict: "reference_gap",
+    reason,
+  };
+}
+
 function judgeError(result, kind, reason) {
   return {
     ...result,
     answerVerdict: "judge_error",
     judgeErrorKind: kind,
+    reason,
+  };
+}
+
+/** 缺参照（未登记 requiredFacts/expectedAnswer）：不是回答对错，也不是判官失败。 */
+function missingReferenceVerdict(result, reason) {
+  return {
+    ...result,
+    answerVerdict: "missing_reference",
     reason,
   };
 }
@@ -102,11 +127,35 @@ function answerVerdictOf(base, judged, labels) {
   if (judged.applicable === false) {
     return notApplicable(base, reasonOf(judged) || labels.notApplicable);
   }
-  if (judged.faithful === true) {
+  if (
+    judged.referenceKind === "missing" ||
+    reasonOf(judged) === "missing_reference"
+  ) {
+    return missingReferenceVerdict(
+      base,
+      reasonOf(judged) || "missing_reference",
+    );
+  }
+  // 分层结论优先；旧判官只有布尔 faithful，由 verdictOf 归一为 complete/incorrect。
+  const verdictKind = verdictOf(judged);
+  if (verdictKind === "complete") {
     return verdict(base, reasonOf(judged) || labels.faithful, judged.score);
   }
-  if (judged.faithful === false) {
+  if (verdictKind === "incomplete") {
+    return incomplete(
+      base,
+      reasonOf(judged) || labels.incomplete,
+      judged.score,
+    );
+  }
+  if (verdictKind === "incorrect") {
     return incorrect(base, reasonOf(judged) || labels.unfaithful, judged.score);
+  }
+  if (verdictKind === "reference_gap") {
+    return referenceGap(
+      base,
+      reasonOf(judged) || labels.referenceGap,
+    );
   }
   // 结构化失败类别：只要在既有枚举内就直接采用，不再从文本猜。
   if (judged.errorKind === "not_applicable") {
@@ -136,7 +185,9 @@ function knowledgeVerdict(base, item) {
     return answerVerdictOf(base, golden, {
       notApplicable: "golden_not_applicable",
       faithful: "golden_faithful",
+      incomplete: "golden_incomplete",
       unfaithful: "golden_unfaithful",
+      referenceGap: "golden_reference_gap",
       judgeError: "golden_judge_error",
       inconclusive: "golden_judge_inconclusive",
     });
@@ -147,7 +198,9 @@ function knowledgeVerdict(base, item) {
     return answerVerdictOf(base, faithfulness, {
       notApplicable: "judge_not_applicable",
       faithful: "faithful",
+      incomplete: "incomplete",
       unfaithful: "unfaithful",
+      referenceGap: "reference_gap",
       judgeError: "judge_error",
       inconclusive: "judge_inconclusive",
     });
@@ -198,7 +251,9 @@ function attemptsOf(item) {
     judgeAttempts: attempts.map((attempt, index) => ({
       attemptIndex: index,
       outcome:
-        attempt?.faithful === true || attempt?.faithful === false
+        verdictOf(attempt) !== null ||
+        attempt?.faithful === true ||
+        attempt?.faithful === false
           ? "success"
           : attempt?.errorKind === "output_format"
             ? "parse_failed"
@@ -211,6 +266,15 @@ function attemptsOf(item) {
       ...(typeof attempt?.rawTruncated === "boolean"
         ? { rawTruncated: attempt.rawTruncated }
         : {}),
+      ...(Array.isArray(attempt?.missingFactIds)
+        ? { missingFactIds: attempt.missingFactIds }
+        : {}),
+      ...(Array.isArray(attempt?.gapFactIds)
+        ? { gapFactIds: attempt.gapFactIds }
+        : {}),
+      ...(Array.isArray(attempt?.omittedSupportingFactIds)
+        ? { omittedSupportingFactIds: attempt.omittedSupportingFactIds }
+        : {}),
       ...(judge?.judgeSpecVersion
         ? { judgeVersion: judge.judgeSpecVersion }
         : {}),
@@ -221,10 +285,47 @@ function attemptsOf(item) {
   };
 }
 
+const RETRIEVAL_EVIDENCE_KINDS = new Set(["knowledge", "negative", "multi"]);
+const MAX_RETRIEVAL_EVIDENCE_CHUNKS = 10;
+
+/**
+ * 把本轮的检索现场压成检索证据随结果上送：
+ * 知识质量页据此统计检索命中（前 3 条来源）与引用正确（引用来源），
+ * 没有证据的用例不进分母。只存归因元数据，不存正文。
+ */
+export function retrievalEvidenceOf(item) {
+  if (!RETRIEVAL_EVIDENCE_KINDS.has(item?.kind)) return null;
+  const last = lastRound(item);
+  if (!last?.reply) return null;
+  const sources = Array.isArray(last.reply.sources) ? last.reply.sources : [];
+  const ragSourceCount = Number(item?.judge?.grounding?.ragSourceCount);
+  const hitCount =
+    Number.isFinite(ragSourceCount) && ragSourceCount > 0
+      ? Math.max(ragSourceCount, sources.length)
+      : sources.length;
+  return {
+    attempted: true,
+    skipReason: null,
+    timedOut: false,
+    hitCount,
+    chunks: sources.slice(0, MAX_RETRIEVAL_EVIDENCE_CHUNKS).map((source) => {
+      const score = Number(source?.score);
+      return {
+        chunkId: String(source?.chunkId ?? ""),
+        documentId: String(source?.documentId ?? source?.docId ?? ""),
+        title: String(source?.title ?? ""),
+        domain: String(source?.domain ?? ""),
+        score: Number.isFinite(score) ? Number(score.toFixed(4)) : 0,
+      };
+    }),
+  };
+}
+
 export function toExternalResult(item) {
   const last = lastRound(item);
   const grounding =
     item?.judge?.grounding?.kind ?? item?.grounding?.kind ?? "unknown";
+  const retrievalEvidence = retrievalEvidenceOf(item);
   const base = {
     caseId: item.id,
     grounding,
@@ -234,6 +335,7 @@ export function toExternalResult(item) {
       ? { latencyMs: Math.max(0, Math.round(last.latencyMs)) }
       : {}),
     ...agreementOf(item),
+    ...(retrievalEvidence ? { retrievalEvidence } : {}),
   };
 
   if (item.status === "skipped") {
@@ -273,13 +375,18 @@ export function summarizeExternalResults(
   results,
   { scope = "full", selectedCaseCount = null } = {},
 ) {
-  const counts = { correct: 0, incorrect: 0, judge_error: 0 };
+  const counts = Object.fromEntries(
+    EXTERNAL_ANSWER_VERDICTS.map((verdict) => [verdict, 0]),
+  );
   let attempted = 0;
   let failures = 0;
   const kinds = new Map();
   for (const item of results ?? []) {
-    counts[item.answerVerdict] += 1;
-    if (item.answerVerdict !== "judge_error") {
+    const answerVerdict =
+      normalizeExternalAnswerVerdict(item.answerVerdict) ?? item.answerVerdict;
+    if (answerVerdict in counts) counts[answerVerdict] += 1;
+    if (answerVerdict === "missing_reference") continue;
+    if (!isJudgeErrorVerdict(answerVerdict)) {
       attempted += 1;
       continue;
     }
@@ -289,7 +396,9 @@ export function summarizeExternalResults(
     failures += 1;
     kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
   }
-  const judged = counts.correct + counts.incorrect;
+  const judged = counts.correct + counts.incomplete + counts.incorrect;
+  const completenessBase = counts.correct + counts.incomplete;
+  const referenceGapBase = judged + counts.reference_gap;
   const total = results?.length ?? 0;
   // 判官稳定性：全票一致用例 / 有 ≥2 次成功判定的用例。
   const agreementRows = (results ?? []).filter(
@@ -305,7 +414,17 @@ export function summarizeExternalResults(
   return {
     total,
     correct: counts.correct,
+    incomplete: counts.incomplete,
     incorrect: counts.incorrect,
+    referenceGap: counts.reference_gap,
+    kbGapCount: counts.reference_gap,
+    missingReference: counts.missing_reference,
+    answerCompleteness:
+      completenessBase > 0 ? round4(counts.correct / completenessBase) : null,
+    groundedCorrectRate:
+      judged > 0 ? round4(counts.correct / judged) : null,
+    referenceGapRate:
+      referenceGapBase > 0 ? round4(counts.reference_gap / referenceGapBase) : null,
     judgeError: counts.judge_error,
     accuracy: judged > 0 ? round4(counts.correct / judged) : null,
     // 覆盖率只看「有没有得到布尔判定」：分母是本次入库条数（含跳过与不适用），
@@ -334,7 +453,14 @@ export function compareSummaryWithRecord(local, record) {
   const fields = [
     "total",
     "correct",
+    "incomplete",
     "incorrect",
+    "referenceGap",
+    "kbGapCount",
+    "missingReference",
+    "answerCompleteness",
+    "groundedCorrectRate",
+    "referenceGapRate",
     "judgeError",
     "accuracy",
     "judgedCases",
@@ -438,6 +564,9 @@ export function buildExternalSnapshot(testCases, { fingerprint, goldenParts = []
       question: truncateQuestion(question),
       expectedDocIds: item.expectedDocIds ?? [],
       ...(item.lang ? { lang: item.lang } : {}),
+      ...(Array.isArray(item.requiredFacts) && item.requiredFacts.length > 0
+        ? { requiredFacts: item.requiredFacts }
+        : {}),
     };
   });
   if (typeof fingerprint !== "function") {
@@ -452,8 +581,14 @@ export function buildExternalSnapshot(testCases, { fingerprint, goldenParts = []
       ...testCases.map((item) => {
         const answer =
           typeof item.expectedAnswer === "string" ? item.expectedAnswer : "";
-        return answer.trim().length > 0
-          ? `${item.id}\u0000${answer}`
+        const parts = [];
+        if (answer.trim().length > 0) parts.push(answer);
+        // 必答事实同样改变参照口径：只改 requiredFacts 时两次运行不可比。
+        if (Array.isArray(item.requiredFacts) && item.requiredFacts.length > 0) {
+          parts.push(`requiredFacts:${JSON.stringify(item.requiredFacts)}`);
+        }
+        return parts.length > 0
+          ? `${item.id}\u0000${parts.join("\u0000")}`
           : item.id;
       }),
     ]),

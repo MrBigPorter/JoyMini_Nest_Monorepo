@@ -447,3 +447,102 @@
 
 - **WHEN** 激活后触发对账时 Meili 不可用
 - **THEN** 对账失败被记录，激活结果与文档版本保持不变
+
+### Requirement: 政策类知识文档必须声明治理元数据
+所有内置知识文档（政策、FAQ、操作指南、参考与排障）SHALL 在 YAML frontmatter 中声明 `owner`（非空负责人标识）、`effectiveDate`（YYYY-MM-DD）与 `truthType`（`policy` 或 `faq`）。解析器 MUST 保留并忽略未识别的扩展字段，MUST NOT 因新增字段导致正文解析失败。治理检查 MUST 覆盖知识目录下全部 `.md` 文档；任一缺失或非法元数据 MUST 报告违规。
+
+#### Scenario: 政策文档带治理元数据
+- **WHEN** 读取政策或 FAQ 类知识文档
+- **THEN** frontmatter 含非空 `owner`、合法日期 `effectiveDate` 与 `truthType` 值（`policy` 或 `faq`）
+
+#### Scenario: 全部内置文档覆盖治理元数据
+- **WHEN** 治理检查扫描知识目录下全部 `.md` 文档
+- **THEN** 每篇文档都声明非空 `owner`、合法 `effectiveDate` 与合法 `truthType`，无遗漏
+
+#### Scenario: 缺失或非法元数据被拦截
+- **WHEN** 任意内置文档缺少 `owner`/`effectiveDate`/`truthType`，或日期格式非法、`truthType` 不在允许值内
+- **THEN** 治理检查报告该文档的违规项，测试或检查命令失败
+
+### Requirement: 优惠叠加口径必须由唯一 canonical 文档定义
+优惠叠加政策 SHALL 只在 `coupon-rules` 的 Stacking Rules 章节完整定义。`promotion-rules` 及其他文档 MUST 链接引用该章节，MUST NOT 维护第二套叠加矩阵或使用与执行策略冲突的「多数 / 默认 / 永不」措辞。canonical 中的规则文本 MUST 与可执行策略摘要逐条一致，一致性测试 MUST 从策略模块生成期望而不是写死旧文案。
+
+#### Scenario: canonical 与可执行策略一致
+- **WHEN** 运行知识库一致性测试
+- **THEN** `coupon-rules` 包含策略模块输出的每条规则；`promotion-rules` 包含指向 canonical 章节的链接且不含重复叠加矩阵
+
+#### Scenario: 冲突旧文案被拦截
+- **WHEN** 文档中出现「Most coupons」「Usually not」「Flash Sale + Coupon ❌ Never」或「unless explicitly stated」等旧口径
+- **THEN** 一致性测试失败并指出冲突文档
+
+### Requirement: 知识文档不得承诺代码未实现的行为
+政策与 FAQ 文档 SHALL 只陈述已由代码、配置或只读接口支持的行为；MUST NOT 承诺不存在的券类型、商品排除、退券/返券、激活步骤、地区限制、固定到账时效或价格保护。具体资格、余额、库存与最终金额 MUST 引导用户查看结算页、结算预览或实时账户信息。
+
+#### Scenario: 禁止未实现承诺
+- **WHEN** 检查 `coupon-rules`、`coupon-faq`、`promotion-rules` 与 `product-faq`
+- **THEN** 不包含未实现承诺或旧冲突表述，且涉及实时资格与金额的说明指向结算页或结算预览
+
+### Requirement: 知识库治理漂移检查必须可执行并拦截违规
+系统 SHALL 提供确定性的知识库治理漂移检查（可在单元测试与 CI 中运行），扫描知识目录下全部内置 `.md` 文档并报告违规。检查 MUST 至少覆盖：治理元数据缺失或非法、`docId + locale` 业务键重复、新增写死货币金额或百分比费率、回流未接地旧口径（如 `KYC Level`、`24/7`）、在 canonical 文档之外重复关键规则矩阵。已知未清理的历史文档 MUST 只能通过显式豁免登记（文件路径 + 规则 + 原因）跳过对应规则，MUST NOT 通过通配范围或隐式忽略绕过；未登记的新文件 MUST 默认受检且违规 MUST 导致检查失败。
+
+#### Scenario: 元数据缺失的示例文档失败
+- **WHEN** 治理检查收到一篇缺少 `owner`/`effectiveDate`/`truthType` 的示例文档
+- **THEN** 检查返回元数据违规并使校验失败
+
+#### Scenario: 写死动态数值被拦截
+- **WHEN** 未被显式豁免的文档出现货币金额或百分比费率
+- **THEN** 治理检查报告硬编码动态值违规
+
+#### Scenario: 旧未接地口径回流被拦截
+- **WHEN** 未被显式豁免的文档重新出现 `KYC Level` 或 `24/7` 等旧未接地表述
+- **THEN** 治理检查报告旧口径违规
+
+#### Scenario: 重复 canonical 规则被拦截
+- **WHEN** 非 canonical 文档重复维护优惠叠加矩阵或平台处罚阶梯等 canonical 规则
+- **THEN** 治理检查报告主题重复违规
+
+#### Scenario: 历史豁免必须显式且可审计
+- **WHEN** 某历史文档因尚未清理而豁免某项检查
+- **THEN** 豁免登记包含文件路径、规则名与非空原因；登记项必须指向真实存在的内置文档，且未登记与已登记文档的其他违规仍会被拦截
+
+### Requirement: 知识文档必须生成结构化事实集
+
+知识文档每个激活版本 SHALL 生成结构化事实集，事实包含标识、适用条件/范围、结论或数值；事实集 MUST 随文档版本不可变，版本回滚 MUST 切换到对应版本的事实集。抽取失败 MUST NOT 激活不完整的事实集；同一版本重复或并发入库 MUST 幂等，不产生重复事实集。
+
+#### Scenario: 文档版本生成事实集
+
+- **WHEN** 知识文档版本完成解析并激活
+- **THEN** 该版本存在结构化事实集，其中每条事实包含适用条件/范围与结论或数值
+
+#### Scenario: 事实抽取失败
+
+- **WHEN** 某文档版本的事实抽取失败或只产出部分事实
+- **THEN** 该版本 MUST NOT 以不完整事实集对外生效，且失败原因可观察
+
+#### Scenario: 版本回滚切换事实集
+
+- **WHEN** 文档激活版本回滚到旧版本
+- **THEN** 运行时读取到的事实集与新激活版本一致，旧版本事实集保持不变
+
+#### Scenario: 并发或重复入库
+
+- **WHEN** 同一文档版本被并发或重复处理
+- **THEN** 只存在一份事实集，MUST NOT 产生重复事实或重复记录
+
+### Requirement: 结构化事实必须可追溯且标识稳定
+
+每条结构化事实 SHALL 追溯到来源 chunk 与文档版本，事实标识在同一文档版本内 MUST 稳定且唯一；重新生成同一版本事实集 MUST 得到相同标识映射，MUST NOT 因执行顺序或实例不同而变化。事实标识一旦发布 MUST NOT 被其他内容复用。
+
+#### Scenario: 事实追溯到来源 chunk
+
+- **WHEN** 查看任一结构化事实
+- **THEN** 可定位到其来源文档版本与 chunk 标识
+
+#### Scenario: 重复生成标识稳定
+
+- **WHEN** 同一文档版本在相同内容上重复生成事实集
+- **THEN** 每条事实的标识保持一致，MUST NOT 漂移或重复
+
+#### Scenario: 版本间不复用标识
+
+- **WHEN** 文档发布新版本并生成新的结构化事实
+- **THEN** 新事实标识 MUST NOT 与旧版本中不同内容的事实标识冲突或复用

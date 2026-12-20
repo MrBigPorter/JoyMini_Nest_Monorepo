@@ -36,7 +36,7 @@
 
 ### Requirement: 检索结果必须按来源层可观测
 
-系统 SHALL 在检索报告中记录每个候选来自哪一层（向量 / 全文）及其在该层的排名，并记录是否执行重排、重排是否超时、候选按文档归并后的分组数；报告 MUST 记录本次检索模式（`specific` / `broad`），broad 模式下 MUST 记录每篇结果文档的 `includedSections` 与 `omittedSections`；MUST NOT 只给出合并后的最终列表。
+系统 SHALL 在检索报告中记录每个候选来自哪一层（向量 / 全文）及其在该层的排名，并记录是否执行重排、重排是否超时、候选按文档归并后的分组数；报告 MUST 记录本次检索模式（`specific` / `broad`），broad 模式下 MUST 记录每篇结果文档的 `includedSections` 与 `omittedSections`；检索 debug 与 trace 的 `retrieval` stage MUST 记录本次最终入选的 `selection`（`topK`、门卫后候选数、保底入选文档的 docId / 命中词项 / 来源、`dropped`）；MUST NOT 只给出合并后的最终列表。
 
 #### Scenario: 定位命中来源
 
@@ -67,6 +67,11 @@
 
 - **WHEN** broad 模式因索引、摘要或依赖不可用而退回 specific
 - **THEN** 报告记录实际检索模式与降级原因
+
+#### Scenario: 最终入选原因可见
+
+- **WHEN** 某文档在 topK 之外通过关键词/标题保底入选
+- **THEN** `selection.guaranteed` 记录该文档的 docId、命中词项与来源（keyword / title），并记录门卫后候选数与未入选数
 
 ### Requirement: 英文检索行为不得退化
 
@@ -147,7 +152,7 @@
 
 ### Requirement: 中文问句必须能命中英文知识库
 
-系统 SHALL 在检索前把含非英文标记（中文或菲语）的问句改写为知识库主要语言（英文）的短查询，改写 MUST 保留原问句的意图、对象、疑问词、数字与专有名词；改写超时 MUST 默认 1.2 秒；改写不可用时 MUST 退回只用原问句检索，MUST NOT 因改写失败中止整轮回答。检索 MUST 同时用原问句与改写问句召回候选。重排时系统 SHALL 先评估原问句：原问句重排成功、最高分达到语义可信线，且问句不是拉丁字母书写的非英文问句时，MUST 采用原问句分数与排序；否则（原问句低于可信线、重排失败/超时，或问句为拉丁字母非英文）SHALL 对原问句与每个改写问句重排，同一分块 MUST 取各问句中的最高分后统一排序。相关性门卫 MUST 使用上述择优后的分数与原问句词项锚点判定；纯英文问句 MUST NOT 触发改写或使用改写变体。
+系统 SHALL 在检索前把含非英文标记（中文或菲语）的问句改写为知识库主要语言（英文）的短查询，改写 MUST 保留原问句的意图、对象、疑问词、数字与专有名词；改写超时 MUST 默认 1.2 秒；改写不可用时 MUST 退回只用原问句检索，MUST NOT 因改写失败中止整轮回答。检索 MUST 同时用原问句与改写问句召回候选。重排时系统 SHALL 先评估原问句：原问句重排成功、最高分达到语义可信线，且问句不是拉丁字母书写的非英文问句时，MUST 采用原问句分数与排序；否则（原问句低于可信线、重排失败/超时，或问句为拉丁字母非英文）SHALL 对原问句与每个改写问句重排。融合各问句分数时，同一分块 MUST 以原问句分为基准：仅当原问句未返回该分块、原分不可用/非正，或变体分不低于原分的 1.2 倍时，才 SHALL 采用各变体中的最高分并标记来源为变体；否则 MUST 保留原问句分与排序，微弱变体优势 MUST NOT 改写原问句已排定的中段顺序。相关性门卫 MUST 使用上述融合后的分数与原问句词项锚点判定；纯英文问句 MUST NOT 触发改写或使用改写变体。
 
 #### Scenario: 中文问英文文档
 
@@ -174,15 +179,25 @@
 - **WHEN** 非拉丁非英文问句的原问句重排最高分达到语义可信线
 - **THEN** 系统只采用原问句重排分数与排序，不调用改写变体重排，避免变体高分把无关文档排到前面
 
-#### Scenario: 原问句低分时改写变体择优
+#### Scenario: 原问句低分时改写变体须达到提升门槛
 
 - **WHEN** 原问句重排失败、低于可信线，或原问句重排最高分低于门卫要求
-- **THEN** 系统同时重排原问句与改写问句，同一分块取各问句最高分后排序，并按择优分数通过相关性门卫
+- **THEN** 系统同时重排原问句与改写问句；分块的变体分只有达到原分 1.2 倍（或原分不可用/非正）才改写该分块分数与排序，否则保留原分，并按融合分数通过相关性门卫
 
-#### Scenario: 拉丁字母非英文问句始终择优
+#### Scenario: 变体微弱优势不改写原问句中段排序（r16）
+
+- **WHEN** 原问句重排将正确文档排在第 3，变体分仅为另一分块原分的约 1.1 倍且会跨过第 3 名边界
+- **THEN** 系统保留原问句分数与排序，第 3 名文档不被挤出 topK，且该分块来源仍记为原问句
+
+#### Scenario: 变体优势达到门槛时提升来源
+
+- **WHEN** 变体分不低于某分块原问句分的 1.2 倍，或原问句未返回该分块
+- **THEN** 系统采用变体最高分并标记该分块来源为变体，按融合分数排序
+
+#### Scenario: 拉丁字母非英文问句始终参与变体融合
 
 - **WHEN** 用户以他加禄语或 Taglish 等拉丁字母非英文问句提问，且存在英文改写变体
-- **THEN** 系统即使原问句重排分达到可信线，仍重排改写变体并逐分块取最高分，避免不可靠的原问句分数压制正确文档
+- **THEN** 系统即使原问句重排分达到可信线，仍重排改写变体并按同一 1.2 倍门槛提升分块，避免不可靠的原问句分数压制正确文档，同时微弱变体优势不改写排序
 
 ### Requirement: 检索跳过必须可观测
 
@@ -253,7 +268,7 @@
 
 ### Requirement: 检索候选必须按文档归并后截断
 
-重排后系统 SHALL 按文档分组，组内按章节顺序排列；组内被选中的分块覆盖所在章节不少于 60% token 时 SHALL 取章节全文，否则 SHALL 按字符区间拼接并显式标记缺口；组分数 MUST 取组内最高分；系统 MUST 按组分数截断到 topK 个文档，MUST NOT 让同一文档占据多个结果位。对已入选文档，系统 SHALL 在单文档补充上限与该文档内容预算内，纳入同文档中与问题相关但未被召回的章节；补充与省略 MUST 在检索调试信息中可观察；无相关未命中章节、章节摘要缺失或章节读取失败时 MUST 保持仅还原命中章节的行为，MUST NOT 报错、MUST NOT 丢文档、MUST NOT 切断章节或表格。
+重排后系统 SHALL 按文档分组，组内按章节顺序排列；组内被选中的分块覆盖所在章节不少于 60% token 时 SHALL 取章节全文，否则 SHALL 按字符区间拼接并显式标记缺口；组分数 MUST 取组内最高分；系统 SHALL 先按组分数取前 `topK` 个文档作为保底，当 rerank 成功、门卫接受且 `retrieval.lexicalGuarantee.enabled` 未关闭时，SHALL 从门卫后未入选文档中按原问句与改写变体词项匹配文档 `title` / `keywords`，按词项在候选池中的区分度加权（泛词权重低于罕见词）且关键词命中优先于标题命中排序，最多补入 `retrieval.lexicalGuarantee.maxExtra`（默认 1，范围 0–2）篇文档；词面保底未占满名额且紧随第 `topK` 名的未入选文档组分数不低于第 `topK` 名分数的 90% 时，SHALL 按候选顺序补入近似同分文档并记录 `selection.nearTie`（含 `docId`、`score`、`boundaryScore`）；近似同分保底 MUST 与词面保底共享同一开关、`maxExtra` 名额与 `topK + maxExtra` 总条数上限，且词面保底优先；门卫整体拒绝、无候选或 rerank 不可用时 MUST NOT 产生保底结果；最终结果 MUST 受现有上下文 token 预算约束，MUST NOT 让同一文档占据多个结果位。对已入选文档，系统 SHALL 在章节开启（`retrieval.sectionExpansion.enabled` 未关闭）时纳入同文档中与问题相关但未被召回的章节：默认（`retrieval.sectionExpansion.semanticEnabled` 未关闭）使用查询向量与当前对外版本章节摘要向量的余弦相似度选择未命中章节，相似度不低于 `retrieval.sectionExpansion.semanticThreshold`（默认 0.45）且单节估算不超过 `retrieval.sectionExpansion.semanticSectionMaxTokens`（默认 700）的章节按相似度降序、按文档顺序贪心装入，单文档装配后不超过 `retrieval.sectionExpansion.semanticDocMaxTokens`（默认 2000），整轮新增补充章节合计不超过 `retrieval.sectionExpansion.semanticTotalMaxTokens`（默认 2500，原文档内容不计入该上限、仍受上下文装配预算约束），超限章节 MUST 整节省略并记录 `omitted`，输出章节 MUST 按 `sectionIndex` 排序；语义扩选成功时 MUST NOT 再混入词面扩展噪声，且扩选结果 MUST 标记为已装配并携带章节单元，在上下文装配层与其他结果共用统一预算、按章节整节装入或省略，MUST NOT 被静默截断。语义扩选关闭、查询向量不可用、相似度查询失败或目标文档没有摘要向量时 SHALL 回退到词面章节扩展：使用原问句与改写变体分词之后的并集，对英文词项做轻量词形归一，并同时检查章节标题、标题路径、摘要与正文，标题/路径/摘要命中的权重 MUST 高于正文命中；章节区分 MUST NOT 依赖 `headingPath` 首段的文档标题，命中只在文档标题中出现的单个主题词、或只命中单个摘要/正文词项时 MUST NOT 触发整节扩展，必须命中非文档标题的章节标题/子路径或至少命中 2 个不同词项。补充与省略 MUST 在检索调试信息中可观察，语义扩选记录 `strategy=semantic`；无相关未命中章节、章节摘要缺失或章节读取失败时 MUST 保持仅还原命中章节的行为，MUST NOT 报错、MUST NOT 丢文档、MUST NOT 切断章节或表格。
 
 #### Scenario: 同文档多段合并
 
@@ -270,10 +285,59 @@
 - **WHEN** 两个文档共命中 5 个分块且 topK 为 3
 - **THEN** 返回 2 条文档级结果，不出现同一文档的重复结果
 
+#### Scenario: 正确文档排在第 k+1 名但关键词命中
+
+- **WHEN** `shipping-policy` 在候选池中但 rerank 排名在 `topK` 之外，文档 `keywords` 含查询词项（如 `发货`）
+- **THEN** 该文档通过关键词保底入选，并在 `selection.guaranteed` 中记录命中词与来源
+
+#### Scenario: 正确文档排在第 k+1 名且近似同分
+- **WHEN** 候选文档 rerank 排名第 `topK + 1` 名，其组分数不低于第 `topK` 名分数的 90%，且 topK 已有词面锚点
+- **THEN** 该文档通过近似同分保底入选，并在 `selection.nearTie` 中记录 `docId`、`score`、`boundaryScore`
+
+#### Scenario: 门卫拒绝时不保底
+
+- **WHEN** 相关性门卫整体拒绝本轮检索
+- **THEN** 返回空结果，不产生任何保底文档
+
+#### Scenario: 关闭保底回退旧行为
+
+- **WHEN** `retrieval.lexicalGuarantee.enabled` 为 `false`
+- **THEN** 最终入选恢复为纯 `topK` 截断
+
 #### Scenario: 长文档补充未命中章节
 
 - **WHEN** 已入选的长文档只命中 1 个章节，同文档另有与问题相关但未被召回的章节
 - **THEN** 结果在该文档预算内包含这些章节，检索调试信息记录补充与省略的章节清单
+
+#### Scenario: 语义章节扩选按摘要向量补回未命中章节
+
+- **WHEN** 语义扩选开启且当前对外版本的未命中章节摘要向量与查询向量余弦相似度不低于阈值
+- **THEN** 结果按相似度降序、按文档顺序贪心纳入章节，输出按 `sectionIndex` 排序，调试信息记录 `strategy=semantic` 的补充与省略清单，结果携带已装配标记
+
+#### Scenario: 语义章节低于阈值不混入词面噪声
+
+- **WHEN** 未命中章节的查询相似度低于阈值，即使正文含查询词
+- **THEN** 该章节不被追加，且不回退词面扩展补入噪声章节
+
+#### Scenario: 语义章节扩选关闭或不可用时回退词面扩展
+
+- **WHEN** `retrieval.sectionExpansion.semanticEnabled` 为 `false`，或查询向量不可用、相似度查询失败、目标文档没有摘要向量
+- **THEN** 回退到词面章节扩展，结果与关闭语义扩选前的行为一致
+
+#### Scenario: 语义扩选超预算整节省略
+
+- **WHEN** 语义候选章节超过单节上限、单文档上限或整轮总预算
+- **THEN** 放不下的章节整体省略并记录，不切断章节或表格
+
+#### Scenario: 变体与词形归一回补章节
+
+- **WHEN** 问句含 `When will this order be shipped?` 或 `Can it be delivered to Cebu? About how many days?`
+- **THEN** `Shipping Timeline` 等未命中的相关章节可被章节扩展补入，标题/路径/摘要命中优先于正文命中
+
+#### Scenario: 文档主题词或单个泛化词不触发扩展
+
+- **WHEN** 查询词只命中文档标题重复词（如 `Withdrawal`），或只在某个无关章节摘要中命中 1 个泛化词（如 `准备`）
+- **THEN** 该章节不被整节追加，`sectionExpansion` 不记录噪声章节
 
 #### Scenario: 补充超预算整节省略
 
@@ -290,14 +354,43 @@
 - **WHEN** 文档全部章节均已命中，或同文档没有相关未命中章节
 - **THEN** 结果不产生额外内容
 
+### Requirement: 检索结果必须暴露实际装配的章节与分块范围
+
+检索结果 SHALL 暴露本轮实际装入结果内容的完整章节 `includedSections` 与组内命中分块 `matchedChunkIds`；分组还原时仅当分块覆盖所在章节不少于 60% 而取章节全文时，才将该章节计入 `includedSections`，部分还原章节只通过 `matchedChunkIds` 暴露命中分块；语义或词面扩选整节追加的章节 MUST 并入 `includedSections`，被预算省略的章节 MUST NOT 计入；broad 模式保持既有 `includedSections` / `omittedSections` 语义。
+
+#### Scenario: 分组命中多个完整章节
+
+- **WHEN** 同一文档命中多个章节且每个章节都按全文还原
+- **THEN** 结果同时携带组内全部命中 `matchedChunkIds` 与全部完整章节 `includedSections`
+
+#### Scenario: 部分还原章节不冒充整节
+
+- **WHEN** 命中的分块覆盖所在章节不足 60% 而按字符区间拼接
+- **THEN** 该章节不加入 `includedSections`，命中分块仍全部出现在 `matchedChunkIds`
+
+#### Scenario: 语义扩选追加章节可观察
+
+- **WHEN** 语义章节扩选将未命中章节整节追加到结果内容
+- **THEN** 该章节必须出现在结果的 `includedSections` 中，且因预算被省略的章节不得出现
+
+#### Scenario: 上下文预算截断后不伪造交付
+
+- **WHEN** 结果在上下文装配阶段被截断或无法确定其内容完整进入提示词
+- **THEN** 该结果 MUST NOT 作为完整交付范围提供给必答事实计划
+
 ### Requirement: 检索重排必须覆盖完整候选池且可超时回退
 
-向量层与全文层 MUST 各取 30–40 条候选（`max(topK*8, 30)` 夹取区间内），去重后对完整候选池执行重排；重排输入 MUST 包含标题、章节路径与正文；重排超时 MUST 默认 1800 毫秒，超时后 MUST 按 RRF 排序继续，并在报告中记录输入条数与超时标记；MUST NOT 只重排 topK 条候选，MUST NOT 因超时返回空结果。
+向量层与全文层 MUST 各取 30–40 条候选（`max(topK*8, 30)` 夹取区间内），去重后对完整候选池执行重排；重排输入 MUST 包含标题、章节路径、文档关键词与正文，关键词为空时不增加空行；重排超时 MUST 默认 1800 毫秒，超时后 MUST 按 RRF 排序继续，并在报告中记录输入条数与超时标记；MUST NOT 只重排 topK 条候选，MUST NOT 因超时返回空结果。
 
 #### Scenario: 候选池大于 topK
 
 - **WHEN** topK 为 3 且两层可用候选超过 30 条
 - **THEN** 重排输入包含不少于 30 条去重后的候选
+
+#### Scenario: 关键词参与重排
+
+- **WHEN** 文档关键词含 `shipping` / `发货`，`.rerank` 对候选文档打分
+- **THEN** 送入 reranker 的文档文本包含这些关键词
 
 #### Scenario: 重排超时回退
 
@@ -311,7 +404,7 @@
 
 ### Requirement: RAG 结果装配必须按内容预算且不得切半张表
 
-系统 SHALL 为每条结果先扣除固定展示开销，再按 `min(内容 token, 公平份额)` 分配内容预算；该公平份额规则 MUST 作用于 specific 路径。broad 路径 MUST 按每篇文档的独立预算装配整节内容，超预算的章节主体整节省略并记录，MUST NOT 切分章节或表格；截断 MUST 优先落在章节边界，其次落在表格行边界；MUST NOT 静默截断而不标记，MUST NOT 按结果条数均分把长文档截成固定等分。
+系统 SHALL 为每条结果先扣除固定展示开销；仅含普通分块的 specific 路径 SHALL 按 `min(内容 token, 公平份额)` 分配内容预算。broad 路径 MUST 按每篇文档的独立预算装配整节内容，超预算的章节主体整节省略并记录，MUST NOT 切分章节或表格。当本轮存在已装配文档（文档归并结果、broad 文档或章节扩选结果，携带章节单元 `contentSections`）时，上下文装配 SHALL 对所有结果（含普通分块）共用同一份剩余预算统一分配：主命中优先完整保留，其余结果按内容 token 从小到大完整装入；已装配文档装不下整篇时 SHALL 按章节单元整节贪心装入，放不下的章节整节省略并在正文追加 `[omitted: ...]` 标记，MUST NOT 切分章节或表格、MUST NOT 按结果条数均分、MUST NOT 因 `preassembled` 或 `resultKind=document` 标记而无条件直通绕过预算。仅当首个章节单元也无法放入时才 SHALL 按句/表格行边界兜底截断并显式标记 `…[truncated]`；截断 MUST NOT 静默发生。`deliveredHits` MUST 只反映实际完整交付的内容：整篇完整保留时保留原命中范围；按章节部分交付时 MUST 仅报告已交付章节对应的 `includedSections` 与分块 id，被省略章节 MUST NOT 计入；兜底截断或被整体省略的结果 MUST NOT 报告为已交付。
 
 #### Scenario: 单篇长文档
 
@@ -332,6 +425,26 @@
 
 - **WHEN** broad 模式下选中的文档章节总和超过文档预算
 - **THEN** 系统按 aspect 优先级整节保留或整节省略，并在 omitted 中列出未包含章节，不输出被截断的半个章节
+
+#### Scenario: 已装配文档与普通片段统一预算
+
+- **WHEN** 同轮检索结果包含归并文档、语义扩选结果或 broad 文档，以及普通分块片段
+- **THEN** 所有结果按统一剩余预算分配，主命中优先完整保留，其余按长度从小到大装入；已装配文档装不下时按章节整节装入或省略，不因 `preassembled`/`resultKind=document` 标记直通，也不被静默字符截断
+
+#### Scenario: 按章节部分交付只报告已交付范围
+
+- **WHEN** 已装配文档只装入部分章节，其余章节被省略
+- **THEN** 正文仅包含已装入章节并附 `[omitted: ...]` 标记，`deliveredHits` 只列出已交付章节的 `includedSections` 与分块 id，被省略章节不出现在正文也不计入交付命中
+
+#### Scenario: 章节整节都放不下时兜底截断并清空交付
+
+- **WHEN** 已装配文档连首个章节单元都超出剩余预算
+- **THEN** 系统按句/表格行边界截断首节正文并标记 `…[truncated]`，该结果 MUST NOT 出现在 `deliveredHits` 中
+
+#### Scenario: 归并文档不因缺失标记而区别对待
+
+- **WHEN** 文档归并结果未带 `preassembled=true`，但携带章节单元
+- **THEN** 上下文装配层同样按统一预算与章节单元整节装入/省略，不把它当成普通分块按公平份额截断
 
 ### Requirement: 索引设置必须幂等收敛
 

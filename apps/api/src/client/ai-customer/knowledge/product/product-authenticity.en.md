@@ -6,6 +6,9 @@ keywords: [authenticity, genuine, original, authentic, fake, counterfeit, real,æ
 locale: en
 contentType: policy
 priority: P1
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 ---
 
 # Product Authenticity

@@ -2,70 +2,70 @@
 title: Order Troubleshooting
 domain: order
 docId: order-troubleshooting
-keywords: [problem, issue, troubleshooting, order problem, not working, failed, error,问题, 故障]
+keywords: [problem, issue, troubleshooting, order problem, not working, failed, error, refund problem,问题, 故障]
 locale: en
 contentType: troubleshooting
 priority: P0
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: faq
 ---
 
 # Order Troubleshooting
 
-## Payment Failed
+## Payment Failed or Order Still Shows Pending
 
-**Possible causes**:
-- Insufficient balance in GCash / PayMaya / wallet
-- Bank declined the transaction
-- Daily transaction limit reached
-- Network timeout
+Possible causes include insufficient balance, a payment provider or bank declining the transaction, a payment session timing out, or a network problem.
 
-**Solutions**:
-1. Check your balance and try again.
-2. Use a different payment method.
-3. Wait 5 minutes and retry.
-4. If the amount was deducted but order shows unpaid, contact support with your payment reference number.
+1. Check your balance and payment method, then try the payment again if the order is still awaiting payment.
+2. Check **My Orders** for the latest order status and payment status.
+3. If money was deducted but the order still shows unpaid, do not keep retrying. Contact support with your order number and payment reference or receipt screenshot.
 
-## Cannot Cancel Order
+See [Order Management](order-management.en.md) for order and payment status meanings.
 
-**Possible causes**:
-- Order is already shipped
-- Order is in "Processing" state
+## Cannot Cancel an Order
 
-**Solutions**:
-1. If shipped: Request a **return** instead via My Orders → Request Return.
-2. If processing: Contact support to request cancellation.
-3. For group buying orders: Cancellation only possible before group is formed.
+The App does not have a self-service cancel action. Contact support with your order number and explain that you want to cancel. Support will check the order's current status and tell you whether cancellation is possible.
 
-## Order Not Updating
+For group orders, if the group fails or expires, the system cancels and refunds paid unrefunded orders automatically.
 
-**Possible causes**:
-- Courier hasn't scanned the package yet
-- Weekend/holiday delay
-- Technical delay in tracking system
+## Order Status or Delivery Details Not Updating
 
-**Solutions**:
-1. Wait **24 hours** — most tracking updates appear within a day.
-2. Contact the courier directly with your tracking number.
-3. If no update for **5 days**, contact JoyMini support.
+1. Check **My Orders** for the latest order status and refund status.
+2. Order status changes as payment, group formation, and fulfillment are processed; updates may not appear instantly.
+3. If the status still looks wrong, contact support with your order number. The order query tools do not return tracking fields, so App details or support are the right places to check delivery information.
+
+## Refund Status Questions
+
+Check the refund status in your order details:
+
+- **No refund**: no refund request has been submitted.
+- **Refunding**: a request was submitted and is waiting for review. Review time varies; there is no fixed review window.
+- **Refunded**: the request was approved and the order is marked refunded.
+- **Refund failed**: the request was rejected and the rejection reason is recorded. The order status stays Paid. Contact support with your order number if you need help understanding the reason.
+
+You can apply for a refund only when the order belongs to you, payment status is Paid, order status is Paid, and refund status is No refund. See [Refund Policy](refund-policy.en.md).
 
 ## Wrong Amount Charged
 
-1. Check the **Order Details** page for the price breakdown.
-2. Verify if any **coupon** or **discount** was applied.
-3. Check for **shipping fees** (may vary by location).
-4. If still incorrect: Contact support with screenshots of the order page and payment receipt.
+1. Check the order detail page for the recorded amounts: original amount, discount, coupon, coin deduction, and final amount.
+2. Check your wallet or payment transaction record for the matching charge.
+3. If the amounts still look wrong, contact support with your order number and screenshots of the order detail and payment record.
 
-## Item Damaged on Delivery
+## Item Damaged, Missing, or Wrong
 
-1. **Do not** accept the package — refuse delivery with the courier.
-2. If already accepted: Take **photos** of the damage within **24 hours**.
-3. Go to My Orders → Request Return → select "Damaged item".
-4. Upload the photos and submit.
-5. We will process a **full refund** including shipping within **48 hours**.
+1. Keep the item and packaging.
+2. Take clear photos of the item, packaging, and shipping label if available.
+3. Contact support with your order number and photos. Support will advise on the next steps.
 
-## Multiple Charges
+There is no self-service return-shipping process in the App. See [Return Shipping FAQ](return-shipping-faq.en.md).
 
-If you were charged more than once for the same order:
+## Charged More Than Once
 
-1. Check your transaction history in GCash/Bank app.
-2. Some charges are **temporary holds** that will be released within **3-5 business days**.
-3. If charges persist after 5 days: Contact support with screenshots of all charges.
+1. Check your wallet or payment transaction history for the order.
+2. A pending charge may come from your payment provider while a transaction is being confirmed; check the order and transaction status in the App.
+3. If the duplicate charge remains, contact support with your order number and screenshots of each charge.
+
+## Still Need Help?
+
+Contact support with your order number and a description of the issue. See [Contact Support](../common/contact-support.en.md).

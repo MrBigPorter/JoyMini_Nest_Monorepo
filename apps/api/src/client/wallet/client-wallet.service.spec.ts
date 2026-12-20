@@ -1,4 +1,5 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import {
@@ -207,5 +208,200 @@ describe('ClientWalletService · 提现渠道类型', () => {
     await expect(
       service.applyWithdrawVerified('u1', baseDto()),
     ).rejects.toThrow('Not a withdrawal channel');
+  });
+});
+
+describe('ClientWalletService · 单笔在途提现', () => {
+  function makeWithdrawService(
+    options: {
+      orders?: Array<{ withdrawId: string; withdrawStatus: number }>;
+      transactionError?: unknown;
+      freezeError?: unknown;
+    } = {},
+  ) {
+    const calls: string[] = [];
+    const orders = options.orders ?? [];
+    const findFirst = jest.fn(async (args: any) => {
+      calls.push('findFirst');
+      const statuses: number[] = args.where.withdrawStatus.in;
+      return (
+        orders.find((order) => statuses.includes(order.withdrawStatus)) ?? null
+      );
+    });
+    const create = jest.fn(async () => {
+      calls.push('create');
+      return { withdrawId: 'w-new' } as any;
+    });
+    const queryRawUnsafe = jest.fn(async () => {
+      calls.push('lock');
+      return [{ pg_advisory_xact_lock: '' }];
+    });
+    const tx = {
+      $queryRawUnsafe: queryRawUnsafe,
+      withdrawOrder: { findFirst, create },
+    };
+    const prisma = {
+      kycRecord: { findFirst: jest.fn(async () => ({ kycStatus: 4 })) },
+      paymentChannel: {
+        findUnique: jest.fn(async () => ({
+          id: 2,
+          type: 2,
+          status: 1,
+          code: 'PH_GCASH',
+          name: 'GCash',
+          minAmount: null,
+          maxAmount: null,
+          feeRate: new Prisma.Decimal(0),
+          feeFixed: new Prisma.Decimal(0),
+        })),
+      },
+      $transaction: jest.fn(
+        async (fn: (ctx: typeof tx) => Promise<unknown>) => {
+          if (options.transactionError) throw options.transactionError;
+          return fn(tx);
+        },
+      ),
+    };
+    const freezeCash = jest.fn(async () => {
+      calls.push('freeze');
+      if (options.freezeError) throw options.freezeError;
+    });
+    const service = new ClientWalletService(
+      {} as any,
+      prisma as any,
+      { freezeCash } as any,
+      {} as any,
+      {} as any,
+    );
+    return {
+      service,
+      prisma,
+      tx,
+      queryRawUnsafe,
+      findFirst,
+      create,
+      freezeCash,
+      calls,
+    };
+  }
+
+  it('已有在途提现：先加锁再查在途，拒绝且不建单不冻结', async () => {
+    const { service, queryRawUnsafe, findFirst, create, freezeCash, calls } =
+      makeWithdrawService({
+        orders: [{ withdrawId: 'w-active', withdrawStatus: 1 }],
+      });
+
+    let error: unknown;
+    try {
+      await service.applyWithdrawVerified('u1', baseDto());
+    } catch (e) {
+      error = e;
+    }
+
+    expect(error).toBeInstanceOf(ConflictException);
+    expect((error as ConflictException).message).toBe(
+      'Active withdrawal request already exists',
+    );
+    expect(queryRawUnsafe).toHaveBeenCalledWith(
+      'SELECT pg_advisory_xact_lock(hashtext($1))::text',
+      'withdraw:u1',
+    );
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { userId: 'u1', withdrawStatus: { in: [1, 2, 3] } },
+      select: { withdrawId: true },
+    });
+    expect(calls).toEqual(['lock', 'findFirst']);
+    expect(create).not.toHaveBeenCalled();
+    expect(freezeCash).not.toHaveBeenCalled();
+  });
+
+  it.each([4, 5, 6])(
+    '在途单为终态 %i 时释放资格并可再次申请',
+    async (status) => {
+      const { service, findFirst, create, freezeCash, calls } =
+        makeWithdrawService({
+          orders: [{ withdrawId: 'w-terminal', withdrawStatus: status }],
+        });
+
+      await expect(
+        service.applyWithdrawVerified('u1', baseDto()),
+      ).resolves.toEqual({ withdrawId: 'w-new' });
+
+      expect(findFirst.mock.calls[0][0].where.withdrawStatus.in).toEqual([
+        1, 2, 3,
+      ]);
+      expect(calls).toEqual(['lock', 'findFirst', 'create', 'freeze']);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(freezeCash).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'u1',
+          related: expect.objectContaining({
+            id: 'w-new',
+            type: expect.anything(),
+          }),
+        }),
+        expect.anything(),
+      );
+    },
+  );
+
+  it('无在途提现：正常建单并冻结', async () => {
+    const { service, create, freezeCash } = makeWithdrawService();
+
+    await expect(
+      service.applyWithdrawVerified('u1', baseDto()),
+    ).resolves.toEqual({ withdrawId: 'w-new' });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(freezeCash).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { target: ['user_id'] },
+    { target: ['withdraw_orders_one_active_per_user_idx'] },
+    { constraint: 'withdraw_orders_one_active_per_user_idx' },
+  ])('在途唯一索引 P2002（%o）翻译为 409 冲突', async (meta) => {
+    const { service } = makeWithdrawService({
+      transactionError: Object.assign(new Error('Unique constraint failed'), {
+        code: 'P2002',
+        meta,
+      }),
+    });
+
+    await expect(
+      service.applyWithdrawVerified('u1', baseDto()),
+    ).rejects.toThrow('Active withdrawal request already exists');
+  });
+
+  it('其他唯一约束 P2002（withdraw_no）原样抛出，不误翻译', async () => {
+    const err = Object.assign(
+      new Error('Unique constraint failed on withdraw_no'),
+      { code: 'P2002', meta: { target: ['withdraw_no'] } },
+    );
+    const { service } = makeWithdrawService({ transactionError: err });
+
+    try {
+      await service.applyWithdrawVerified('u1', baseDto());
+      fail('expected applyWithdrawVerified to reject');
+    } catch (error) {
+      expect(error).toBe(err);
+      expect(error).not.toBeInstanceOf(ConflictException);
+    }
+  });
+
+  it('冻结失败：事务错误向上传播，不被吞掉', async () => {
+    const freezeError = new Error('Insufficient balance');
+    const { service, create, freezeCash } = makeWithdrawService({
+      freezeError,
+    });
+
+    try {
+      await service.applyWithdrawVerified('u1', baseDto());
+      fail('expected applyWithdrawVerified to reject');
+    } catch (error) {
+      expect(error).toBe(freezeError);
+      expect(error).not.toBeInstanceOf(ConflictException);
+    }
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(freezeCash).toHaveBeenCalledTimes(1);
   });
 });

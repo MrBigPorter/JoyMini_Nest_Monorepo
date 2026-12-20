@@ -64,6 +64,7 @@ describe('RagController GET meta/corpus-fingerprint', () => {
     {} as never,
     new CorpusFingerprintService(prisma as never),
     {} as never,
+    {} as never,
   );
 
   it('返回整体指纹、逐文档明细与待激活列表，且不含正文', async () => {
@@ -104,6 +105,7 @@ describe('RagController judge expectedAnswer 透传', () => {
       { judge } as never,
       {} as never,
       {} as never,
+      {} as never,
     );
 
     const result = await controller.judge({
@@ -118,5 +120,144 @@ describe('RagController judge expectedAnswer 透传', () => {
       }),
     );
     expect(result).toEqual({ faithful: true });
+  });
+
+  it('v6 角色证据字段原样透传', async () => {
+    const judge = jest.fn().mockResolvedValue({ faithful: true });
+    const controller = new RagController(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { judge } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    await controller.judge({
+      question: 'q',
+      answer: 'a',
+      expectedAnswer: 'expected',
+      expectedDocIds: ['golden'],
+      citedDocIds: ['cited'],
+      citedChunkIds: ['c1'],
+      repeats: 1,
+    });
+
+    expect(judge).toHaveBeenCalledWith({
+      question: 'q',
+      answer: 'a',
+      sources: undefined,
+      expectedDocIds: ['golden'],
+      citedDocIds: ['cited'],
+      citedChunkIds: ['c1'],
+      expectedAnswer: 'expected',
+      repeats: 1,
+    });
+  });
+
+  it('v8 requiredFacts 与 judgeSpecVersion 原样透传', async () => {
+    const judge = jest.fn().mockResolvedValue({ faithful: null });
+    const controller = new RagController(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { judge } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const requiredFacts = [
+      {
+        factId: 'refund_timing',
+        factText: '退款审核通过后 3–5 个工作日到账',
+        sourceRefs: [{ docKey: 'refund-policy' }],
+      },
+    ];
+
+    await controller.judge({
+      question: '退款多久到账？',
+      answer: '3–5 个工作日。',
+      requiredFacts,
+      judgeSpecVersion: 'v8',
+    });
+
+    expect(judge).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requiredFacts,
+        judgeSpecVersion: 'v8',
+      }),
+    );
+  });
+});
+
+describe('RagController 事实抽取回填', () => {
+  it('仅 SUPER_ADMIN / ADMIN 可触发，先校验文档存在再委托抽取', async () => {
+    const getById = jest.fn().mockResolvedValue({ id: 'doc-1' });
+    const extractForVersion = jest.fn().mockResolvedValue({
+      status: 'ready',
+      factSetId: 'fs-1',
+      reused: false,
+      factCount: 2,
+    });
+    const controller = new RagController(
+      { getById } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { extractForVersion } as never,
+    );
+
+    await expect(controller.extractVersionFacts('doc-1', 2)).resolves.toEqual({
+      status: 'ready',
+      factSetId: 'fs-1',
+      reused: false,
+      factCount: 2,
+    });
+    expect(getById).toHaveBeenCalledWith('doc-1');
+    expect(extractForVersion).toHaveBeenCalledWith('doc-1', 2, {
+      force: false,
+    });
+    expect(
+      Reflect.getMetadata(
+        ROLES_KEY,
+        RagController.prototype.extractVersionFacts,
+      ),
+    ).toEqual([Role.SUPER_ADMIN, Role.ADMIN]);
+  });
+
+  it('force=true 时把强制重抽选项传给服务层', async () => {
+    const getById = jest.fn().mockResolvedValue({ id: 'doc-1' });
+    const extractForVersion = jest.fn().mockResolvedValue({
+      status: 'ready',
+      factSetId: 'fs-1',
+      reused: false,
+      factCount: 30,
+    });
+    const controller = new RagController(
+      { getById } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { extractForVersion } as never,
+    );
+
+    await controller.extractVersionFacts('doc-1', 9, 'true');
+
+    expect(extractForVersion).toHaveBeenCalledWith('doc-1', 9, {
+      force: true,
+    });
   });
 });

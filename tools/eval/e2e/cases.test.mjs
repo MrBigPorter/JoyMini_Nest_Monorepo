@@ -165,6 +165,18 @@ test("pairMultiTurn：预期答案取第二轮（判官只看最后一轮）", (
   assert.equal(pairs[1].expectedAnswer, "答案 d");
 });
 
+test("pairMultiTurn：语言断言取第二轮，不沿用第一轮", () => {
+  const items = [
+    { id: "a", query: "How do I refund?", expectedDocIds: ["doc-a"], expectedAnswer: "A", domain: "common", lang: "en" },
+    { id: "b", query: "退款多久到账？", expectedDocIds: ["doc-a"], expectedAnswer: "B", domain: "common", lang: "zh" },
+    { id: "c", query: "怎么退款？", expectedDocIds: ["doc-a"], expectedAnswer: "C", domain: "common", lang: "zh" },
+    { id: "d", query: "How do I refund?", expectedDocIds: ["doc-a"], expectedAnswer: "D", domain: "common", lang: "en" },
+  ];
+  const pairs = pairMultiTurn(items, { maxPairs: 2 });
+  assert.equal(pairs[0].lang, "zh");
+  assert.equal(pairs[1].lang, "en");
+});
+
 test("pairMultiTurn：确定性配对、两轮都是既有题、不重复使用", () => {
   const positive = Array.from({ length: 40 }, (_, index) => ({
     id: `q${String(index + 1).padStart(2, "0")}`,

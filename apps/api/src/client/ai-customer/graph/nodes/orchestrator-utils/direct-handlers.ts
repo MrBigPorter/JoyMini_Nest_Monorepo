@@ -14,11 +14,34 @@ import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retri
 import type { RetrievedChunk } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import type { QueryRewriteService } from '@api/client/ai-customer/knowledge/query-rewrite.service';
 import {
-  RAG_PROMPT,
-  RAG_FALLBACK_PROMPT,
-} from '@api/client/ai-customer/graph/agents/prompts/rag-prompt';
-import { GENERAL_CHAT_PROMPT } from '@api/client/ai-customer/graph/agents/prompts/general-chat-prompt';
+  estimateAnswerPlanTokens,
+  splitAnswerPlanFactsByTokenBudget,
+} from '@api/client/ai-customer/knowledge/answer-plan.service';
+import type {
+  AnswerPlan,
+  AnswerPlanRelevanceFilter,
+  AnswerPlanRetrievalHit,
+  AnswerPlanService,
+} from '@api/client/ai-customer/knowledge/answer-plan.service';
 import {
+  buildAnswerPlanTurnMetadata,
+  COVERAGE_CHECKER_VERSION,
+  CoverageGateService,
+} from '@api/client/ai-customer/knowledge/coverage-gate.service';
+import type {
+  AnswerPlanTurnMetadata,
+  CoverageGateOutcome,
+} from '@api/client/ai-customer/knowledge/coverage-gate.service';
+import { handoffReply } from '@api/client/ai-customer/ai-failure-handler';
+import {
+  buildRagFallbackPrompt,
+  buildRagMergePrompt,
+  buildRagPrompt,
+} from '@api/client/ai-customer/graph/agents/prompts/rag-prompt';
+import { buildGeneralChatPrompt } from '@api/client/ai-customer/graph/agents/prompts/general-chat-prompt';
+import {
+  computeRagPlanTokenBudget,
+  estimateRagNonTurnTokens,
   formatContextSummary,
   safeEstimateText,
   trimContextToBudget,
@@ -34,6 +57,44 @@ import { getAiConfig } from '@api/admin/ai-config/ai-config.runtime';
 import { Logger } from '@nestjs/common';
 
 const GENERAL_CHAT_HISTORY_TOKEN_BUDGET = 3_000;
+// 核心事实分批生成的并发上限：批量多时缩短耗时，但避免一次放大模型请求。
+const RAG_PLAN_BATCH_CONCURRENCY = 3;
+
+/**
+ * 有界并发执行并按输入下标返回结果，保证合并顺序不随完成先后变化。
+ * 任一任务失败后不再派发新任务，等待已启动任务收尾后抛出首个错误。
+ */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let failed = false;
+  let firstError: unknown;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  const runners = Array.from({ length: workerCount }, async () => {
+    while (!failed) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      try {
+        results[index] = await worker(items[index], index);
+      } catch (err) {
+        if (!failed) {
+          failed = true;
+          firstError = err;
+        }
+        return;
+      }
+    }
+  });
+  await Promise.all(runners);
+  if (failed) throw firstError;
+  return results;
+}
 
 /**
  * 闲聊路径的文本段组装：记忆、结构化摘要、最近历史分别估算，超段预算才截断。
@@ -97,7 +158,9 @@ export async function handleGeneralChat(
   );
   reportContextBudget(report, logger);
   const model = createLlmFromConfig(llmConfig, { temperature: 0.7 });
-  const chain = GENERAL_CHAT_PROMPT.pipe(model).pipe(new StringOutputParser());
+  const chain = buildGeneralChatPrompt(userInput)
+    .pipe(model)
+    .pipe(new StringOutputParser());
   const result = await chain.invoke({ input: userInput, conversationContext });
   return {
     messages: [...state.messages, new AIMessage(result)],
@@ -113,6 +176,7 @@ export async function handleGeneralChat(
     },
     promptBindings: [],
     maxIterationsReached: false,
+    answerPlan: null,
   };
 }
 
@@ -139,6 +203,14 @@ export interface RagQueryOptions {
   queryRewriteService?: QueryRewriteService;
   /** 编排层已预取的检索结果；传入时不再检索一次 */
   prefetchedResults?: RetrievedChunk[];
+  /** 本轮必答事实计划；存在时使用有计划提示词，否则沿用原 RAG_PROMPT */
+  answerPlan?: AnswerPlan | null;
+  /** 运行时 Planner；显式传入 answerPlan 时不调用。默认未注入，保持旧链路 */
+  answerPlanService?: AnswerPlanService;
+  /** 候选事实的问题相关性筛选器；仅注入 Planner 时使用 */
+  answerPlanRelevanceFilter?: AnswerPlanRelevanceFilter;
+  /** 覆盖闸门；仅当本轮有计划时运行。默认未注入，保持旧链路 */
+  coverageGateService?: CoverageGateService;
 }
 
 /**
@@ -149,64 +221,374 @@ export interface RagQueryOptions {
  * 否则一篇 2,000 token 的文档和一篇 200 token 的文档各拿同样份额，短的那份
  * 会白白浪费，长的那份继续被切。
  */
+export interface RagDocumentsDetailed {
+  text: string;
+  /** 仅包含正文未被预算截断、实际完整进入提示词的结果。 */
+  deliveredHits: AnswerPlanRetrievalHit[];
+}
+
+/**
+ * 构建 RAG 文档段，并同时报告实际完整交付的检索结果。
+ * 泛问/broad 与检索层预装配结果直通；chunk 结果被截断时不报告交付，
+ * 避免事实计划要求提示词里已经不存在的事实。
+ */
+export function buildRagDocumentsDetailed(
+  results: RetrievedChunk[],
+  versionNotice?: string | null,
+  tokenBudget: number = CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.turn,
+): RagDocumentsDetailed {
+  if (results.length === 0) return { text: '', deliveredHits: [] };
+
+  const turnBudget = tokenBudget;
+  const separator = '\n\n---\n\n';
+  const headers = results.map(
+    (r: any) =>
+      `## ${r.title} (domain: ${r.domain}, priority: ${r.priority})\n`,
+  );
+  const fixedTokens =
+    headers.reduce((sum, header) => sum + safeEstimateText(header).tokens, 0) +
+    Math.max(0, results.length - 1) * safeEstimateText(separator).tokens +
+    (versionNotice
+      ? safeEstimateText(`${versionNotice}${separator}`).tokens
+      : 0);
+  const available = Math.max(1, turnBudget - fixedTokens);
+
+  const items = results.map((r: any, index) => {
+    const sections = assembledSectionsOf(r);
+    return {
+      index,
+      result: r,
+      assembled: sections !== null,
+      fullTokens: safeEstimateText(r.content ?? '').tokens,
+      sections: sections ?? [],
+      prefix:
+        typeof r.contentSectionPrefix === 'string'
+          ? r.contentSectionPrefix
+          : '',
+      separator:
+        typeof r.contentSectionSeparator === 'string'
+          ? r.contentSectionSeparator
+          : '\n\n…\n\n',
+      retrievalOmitted: Array.isArray(r.omittedSections)
+        ? r.omittedSections.filter(
+            (heading: unknown): heading is string =>
+              typeof heading === 'string' && heading.trim().length > 0,
+          )
+        : [],
+    };
+  });
+
+  // 没有已装配文档时完全保留原有 chunk 公平份额分配，避免改变既有路径。
+  if (!items.some((item) => item.assembled)) {
+    const chunkBudgets = distributeChunkBudget(results, available);
+    const deliveredHits: AnswerPlanRetrievalHit[] = [];
+    const blocks = results.map((r: any, index) => {
+      const content = r.content ?? '';
+      const bodyBudget = Math.max(
+        1,
+        Math.min(safeEstimateText(content).tokens, chunkBudgets.get(r) ?? 1),
+      );
+      const truncated = truncateRagTextToTokenBudget(content, bodyBudget);
+      if (!truncated.truncated) deliveredHits.push(toDeliveredHit(r));
+      return `${headers[index]}${truncated.text}`;
+    });
+    return {
+      text: [versionNotice ?? null, ...blocks].filter(Boolean).join(separator),
+      deliveredHits,
+    };
+  }
+
+  // 统一预算：已装配文档（归并 / broad / 章节扩选）与普通 chunk 共用同一份
+  // 剩余预算。主命中优先完整保留，其余按内容长度从小到大完整装入；已装配
+  // 文档装不下整篇时按章节单元整节装入/省略，不再无条件直通，也不做静默
+  // 字符截断（单篇首节都放不下时才按句/表格边界兜底截断并标记）。
+  const plans: Array<ResultBudgetPlan | null> = results.map(() => null);
+  const assignWithBudget = (index: number, budget: number): number => {
+    const item = items[index];
+    if (budget <= 0) {
+      plans[index] = { kind: 'omitted' };
+      return 0;
+    }
+    if (item.fullTokens <= budget) {
+      plans[index] = { kind: 'full' };
+      return item.fullTokens;
+    }
+    if (item.assembled) {
+      const packed = packAssembledSections(item, budget);
+      if (packed.selected.length > 0) {
+        plans[index] = { kind: 'sections', ...packed };
+        return safeEstimateText(packed.text).tokens;
+      }
+      const firstContent =
+        item.sections[0]?.content ?? item.result.content ?? '';
+      const truncated = truncateRagTextToTokenBudget(firstContent, budget);
+      if (truncated.text) {
+        plans[index] = {
+          kind: 'truncated',
+          text: truncated.text,
+          delivered: false,
+        };
+        return budget;
+      }
+      plans[index] = { kind: 'omitted' };
+      return 0;
+    }
+    const truncated = truncateRagTextToTokenBudget(
+      item.result.content ?? '',
+      budget,
+    );
+    if (truncated.text || !truncated.truncated) {
+      plans[index] = {
+        kind: 'truncated',
+        text: truncated.text,
+        delivered: !truncated.truncated,
+      };
+      return budget;
+    }
+    plans[index] = { kind: 'omitted' };
+    return 0;
+  };
+
+  let remaining = available;
+  const primary = items[0];
+  if (primary.fullTokens <= remaining) {
+    plans[0] = { kind: 'full' };
+    remaining -= primary.fullTokens;
+    const rest = items
+      .slice(1)
+      .sort((a, b) => a.fullTokens - b.fullTokens || a.index - b.index);
+    for (const item of rest) {
+      if (item.fullTokens <= remaining) {
+        plans[item.index] = { kind: 'full' };
+        remaining -= item.fullTokens;
+        continue;
+      }
+      if (remaining > 0) {
+        assignWithBudget(item.index, remaining);
+      }
+      break;
+    }
+  } else {
+    const sorted = [...items].sort(
+      (a, b) => a.fullTokens - b.fullTokens || a.index - b.index,
+    );
+    let left = sorted.length;
+    for (const item of sorted) {
+      if (remaining <= 0 || left <= 0) break;
+      const share = Math.floor(remaining / left);
+      if (share <= 0) break;
+      const budget = Math.max(1, Math.min(item.fullTokens, share));
+      const consumed = assignWithBudget(item.index, budget);
+      remaining = Math.max(0, remaining - consumed);
+      left -= 1;
+    }
+  }
+
+  const deliveredHits: AnswerPlanRetrievalHit[] = [];
+  const blocks: string[] = [];
+  for (const item of items) {
+    const plan = plans[item.index];
+    if (!plan || plan.kind === 'omitted') continue;
+    const r = item.result;
+    if (plan.kind === 'full') {
+      deliveredHits.push(toDeliveredHit(r));
+      blocks.push(`${headers[item.index]}${r.content ?? ''}`);
+      continue;
+    }
+    if (plan.kind === 'sections') {
+      const hit = toSectionDeliveredHit(r, plan.selected);
+      if (hit) deliveredHits.push(hit);
+      blocks.push(`${headers[item.index]}${plan.text}`);
+      continue;
+    }
+    if (plan.delivered) deliveredHits.push(toDeliveredHit(r));
+    blocks.push(`${headers[item.index]}${plan.text}`);
+  }
+
+  return {
+    text: [versionNotice ?? null, ...blocks].filter(Boolean).join(separator),
+    deliveredHits,
+  };
+}
+
+interface AssembledSectionUnit {
+  headingPath?: string;
+  content: string;
+  complete?: boolean;
+  chunkIds?: string[];
+}
+
+type ResultBudgetPlan =
+  | { kind: 'full' }
+  | {
+      kind: 'sections';
+      selected: AssembledSectionUnit[];
+      dropped: AssembledSectionUnit[];
+      text: string;
+    }
+  | { kind: 'truncated'; text: string; delivered: boolean }
+  | { kind: 'omitted' };
+
+interface AssembledBudgetItem {
+  index: number;
+  result: any;
+  assembled: boolean;
+  fullTokens: number;
+  sections: AssembledSectionUnit[];
+  prefix: string;
+  separator: string;
+  retrievalOmitted: string[];
+}
+
+/** 取结果的章节单元；旧调用方只带 broad/preassembled 标记时整段视为一个单元。 */
+function assembledSectionsOf(r: any): AssembledSectionUnit[] | null {
+  if (Array.isArray(r.contentSections) && r.contentSections.length > 0) {
+    return r.contentSections.filter(
+      (section: any): section is AssembledSectionUnit =>
+        !!section && typeof section.content === 'string',
+    );
+  }
+  if (r.resultKind === 'document' || r.preassembled === true) {
+    return [
+      {
+        content: r.content ?? '',
+        complete: r.resultKind === 'document',
+        ...(r.includedSections?.length === 1
+          ? { headingPath: r.includedSections[0] }
+          : {}),
+      },
+    ];
+  }
+  return null;
+}
+
+function renderAssembledSections(
+  item: AssembledBudgetItem,
+  selected: AssembledSectionUnit[],
+): string {
+  if (selected.length === 0) return '';
+  const body = selected
+    .map((section) => section.content ?? '')
+    .filter((content) => content.length > 0)
+    .join(item.separator);
+  return item.prefix ? `${item.prefix}${item.separator}${body}` : body;
+}
+
+function renderAssembledWithOmission(
+  item: AssembledBudgetItem,
+  selected: AssembledSectionUnit[],
+  dropped: AssembledSectionUnit[],
+): string {
+  let text = renderAssembledSections(item, selected);
+  const omittedLabels = [
+    ...item.retrievalOmitted,
+    ...dropped
+      .map((section) => section.headingPath?.trim() || '')
+      .filter(Boolean),
+  ];
+  const unnamedDropped = dropped.filter(
+    (section) => !section.headingPath?.trim(),
+  ).length;
+  if (unnamedDropped > 0) omittedLabels.push(`${unnamedDropped} section(s)`);
+  if (omittedLabels.length > 0) {
+    const marker = `[omitted: ${omittedLabels.join('；')}]`;
+    text = text ? `${text}${item.separator}${marker}` : marker;
+  }
+  return text;
+}
+
+/**
+ * 在预算内按章节顺序整节装入（跳过放不下的章节继续尝试后续章节）；
+ * 省略时附 `[omitted: ...]` 标记，且最终正文严格不超过预算。
+ */
+function packAssembledSections(
+  item: AssembledBudgetItem,
+  budget: number,
+): {
+  selected: AssembledSectionUnit[];
+  dropped: AssembledSectionUnit[];
+  text: string;
+} {
+  const selected: AssembledSectionUnit[] = [];
+  for (const section of item.sections) {
+    const candidate = [...selected, section];
+    const text = renderAssembledSections(item, candidate);
+    if (safeEstimateText(text).tokens <= budget) selected.push(section);
+  }
+  const selectedSet = new Set(selected);
+  let dropped = item.sections.filter((section) => !selectedSet.has(section));
+  let text = renderAssembledWithOmission(item, selected, dropped);
+  while (selected.length > 0 && safeEstimateText(text).tokens > budget) {
+    const removed = selected.pop() as AssembledSectionUnit;
+    dropped = [removed, ...dropped];
+    text = renderAssembledWithOmission(item, selected, dropped);
+  }
+  if (selected.length === 0) {
+    return { selected: [], dropped, text: '' };
+  }
+  return { selected, dropped, text };
+}
+
+function toSectionDeliveredHit(
+  r: any,
+  delivered: AssembledSectionUnit[],
+): AnswerPlanRetrievalHit | null {
+  const includedSections = [
+    ...new Set(
+      delivered
+        .filter(
+          (section) =>
+            section.complete &&
+            typeof section.headingPath === 'string' &&
+            section.headingPath.trim().length > 0,
+        )
+        .map((section) => section.headingPath!.trim()),
+    ),
+  ];
+  const chunkIds = [
+    ...new Set(
+      delivered
+        .flatMap((section) => section.chunkIds ?? [])
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ),
+  ];
+  if (includedSections.length === 0 && chunkIds.length === 0) return null;
+  return {
+    chunkId: '',
+    documentId: r.documentId,
+    resultKind: r.resultKind,
+    ...(includedSections.length > 0 ? { includedSections } : {}),
+    ...(chunkIds.length > 0 ? { chunkIds } : {}),
+  };
+}
+
+function toDeliveredHit(r: any): AnswerPlanRetrievalHit {
+  return {
+    chunkId: r.chunkId,
+    documentId: r.documentId,
+    resultKind: r.resultKind,
+    includedSections: r.includedSections,
+    ...(Array.isArray(r.matchedChunkIds) && r.matchedChunkIds.length > 0
+      ? { chunkIds: r.matchedChunkIds }
+      : {}),
+  };
+}
+
 export function buildRagDocuments(
   results: RetrievedChunk[],
   versionNotice?: string | null,
   tokenBudget: number = CONTEXT_BUDGET_PROFILES.rag.segmentBudgets.turn,
 ): string {
-  if (results.length === 0) return '';
-
-  const turnBudget = tokenBudget;
-  const separator = '\n\n---\n\n';
-  const headers = results.map(
-    (r: any) => `## ${r.title} (domain: ${r.domain}, priority: ${r.priority})\n`,
-  );
-  // broad 文档结果已在检索层按 broadBudgetTokens 装配完成：
-  // 它已只包含选中的整节并标注 omitted，这里不再二次均分或截断。
-  const documentResults = results.filter(
-    (r) => r.resultKind === 'document',
-  );
-  const chunkResults = results.filter((r) => r.resultKind !== 'document');
-  const documentTokens = documentResults.reduce(
-    (sum, r) => sum + safeEstimateText(r.content ?? '').tokens,
-    0,
-  );
-
-  // 先扣固定开销（版本提示 + 分隔符 + 来源行），剩余预算分给 specific 片段。
-  const fixedTokens =
-    headers.reduce((sum, header) => sum + safeEstimateText(header).tokens, 0) +
-    Math.max(0, results.length - 1) *
-      safeEstimateText(separator).tokens +
-    (versionNotice
-      ? safeEstimateText(`${versionNotice}${separator}`).tokens
-      : 0);
-  const available = Math.max(1, turnBudget - fixedTokens);
-  // 文档结果已占用自己的预算，specific 片段只在剩余空间里分配。
-  const chunkAvailable = Math.max(0, available - documentTokens);
-  const chunkBudgets = distributeChunkBudget(chunkResults, chunkAvailable);
-
-  const blocks = results.map((r: any, index: number) => {
-    const content = r.content ?? '';
-    if (r.resultKind === 'document') {
-      // 直通：整节/整表不能在中途被切断。
-      return `${headers[index]}${content}`;
-    }
-    const bodyBudget = Math.max(
-      1,
-      Math.min(safeEstimateText(content).tokens, chunkBudgets.get(r) ?? 1),
-    );
-    const body = truncateRagTextToTokenBudget(content, bodyBudget).text;
-    return `${headers[index]}${body}`;
-  });
-
-  return [versionNotice ?? null, ...blocks]
-    .filter(Boolean)
-    .join(separator);
+  return buildRagDocumentsDetailed(results, versionNotice, tokenBudget).text;
 }
 
 /**
  * 按内容长度从小到大分配预算：短结果只拿自己需要的，余量滚给后面的长结果。
  * 同一篇文档（已合并后的结果）拿到的是**上限**，下游再从头部截断。
+ *
+ * 主命中结果（检索顺序第一条）优先完整保留：合并结果若被截断，不仅丢失尾部章节，
+ * 还会因「截断即不交付」被排除出事实计划候选。主结果单独超预算时回退到均分，
+ * 避免挤占其他结果。
  */
 function distributeChunkBudget(
   chunks: RetrievedChunk[],
@@ -219,8 +601,53 @@ function distributeChunkBudget(
     chunk,
     tokens: safeEstimateText(chunk.content ?? '').tokens,
   }));
-  sized.sort((a, b) => a.tokens - b.tokens);
+  const remainingBudget = Math.max(0, available);
+  const primary = sized[0];
 
+  if (primary.tokens <= remainingBudget) {
+    budgets.set(primary.chunk, primary.tokens);
+    allocateCompactRemainder(
+      sized.slice(1),
+      remainingBudget - primary.tokens,
+      budgets,
+    );
+  } else {
+    allocateSmallFirst(sized, remainingBudget, budgets);
+  }
+
+  return budgets;
+}
+
+/**
+ * 主结果保留后，剩余预算优先让短结果「完整装入」，避免均分把每个结果都切一点、
+ * 结果全部变成截断而不交付事实计划；装不下的最长结果拿剩余额度截断。
+ */
+function allocateCompactRemainder(
+  items: Array<{ chunk: RetrievedChunk; tokens: number }>,
+  available: number,
+  budgets: Map<RetrievedChunk, number>,
+): void {
+  const sized = [...items].sort((a, b) => a.tokens - b.tokens);
+  let remaining = Math.max(0, available);
+  for (const item of sized) {
+    if (item.tokens <= remaining) {
+      budgets.set(item.chunk, item.tokens);
+      remaining -= item.tokens;
+      continue;
+    }
+    if (remaining > 0) {
+      budgets.set(item.chunk, remaining);
+    }
+    break;
+  }
+}
+
+function allocateSmallFirst(
+  items: Array<{ chunk: RetrievedChunk; tokens: number }>,
+  available: number,
+  budgets: Map<RetrievedChunk, number>,
+): void {
+  const sized = [...items].sort((a, b) => a.tokens - b.tokens);
   let remaining = Math.max(0, available);
   let left = sized.length;
   for (const item of sized) {
@@ -230,8 +657,6 @@ function distributeChunkBudget(
     remaining = Math.max(0, remaining - budget);
     left -= 1;
   }
-
-  return budgets;
 }
 
 /**
@@ -246,35 +671,32 @@ export function prepareRagContext(
   results: RetrievedChunk[],
   versionNotice?: string | null,
   contextState: ConversationContextState | undefined = state.contextState,
+  options?: { turnTokenBudget?: number },
 ): {
   documents: string;
   memory: string;
   summary: string;
   report: ContextBudgetReport;
+  /** 实际完整进入 turn 段的结果；turn 段被截断时清空。 */
+  deliveredHits: AnswerPlanRetrievalHit[];
 } {
   const profile = CONTEXT_BUDGET_PROFILES.rag;
-  const taskContent = formatContextSummary(
-    contextState,
-    state.pendingConfirm,
-  );
+  const taskContent = formatContextSummary(contextState, state.pendingConfirm);
   const memoryContent = state.userMemory ?? '';
   const summaryContent = state.rollingSummary ?? '';
   // 按「截断后」占用估算：memory/summary 超过各自上限时只占上限。
-  const nonTurnTokens =
-    safeEstimateText(taskContent).tokens +
-    Math.min(
-      safeEstimateText(memoryContent).tokens,
-      profile.segmentBudgets.memory,
-    ) +
-    Math.min(
-      safeEstimateText(summaryContent).tokens,
-      profile.segmentBudgets.summary,
-    );
+  const nonTurnTokens = estimateRagNonTurnTokens({
+    taskContent,
+    memoryContent,
+    summaryContent,
+    profile,
+  });
   const effectiveBudget = profile.inputTokenBudget - profile.safetyMargin;
-  const turnBudget = Math.max(
-    profile.segmentBudgets.turn,
-    effectiveBudget - nonTurnTokens,
-  );
+  const turnBudget =
+    options?.turnTokenBudget !== undefined
+      ? Math.max(0, Math.floor(options.turnTokenBudget))
+      : Math.max(profile.segmentBudgets.turn, effectiveBudget - nonTurnTokens);
+  const built = buildRagDocumentsDetailed(results, versionNotice, turnBudget);
   const fitted = fitTextSegments({
     path: 'rag',
     profile: {
@@ -287,15 +709,20 @@ export function prepareRagContext(
       { kind: 'summary', content: summaryContent },
       {
         kind: 'turn',
-        content: buildRagDocuments(results, versionNotice, turnBudget),
+        content: built.text,
       },
     ],
   });
+  const turnContent =
+    fitted.segments.find((segment) => segment.kind === 'turn')?.content ?? '';
   return {
-    documents: fitted.segments.find((segment) => segment.kind === 'turn')?.content ?? '',
-    memory: fitted.segments.find((segment) => segment.kind === 'memory')?.content ?? '',
+    documents: turnContent,
+    memory:
+      fitted.segments.find((segment) => segment.kind === 'memory')?.content ??
+      '',
     summary: joinContextSegments(fitted.segments),
     report: fitted.report,
+    deliveredHits: turnContent === built.text ? built.deliveredHits : [],
   };
 }
 
@@ -345,18 +772,26 @@ export async function retrieveKnowledge(
   });
 }
 
-export async function handleRagQuery(
+export interface KnowledgeAnswerResult {
+  answer: string | null;
+  ragSources: RagCitation[];
+  answerPlan: AnswerPlanTurnMetadata | null;
+  failClosedReason: string | null;
+  promptName: 'rag' | 'rag-fallback';
+}
+
+/**
+ * 生成知识库回答，只负责「这次草稿能不能发布」，不决定整轮是否转人工。
+ * 主知识回答出口与编排层补充知识共用，避免补充失败被误升级为整轮转人工。
+ */
+export async function generateKnowledgeAnswer(
   state: typeof AgentState.State,
   llmConfig: LlmProviderConfig,
   ragRetrievalService: RagRetrievalService,
-  /**
-   * 跨版本告知（可选）：上一轮用的是旧版政策时，提醒模型以本次为准。
-   * 放在文档块最前面，模型会把它当作本次检索的上下文提示。
-   */
   versionNotice?: string | null,
   options?: RagQueryOptions,
   contextState: ConversationContextState | undefined = state.contextState,
-): Promise<OrchestratorStateUpdate> {
+): Promise<KnowledgeAnswerResult> {
   const logger = new Logger('Orchestrator');
   const userInput = extractUserInput(state);
   const results =
@@ -375,10 +810,7 @@ export async function handleRagQuery(
       segments: [
         {
           kind: 'task',
-          content: formatContextSummary(
-            contextState,
-            state.pendingConfirm,
-          ),
+          content: formatContextSummary(contextState, state.pendingConfirm),
         },
         { kind: 'memory', content: state.userMemory ?? '' },
         { kind: 'summary', content: state.rollingSummary ?? '' },
@@ -386,56 +818,232 @@ export async function handleRagQuery(
     });
     reportContextBudget(fallbackContext.report, logger);
     const model = createLlmFromConfig(llmConfig, { temperature: 0.3 });
-    const chain = RAG_FALLBACK_PROMPT.pipe(model).pipe(
-      new StringOutputParser(),
-    );
+    const chain = buildRagFallbackPrompt(userInput)
+      .pipe(model)
+      .pipe(new StringOutputParser());
     const result = await chain.invoke({
       input: userInput,
       memory: joinContextSegments(fallbackContext.segments),
     });
     return {
-      messages: [...state.messages, new AIMessage(result)],
-      previousIntent: state.intent,
-      labels: [],
-      pendingConfirm: null,
+      answer: result,
       ragSources: [],
-      promptBinding: {
-        name: 'rag-fallback',
-        version: null,
-        source: 'code',
-        agent: 'rag',
-      },
-      promptBindings: [],
-      maxIterationsReached: false,
+      answerPlan: null,
+      failClosedReason: null,
+      promptName: 'rag-fallback',
     };
   }
-  const prepared = prepareRagContext(
+  const taskContent = formatContextSummary(contextState, state.pendingConfirm);
+  const nonTurnTokens = estimateRagNonTurnTokens({
+    taskContent,
+    memoryContent: state.userMemory ?? '',
+    summaryContent: state.rollingSummary ?? '',
+  });
+  const planCapacity = computeRagPlanTokenBudget({
+    userInput,
+    nonTurnTokens,
+  });
+  let prepared = prepareRagContext(state, results, versionNotice, contextState);
+
+  // 运行时计划：优先使用调用方显式传入的计划；否则在注入 Planner 时按本轮
+  // 检索命中生成。Planner 失败/无 ready 事实集 → 无计划，沿用旧 RAG_PROMPT。
+  let plan: AnswerPlan | null = options?.answerPlan ?? null;
+  if (options?.answerPlan === undefined && options?.answerPlanService) {
+    plan = await options.answerPlanService
+      .planForQuestion({
+        question: userInput,
+        retrievedHits: prepared.deliveredHits,
+        ...(options.answerPlanRelevanceFilter
+          ? { relevanceFilter: options.answerPlanRelevanceFilter }
+          : {}),
+        planTokenBudget: planCapacity.planTokenBudget,
+      })
+      .catch((err: any) => {
+        logger.warn(
+          `[orchestrator] RAG planner failed, continue without plan: ${err?.message ?? err}`,
+        );
+        return null;
+      });
+  }
+
+  const planTokens = plan ? estimateAnswerPlanTokens(plan.facts) : 0;
+  const needsBatch = !!plan && planTokens > planCapacity.planTokenBudget;
+  const batches =
+    needsBatch && plan
+      ? splitAnswerPlanFactsByTokenBudget(
+          plan.facts,
+          planCapacity.planTokenBudget,
+        )
+      : [];
+  const overflowBatches = needsBatch ? Math.max(1, batches.length) : 0;
+  const maxPlanCallTokens = needsBatch
+    ? Math.max(0, ...batches.map((batch) => estimateAnswerPlanTokens(batch)))
+    : planTokens;
+  if (plan) {
+    // 计划文本计入输入预算：文档预算 = 留给文档+计划的总预算 - 本次单次调用
+    // 实际装载的计划 token；初始文档超出时才按该预算重建文档段。
+    const docsBudget = Math.max(
+      0,
+      planCapacity.availableForDocsAndPlan - maxPlanCallTokens,
+    );
+    if (safeEstimateText(prepared.documents).tokens > docsBudget) {
+      prepared = prepareRagContext(
+        state,
+        results,
+        versionNotice,
+        contextState,
+        { turnTokenBudget: docsBudget },
+      );
+    }
+    prepared.report.planTokenBudget = planCapacity.planTokenBudget;
+    prepared.report.planTokensUsed = planTokens;
+    prepared.report.planRequiredFactCount =
+      plan.budget?.requiredFactCount ?? plan.facts.length;
+    prepared.report.planSupportingFactCount =
+      plan.budget?.supportingFactIds.length ?? 0;
+    prepared.report.planRequiredOverflow =
+      plan.budget?.requiredOverflow ?? needsBatch;
+    prepared.report.planOverflowBatches = overflowBatches;
+  }
+  reportContextBudget(prepared.report, logger);
+
+  const model = createLlmFromConfig(llmConfig, { temperature: 0 });
+  let draft: string;
+  if (needsBatch && plan && batches.length > 1) {
+    const drafts = await mapWithConcurrency(
+      batches,
+      RAG_PLAN_BATCH_CONCURRENCY,
+      async (batch) => {
+        const batchPlan: Pick<AnswerPlan, 'factIds' | 'facts'> = {
+          factIds: batch.map((fact) => fact.factId),
+          facts: batch,
+        };
+        const batchChain = buildRagPrompt(batchPlan, userInput)
+          .pipe(model)
+          .pipe(new StringOutputParser());
+        return batchChain.invoke({
+          input: userInput,
+          documents: prepared.documents,
+          memory: prepared.summary,
+        });
+      },
+    );
+    logger.log(
+      `[orchestrator] RAG plan overflow: required facts generated in ${drafts.length} batches then merged`,
+    );
+    const mergeChain = buildRagMergePrompt(userInput)
+      .pipe(model)
+      .pipe(new StringOutputParser());
+    draft = await mergeChain.invoke({
+      question: userInput,
+      drafts: drafts
+        .map((content, index) => `### Draft ${index + 1}\n${content}`)
+        .join('\n\n'),
+    });
+  } else {
+    const chain = buildRagPrompt(plan, userInput)
+      .pipe(model)
+      .pipe(new StringOutputParser());
+    draft = await chain.invoke({
+      input: userInput,
+      documents: prepared.documents,
+      memory: prepared.summary,
+    });
+  }
+
+  let finalContent = draft;
+  let answerPlanMetadata: AnswerPlanTurnMetadata | null = null;
+  let failClosedReason: string | null = null;
+
+  // 覆盖闸门：仅当有计划且注入了闸门时运行；未注入时行为与旧链路完全一致。
+  if (plan && options?.coverageGateService) {
+    let outcome: CoverageGateOutcome;
+    try {
+      outcome = await options.coverageGateService.enforce({
+        plan,
+        question: userInput,
+        draftAnswer: draft,
+      });
+    } catch (err: any) {
+      logger.warn(
+        `[orchestrator] coverage gate threw unexpectedly: ${err?.message ?? err}`,
+      );
+      outcome = {
+        gateStatus: 'degraded_checker_unavailable',
+        published: false,
+        finalAnswer: null,
+        missingFactIds: [],
+        repairAttempts: 0,
+        degradedReason: 'checker_unavailable',
+        checkerVersion: COVERAGE_CHECKER_VERSION,
+        verdicts: [],
+      };
+    }
+    answerPlanMetadata = buildAnswerPlanTurnMetadata(plan, outcome);
+    if (outcome.published && outcome.finalAnswer !== null) {
+      // passed 时 finalAnswer 与草稿逐字一致；repaired 时发布补写后的受约束答案。
+      finalContent = outcome.finalAnswer;
+    } else {
+      // fail-closed：不发布草稿；是否转人工由调用方按回答依据分型决定。
+      failClosedReason =
+        outcome.gateStatus === 'degraded_missing_facts'
+          ? 'coverage_gate_missing_facts'
+          : `coverage_gate_${outcome.degradedReason ?? 'degraded'}`;
+    }
+  }
+
+  return {
+    answer: failClosedReason ? null : finalContent,
+    ragSources: failClosedReason ? [] : toRagCitations(results),
+    answerPlan: answerPlanMetadata,
+    failClosedReason,
+    promptName: 'rag',
+  };
+}
+
+export async function handleRagQuery(
+  state: typeof AgentState.State,
+  llmConfig: LlmProviderConfig,
+  ragRetrievalService: RagRetrievalService,
+  /**
+   * 跨版本告知（可选）：上一轮用的是旧版政策时，提醒模型以本次为准。
+   * 放在文档块最前面，模型会把它当作本次检索的上下文提示。
+   */
+  versionNotice?: string | null,
+  options?: RagQueryOptions,
+  contextState: ConversationContextState | undefined = state.contextState,
+): Promise<OrchestratorStateUpdate> {
+  const userInput = extractUserInput(state);
+  const generated = await generateKnowledgeAnswer(
     state,
-    results,
+    llmConfig,
+    ragRetrievalService,
     versionNotice,
+    options,
     contextState,
   );
-  reportContextBudget(prepared.report, logger);
-  const model = createLlmFromConfig(llmConfig, { temperature: 0.3 });
-  const chain = RAG_PROMPT.pipe(model).pipe(new StringOutputParser());
-  const result = await chain.invoke({
-    input: userInput,
-    documents: prepared.documents,
-    memory: prepared.summary,
-  });
-  return {
-    messages: [...state.messages, new AIMessage(result)],
+  const finalContent = generated.failClosedReason
+    ? handoffReply('no_evidence', userInput)
+    : (generated.answer ?? '');
+  const base: OrchestratorStateUpdate = {
+    messages: [...state.messages, new AIMessage(finalContent)],
     previousIntent: state.intent,
     labels: [],
     pendingConfirm: null,
-    ragSources: toRagCitations(results),
+    ragSources: generated.ragSources,
     promptBinding: {
-      name: 'rag',
+      name: generated.promptName,
       version: null,
       source: 'code',
       agent: 'rag',
     },
     promptBindings: [],
     maxIterationsReached: false,
+    answerPlan: generated.answerPlan,
   };
+  if (generated.failClosedReason) {
+    base.transferToHuman = true;
+    base.transferReason = generated.failClosedReason;
+  }
+  return base;
 }

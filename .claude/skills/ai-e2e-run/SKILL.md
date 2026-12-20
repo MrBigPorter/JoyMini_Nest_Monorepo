@@ -46,7 +46,7 @@ user-invocable: true
 | action | 7 | 钉 fixture；**不执行写操作**，拿到确认卡即停 |
 
 建议顺序：`knowledge E2E_LIMIT=3` 冒烟 → 按改动面选 `multi,read,boundary` → 最后 action。
-全量约 20–35 分钟，受全局限流约束。
+当前本地 dev 全量（246 条，并发 8、12 账号、0 次 429）约 7.2–7.4 分钟；连续三轮全量约 22 分钟。范围选择、耗时预估与长跑前预检见 `ai-e2e-run-scope`。
 
 ## 第 3 步 · 账号池与配额（最容易白跑的地方）
 

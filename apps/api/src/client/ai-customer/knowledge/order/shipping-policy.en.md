@@ -6,6 +6,9 @@ keywords: [shipping, delivery, shipping fee, shipping time, delivery address,运
 locale: en
 contentType: policy
 priority: P0
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 ---
 
 # Shipping Policy

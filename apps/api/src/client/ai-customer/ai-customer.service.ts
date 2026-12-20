@@ -48,6 +48,10 @@ import { Prisma } from '@prisma/client';
 import { RagRetrievalService } from '@api/client/ai-customer/knowledge/rag-retrieval.service';
 import { QueryRewriteService } from '@api/client/ai-customer/knowledge/query-rewrite.service';
 import { PromptResolverService } from '@api/client/ai-customer/knowledge/prompt-resolver.service';
+import { CoverageGateService } from '@api/client/ai-customer/knowledge/coverage-gate.service';
+import { AnswerPlanRelevanceFilterService } from '@api/client/ai-customer/knowledge/answer-plan-relevance-filter.service';
+import type { AnswerPlanTurnMetadata } from '@api/client/ai-customer/knowledge/coverage-gate.service';
+import { AnswerPlanService } from '@api/client/ai-customer/knowledge/answer-plan.service';
 import { MeilisearchService } from '@api/common/meilisearch/meilisearch.service';
 import { AiMemoryService } from '@api/common/ai/ai-memory.service';
 import { AiSummaryService } from '@api/common/ai/ai-summary.service';
@@ -95,6 +99,11 @@ import {
   SessionQuotaExceededError,
 } from './ai-usage.service';
 import { handleEventStream, StreamUsageSummary } from './ai-stream.handler';
+import {
+  AiTraceCollector,
+  type LlmSpanSummary,
+  type ToolSpanSummary,
+} from './ai-trace-capture';
 import { publishAiReply } from './ai-reply-publisher';
 import { AddressService } from '../address/address.service';
 import { ClientWalletService } from '../wallet/client-wallet.service';
@@ -249,6 +258,12 @@ export class AiCustomerService implements OnModuleDestroy {
      */
     @Optional()
     private readonly checkpointMaintenance?: AiCheckpointMaintenanceService,
+    /**
+     * 运行时必答事实计划（可选）：默认关闭开关下不参与回答；
+     * 单测直接 new 时也不注入，保持旧链路。
+     */
+    @Optional()
+    private readonly answerPlanService?: AnswerPlanService,
   ) {}
 
   /**
@@ -292,6 +307,11 @@ export class AiCustomerService implements OnModuleDestroy {
         this.llmConfig,
         this.redisService,
       );
+      // 覆盖闸门与聊天共用同一套 LLM 配置；是否启用由运行时开关控制。
+      const coverageGateService = new CoverageGateService(this.llmConfig);
+      const answerPlanRelevanceFilter = new AnswerPlanRelevanceFilterService(
+        this.llmConfig,
+      );
       this.compiledGraph = buildCustomerGraph(
         this.llmConfig,
         this.registry,
@@ -303,6 +323,9 @@ export class AiCustomerService implements OnModuleDestroy {
         this.redisService,
         checkpointer,
         queryRewriteService,
+        this.answerPlanService,
+        coverageGateService,
+        answerPlanRelevanceFilter,
       );
     } catch (error) {
       this.logger.error('Failed to compile AiCustomer Graph', error);
@@ -1396,6 +1419,7 @@ export class AiCustomerService implements OnModuleDestroy {
           llmConfig: this.llmConfig,
           intent: String(finalState?.values?.intent ?? ''),
           pendingConfirm: finalState?.values?.pendingConfirm ?? null,
+          ragSourceCount: ragSources.length,
         },
       );
     }
@@ -1709,19 +1733,19 @@ export class AiCustomerService implements OnModuleDestroy {
           }>)
         : [];
 
+      // 覆盖闸门元数据：只落计划与判定结论，不包含/不改变回答正文。
+      const answerPlan =
+        (values.answerPlan as AnswerPlanTurnMetadata | null | undefined) ??
+        null;
+
       // 工具调用留痕：type=tool，含工具名、状态、耗时与脱敏参数摘要。
       // 放在 rag 之后、llm 之前，时间线上就是「检索 → 调工具 → 生成回答」。
       const toolSpans: RecordTraceSpanInput[] = (
         params.streamUsage?.toolSpans ?? []
-      ).map((tool) => ({
-        type: 'tool',
-        name: tool.name,
-        status: tool.status,
-        input: tool.argsSummary ? { argsSummary: tool.argsSummary } : undefined,
-        startedAt: new Date(tool.startedAt),
-        endedAt: new Date(tool.startedAt + tool.durationMs),
-        durationMs: tool.durationMs,
-      }));
+      ).map((tool) => this.buildToolSpan(tool));
+      const llmCallSpans = this.buildLlmCallSpans(
+        params.streamUsage?.llmSpans,
+      );
 
       // 只保留链路骨架：intent → rag → tool → llm。
       // RAG 片段只留预览，避免把知识库全文再复制一份进追踪表。
@@ -1756,6 +1780,7 @@ export class AiCustomerService implements OnModuleDestroy {
           startedAt: traceStart,
         },
         ...toolSpans,
+        ...llmCallSpans,
         {
           type: 'llm',
           name: 'llm-response',
@@ -1817,6 +1842,8 @@ export class AiCustomerService implements OnModuleDestroy {
           // 工具循环触顶：回答可能不完整，评测与排查要能按此筛。
           maxIterationsReached:
             values.maxIterationsReached === true ? true : undefined,
+          // 必答事实计划与覆盖闸门结果：评测读取并按降级原因分账。
+          answerPlan: answerPlan ?? undefined,
           // 本轮由哪家 provider 服务、是否发生过降级；评测可按 provider 分组。
           providerRuntime: params.providerRuntime,
           // 状态没存上不能被当作成功：只在失败时显式标 false。
@@ -1839,6 +1866,66 @@ export class AiCustomerService implements OnModuleDestroy {
       // TraceService 已兜底，这里再兜一层，确保埋点永远不冒泡到对话主流程。
       this.logger.warn(`[recordReplyTrace] skipped: ${err?.message ?? err}`);
     }
+  }
+
+  /** 工具 span：参数与返回 payload 都已脱敏截断，错误单独落 error 字段。 */
+  private buildToolSpan(tool: ToolSpanSummary): RecordTraceSpanInput {
+    const output: Record<string, any> = {};
+    if (tool.outputSummary !== undefined && tool.outputSummary !== null) {
+      output.payload = tool.outputSummary;
+    }
+    if (tool.error) output.error = tool.error;
+    return {
+      type: 'tool',
+      name: tool.name,
+      status: tool.status,
+      input: tool.argsSummary ? { argsSummary: tool.argsSummary } : undefined,
+      output: Object.keys(output).length > 0 ? output : undefined,
+      error: tool.error ?? undefined,
+      metadata: tool.node ? { node: tool.node } : undefined,
+      startedAt: new Date(tool.startedAt),
+      endedAt: new Date(tool.startedAt + tool.durationMs),
+      durationMs: tool.durationMs,
+    };
+  }
+
+  /** 每次 LLM 调用一条 span：输入上下文（messages）与输出（content/toolCalls）都落库。 */
+  private buildLlmCallSpans(
+    llmSpans?: LlmSpanSummary[],
+  ): RecordTraceSpanInput[] {
+    return (llmSpans ?? []).map((llm) => {
+      const output: Record<string, any> = {
+        content: llm.content,
+      };
+      if (llm.toolCalls && llm.toolCalls.length > 0) {
+        output.toolCalls = llm.toolCalls;
+      }
+      if (llm.promptTokens !== undefined) output.promptTokens = llm.promptTokens;
+      if (llm.completionTokens !== undefined) {
+        output.completionTokens = llm.completionTokens;
+      }
+      if (llm.totalTokens !== undefined) output.totalTokens = llm.totalTokens;
+      return {
+        type: 'llm',
+        name: llm.name || 'llm-call',
+        status: llm.status,
+        input: {
+          model: llm.model,
+          node: llm.node,
+          messages: llm.messages,
+        },
+        output,
+        error: llm.error ?? undefined,
+        metadata: {
+          model: llm.model ?? undefined,
+          node: llm.node ?? undefined,
+          attributeExtraction: llm.attributeExtraction ? true : undefined,
+        },
+        startedAt: new Date(llm.startedAt),
+        endedAt: new Date(llm.startedAt + llm.durationMs),
+        durationMs: llm.durationMs,
+      };
+    });
   }
 
   /** 本轮在收尾前失败时补一条 ERROR trace（无最终 state）。 */
@@ -2697,6 +2784,8 @@ export class AiCustomerService implements OnModuleDestroy {
       llmConfig?: LlmProviderConfig | null;
       intent?: string;
       pendingConfirm?: unknown;
+      /** 本轮知识库引用条数；>0 且无待确认卡片时属于知识问答，不走动作完成语守卫 */
+      ragSourceCount?: number;
     },
   ): Promise<any[]> {
     const aiMessages = messages
@@ -2707,6 +2796,12 @@ export class AiCustomerService implements OnModuleDestroy {
           String(message.content ?? '').trim().length > 0,
       );
     if (aiMessages.length === 0) return messages;
+
+    // 知识问答引用的是 KB 原文，其中的状态释义（如 "has been submitted"）
+    // 不是助手宣称自己完成了写操作；只有动作/待确认轮次才需要做完成语检查。
+    if ((context?.ragSourceCount ?? 0) > 0 && !context?.pendingConfirm) {
+      return messages;
+    }
 
     const regexClaimIndexes = new Set<number>();
     for (const { message, index } of aiMessages) {
@@ -3648,38 +3743,72 @@ export class AiCustomerService implements OnModuleDestroy {
     debug = false,
     sessionId?: string,
     /**
-     * 评测专用：传入用量采集器后，图上的每次模型调用都会记一次用量。
+     * 评测专用：
+     * - usageCollector：图上的每次模型调用都会记一次用量；
+     * - trace：把本轮 LLM 输入/输出、工具参数/返回写成一条 trace（source 默认 production）。
      * 不传时调用配置与返回值与改造前完全一致（线上调试链路不受影响）。
      */
-    options?: { usageCollector?: LlmUsageCollector },
-  ) {
+    options?: {
+      usageCollector?: LlmUsageCollector;
+      trace?: {
+        conversationId: string;
+        triggerMessageId?: string | null;
+        source?: string;
+        metadata?: Record<string, any>;
+      };
+    },
+  ): Promise<TestChatResult> {
     this.logger.log(`Testing chat classification: "${message}"`);
     if (!this.compiledGraph) {
       throw new Error('Graph not initialized. Call initGraph() first.');
     }
 
     const threadId = sessionId ?? `${userId}:${Date.now()}`;
+    const traceOptions = options?.trace;
+    const traceCollector =
+      traceOptions && this.traceService ? new AiTraceCollector() : null;
+    const callbacks: Array<LlmUsageCollector | AiTraceCollector> = [];
+    if (options?.usageCollector) callbacks.push(options.usageCollector);
+    if (traceCollector) callbacks.push(traceCollector);
+    const traceStartedAt = Date.now();
 
     // testChat 也走 Agent 运行时：工具身份同样从请求上下文读取。
     const graph = this.compiledGraph;
-    const result = await runWithContext({ userId }, () =>
-      graph.invoke(
-        {
-          messages: [new HumanMessage(message)],
-          userId: userId,
-          debug,
-        },
-        {
-          configurable: {
-            thread_id: threadId,
+    let result: any;
+    try {
+      result = await runWithContext({ userId }, () =>
+        graph.invoke(
+          {
+            messages: [new HumanMessage(message)],
+            userId: userId,
+            debug,
           },
-          // 只在图调用这一处挂回调：每个节点的模型调用各记一次，模型级与链级不会重复。
-          callbacks: options?.usageCollector
-            ? [options.usageCollector]
-            : undefined,
-        },
-      ),
-    );
+          {
+            configurable: {
+              thread_id: threadId,
+            },
+            // 只在图调用这一处挂回调：每个节点的模型调用各记一次，模型级与链级不会重复。
+            callbacks: callbacks.length > 0 ? callbacks : undefined,
+          },
+        ),
+      );
+    } catch (err) {
+      if (traceOptions && traceCollector) {
+        const traceId = await this.recordTestChatTrace({
+          message,
+          userId,
+          trace: traceOptions,
+          startedAt: traceStartedAt,
+          collector: traceCollector,
+          error: err,
+        });
+        // 把 traceId 挂到原始错误上，让评测能把失败用例的 result.trace_id 也回链。
+        if (traceId && err && typeof err === 'object') {
+          (err as any).traceId = traceId;
+        }
+      }
+      throw err;
+    }
 
     // 从 messages 中取最后一条消息作为最终输出
     const allMessages = result.messages ?? [];
@@ -3702,7 +3831,167 @@ export class AiCustomerService implements OnModuleDestroy {
     if (debug) {
       response.debug = result.debugInfo ?? undefined;
     }
+    if (traceOptions && traceCollector) {
+      response.traceId = await this.recordTestChatTrace({
+        message,
+        userId,
+        trace: traceOptions,
+        startedAt: traceStartedAt,
+        collector: traceCollector,
+        result: { ...result, agentOutput },
+      });
+    }
 
     return response;
+  }
+
+  /**
+   * testChat 链路 trace（评测 LIVE / 调试入口）。
+   * 与 recordReplyTrace 保持同一 span 骨架：intent → rag → tool → llm(call) → llm-response。
+   * 失败也尽量留痕，但任何异常都不能覆盖调用方原始错误。
+   */
+  private async recordTestChatTrace(params: {
+    message: string;
+    userId: string;
+    trace: {
+      conversationId: string;
+      triggerMessageId?: string | null;
+      source?: string;
+      metadata?: Record<string, any>;
+    };
+    startedAt: number;
+    collector: AiTraceCollector;
+    result?: any;
+    error?: any;
+  }): Promise<string | null> {
+    if (!this.traceService) return null;
+    try {
+      const now = Date.now();
+      const latencyMs = now - params.startedAt;
+      const traceStart = new Date(params.startedAt);
+      const result = params.result;
+      const output =
+        typeof result?.agentOutput === 'string' ? result.agentOutput : null;
+      const safeOutput = output ? redactPiiText(output) : null;
+      const sources: RagCitation[] = Array.isArray(result?.sources)
+        ? result.sources
+        : [];
+      const intent =
+        typeof result?.intent === 'string' && result.intent
+          ? result.intent
+          : null;
+      const toolSpans = params.collector
+        .toolSpans()
+        .map((tool) => this.buildToolSpan(tool));
+      const llmCallSpans = this.buildLlmCallSpans(params.collector.llmSpans());
+      const tokens = params.collector.tokenTotals();
+      const errorText = params.error
+        ? this.truncateText(
+            redactPiiText(
+              String(params.error?.message ?? params.error ?? 'unknown error'),
+            ),
+            500,
+          )
+        : null;
+      const status = params.error ? 'ERROR' : 'SUCCESS';
+
+      const spans: RecordTraceSpanInput[] = [
+        {
+          type: 'intent',
+          name: 'intent-router',
+          status: 'OK',
+          output: { intent },
+          startedAt: traceStart,
+        },
+        {
+          type: 'rag',
+          name: 'rag-retrieval',
+          status: 'OK',
+          output: {
+            sourceCount: sources.length,
+            sources: sources.slice(0, 5).map((source) => ({
+              documentId: source.documentId,
+              title: source.title,
+              domain: source.domain,
+              score: source.score,
+              preview: source.content?.slice(0, 200) ?? null,
+            })),
+          },
+          startedAt: traceStart,
+        },
+        ...toolSpans,
+        ...llmCallSpans,
+      ];
+      if (llmCallSpans.length === 0) {
+        spans.push({
+          type: 'llm',
+          name: 'llm-response',
+          status,
+          output: params.error
+            ? undefined
+            : {
+                contentLength: output?.length ?? 0,
+                snippet: safeOutput?.slice(0, 200) ?? null,
+              },
+          error: errorText ?? undefined,
+          startedAt: traceStart,
+          endedAt: new Date(now),
+          durationMs: latencyMs,
+        });
+      } else if (params.error) {
+        spans.push({
+          type: 'llm',
+          name: 'llm-response',
+          status: 'ERROR',
+          error: errorText ?? undefined,
+          startedAt: traceStart,
+          endedAt: new Date(now),
+          durationMs: latencyMs,
+        });
+      }
+
+      const trace = await this.traceService.recordTrace({
+        conversationId: params.trace.conversationId.slice(0, 64),
+        triggerMessageId: params.trace.triggerMessageId ?? null,
+        userId: params.userId,
+        source: params.trace.source ?? 'production',
+        intent,
+        input: this.truncateText(redactPiiText(params.message), 1000),
+        output: safeOutput ? this.truncateText(safeOutput, 2000) : null,
+        status,
+        latencyMs,
+        promptTokens:
+          llmCallSpans.length > 0 ? tokens.promptTokens : undefined,
+        completionTokens:
+          llmCallSpans.length > 0 ? tokens.completionTokens : undefined,
+        metadata: {
+          ...(params.trace.metadata ?? {}),
+          ragSourceCount: sources.length,
+          toolCallCount: countSuccessfulToolCalls(
+            params.collector.toolSpans(),
+          ),
+          llmCallCount: llmCallSpans.length,
+          ...(params.error
+            ? {
+                errorName: params.error?.name ?? 'Error',
+                failureKind: classifyProviderFailure(params.error),
+              }
+            : {}),
+        },
+        spans,
+      });
+      incCounter('ai_trace_recorded_total', {
+        path: params.error ? 'test-chat-error' : 'test-chat',
+        result: trace ? 'ok' : 'skipped',
+      });
+      return trace?.id ?? null;
+    } catch (err: any) {
+      incCounter('ai_trace_recorded_total', {
+        path: params.error ? 'test-chat-error' : 'test-chat',
+        result: 'error',
+      });
+      this.logger.warn(`[recordTestChatTrace] skipped: ${err?.message ?? err}`);
+      return null;
+    }
   }
 }

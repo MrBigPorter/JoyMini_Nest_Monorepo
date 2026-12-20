@@ -1,7 +1,10 @@
 import {
+  CONTEXT_BUDGET_PROFILES,
   CONTEXT_TOKEN_BUDGET,
+  ContextBudgetProfile,
   MIN_CONTEXT_MESSAGES,
 } from '@api/client/ai-customer/graph/constants';
+import { renderRagSystemPrompt } from '@api/client/ai-customer/graph/agents/prompts/rag-prompt';
 import { ConversationContextState } from '@api/client/ai-customer/graph/state';
 import { incCounter } from '@api/common/metrics/metrics';
 import {
@@ -32,6 +35,81 @@ export function estimateTokens(message: any): number {
     chars += JSON.stringify(message.additional_kwargs).length;
   }
   return Math.ceil(chars / 2.5) + 8;
+}
+
+
+/**
+ * RAG 路径的固定非 turn 开销：task + 受各自上限约束的 memory/summary。
+ * 与 prepareRagContext / computeRagPlanTokenBudget 使用同一套截断后口径。
+ */
+export function estimateRagNonTurnTokens(input: {
+  taskContent: string;
+  memoryContent: string;
+  summaryContent: string;
+  profile?: ContextBudgetProfile;
+}): number {
+  const profile = input.profile ?? CONTEXT_BUDGET_PROFILES.rag;
+  return (
+    safeEstimateText(input.taskContent).tokens +
+    Math.min(
+      safeEstimateText(input.memoryContent).tokens,
+      profile.segmentBudgets.memory,
+    ) +
+    Math.min(
+      safeEstimateText(input.summaryContent).tokens,
+      profile.segmentBudgets.summary,
+    )
+  );
+}
+
+/** 不含必答计划的 RAG system prompt（含语言指令与占位符）token 估算。 */
+export function estimateRagBasePromptTokens(userInput: string): number {
+  const systemPrompt = renderRagSystemPrompt(null, userInput);
+  return (
+    safeEstimateText(systemPrompt).tokens + safeEstimateText(userInput).tokens
+  );
+}
+
+export interface RagPlanTokenBudget {
+  effectiveInputBudget: number;
+  basePromptTokens: number;
+  nonTurnTokens: number;
+  /** 留给「文档 + 必答计划」的总预算。 */
+  availableForDocsAndPlan: number;
+  /** 必答计划可用的 token 预算；必答优先，文档使用剩余预算。 */
+  planTokenBudget: number;
+}
+
+/**
+ * 由现有 CONTEXT_BUDGET_PROFILES.rag 推导必答计划容量，不引入拍脑袋条数常量。
+ *
+ *   effective = inputTokenBudget - safetyMargin
+ *   available = max(0, effective - basePrompt - nonTurn)
+ *   planBudget = available（不再先扣固定文档下限，必答优先、文档用剩余预算）
+ */
+export function computeRagPlanTokenBudget(input: {
+  userInput?: string;
+  basePromptTokens?: number;
+  nonTurnTokens: number;
+  profile?: ContextBudgetProfile;
+}): RagPlanTokenBudget {
+  const profile = input.profile ?? CONTEXT_BUDGET_PROFILES.rag;
+  const effectiveInputBudget =
+    profile.inputTokenBudget - profile.safetyMargin;
+  const basePromptTokens =
+    input.basePromptTokens ??
+    estimateRagBasePromptTokens(input.userInput ?? '');
+  const availableForDocsAndPlan = Math.max(
+    0,
+    effectiveInputBudget - basePromptTokens - input.nonTurnTokens,
+  );
+  return {
+    effectiveInputBudget,
+    basePromptTokens,
+    nonTurnTokens: input.nonTurnTokens,
+    availableForDocsAndPlan,
+    planTokenBudget: availableForDocsAndPlan,
+  };
 }
 
 export interface TokenEstimate {

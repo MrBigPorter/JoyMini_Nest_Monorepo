@@ -12,7 +12,9 @@ jest.mock('@api/client/ai-customer/graph/llm-factory', () => ({
 }));
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { createLlmFromConfig } = require('@api/client/ai-customer/graph/llm-factory');
+const {
+  createLlmFromConfig,
+} = require('@api/client/ai-customer/graph/llm-factory');
 
 const config = {
   type: 'online',
@@ -30,6 +32,7 @@ describe('detectCompletionClaim', () => {
     '收货地址已删除',
     'Your withdrawal has been submitted',
     'The address has been updated.',
+    'The payout has been completed.',
   ])('识别完成语: %s', (text) => {
     expect(detectCompletionClaim(text)).toBe(true);
   });
@@ -44,6 +47,11 @@ describe('detectCompletionClaim', () => {
     'Pending 状态表示文件已提交，等待审核。',
     '参与抽奖需满足：账号已完成验证（至少 KYC Level 1）。',
     '抽奖完成后，中奖者会收到通知。',
+    // P4 清理后的 KB 状态释义原文，不能当成助手宣称已执行
+    '- **Pending audit**: the request has been submitted and is waiting for review or processing.',
+    '- **Success**: the payout has been completed.',
+    '- **No refund**: no refund request has been submitted.',
+    '- **Refunding**: a request was submitted and is waiting for review.',
   ])('不误判: %s', (text) => {
     expect(detectCompletionClaim(text)).toBe(false);
   });
@@ -90,9 +98,9 @@ describe('classifyCompletionClaimSemantic', () => {
   });
 
   it('空文本直接判 false', async () => {
-    await expect(
-      classifyCompletionClaimSemantic('   ', config),
-    ).resolves.toBe(false);
+    await expect(classifyCompletionClaimSemantic('   ', config)).resolves.toBe(
+      false,
+    );
   });
 
   it('返回合法 JSON 布尔值时解析结果并带 tag', async () => {
@@ -145,10 +153,7 @@ describe('classifyCompletionClaimSemantic', () => {
       createLlmFromConfig.mockReturnValue({
         invoke: jest.fn(() => new Promise(() => {})),
       });
-      const pending = classifyCompletionClaimSemantic(
-        '已经帮你领好了',
-        config,
-      );
+      const pending = classifyCompletionClaimSemantic('已经帮你领好了', config);
       await jest.advanceTimersByTimeAsync(CLAIM_SEMANTIC_TIMEOUT_MS + 10);
       await expect(pending).resolves.toBeNull();
     } finally {

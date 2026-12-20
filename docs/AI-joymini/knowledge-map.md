@@ -74,7 +74,7 @@
 | 维度 | 内容 |
 |------|------|
 | **在哪里** | [`llm-factory.ts`](apps/api/src/client/ai-customer/graph/llm-factory.ts) — 第 20-40 行 |
-| **为什么** | 开发时用本地 Ollama（免费、离线、快），生产用 ChatGPT/DeepSeek（更聪明）。需要一个统一入口，改一行配置就切模型。 |
+| **为什么** | 需要一个统一入口，改一行配置就能在在线 API（当前默认 DeepSeek）与本地模型之间切换；本地开发无需运行本地模型。 |
 | **是什么** | Factory Pattern（工厂模式）：根据 `config.type === 'online'` 决定创建 `ChatOpenAI` 还是 `ChatOllama`。 |
 | **如何做** | `createLLM(config, { temperature })` → 传入 `{ type: 'online', model: 'deepseek-chat', ... }` 或 `{ type: 'local', model: 'qwen3.5:0.8b' }` |
 

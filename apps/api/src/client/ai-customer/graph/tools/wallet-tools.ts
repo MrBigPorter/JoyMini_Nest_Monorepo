@@ -444,7 +444,7 @@ export const createWalletTools = (
               .describe('Filter channels by withdrawal amount'),
           }),
           description:
-            'Get available withdrawal payment channels such as GCash, PayMaya, Bank Transfer, including fee info, min/max amounts, and channel names.',
+            'Get the configured active withdrawal payment channels, including fee rate, fixed fee, min/max amounts, fixed amounts, and channel names. Always use this instead of hardcoding channel names, fees, or limits.',
         },
       ),
       displayName: 'Loading payment methods...',

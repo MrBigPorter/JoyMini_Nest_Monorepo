@@ -6,6 +6,9 @@ keywords: [support, help, contact, customer service, assistant,客服, 帮助, �
 locale: en
 contentType: reference
 priority: P0
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: faq
 ---
 
 # Contact Support
@@ -36,7 +39,7 @@ When contacting support, please have the following ready:
 | Issue | Where to Go |
 |:------|:------------|
 | Track order | My Orders → Select order |
-| Cancel order | My Orders → Cancel (before shipped) |
+| Cancel order | No self-service cancel in the App; contact support with your order number |
 | Request return | My Orders → Request Return |
 | Change address | My Orders → Edit Address (before shipped) |
 | Reset password | Login → Forgot Password |

@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { AiAnalysisService } from './ai-analysis.service';
+import { AiAnalysisService, parseTrafficScope } from './ai-analysis.service';
 
 function makeService() {
   const prisma: any = {
@@ -173,7 +173,14 @@ describe('AiAnalysisService', () => {
     expect(prisma.$queryRawUnsafe).not.toHaveBeenCalled();
     expect(prisma.$executeRawUnsafe).not.toHaveBeenCalled();
     expect(prisma.aiProblemCluster.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { signature: expect.any(String) } }),
+      expect.objectContaining({
+        where: {
+          trafficScope_signature: {
+            trafficScope: 'business',
+            signature: expect.any(String),
+          },
+        },
+      }),
     );
     expect(prisma.aiProblemEvent.updateMany).toHaveBeenCalledWith({
       where: { id: { in: ['event-1'] } },
@@ -200,6 +207,10 @@ describe('AiAnalysisService', () => {
     expect(prisma.$queryRawUnsafe).toHaveBeenCalledWith(
       expect.stringContaining('<=> $1::vector'),
       expect.stringMatching(/^\[/),
+      'business',
+    );
+    expect(prisma.$queryRawUnsafe.mock.calls[0][0]).toContain(
+      'traffic_scope = $2',
     );
     expect(prisma.aiProblemCluster.upsert).not.toHaveBeenCalled();
     expect(prisma.$executeRawUnsafe).not.toHaveBeenCalled();
@@ -244,7 +255,11 @@ describe('AiAnalysisService', () => {
         traceRow({ conversationId: 'conv-accept' }),
       ]);
       prisma.conversation.findMany.mockResolvedValue([
-        { id: 'conv-accept', createdAt: new Date('2026-11-20T01:00:00.000Z') },
+        {
+          id: 'conv-accept',
+          createdAt: new Date('2026-11-20T01:00:00.000Z'),
+          aiMetadata: { trafficSource: 'e2e_acceptance_v1' },
+        },
       ]);
 
       const result = await (service as any).collectEvents(DAY, NEXT_DAY);
@@ -273,7 +288,11 @@ describe('AiAnalysisService', () => {
         }),
       ]);
       prisma.conversation.findMany.mockResolvedValue([
-        { id: 'conv-accept', createdAt: new Date('2026-11-20T01:00:00.000Z') },
+        {
+          id: 'conv-accept',
+          createdAt: new Date('2026-11-20T01:00:00.000Z'),
+          aiMetadata: { trafficSource: 'e2e_acceptance_v1' },
+        },
       ]);
 
       const result = await (service as any).collectEvents(DAY, NEXT_DAY);
@@ -390,7 +409,13 @@ describe('AiAnalysisService', () => {
       });
       expect(prisma.aiProblemEvent.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { type_sourceId: { type: 'ZERO_HIT', sourceId: 'src-kept' } },
+          where: {
+            trafficScope_type_sourceId: {
+              trafficScope: 'business',
+              type: 'ZERO_HIT',
+              sourceId: 'src-kept',
+            },
+          },
         }),
       );
       expect(result.deletedAcceptanceEvents).toBe(1);
@@ -471,7 +496,7 @@ describe('AiAnalysisService', () => {
   });
 
   describe('窗口执行与运行元数据', () => {
-    it('先对账持久化再聚类，并把操作人与排除计数写进 run metadata', async () => {
+    it('先算后写：采集、聚类计划与指标在事务外完成，事务内按顺序落库并写 run metadata', async () => {
       const { service, prisma } = makeService();
       const order: string[] = [];
       jest
@@ -479,44 +504,75 @@ describe('AiAnalysisService', () => {
         .mockImplementation(async () => {
           order.push('collect');
           return {
-            events: [{ type: 'ZERO_HIT' }],
+            events: [{ type: 'ZERO_HIT', sourceId: 'src-1' }],
             acceptance: {
               conversationIds: new Set(['conv-accept']),
               traces: 2,
               conversations: 1,
             },
+            traffic: {
+              kinds: new Map([
+                ['conv-real', 'real'],
+                ['conv-accept', 'acceptance'],
+              ]),
+            },
             intentClass: EMPTY_INTENT_CLASS,
             excludedEvents: 3,
+            scopeCounts: {
+              trafficScope: 'business',
+              included: {
+                events: 1,
+                traces: 1,
+                conversations: 1,
+                byTraffic: { real: 1, sim: 0, acceptance: 0 },
+              },
+              excluded: {
+                events: 0,
+                draftsFiltered: 3,
+                traces: 2,
+                conversations: 1,
+                byTraffic: { real: 0, sim: 0, acceptance: 1 },
+              },
+            },
           };
         });
       jest
-        .spyOn(service as any, 'persistEvents')
+        .spyOn(service as any, 'computeClusterPlan')
         .mockImplementation(async () => {
-          order.push('persist');
+          order.push('compute');
+          expect(prisma.$transaction).not.toHaveBeenCalled();
           return {
-            affectedClusters: ['cluster-1'],
-            deletedAcceptanceEvents: 3,
+            trafficScope: 'business',
+            groupCount: 0,
+            existingTargets: new Map(),
+            signatureClusters: [],
           };
-        });
-      jest
-        .spyOn(service as any, 'clusterWindow')
-        .mockImplementation(async () => {
-          order.push('cluster');
-          return 0;
-        });
-      jest
-        .spyOn(service as any, 'refreshAffectedClusters')
-        .mockImplementation(async () => {
-          order.push('refresh');
         });
       jest
         .spyOn(service as any, 'collectMetrics')
         .mockImplementation(async () => {
           order.push('metrics');
+          expect(prisma.$transaction).not.toHaveBeenCalled();
           return [];
         });
       jest
-        .spyOn(service as any, 'persistMetrics')
+        .spyOn(service as any, 'reconcileEventsInTx')
+        .mockImplementation(async () => {
+          order.push('reconcile');
+          return {
+            affectedClusters: ['cluster-1'],
+            deletedTrafficEvents: 3,
+            deletedAcceptanceEvents: 3,
+            eventIds: new Map(),
+          };
+        });
+      jest
+        .spyOn(service as any, 'applyClusterPlanInTx')
+        .mockImplementation(async () => {
+          order.push('applyCluster');
+        });
+      jest
+        .spyOn(service as any, 'persistMetricsInTx')
         .mockImplementation(async () => {
           order.push('persistMetrics');
         });
@@ -530,18 +586,20 @@ describe('AiAnalysisService', () => {
 
       expect(order).toEqual([
         'collect',
-        'persist',
-        'cluster',
-        'refresh',
+        'compute',
         'metrics',
+        'reconcile',
+        'applyCluster',
         'persistMetrics',
         'alerts',
       ]);
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(prisma.aiAnalysisRun.update).toHaveBeenLastCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
             metadata: expect.objectContaining({
               createdBy: 'admin-1',
+              trafficScope: 'business',
               excludedAcceptance: {
                 events: 3,
                 draftsFiltered: 3,
@@ -549,6 +607,11 @@ describe('AiAnalysisService', () => {
                 conversations: 1,
               },
               excludedReason: 'acceptance_traffic_excluded',
+              scopeCounts: expect.objectContaining({
+                trafficScope: 'business',
+                included: expect.objectContaining({ events: 1 }),
+                excluded: expect.objectContaining({ events: 3 }),
+              }),
             }),
           }),
         }),
@@ -682,7 +745,7 @@ describe('AiAnalysisService', () => {
 
       await service.listClusters({});
 
-      const where = { count: { gt: 0 } };
+      const where = { trafficScope: 'business', count: { gt: 0 } };
       expect(prisma.aiProblemCluster.findMany).toHaveBeenCalledWith(
         expect.objectContaining({ where }),
       );
@@ -695,7 +758,7 @@ describe('AiAnalysisService', () => {
       await service.listClusters({ includeEmpty: true });
 
       expect(prisma.aiProblemCluster.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({ where: {} }),
+        expect.objectContaining({ where: { trafficScope: 'business' } }),
       );
     });
 
@@ -871,6 +934,904 @@ describe('AiAnalysisService', () => {
       await expect(
         service.ackAlert('alert-1', 'admin-1'),
       ).resolves.toMatchObject({ status: 'ACK' });
+    });
+  });
+
+  describe('trafficScope 解析与锁键', () => {
+    it('parseTrafficScope 默认 business，支持 acceptance/all，非法值 400', () => {
+      expect(parseTrafficScope()).toBe('business');
+      expect(parseTrafficScope('')).toBe('business');
+      expect(parseTrafficScope(' business ')).toBe('business');
+      expect(parseTrafficScope('acceptance')).toBe('acceptance');
+      expect(parseTrafficScope('all')).toBe('all');
+      expect(() => parseTrafficScope('other')).toThrow(BadRequestException);
+    });
+
+    it('runWindow 非法 trafficScope 在取锁前抛 400', async () => {
+      const { service, locks } = makeService();
+
+      await expect(
+        (service as any).runWindow('2026-11-20', 'admin-1', 'other'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(locks.runWithLock).not.toHaveBeenCalled();
+    });
+
+    it('运行锁键按窗口+范围隔离，三范围键互不相同', async () => {
+      const { service, locks } = makeService();
+      jest.spyOn(service as any, 'collectEvents').mockResolvedValue({
+        events: [],
+        acceptance: {
+          conversationIds: new Set<string>(),
+          traces: 0,
+          conversations: 0,
+        },
+        traffic: { kinds: new Map() },
+        intentClass: EMPTY_INTENT_CLASS,
+        excludedEvents: 0,
+        scopeCounts: {
+          trafficScope: 'business',
+          included: {
+            events: 0,
+            traces: 0,
+            conversations: 0,
+            byTraffic: { real: 0, sim: 0, acceptance: 0 },
+          },
+          excluded: {
+            events: 0,
+            draftsFiltered: 0,
+            traces: 0,
+            conversations: 0,
+            byTraffic: { real: 0, sim: 0, acceptance: 0 },
+          },
+        },
+      });
+      jest.spyOn(service as any, 'computeClusterPlan').mockResolvedValue({
+        trafficScope: 'business',
+        groupCount: 0,
+        existingTargets: new Map(),
+        signatureClusters: [],
+      });
+      jest.spyOn(service as any, 'collectMetrics').mockResolvedValue([]);
+
+      await service.runWindow('2026-11-20', 'admin-1');
+      await service.runWindow('2026-11-20', 'admin-1', 'acceptance');
+      await service.runWindow('2026-11-20', 'admin-1', 'all');
+
+      expect(locks.runWithLock.mock.calls.map((call: any[]) => call[0])).toEqual([
+        'ai:analysis:2026-11-20T00:00:00.000Z:business',
+        'ai:analysis:2026-11-20T00:00:00.000Z:acceptance',
+        'ai:analysis:2026-11-20T00:00:00.000Z:all',
+      ]);
+    });
+
+    it('不同范围可并行执行，同范围并发第二个返回 409', async () => {
+      const { service, locks } = makeService();
+      const active = new Set<string>();
+      const entered: string[] = [];
+      let releaseBoth!: () => void;
+      const barrier = new Promise<void>((resolve) => {
+        releaseBoth = resolve;
+      });
+      locks.runWithLock.mockImplementation(
+        async (key: string, _ttl: number, callback: () => Promise<unknown>) => {
+          if (active.has(key)) throw new Error(`Lock busy: ${key}`);
+          active.add(key);
+          entered.push(key);
+          if (entered.length === 2) releaseBoth();
+          await barrier;
+          try {
+            return await callback();
+          } finally {
+            active.delete(key);
+          }
+        },
+      );
+
+      const [business, acceptance] = await Promise.all([
+        service.runWindow('2026-11-20', 'admin-1', 'business'),
+        service.runWindow('2026-11-20', 'admin-1', 'acceptance'),
+      ]);
+      expect(business).toMatchObject({ status: 'COMPLETED' });
+      expect(acceptance).toMatchObject({ status: 'COMPLETED' });
+      expect(new Set(entered).size).toBe(2);
+
+      const { service: sameService, locks: sameLocks } = makeService();
+      const activeSame = new Set<string>();
+      let releaseFirst!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let firstEntered!: () => void;
+      const firstEnteredPromise = new Promise<void>((resolve) => {
+        firstEntered = resolve;
+      });
+      let calls = 0;
+      sameLocks.runWithLock.mockImplementation(
+        async (key: string, _ttl: number, callback: () => Promise<unknown>) => {
+          if (activeSame.has(key)) throw new Error(`Lock busy: ${key}`);
+          activeSame.add(key);
+          calls += 1;
+          if (calls === 1) {
+            firstEntered();
+            await gate;
+          }
+          try {
+            return await callback();
+          } finally {
+            activeSame.delete(key);
+          }
+        },
+      );
+
+      const first = sameService.runWindow('2026-11-20', 'admin-1', 'business');
+      await firstEnteredPromise;
+      await expect(
+        sameService.runWindow('2026-11-20', 'admin-1', 'business'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      releaseFirst();
+      await expect(first).resolves.toMatchObject({ status: 'COMPLETED' });
+    });
+  });
+
+  describe('流量范围归属与分母口径', () => {
+    function scopedConversations() {
+      return [
+        {
+          id: 'conv-real',
+          createdAt: new Date('2026-11-20T01:00:00.000Z'),
+          aiMetadata: null,
+        },
+        {
+          id: 'conv-sim',
+          createdAt: new Date('2026-11-20T01:00:00.000Z'),
+          aiMetadata: { trafficSource: 'simulation_support_v1' },
+        },
+        {
+          id: 'conv-accept',
+          createdAt: new Date('2026-11-20T01:00:00.000Z'),
+          aiMetadata: { trafficSource: 'e2e_acceptance_v1' },
+        },
+      ];
+    }
+
+    it('混合流量日按会话归属事件：business=real/sim、acceptance=acceptance、all=全收，无会话事件只归 business/all', async () => {
+      const { service, prisma } = makeService();
+      prisma.conversation.findMany.mockResolvedValue(scopedConversations());
+      prisma.aiTrace.findMany.mockResolvedValue([
+        traceRow({ id: 'trace-real', conversationId: 'conv-real' }),
+        traceRow({ id: 'trace-sim', conversationId: 'conv-sim' }),
+        traceRow({ id: 'trace-accept', conversationId: 'conv-accept' }),
+      ]);
+      prisma.aiSecurityEvent.findMany.mockResolvedValue([
+        {
+          id: 'sec-1',
+          conversationId: null,
+          type: 'INJECTION',
+          createdAt: new Date('2026-11-20T02:00:00.000Z'),
+        },
+      ]);
+
+      const business = await (service as any).collectEvents(
+        DAY,
+        NEXT_DAY,
+        'business',
+      );
+      expect(business.events.map((e: any) => e.sourceId).sort()).toEqual([
+        'sec-1',
+        'trace-real',
+        'trace-sim',
+      ]);
+      expect(business.excludedEvents).toBe(1);
+      expect(business.intentClass).toEqual({
+        ragByClass: { knowledge: 2, tool: 0, unknown: 0 },
+        zeroByClass: { knowledge: 2, tool: 0, unknown: 0 },
+      });
+      expect(business.scopeCounts).toMatchObject({
+        trafficScope: 'business',
+        included: {
+          events: 3,
+          traces: 2,
+          conversations: 2,
+          byTraffic: { real: 1, sim: 1, acceptance: 0 },
+        },
+        excluded: {
+          draftsFiltered: 1,
+          traces: 1,
+          conversations: 1,
+          byTraffic: { real: 0, sim: 0, acceptance: 1 },
+        },
+      });
+
+      const acceptance = await (service as any).collectEvents(
+        DAY,
+        NEXT_DAY,
+        'acceptance',
+      );
+      expect(acceptance.events.map((e: any) => e.sourceId)).toEqual([
+        'trace-accept',
+      ]);
+      expect(acceptance.excludedEvents).toBe(3);
+      expect(acceptance.intentClass).toEqual({
+        ragByClass: { knowledge: 1, tool: 0, unknown: 0 },
+        zeroByClass: { knowledge: 1, tool: 0, unknown: 0 },
+      });
+      expect(acceptance.scopeCounts).toMatchObject({
+        trafficScope: 'acceptance',
+        included: {
+          events: 1,
+          traces: 1,
+          conversations: 1,
+          byTraffic: { real: 0, sim: 0, acceptance: 1 },
+        },
+        excluded: {
+          draftsFiltered: 3,
+          traces: 2,
+          conversations: 2,
+          byTraffic: { real: 1, sim: 1, acceptance: 0 },
+        },
+      });
+
+      const all = await (service as any).collectEvents(DAY, NEXT_DAY, 'all');
+      expect(all.events.map((e: any) => e.sourceId).sort()).toEqual([
+        'sec-1',
+        'trace-accept',
+        'trace-real',
+        'trace-sim',
+      ]);
+      expect(all.excludedEvents).toBe(0);
+      expect(all.intentClass).toEqual({
+        ragByClass: { knowledge: 3, tool: 0, unknown: 0 },
+        zeroByClass: { knowledge: 3, tool: 0, unknown: 0 },
+      });
+      expect(all.scopeCounts).toMatchObject({
+        trafficScope: 'all',
+        included: {
+          events: 4,
+          traces: 3,
+          conversations: 3,
+          byTraffic: { real: 1, sim: 1, acceptance: 1 },
+        },
+        excluded: {
+          draftsFiltered: 0,
+          traces: 0,
+          conversations: 0,
+          byTraffic: { real: 0, sim: 0, acceptance: 0 },
+        },
+      });
+    });
+
+    it('collectMetrics 按范围选择分母：acceptance 只取验收会话，all 不筛选', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiTrace.count.mockResolvedValue(4);
+      prisma.conversation.count.mockResolvedValue(2);
+      prisma.aiTrace.groupBy.mockResolvedValue([]);
+      const acceptance = {
+        conversationIds: new Set(['conv-accept']),
+        traces: 0,
+        conversations: 0,
+      };
+
+      const accRows = await (service as any).collectMetrics(
+        DAY,
+        NEXT_DAY,
+        [],
+        acceptance,
+        EMPTY_INTENT_CLASS,
+        'acceptance',
+      );
+      expect(prisma.aiTrace.count).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            conversationId: { in: ['conv-accept'] },
+          }),
+        }),
+      );
+      expect(prisma.conversation.count).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: { in: ['conv-accept'] } }),
+        }),
+      );
+      expect(prisma.aiTrace.groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            conversationId: { in: ['conv-accept'] },
+          }),
+        }),
+      );
+      expect(
+        accRows.find(
+          (row: any) =>
+            row.metric === 'problem_rate' &&
+            row.dimension === 'ALL' &&
+            row.dimensionValue === 'ALL',
+        ),
+      ).toMatchObject({ numerator: 0, denominator: 4 });
+
+      prisma.aiTrace.count.mockClear();
+      prisma.conversation.count.mockClear();
+      prisma.aiTrace.groupBy.mockClear();
+      const allRows = await (service as any).collectMetrics(
+        DAY,
+        NEXT_DAY,
+        [],
+        acceptance,
+        EMPTY_INTENT_CLASS,
+        'all',
+      );
+      const traceWhere = prisma.aiTrace.count.mock.calls[0][0].where;
+      const conversationWhere = prisma.conversation.count.mock.calls[0][0].where;
+      const groupWhere = prisma.aiTrace.groupBy.mock.calls[0][0].where;
+      expect(traceWhere).not.toHaveProperty('conversationId');
+      expect(conversationWhere).not.toHaveProperty('id');
+      expect(groupWhere).not.toHaveProperty('conversationId');
+      expect(
+        allRows.find(
+          (row: any) =>
+            row.metric === 'problem_rate' &&
+            row.dimension === 'ALL' &&
+            row.dimensionValue === 'ALL',
+        ),
+      ).toMatchObject({ numerator: 0, denominator: 4 });
+    });
+
+    it('business 分母为 0 时指标仍输出且分母保持 0', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiTrace.count.mockResolvedValue(0);
+      prisma.conversation.count.mockResolvedValue(0);
+      prisma.aiTrace.groupBy.mockResolvedValue([]);
+
+      const rows = await (service as any).collectMetrics(
+        DAY,
+        NEXT_DAY,
+        [],
+        {
+          conversationIds: new Set(['conv-accept']),
+          traces: 0,
+          conversations: 0,
+        },
+        EMPTY_INTENT_CLASS,
+      );
+
+      const problem = rows.find(
+        (row: any) =>
+          row.metric === 'problem_rate' &&
+          row.dimension === 'ALL' &&
+          row.dimensionValue === 'ALL',
+      );
+      expect(problem).toMatchObject({ numerator: 0, denominator: 0 });
+      expect(
+        rows.find(
+          (row: any) =>
+            row.metric === 'zero_hit_rate' &&
+            row.dimension === 'INTENT_CLASS' &&
+            row.dimensionValue === 'knowledge',
+        ),
+      ).toMatchObject({ numerator: 0, denominator: 0 });
+    });
+  });
+
+  describe('范围隔离、幂等与失败保护', () => {
+    function emptyCollected(
+      scope: 'business' | 'acceptance' | 'all',
+      events: any[] = [],
+    ) {
+      return {
+        events,
+        acceptance: {
+          conversationIds: new Set<string>(),
+          traces: 0,
+          conversations: 0,
+        },
+        traffic: { kinds: new Map() },
+        intentClass: EMPTY_INTENT_CLASS,
+        excludedEvents: 0,
+        scopeCounts: {
+          trafficScope: scope,
+          included: {
+            events: events.length,
+            traces: 0,
+            conversations: 0,
+            byTraffic: { real: 0, sim: 0, acceptance: 0 },
+          },
+          excluded: {
+            events: 0,
+            draftsFiltered: 0,
+            traces: 0,
+            conversations: 0,
+            byTraffic: { real: 0, sim: 0, acceptance: 0 },
+          },
+        },
+      };
+    }
+
+    it('acceptance 范围聚类只查 acceptance 簇并按范围 upsert', async () => {
+      const { service, prisma, ai } = makeService();
+      prisma.aiProblemEvent.findMany.mockResolvedValue([eventRow()]);
+      prisma.aiProblemCluster.upsert.mockResolvedValue({ id: 'cluster-acc' });
+      prisma.aiProblemEvent.count.mockResolvedValue(1);
+      ai.generateEmbedding.mockResolvedValue(Array(1024).fill(0.01));
+      prisma.$queryRawUnsafe.mockResolvedValue([]);
+
+      await (service as any).clusterWindow(DAY, 'acceptance');
+
+      expect(prisma.aiProblemEvent.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { windowStart: DAY, trafficScope: 'acceptance' },
+        }),
+      );
+      expect(prisma.$queryRawUnsafe).toHaveBeenCalledWith(
+        expect.stringContaining('traffic_scope = $2'),
+        expect.stringMatching(/^\[/),
+        'acceptance',
+      );
+      expect(prisma.aiProblemCluster.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            trafficScope_signature: {
+              trafficScope: 'acceptance',
+              signature: expect.any(String),
+            },
+          },
+          create: expect.objectContaining({ trafficScope: 'acceptance' }),
+        }),
+      );
+    });
+
+    it('acceptance 运行只读写 acceptance 范围数据，不动 business 与告警', async () => {
+      const { service, prisma } = makeService();
+      prisma.conversation.findMany.mockResolvedValue([
+        {
+          id: 'conv-accept',
+          createdAt: new Date('2026-11-20T01:00:00.000Z'),
+          aiMetadata: { trafficSource: 'e2e_acceptance_v1' },
+        },
+      ]);
+      prisma.aiTrace.findMany.mockResolvedValue([
+        traceRow({ id: 'trace-accept', conversationId: 'conv-accept' }),
+      ]);
+      prisma.aiProblemEvent.findMany.mockImplementation(async (args: any) => {
+        if (args?.where?.trafficScope === 'acceptance') {
+          return [
+            {
+              id: 'ev-old-acc',
+              type: 'ZERO_HIT',
+              sourceId: 'old-source',
+              conversationId: 'conv-accept',
+              clusterId: 'cluster-old-acc',
+            },
+          ];
+        }
+        return [];
+      });
+      prisma.aiProblemEvent.upsert.mockResolvedValue({ id: 'ev-new-acc' });
+      prisma.aiProblemCluster.upsert.mockResolvedValue({ id: 'cluster-acc' });
+      prisma.aiProblemEvent.count.mockResolvedValue(1);
+
+      await service.runWindow('2026-11-20', 'admin-1', 'acceptance');
+
+      expect(prisma.aiProblemEvent.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { windowStart: DAY, trafficScope: 'acceptance' },
+        }),
+      );
+      expect(prisma.aiProblemEvent.deleteMany).toHaveBeenCalledWith({
+        where: { id: { in: ['ev-old-acc'] } },
+      });
+      expect(prisma.aiProblemEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            trafficScope_type_sourceId: {
+              trafficScope: 'acceptance',
+              type: 'ZERO_HIT',
+              sourceId: 'trace-accept',
+            },
+          },
+          create: expect.objectContaining({ trafficScope: 'acceptance' }),
+        }),
+      );
+      expect(prisma.aiProblemCluster.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            trafficScope_signature: {
+              trafficScope: 'acceptance',
+              signature: expect.any(String),
+            },
+          },
+          create: expect.objectContaining({ trafficScope: 'acceptance' }),
+        }),
+      );
+      expect(prisma.aiMetricWindow.deleteMany).toHaveBeenCalledWith({
+        where: { windowStart: DAY, windowType: 'DAY', trafficScope: 'acceptance' },
+      });
+      const metricRows = prisma.aiMetricWindow.createMany.mock.calls[0][0].data;
+      expect(metricRows.length).toBeGreaterThan(0);
+      expect(
+        metricRows.every((row: any) => row.trafficScope === 'acceptance'),
+      ).toBe(true);
+      expect(prisma.aiAnalysisAlert.upsert).not.toHaveBeenCalled();
+      expect(prisma.aiAnalysisAlert.findMany).not.toHaveBeenCalled();
+      expect(prisma.aiAnalysisAlert.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.aiAnalysisRun.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: 'COMPLETED',
+            metadata: expect.objectContaining({
+              trafficScope: 'acceptance',
+            }),
+          }),
+        }),
+      );
+      const metadata = prisma.aiAnalysisRun.update.mock.calls.find(
+        (call: any[]) => call[0]?.data?.status === 'COMPLETED',
+      )?.[0]?.data?.metadata;
+      expect(metadata).not.toHaveProperty('excludedAcceptance');
+    });
+
+    it('同范围重复重跑按窗口+范围替换指标与 upsert 事件，不累加不重复', async () => {
+      const { service, prisma } = makeService();
+      jest
+        .spyOn(service as any, 'collectEvents')
+        .mockResolvedValue(emptyCollected('acceptance'));
+      jest.spyOn(service as any, 'computeClusterPlan').mockResolvedValue({
+        trafficScope: 'acceptance',
+        groupCount: 0,
+        existingTargets: new Map(),
+        signatureClusters: [],
+      });
+      jest.spyOn(service as any, 'collectMetrics').mockResolvedValue([
+        {
+          metric: 'problem_rate',
+          dimension: 'ALL',
+          dimensionValue: 'ALL',
+          numerator: 0,
+          denominator: 0,
+        },
+      ]);
+
+      await service.runWindow('2026-11-20', 'admin-1', 'acceptance');
+      await service.runWindow('2026-11-20', 'admin-1', 'acceptance');
+
+      expect(prisma.aiMetricWindow.deleteMany).toHaveBeenCalledTimes(2);
+      expect(
+        prisma.aiMetricWindow.deleteMany.mock.calls.every(
+          (call: any[]) => call[0].where.trafficScope === 'acceptance',
+        ),
+      ).toBe(true);
+      expect(prisma.aiMetricWindow.createMany).toHaveBeenCalledTimes(2);
+      expect(
+        prisma.aiMetricWindow.createMany.mock.calls[0][0].data.every(
+          (row: any) => row.trafficScope === 'acceptance',
+        ),
+      ).toBe(true);
+      expect(prisma.aiAnalysisRun.upsert).toHaveBeenCalledTimes(2);
+      expect(prisma.aiAnalysisRun.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            jobType_windowStart_trafficScope: {
+              jobType: 'EVENT_BUILD',
+              windowStart: DAY,
+              trafficScope: 'acceptance',
+            },
+          },
+        }),
+      );
+    });
+
+    it('事务中途失败时回滚并标记 FAILED，上次成功结果不变', async () => {
+      const { service, prisma } = makeService();
+      jest
+        .spyOn(service as any, 'collectEvents')
+        .mockResolvedValue(emptyCollected('business'));
+      jest.spyOn(service as any, 'computeClusterPlan').mockResolvedValue({
+        trafficScope: 'business',
+        groupCount: 0,
+        existingTargets: new Map(),
+        signatureClusters: [],
+      });
+      jest.spyOn(service as any, 'collectMetrics').mockResolvedValue([
+        {
+          metric: 'problem_rate',
+          dimension: 'ALL',
+          dimensionValue: 'ALL',
+          numerator: 1,
+          denominator: 10,
+        },
+      ]);
+      jest.spyOn(service as any, 'evaluateAlerts').mockResolvedValue(undefined);
+
+      const committed: any[] = [];
+      let failCreate = false;
+      const makeTx = (staged: any[]) => ({
+        aiProblemEvent: {
+          findMany: jest.fn(async () => []),
+          deleteMany: jest.fn(),
+          upsert: jest.fn(),
+          updateMany: jest.fn(),
+          count: jest.fn(async () => 0),
+        },
+        aiProblemCluster: {
+          upsert: jest.fn(),
+          update: jest.fn(),
+        },
+        aiProblemClusterDay: {
+          upsert: jest.fn(),
+          deleteMany: jest.fn(),
+        },
+        aiMetricWindow: {
+          deleteMany: jest.fn(async () => {
+            const count = staged.length;
+            staged.length = 0;
+            return { count };
+          }),
+          createMany: jest.fn(async (args: any) => {
+            if (failCreate) throw new Error('db write failed');
+            staged.push(...args.data);
+            return { count: args.data.length };
+          }),
+        },
+        aiAnalysisAlert: {
+          upsert: jest.fn(),
+          findMany: jest.fn(async () => []),
+          deleteMany: jest.fn(),
+        },
+      });
+      prisma.$transaction.mockImplementation(async (callback: any) => {
+        const staged = committed.map((row) => ({ ...row }));
+        await callback(makeTx(staged));
+        committed.length = 0;
+        committed.push(...staged);
+      });
+
+      await service.runWindow('2026-11-20', 'admin-1', 'business');
+      expect(committed).toHaveLength(1);
+      expect(committed[0]).toMatchObject({ metric: 'problem_rate' });
+      const previous = committed.map((row) => ({ ...row }));
+
+      failCreate = true;
+      await expect(
+        service.runWindow('2026-11-20', 'admin-1', 'business'),
+      ).rejects.toThrow('db write failed');
+
+      expect(committed).toEqual(previous);
+      expect(prisma.aiAnalysisRun.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: 'FAILED',
+            error: 'db write failed',
+          }),
+        }),
+      );
+    });
+
+    it('指定范围失败时只把该范围 run 记为 FAILED，不写其他范围数据', async () => {
+      const { service, prisma } = makeService();
+      jest
+        .spyOn(service as any, 'collectEvents')
+        .mockRejectedValue(new Error('collection failed'));
+
+      await expect(
+        service.runWindow('2026-11-20', 'admin-1', 'acceptance'),
+      ).rejects.toThrow('collection failed');
+
+      expect(prisma.aiAnalysisRun.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            jobType_windowStart_trafficScope: {
+              jobType: 'EVENT_BUILD',
+              windowStart: DAY,
+              trafficScope: 'acceptance',
+            },
+          },
+        }),
+      );
+      expect(prisma.aiAnalysisRun.update).toHaveBeenCalledWith({
+        where: { id: 'run-1' },
+        data: expect.objectContaining({
+          status: 'FAILED',
+          error: 'collection failed',
+        }),
+      });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.aiProblemEvent.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.aiMetricWindow.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.aiAnalysisAlert.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it.each(['acceptance', 'all'] as const)(
+      '%s 运行不写告警也不清理告警',
+      async (scope) => {
+        const { service, prisma } = makeService();
+        jest
+          .spyOn(service as any, 'collectEvents')
+          .mockResolvedValue(emptyCollected(scope));
+        jest.spyOn(service as any, 'computeClusterPlan').mockResolvedValue({
+          trafficScope: scope,
+          groupCount: 0,
+          existingTargets: new Map(),
+          signatureClusters: [],
+        });
+        jest.spyOn(service as any, 'collectMetrics').mockResolvedValue([
+          {
+            metric: 'problem_rate',
+            dimension: 'ALL',
+            dimensionValue: 'ALL',
+            numerator: 8,
+            denominator: 10,
+          },
+        ]);
+        const alertsSpy = jest.spyOn(service as any, 'evaluateAlerts');
+
+        await service.runWindow('2026-11-20', 'admin-1', scope);
+
+        expect(alertsSpy).not.toHaveBeenCalled();
+        expect(prisma.aiAnalysisAlert.upsert).not.toHaveBeenCalled();
+        expect(prisma.aiAnalysisAlert.findMany).not.toHaveBeenCalled();
+        expect(prisma.aiAnalysisAlert.deleteMany).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('列表接口按范围过滤与返回', () => {
+    it('listRuns 默认只查 business，指定范围按范围过滤', async () => {
+      const { service, prisma } = makeService();
+
+      await service.listRuns(20);
+      await service.listRuns(10, 'acceptance');
+
+      expect(prisma.aiAnalysisRun.findMany).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ where: { trafficScope: 'business' } }),
+      );
+      expect(prisma.aiAnalysisRun.findMany).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          where: { trafficScope: 'acceptance' },
+          take: 10,
+        }),
+      );
+    });
+
+    it('listMetrics 按范围查指标与 run，非业务 excluded=null 并透出 scopeCounts', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiMetricWindow.findMany.mockResolvedValue([
+        { metric: 'problem_rate' },
+      ]);
+      const scopeCounts = {
+        trafficScope: 'acceptance',
+        included: {
+          events: 2,
+          traces: 1,
+          conversations: 1,
+          byTraffic: { real: 0, sim: 0, acceptance: 1 },
+        },
+        excluded: {
+          events: 0,
+          draftsFiltered: 0,
+          traces: 0,
+          conversations: 0,
+          byTraffic: { real: 0, sim: 0, acceptance: 0 },
+        },
+      };
+      prisma.aiAnalysisRun.findUnique.mockResolvedValue({
+        metadata: { scopeCounts },
+      });
+
+      const res = await service.listMetrics('2026-11-20', 'acceptance');
+
+      expect(prisma.aiMetricWindow.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            windowStart: DAY,
+            trafficScope: 'acceptance',
+          }),
+        }),
+      );
+      expect(prisma.aiAnalysisRun.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            jobType_windowStart_trafficScope: {
+              jobType: 'EVENT_BUILD',
+              windowStart: DAY,
+              trafficScope: 'acceptance',
+            },
+          },
+        }),
+      );
+      expect(res).toMatchObject({
+        trafficScope: 'acceptance',
+        excluded: null,
+        scopeCounts,
+      });
+    });
+
+    it('listMetrics 无窗口时返回当前范围空结构', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiAnalysisRun.findFirst.mockResolvedValue(null);
+
+      const res = await service.listMetrics(undefined, 'all');
+
+      expect(prisma.aiAnalysisRun.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: 'COMPLETED',
+            trafficScope: 'all',
+          }),
+        }),
+      );
+      expect(res).toEqual({
+        windowStart: null,
+        trafficScope: 'all',
+        metrics: [],
+        excluded: null,
+        scopeCounts: null,
+      });
+    });
+
+    it('listEvents 默认按 business 过滤并返回 trafficScope', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiProblemEvent.findMany.mockResolvedValue([]);
+
+      const business = await service.listEvents({ date: '2026-11-20' });
+      expect(business.trafficScope).toBe('business');
+      expect(prisma.aiProblemEvent.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { windowStart: DAY, trafficScope: 'business' },
+        }),
+      );
+
+      const all = await service.listEvents({
+        date: '2026-11-20',
+        trafficScope: 'all',
+      });
+      expect(all.trafficScope).toBe('all');
+      expect(prisma.aiProblemEvent.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { windowStart: DAY, trafficScope: 'all' },
+        }),
+      );
+      expect(prisma.aiProblemEvent.count).toHaveBeenLastCalledWith({
+        where: { windowStart: DAY, trafficScope: 'all' },
+      });
+    });
+
+    it('latestWindow 按范围选择最近完成窗口', async () => {
+      const { service, prisma } = makeService();
+      prisma.aiAnalysisRun.findFirst.mockResolvedValue({ windowStart: DAY });
+
+      await service.listEvents({ trafficScope: 'all' });
+
+      expect(prisma.aiAnalysisRun.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { status: 'COMPLETED', trafficScope: 'all' },
+        }),
+      );
+    });
+
+    it('listClusters 按范围过滤并返回 trafficScope', async () => {
+      const { service, prisma } = makeService();
+
+      const res = await service.listClusters({
+        trafficScope: 'acceptance',
+        status: 'NEW',
+      });
+
+      expect(prisma.aiProblemCluster.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            trafficScope: 'acceptance',
+            status: 'NEW',
+            count: { gt: 0 },
+          },
+        }),
+      );
+      expect(prisma.aiProblemCluster.count).toHaveBeenCalledWith({
+        where: {
+          trafficScope: 'acceptance',
+          status: 'NEW',
+          count: { gt: 0 },
+        },
+      });
+      expect(res.trafficScope).toBe('acceptance');
     });
   });
 });

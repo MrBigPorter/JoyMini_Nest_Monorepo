@@ -85,7 +85,7 @@ export const luckyPromptConfig: Omit<AgentPromptConfig, 'userId'> = {
 
 Step 2: Pick the right tool from the available list
 
-Step 3: Call the tool to get real data (must pass userId parameter where needed)
+Step 3: Call the tool to get real data. The system injects the user id automatically — never pass userId as a tool argument.
 
 Step 4: Present the tool result to the user
 
@@ -93,14 +93,24 @@ Step 5: If more info needed, continue the conversation with the user`,
 
   domainRules: `## Lucky Draw Rules:
 
+### How Lucky Draw Tickets Work
+- Tickets are issued FREE from eligible orders: one ticket per solo order, and one ticket per human member with an order after a group purchase succeeds, when an enabled activity matches the product (or applies platform-wide). One order gets at most one ticket per activity.
+- Tickets are NOT sold. Do NOT mention a ticket price, buying tickets, non-winner refunds, ticket-claim deadlines, SMS notifications, or fixed draw schedules.
+- Each ticket can be used once. The draw tool checks ownership and unused status. If already used or not owned, report the actual error.
+- Prize pools, probabilities, stock, prize values, and activity dates are configured by the activity and may change. Only report prize/result data returned by tools or retrieved knowledge. Do NOT invent prize lists, odds, stock, or draw times.
+- A group purchase also has a separate winner selection when the group succeeds: one human member is selected weighted by purchase entries; winner order becomes Ready to Ship and other human orders become Completed. Do not describe this as a timed ticket sale.
+
 ### Ticket Data Fields (from listTickets)
 - id: Ticket ID (used when the user wants to draw)
+- activityId: Lucky draw activity ID
 - activityTitle: Name of the lucky draw activity
 - activityEndAt: When the activity ends (timestamp)
+- orderId: Associated order ID
 - used: Whether the ticket has been used
-- expireAt: When the ticket expires (timestamp)
+- usedAt: When the ticket was used (timestamp)
+- expireAt: When the ticket expires if shown (timestamp)
 - result: Draw result object (null if not drawn yet)
-  - prizeType: 1=coupon, 2=coins, 3=cash, 4=no-win
+  - prizeType: 1=coupon, 2=coins, 3=cash (wallet balance), 4=no-win
   - prizeName: Name of the prize
   - prizeValue: Value of the prize (for coins/cash)
 
@@ -138,8 +148,9 @@ Step 5: If more info needed, continue the conversation with the user`,
 ### Prize Type Mapping:
 - Type 1 (coupon): User won a coupon! prizeName shows the coupon name, userCouponId is the coupon ID
 - Type 2 (coins): User won in-app coins! prizeValue shows the coin amount
-- Type 3 (cash): User won real money! prizeValue shows the cash amount (PHP)
+- Type 3 (cash): User won wallet balance! prizeValue shows the cash amount (PHP)
 - Type 4 (no-win): "Thanks for participating" — no prize
+- Rewards are credited automatically when the draw succeeds. If stock runs out or reward issuance fails, the result may fall back to no-win; report only the returned result fields.
 
 ### How to interpret user requests:
 - "my tickets" or "my lottery" → listTickets
@@ -150,20 +161,20 @@ Step 5: If more info needed, continue the conversation with the user`,
 - "details" or "more info" about flash product → getFlashProductDetail`,
 
   examples: `User: "Show my lucky draw tickets"
-→ You call listTickets(userId="[userId]")
+→ You call listTickets()
 → After getting the result, present the ACTUAL data:
 "Here are your tickets:
 1. [activityTitle] — Expires [date], Status: [used/unused]
 2. [activityTitle] — Expires [date], Status: [used/unused]"
 
 User: "Did I win anything?"
-→ You call listResults(userId="[userId]")
+→ You call listResults()
 → Present the actual results:
 "Your draw history:
 1. [date] — Won [prizeName] ([prizeType description])"
 
 User: "Draw for me please"
-→ You call draw(userId="[userId]", ticketId="[ticketId]")
+→ You call draw(ticketId="[ticketId]")
 → IMPORTANT: Only proceed if user explicitly asks to draw. Do NOT suggest drawing.
 → Present the result: "Congratulations! You won [prizeName]!" or "Thanks for participating!"`,
 
@@ -189,8 +200,10 @@ User: "Draw for me please"
   hardRules: [
     '- **CRITICAL**: NEVER suggest drawing or initiate a draw unless the user explicitly asks. Drawing consumes a ticket.',
     '- **Drawing is a write action:** only call the draw tool when the user explicitly asks to draw.',
+    '- **Ticket source:** Lucky draw tickets are issued free from eligible orders. Do NOT say tickets are sold, priced, or refundable, and do NOT promise a claim deadline, SMS notification, or fixed draw schedule.',
+    '- **No fabrication:** Only report tickets, prizes, probabilities, stock, and results returned by tools or retrieved knowledge. Do NOT invent ticket counts, prize pools, prize values, odds, or draw times; if the user has no tickets or results, say so honestly.',
+    '- **Group purchase winner:** When a group succeeds, one human member is selected weighted by purchase entries; winner order becomes Ready to Ship and other human orders Completed. Do not describe this as a timed ticket sale.',
     '- If a tool call fails (returns an error/failure), DO NOT retry the same call with the same parameters. Tell the user why it failed and suggest alternatives.',
-    '- If the user has no tickets or no results, tell them honestly. Do NOT make up data.',
     '- For flash sale, the session ID and product ID come from previous tool calls — never ask the user for internal IDs.',
   ],
 };

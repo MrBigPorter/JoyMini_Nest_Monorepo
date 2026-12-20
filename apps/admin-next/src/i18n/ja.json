@@ -754,7 +754,7 @@
     "validationMaxDiscountMin": "最大割引額は0以上にしてください",
     "validationIssueTypeInvalid": "発行方法は1（システム）、2（受け取り）、3（コード）、4（招待）のいずれかにしてください",
     "validationTotalQuantityMin": "総数量は-1（無制限）以上にしてください",
-    "validationPerUserLimitMin": "ユーザーあたりの制限は1以上にしてください",
+    "validationPerUserLimitMin": "ユーザーあたりの制限は-1（無制限）または1以上にしてください",
     "validationValidTypeInvalid": "有効期限タイプは1（固定日付範囲）、2（受け取り後日数）のいずれかにしてください",
     "validationValidDaysMin": "有効日数は1以上にしてください",
     "validationStartDateRequired": "有効開始日は必須です",

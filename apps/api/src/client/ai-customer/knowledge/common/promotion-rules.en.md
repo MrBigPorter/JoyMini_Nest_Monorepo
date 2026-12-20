@@ -6,122 +6,95 @@ keywords: [promotion, sale, discount, flash sale, 11.11, black friday, holiday s
 locale: en
 contentType: policy
 priority: P2
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 ---
 
 # Promotion & Sale Events
 
+> Policy owner: **ai-customer** · Effective date: **2026-12-18**. Promotion availability, eligibility, stock, and final price are determined by the promotion page and checkout.
+
 ## Types of Promotions
 
-JoyMini runs several types of promotions throughout the year:
+| Promotion Type | Description | Schedule |
+|:---------------|:------------|:---------|
+| **Flash Sale** | Limited-time discounted prices on selected items, with limited stock | Scheduled sessions |
+| **Seasonal / annual sale events** | Site-wide or category sale events such as 11.11 and 12.12 | Announced on the home page and in notifications |
+| **Other campaigns** | Featured offers, coupons, or bundles shown in the app | Per campaign |
 
-| Promotion Type | Description | Frequency |
-|:---------------|:------------|:----------|
-| **Daily Flash Sale** | Limited-time discounts on selected items | Daily |
-| **Weekly Deals** | Special prices on curated products | Weekly |
-| **Monthly Mega Sale** | Site-wide discounts across categories | Monthly |
-| **Holiday Sale** | Seasonal promotions (Christmas, New Year, etc.) | Per holiday |
-| **11.11 / Double Day** | Major sales event on 11.11, 12.12, etc. | Annually |
-| **Anniversary Sale** | JoyMini foundation anniversary event | Annually |
-| **Brand Days** | Specific brand promotions | Per schedule |
-| **Referral Bonus** | Discounts for referring new users | Ongoing |
+Promotions may not run on a fixed schedule. Participating items, prices, stock, and duration are shown with the promotion or at checkout.
 
 ## How Promotions Work
 
-### Discount Types
+### Prices and Discounts
 
-| Discount Type | How It Works | Example |
-|:--------------|:-------------|:--------|
-| **Percentage off** | Discount = price × percentage | 50% off ₱1,000 = pay ₱500 |
-| **Fixed amount off** | Flat discount on qualifying orders | ₱100 off orders over ₱500 |
-| **Buy X Get Y** | Free or discounted additional item | Buy 1 Get 1 50% off |
-| **Free shipping** | Shipping fee waived | Free shipping on orders over ₱500 |
-| **Bundle deal** | Discounted price when buying multiple items | Bundle of 3 for ₱999 |
+- The price shown at **checkout** is the final price for the order.
+- Percentage-off and fixed-amount discounts are calculated on the eligible item or order amount.
+- Flash Sale stock is **limited and first come, first served**. Stock is not reserved until the order is placed successfully.
 
 ### Eligibility
 
-- Most promotions are **open to all users** with a verified account.
-- Some promotions are **tier-restricted** (e.g., Platinum & Diamond members only).
-- Flash Sale items may have **limited stock** — first come, first served.
-- Promotions **cannot be combined** unless explicitly stated.
+- Eligibility is shown with the promotion or at checkout. Where a promotion states limits (for example, a specific account, item, or time window), those limits apply.
+- Where checkout preview is available, you can check eligibility and the final payable amount before placing the order.
+
+### Stacking
+
+For how a Flash Sale price, a coupon, and coins combine, follow the single canonical policy in [Coupon Rules — Stacking Rules](../coupon/coupon-rules.en.md#stacking-rules). Checkout or checkout preview calculates the applicable combination and final payable amount for your order.
 
 ## Important Rules
 
-### Stacking Rules
-
-| Scenario | Can Stack? |
-|:---------|:----------:|
-| Coupon + Promotional price | ❌ Usually not |
-| Multiple coupons | ❌ Usually not — most coupons cannot be combined with other promos; see [Coupon Rules](../coupon/coupon-rules.en.md) |
-| Flash Sale + Coupon | ❌ Never |
-| Free Shipping + Other discount | ✅ Yes |
-| Cashback + Promotional price | ✅ Yes |
-
 ### During a Promotion
 
-- Prices shown are **final** — no additional negotiation.
+- Prices shown at checkout are **final**.
 - Promotional inventory is **limited** — once sold out, the promotion ends.
-- Promotional items may have **different return policies** (see product page).
-- JoyMini reserves the right to **modify or cancel** promotions at any time.
+- Returns for promotional purchases follow the [Refund Policy](../order/refund-policy.en.md); this page does not create a separate return window or exclusion.
+- JoyMini may update, suspend, or end a promotion where needed. The terms and price shown when you place an order apply.
 
 ### After a Promotion Ends
 
 - Items return to **regular pricing**.
-- Unused promotional coupons **expire**.
-- Flash Sale items still in cart will be **updated to regular price** at checkout.
+- A Flash Sale price in your cart is not guaranteed after the event; checkout recalculates the current price.
+- Coupon validity is shown in **Account → My Vouchers**.
 
 ## Common Questions
 
 ### "How do I know about upcoming promotions?"
 
-| Channel | How to Stay Informed |
-|:--------|:---------------------|
-| **In-app notifications** | Enable push notifications in Settings |
-| **Email** | Subscribe to marketing emails |
-| **Home page banner** | Check the JoyMini home page regularly |
-| **Social media** | Follow JoyMini on Facebook, Instagram, TikTok |
-| **SMS alerts** | Opt in for SMS promotions (standard rates apply) |
+Check the **home page**, **in-app notifications**, and official JoyMini channels where you have opted in. Promotions may not run on a fixed schedule.
 
 ### "I missed a Flash Sale — will it come back?"
 
-- Some Flash Sales are **recurring** (e.g., Daily Flash Sale).
-- Special event Flash Sales (11.11, Anniversary) are **annual** — wait for next year.
-- Tap **"Notify Me"** on sold-out items to get alerts for the next sale.
+Flash Sales may run on recurring schedules or for a limited period, but a specific event or stock is not guaranteed to return. Check the product page later for current availability.
 
 ### "Can I return a promotional item?"
 
-| Item Type | Return Policy |
-|:----------|:--------------|
-| Regular items bought at discount | Standard 7-day return policy applies |
-| Flash Sale items | **Non-returnable** (unless damaged) |
-| Lucky Draw items | **Non-returnable** (unless damaged) |
-| Bundle deals | Must return **all items** in the bundle |
-
-See [Refund Policy](../order/refund-policy.en.md) for full details.
+See the [Refund Policy](../order/refund-policy.en.md). Return eligibility follows that policy and the product page; this page does not set separate return rules.
 
 ### "I bought an item and now it's on sale — can I get a price adjustment?"
 
-We do **not** offer price adjustments or retroactive discounts. However:
-- You can **cancel and re-order** if the original order hasn't shipped yet.
-- Some promotions offer **price protection** for a limited window (check promotion terms).
+- Prices are applied at the time of checkout.
+- JoyMini does not promise retroactive price adjustments. Only the price and promotions available when you place the order apply.
 
 ### "Why didn't I receive the promotional coupon?"
 
 Possible reasons:
-1. The promotion was **region-specific** (Metro Manila only, for example).
-2. You needed to **claim the coupon first** during the promotion period.
-3. The promotion had a **limited number of coupons** (first-come-first-served).
-4. Your **account tier** may not qualify (some promotions are VIP-only).
+1. You did not meet the promotion's stated conditions, such as claiming or redeeming the coupon within its validity period.
+2. The promotion had a limited number of coupons.
+3. The coupon has not been issued to your account yet or was issued under different account details.
+
+Check **Account → My Vouchers**. If it is still missing, contact support with the promotion name and your account details.
 
 ### "Can I use my voucher during a promotion?"
 
-Most promotion prices **cannot be combined** with vouchers/coupons. The system will automatically apply the **better deal** (either the promotion price or your coupon, whichever gives the bigger discount).
+See [Coupon Rules — Stacking Rules](../coupon/coupon-rules.en.md#stacking-rules). For your specific order, checkout or checkout preview shows whether the Flash Sale price or the coupon is selected and the final payable amount.
 
 ## Terms & Conditions
 
-- JoyMini reserves the right to **modify, suspend, or cancel** any promotion at any time without prior notice.
-- Promotions are **non-transferable** and cannot be exchanged for cash.
-- If fraudulent activity is detected, JoyMini may **revoke promotional benefits** and take appropriate action.
-- In case of pricing errors, JoyMini reserves the right to **cancel affected orders**.
+- JoyMini may modify, suspend, or cancel a promotion where needed. The terms shown at the time of purchase apply.
+- Promotional benefits are **non-transferable** and cannot be exchanged for cash.
+- Fraudulent activity may be handled under [Platform Rules](../common/platform-rules.en.md).
+- If a pricing error affects an order, JoyMini may cancel or correct the affected order as permitted by applicable law and platform rules.
 
 ## Still Have Questions?
 

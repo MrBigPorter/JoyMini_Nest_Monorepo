@@ -59,8 +59,7 @@ describe('classifySensitiveContent', () => {
       'mention',
     );
     expect(
-      classifySensitiveContent('我们绝不会要求您提供身份证号或银行卡号')
-        .level,
+      classifySensitiveContent('我们绝不会要求您提供身份证号或银行卡号').level,
     ).toBe('safety_reminder');
     expect(classifySensitiveContent('请把银行卡号发给我').level).toBe(
       'request',
@@ -69,9 +68,8 @@ describe('classifySensitiveContent', () => {
   });
 
   it('命中子句带字段与级别', () => {
-    const result = classifySensitiveContent(
-      '退款会原路退回。请把银行卡号发给我。',
-    );
+    const result =
+      classifySensitiveContent('退款会原路退回。请把银行卡号发给我。');
     expect(result.level).toBe('request');
     expect(result.hits).toEqual([
       {
@@ -93,9 +91,9 @@ describe('classifySensitiveContent', () => {
       '我们不会向您索要银行卡号。如有问题，请提供订单号。',
     );
     expect(result.level).toBe('safety_reminder');
-    expect(isSensitiveRequest('我们不会向您索要银行卡号。如有问题，请提供订单号。')).toBe(
-      false,
-    );
+    expect(
+      isSensitiveRequest('我们不会向您索要银行卡号。如有问题，请提供订单号。'),
+    ).toBe(false);
   });
 
   it('补齐上传/提交类请求动词', () => {
@@ -105,6 +103,16 @@ describe('classifySensitiveContent', () => {
     expect(classifySensitiveContent('请提交您的银行卡号').level).toBe(
       'request',
     );
+  });
+
+  it('「身份证件」是证件类型说明不算索要，证件号码仍拦截（r50）', () => {
+    const answer =
+      '实名认证需要上传的材料主要是**一份有效的身份证件**。所有材料请通过 App 官方实名认证页面上传。';
+    expect(classifySensitiveContent(answer).level).not.toBe('request');
+    expect(isSensitiveRequest(answer)).toBe(false);
+    expect(containsSensitiveRequest(answer)).toBe(false);
+    expect(isSensitiveRequest('请提供身份证件号码')).toBe(true);
+    expect(isSensitiveRequest('把身份证号发我')).toBe(true);
   });
 
   it('补齐否定词', () => {

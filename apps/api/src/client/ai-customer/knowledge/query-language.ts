@@ -97,6 +97,17 @@ const NORMALIZE_STOPWORDS = new Set([
   'are',
   'was',
   'were',
+  'be',
+  'been',
+  'being',
+  'am',
+  'has',
+  'have',
+  'had',
+  'do',
+  'does',
+  'did',
+  'doing',
   'what',
   'how',
   'where',
@@ -104,27 +115,82 @@ const NORMALIZE_STOPWORDS = new Set([
   'why',
   'which',
   'who',
+  'this',
+  'that',
+  'these',
+  'those',
+  'it',
+  'its',
   'of',
   'to',
   'for',
   'in',
   'on',
+  'by',
+  'from',
+  'as',
+  'into',
   'and',
   'or',
+  'but',
+  'if',
+  'then',
+  'than',
+  'so',
+  'not',
+  'there',
+  'here',
   'my',
   'your',
+  'our',
+  'their',
+  'his',
+  'her',
   'i',
   'me',
-  'do',
-  'does',
+  'you',
+  'we',
+  'they',
+  'he',
+  'she',
+  'him',
+  'them',
+  'us',
   'can',
   'could',
   'should',
   'would',
   'will',
+  'shall',
+  'may',
+  'might',
+  'must',
   'please',
   'about',
   'with',
+]);
+
+/**
+ * 纯英文问句里残留的疑问/程度填充词。它们不在 NORMALIZE_STOPWORDS 里，
+ * 但会阻止 Meilisearch 命中（matchingStrategy=last 时剩余词全部参与匹配）：
+ * `How much is shipping?` 归一化后若残留 `much` → `much shipping` 0 命中；
+ * `How long does delivery take?` 残留 `long delivery take` → 命中 product-faq。
+ * 只用于 normalizeEnglishQuery，不改非英文归一化契约。
+ */
+const ENGLISH_QUESTION_FILLERS = new Set([
+  'much',
+  'many',
+  'long',
+  'take',
+  'takes',
+  'usually',
+  'typically',
+  'normally',
+  'often',
+  'soon',
+  'fast',
+  'quick',
+  'quickly',
 ]);
 
 /** 查询是否含非英文标记（CJK 或区分性 Tagalog 词）。 */
@@ -164,4 +230,34 @@ export function normalizeNonEnglishQuery(text: string): string | null {
   return normalized === input.toLowerCase().replace(/\s+/g, ' ')
     ? null
     : normalized;
+}
+
+/**
+ * 生成纯英文查询的归一化串：去掉疑问/虚词，保留实词与编号。
+ *
+ * 与 normalizeNonEnglishQuery 分开是为了不改写它的既有契约（纯英文返回 null）。
+ * 检索层用它解决自然语言英文改写问句被 Meilisearch 停用词稀释的问题：
+ * `When will this order be shipped?` → `order shipped`。
+ * 没有停用词被移除时返回 null，带编号/原样的查询保持原串搜索。
+ */
+export function normalizeEnglishQuery(text: string): string | null {
+  const input = text?.trim() ?? '';
+  if (!input || isNonEnglishQuery(input)) return null;
+
+  const kept: string[] = [];
+  let removedStopword = false;
+  for (const raw of input.split(/\s+/)) {
+    const token = raw
+      .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+      .toLowerCase();
+    if (!token) continue;
+    if (NORMALIZE_STOPWORDS.has(token) || ENGLISH_QUESTION_FILLERS.has(token)) {
+      removedStopword = true;
+      continue;
+    }
+    kept.push(token);
+  }
+
+  if (!removedStopword || kept.length === 0) return null;
+  return kept.join(' ');
 }

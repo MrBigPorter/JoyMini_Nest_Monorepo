@@ -84,6 +84,9 @@ export function buildKnowledgeCases(items, { limit = 0 } = {}) {
     expectedDocIds: item.expectedDocIds,
     // 负样本（无 expectedDocIds）不参与 B 判定，允许没有预期答案。
     expectedAnswer: item.expectedAnswer ?? null,
+    ...(Array.isArray(item.requiredFacts) && item.requiredFacts.length > 0
+      ? { requiredFacts: item.requiredFacts }
+      : {}),
     domain: item.domain,
     lang: item.lang,
     sourceType: item.sourceType,
@@ -167,8 +170,13 @@ export function pairMultiTurn(items, { maxPairs = 20 } = {}) {
           // 判官只看最后一轮（第二轮）的问句与回答，参照也必须是第二题的答案；
           // 拿第一题的答案去判最后一轮等于换了题。
           expectedAnswer: second.expectedAnswer ?? null,
+          ...(Array.isArray(second.requiredFacts) &&
+          second.requiredFacts.length > 0
+            ? { requiredFacts: second.requiredFacts }
+            : {}),
           domain: first.domain === second.domain ? first.domain : "mixed",
-          lang: first.lang,
+          // 判官只看最后一轮（第二轮）回答，语言断言也必须按第二轮问句的语言。
+          lang: second.lang ?? first.lang,
           sourceType: "paired-golden",
           pairing: key,
           ...(expectedGrounding

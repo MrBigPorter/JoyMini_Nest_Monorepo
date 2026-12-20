@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { decodeTokenRole, resolveAdminToken } from "./admin.mjs";
+import { createAdminApi, decodeTokenRole, resolveAdminToken } from "./admin.mjs";
 
 const ENV_KEYS = [
   "E2E_ADMIN_TOKEN",
@@ -116,6 +116,77 @@ test("resolveAdminToken：test-login 失败时继续下一种来源", async () =
     warnings.every((message) => !message.includes("test-code-123")),
     "日志里不能出现测试码",
   );
+});
+
+test("createAdminApi.simulateUserTurn：调用用户模拟端点并透传输入", async () => {
+  await withEnv({ E2E_ADMIN_TOKEN: "preset-token" }, async () => {
+    const calls = [];
+    const admin = createAdminApi(config, {
+      logger: quietLogger,
+      fetchImpl: async (url, options) => {
+        calls.push({ url, options });
+        return jsonResponse({
+          code: 10000,
+          data: {
+            reply: "Cebu City",
+            stop: false,
+            vendor: "deepseek",
+            model: "deepseek-chat",
+            promptVersion: "user-sim-v1",
+          },
+        });
+      },
+    });
+    const input = {
+      action: "create_address",
+      goal: "在账户里新增一个宿务的收货地址",
+      facts: { contactName: "Maria Santos" },
+      history: [{ role: "user", content: "帮我新增一个宿务的收货地址" }],
+    };
+    const result = await admin.simulateUserTurn(input);
+    assert.equal(result.reply, "Cebu City");
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /\/v1\/admin\/ai-eval\/user-simulator\/next$/);
+    assert.equal(calls[0].options.method, "POST");
+    assert.deepEqual(JSON.parse(calls[0].options.body), input);
+  });
+});
+
+test("createAdminApi.extractVersionFacts / getVersionFacts：路径与方法", async () => {
+  await withEnv({ E2E_ADMIN_TOKEN: "preset-token" }, async () => {
+    const calls = [];
+    const admin = createAdminApi(config, {
+      logger: quietLogger,
+      fetchImpl: async (url, options) => {
+        calls.push({ url, options });
+        return jsonResponse({
+          code: 10000,
+          data: {
+            status: "ready",
+            factSetId: "fs-1",
+            reused: false,
+            factCount: 2,
+          },
+        });
+      },
+    });
+
+    const extracted = await admin.extractVersionFacts("doc uuid", 2);
+    assert.equal(extracted.status, "ready");
+    assert.match(
+      calls[0].url,
+      /\/v1\/admin\/rag\/documents\/doc%20uuid\/versions\/2\/facts\/extract$/,
+    );
+    assert.equal(calls[0].options.method, "POST");
+
+    const facts = await admin.getVersionFacts("doc-uuid", 3);
+    assert.equal(facts.factCount, 2);
+    assert.match(
+      calls[1].url,
+      /\/v1\/admin\/rag\/documents\/doc-uuid\/versions\/3\/facts$/,
+    );
+    assert.equal(calls[1].options.method, "GET");
+  });
 });
 
 test("decodeTokenRole：解出 JWT 声明的角色，非法令牌返回 null", () => {

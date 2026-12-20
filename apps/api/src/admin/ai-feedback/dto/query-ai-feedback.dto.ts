@@ -11,11 +11,13 @@ import {
   FEEDBACK_ERROR_TYPES,
   FEEDBACK_FAILURE_KINDS,
   FEEDBACK_RESOLUTIONS,
+  FEEDBACK_TRAFFICS,
   FeedbackErrorType,
   FeedbackFailureKind,
   FeedbackResolution,
   FeedbackSignal,
   FeedbackSource,
+  FeedbackTraffic,
 } from '@api/common/ai/ai-feedback.service';
 
 export class QueryAiFeedbackDto {
@@ -46,6 +48,11 @@ export class QueryAiFeedbackDto {
   @IsOptional()
   @IsIn(['TODO', 'SIGNAL'])
   queue?: 'TODO' | 'SIGNAL';
+
+  /** 流量口径；缺省 = business（业务口径，排除验收流量）。 */
+  @IsOptional()
+  @IsIn(FEEDBACK_TRAFFICS as unknown as string[])
+  traffic?: FeedbackTraffic;
 
   @IsOptional()
   @IsDateString()

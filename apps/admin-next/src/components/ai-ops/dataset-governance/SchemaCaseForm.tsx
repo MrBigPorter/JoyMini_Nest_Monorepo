@@ -7,8 +7,13 @@ import {
   type CaseValidationIssue,
   fieldLabel,
   formatPathLabel,
+  isLegacyRequiredFactsCase,
   normalizeDatasetSchema,
+  requiredFactEssentialityLabel,
+  requiredFactSourceSummary,
+  REQUIRED_FACTS_SCHEMA_NODE,
   validateCaseAgainstSchema,
+  validateRequiredFactsContract,
 } from './dataset-governance-lib';
 
 export interface SchemaCaseFormProps {
@@ -77,6 +82,7 @@ interface FieldEditorProps {
   root: Record<string, any>;
   onRootChange: (next: Record<string, any>) => void;
   issues: CaseValidationIssue[];
+  readOnly?: boolean;
 }
 
 function FieldEditor({
@@ -86,6 +92,7 @@ function FieldEditor({
   root,
   onRootChange,
   issues,
+  readOnly = false,
 }: FieldEditorProps) {
   const label = fieldLabel(name, node);
   const pathString = pathToString(path);
@@ -140,6 +147,7 @@ function FieldEditor({
             type="checkbox"
             aria-label={label}
             aria-invalid={ariaInvalid}
+            disabled={readOnly}
             checked={current === true}
             onChange={(e) => update(e.target.checked)}
           />
@@ -158,6 +166,7 @@ function FieldEditor({
           type="number"
           aria-label={label}
           aria-invalid={ariaInvalid}
+          readOnly={readOnly}
           className="w-full rounded-lg border px-2 py-1 text-sm dark:border-white/10 dark:bg-gray-800"
           value={current === undefined || current === null ? '' : current}
           onChange={(e) => {
@@ -180,6 +189,7 @@ function FieldEditor({
         <textarea
           aria-label={label}
           aria-invalid={ariaInvalid}
+          readOnly={readOnly}
           className="h-16 w-full rounded-lg border p-2 text-sm dark:border-white/10 dark:bg-gray-800"
           placeholder="多个值用逗号或换行分隔"
           value={list.join(', ')}
@@ -198,6 +208,34 @@ function FieldEditor({
   }
 
   if (node.type === 'string') {
+    if (node.enum?.length) {
+      const selected = typeof current === 'string' ? current : '';
+      return (
+        <div className="space-y-1">
+          {header}
+          <select
+            aria-label={label}
+            aria-invalid={ariaInvalid}
+            disabled={readOnly}
+            className="w-full rounded-lg border px-2 py-1 text-sm dark:border-white/10 dark:bg-gray-800"
+            value={selected}
+            onChange={(e) =>
+              update(e.target.value === '' ? undefined : e.target.value)
+            }
+          >
+            <option value="">请选择{label}</option>
+            {node.enum.map((option) => (
+              <option key={option} value={option}>
+                {name === 'essentiality'
+                  ? requiredFactEssentialityLabel(option)
+                  : option}
+              </option>
+            ))}
+          </select>
+          {help}
+        </div>
+      );
+    }
     const text = typeof current === 'string' ? current : '';
     const longField =
       name === 'question' ||
@@ -211,6 +249,7 @@ function FieldEditor({
           <textarea
             aria-label={label}
             aria-invalid={ariaInvalid}
+            readOnly={readOnly}
             className="h-20 w-full rounded-lg border p-2 text-sm dark:border-white/10 dark:bg-gray-800"
             placeholder={node.placeholder}
             value={text}
@@ -220,6 +259,7 @@ function FieldEditor({
           <input
             aria-label={label}
             aria-invalid={ariaInvalid}
+            readOnly={readOnly}
             className="w-full rounded-lg border px-2 py-1 text-sm dark:border-white/10 dark:bg-gray-800"
             placeholder={node.placeholder}
             value={text}
@@ -250,13 +290,17 @@ function FieldEditor({
               >
                 <div className="mb-1 flex items-center justify-between text-[11px] text-gray-500">
                   <span>{itemLabel(index)}</span>
-                  <button
-                    type="button"
-                    className="text-red-600 hover:underline"
-                    onClick={() => update(items.filter((_, i) => i !== index))}
-                  >
-                    删除{label} 第 {index + 1} 项
-                  </button>
+                  {!readOnly ? (
+                    <button
+                      type="button"
+                      className="text-red-600 hover:underline"
+                      onClick={() =>
+                        update(items.filter((_, i) => i !== index))
+                      }
+                    >
+                      删除{label} 第 {index + 1} 项
+                    </button>
+                  ) : null}
                 </div>
                 <div className="space-y-2">
                   {Object.entries(properties).map(([key, child]) => (
@@ -268,6 +312,7 @@ function FieldEditor({
                       root={root}
                       onRootChange={onRootChange}
                       issues={issues}
+                      readOnly={readOnly}
                     />
                   ))}
                 </div>
@@ -284,6 +329,7 @@ function FieldEditor({
                     <input
                       type="checkbox"
                       aria-label={primitiveLabel}
+                      disabled={readOnly}
                       checked={item === true}
                       onChange={(e) => {
                         const next = [...items];
@@ -297,6 +343,7 @@ function FieldEditor({
                   <input
                     aria-label={primitiveLabel}
                     type={itemNode.type === 'number' ? 'number' : 'text'}
+                    readOnly={readOnly}
                     className="w-full rounded-lg border px-2 py-1 text-sm dark:border-white/10 dark:bg-gray-800"
                     aria-invalid={
                       issues.some(
@@ -323,23 +370,27 @@ function FieldEditor({
                   />
                 )}
               </div>
-              <button
-                type="button"
-                className="text-xs text-red-600 hover:underline"
-                onClick={() => update(items.filter((_, i) => i !== index))}
-              >
-                删除{label} 第 {index + 1} 项
-              </button>
+              {!readOnly ? (
+                <button
+                  type="button"
+                  className="text-xs text-red-600 hover:underline"
+                  onClick={() => update(items.filter((_, i) => i !== index))}
+                >
+                  删除{label} 第 {index + 1} 项
+                </button>
+              ) : null}
             </div>
           );
         })}
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => update([...items, defaultArrayItem(node.items)])}
-        >
-          添加{label}
-        </Button>
+        {!readOnly ? (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => update([...items, defaultArrayItem(node.items)])}
+          >
+            添加{label}
+          </Button>
+        ) : null}
         {help}
       </div>
     );
@@ -352,7 +403,12 @@ function FieldEditor({
     <div className="space-y-2">
       {header}
       {keys.length === 0 ? (
-        <RawObjectFallback label={label} value={current} onChange={update} />
+        <RawObjectFallback
+          label={label}
+          value={current}
+          onChange={update}
+          readOnly={readOnly}
+        />
       ) : (
         <div className="space-y-2 rounded-lg border p-2 dark:border-white/10">
           {Object.entries(properties).map(([key, child]) => (
@@ -364,6 +420,7 @@ function FieldEditor({
               root={root}
               onRootChange={onRootChange}
               issues={issues}
+              readOnly={readOnly}
             />
           ))}
         </div>
@@ -377,10 +434,12 @@ function RawObjectFallback({
   label,
   value,
   onChange,
+  readOnly = false,
 }: {
   label: string;
   value: unknown;
   onChange: (next: unknown) => void;
+  readOnly?: boolean;
 }) {
   const [text, setText] = useState(() =>
     value === undefined ? '' : JSON.stringify(value, null, 2),
@@ -390,6 +449,7 @@ function RawObjectFallback({
     <div className="space-y-1">
       <textarea
         aria-label={`${label} JSON`}
+        readOnly={readOnly}
         className="h-24 w-full rounded-lg border p-2 font-mono text-xs dark:border-white/10 dark:bg-gray-800"
         value={text}
         onChange={(e) => {
@@ -424,19 +484,72 @@ export function SchemaCaseForm({
   cancelLabel = '取消',
   externalErrors = [],
 }: SchemaCaseFormProps) {
-  const normalized = useMemo(() => normalizeDatasetSchema(schema), [schema]);
+  const normalized = useMemo(() => {
+    const base = normalizeDatasetSchema(schema);
+    // 老数据集 schema 尚未声明 requiredFacts 时也提供统一编辑入口。
+    if (base.fields.requiredFacts) return base;
+    return {
+      fields: {
+        ...base.fields,
+        requiredFacts: REQUIRED_FACTS_SCHEMA_NODE,
+      },
+    };
+  }, [schema]);
   const [rawMode, setRawMode] = useState(false);
   const [rawText, setRawText] = useState('');
   const [rawError, setRawError] = useState('');
+  const [initialLegacy] = useState(() =>
+    isLegacyRequiredFactsCase(value?.requiredFacts),
+  );
+  const [legacyMigrating, setLegacyMigrating] = useState(false);
+  const [legacyConfirmed, setLegacyConfirmed] = useState<
+    Record<number, boolean>
+  >({});
+  const legacyLocked = initialLegacy && !legacyMigrating;
 
-  const schemaIssues = validateCaseAgainstSchema(value, normalized);
+  const rawSchemaIssues = validateCaseAgainstSchema(value, normalized);
+  const schemaIssues = legacyLocked
+    ? rawSchemaIssues.filter((issue) => {
+        return !(
+          issue.path === 'requiredFacts' ||
+          issue.path.startsWith('requiredFacts.') ||
+          issue.path.startsWith('requiredFacts[')
+        );
+      })
+    : rawSchemaIssues;
+  const contractIssues = legacyLocked
+    ? []
+    : validateRequiredFactsContract(value?.requiredFacts, normalized);
+  const legacyFacts: any[] = Array.isArray(value?.requiredFacts)
+    ? value.requiredFacts
+    : [];
+  const legacyConfirmationIssues: CaseValidationIssue[] =
+    initialLegacy && legacyMigrating
+      ? legacyFacts.flatMap((_, index) => {
+          if (legacyConfirmed[index]) return [];
+          const path = `requiredFacts[${index}]`;
+          return [
+            {
+              path,
+              fieldLabel: formatPathLabel(path, normalized),
+              code: 'legacy_migration_confirmation_required',
+              message: `请逐条确认第 ${index + 1} 条事实的等级与来源后再保存迁移`,
+            },
+          ];
+        })
+      : [];
   const externalIssues: CaseValidationIssue[] = externalErrors.map((err) => ({
     path: err.path,
     fieldLabel: formatPathLabel(err.path, normalized),
     code: 'external',
     message: err.message,
   }));
-  const issues = [...schemaIssues, ...externalIssues];
+  const issues = [
+    ...schemaIssues,
+    ...contractIssues,
+    ...legacyConfirmationIssues,
+    ...externalIssues,
+  ];
 
   const toggleRawMode = () => {
     if (!rawMode) {
@@ -465,6 +578,7 @@ export function SchemaCaseForm({
   };
 
   const handleSubmit = () => {
+    if (legacyLocked) return;
     let finalValue = value;
     if (rawMode) {
       let parsed: unknown;
@@ -493,12 +607,109 @@ export function SchemaCaseForm({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs text-gray-500">
-          带 * 的字段为必填；复杂字段可用原始 JSON 模式编辑。
+          {legacyLocked
+            ? '历史契约 v1 用例只读展示；请显式逐条确认迁移。'
+            : '带 * 的字段为必填；复杂字段可用原始 JSON 模式编辑。'}
         </div>
-        <Button size="sm" variant="outline" onClick={toggleRawMode}>
-          {rawMode ? '返回表单编辑' : '原始 JSON 模式'}
-        </Button>
+        {!legacyLocked ? (
+          <Button size="sm" variant="outline" onClick={toggleRawMode}>
+            {rawMode ? '返回表单编辑' : '原始 JSON 模式'}
+          </Button>
+        ) : null}
       </div>
+
+      {!legacyLocked ? (
+        <div
+          data-testid="required-facts-contract-hint"
+          className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+        >
+          契约 v2：用例至少一条 must_have；每条 must_have
+          至少一条精确来源（documentVersionId、docKey、chunkId、sectionPath
+          四项齐全）。supporting 仅作诊断。
+        </div>
+      ) : null}
+
+      {legacyLocked ? (
+        <div
+          data-testid="legacy-required-facts-readonly"
+          className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100"
+        >
+          <div className="font-medium">历史契约 v1（legacy_v1）只读展示</div>
+          <div>
+            迁移到契约 v2 需由管理员显式逐条确认每条事实的等级（must_have /
+            supporting）与来源；系统不会自动填入 must_have。
+          </div>
+          {legacyFacts.map((fact, index) => {
+            const sourceRefs = Array.isArray(fact?.sourceRefs)
+              ? fact.sourceRefs
+              : [];
+            return (
+              <div
+                key={index}
+                className="rounded border border-amber-200/70 bg-white/60 p-2 dark:border-amber-500/20 dark:bg-gray-900/40"
+              >
+                <div>
+                  第 {index + 1} 条{fact?.factId ? ` · ${fact.factId}` : ''}：
+                  {fact?.factText ?? ''}
+                </div>
+                <div>
+                  历史等级：{requiredFactEssentialityLabel(fact?.essentiality)}
+                </div>
+                {sourceRefs.length > 0 ? (
+                  sourceRefs.map((ref: unknown, refIndex: number) => (
+                    <div key={refIndex}>
+                      历史来源 {refIndex + 1}：
+                      {requiredFactSourceSummary(ref) || '无字段'}
+                    </div>
+                  ))
+                ) : (
+                  <div>历史来源：无</div>
+                )}
+              </div>
+            );
+          })}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setLegacyMigrating(true);
+              setLegacyConfirmed({});
+            }}
+          >
+            开始逐条确认迁移
+          </Button>
+        </div>
+      ) : null}
+
+      {initialLegacy && legacyMigrating ? (
+        <div
+          data-testid="legacy-migration-confirm"
+          className="space-y-1 rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-100"
+        >
+          <div className="font-medium">
+            逐条确认迁移（不会自动填入 must_have）
+          </div>
+          {legacyFacts.map((fact, index) => (
+            <label key={index} className="flex items-start gap-1">
+              <input
+                type="checkbox"
+                aria-label={`确认第 ${index + 1} 条事实等级与来源`}
+                checked={Boolean(legacyConfirmed[index])}
+                onChange={(e) =>
+                  setLegacyConfirmed((prev) => ({
+                    ...prev,
+                    [index]: e.target.checked,
+                  }))
+                }
+              />
+              <span>
+                已确认第 {index + 1} 条事实
+                {fact?.factId ? `（${fact.factId}）` : ''}的等级与来源
+              </span>
+            </label>
+          ))}
+        </div>
+      ) : null}
 
       {rawMode ? (
         <div className="space-y-1">
@@ -523,6 +734,7 @@ export function SchemaCaseForm({
               </div>
               <input
                 aria-label="外部键（可选）"
+                readOnly={legacyLocked}
                 className="w-full rounded-lg border px-2 py-1 text-sm dark:border-white/10 dark:bg-gray-800"
                 placeholder="导入去重键；留空由系统生成"
                 value={value?.externalKey ?? ''}
@@ -540,17 +752,20 @@ export function SchemaCaseForm({
               当前数据集没有字段 schema，可切换到原始 JSON 模式填写。
             </div>
           ) : null}
-          {fields.map(([name, node]) => (
-            <FieldEditor
-              key={name}
-              name={name}
-              node={node}
-              path={[name]}
-              root={value ?? {}}
-              onRootChange={onChange}
-              issues={issues}
-            />
-          ))}
+          {fields.map(([name, node]) =>
+            legacyLocked && name === 'requiredFacts' ? null : (
+              <FieldEditor
+                key={name}
+                name={name}
+                node={node}
+                path={[name]}
+                root={value ?? {}}
+                onRootChange={onChange}
+                issues={issues}
+                readOnly={legacyLocked}
+              />
+            ),
+          )}
         </div>
       )}
 
@@ -571,7 +786,7 @@ export function SchemaCaseForm({
       ) : null}
 
       <div className="flex gap-2">
-        {onSubmit ? (
+        {onSubmit && !legacyLocked ? (
           <Button size="sm" disabled={submitting} onClick={handleSubmit}>
             {submitting ? '保存中…' : submitLabel}
           </Button>

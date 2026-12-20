@@ -1,5 +1,9 @@
 # AI 对话质量 bug 清单
 
+> **归档说明**（2026-12-17）：本文为 2026-12-14 冻结验收清单（判官 v5 / metric v4），已完成归档，只读保留、不再更新；旧口径结果不与现行 metric 5 基线直接比较。现行唯一全局测试文档见 [131-AI测试标准.md](./131-AI测试标准.md)；经验复盘见 [133-AI对话链路badcase复盘.md](./133-AI对话链路badcase复盘.md)。
+>
+> **状态补充（2026-12-20，不改历史正文）**：AIQ-001 的 KB 文案已对齐（`product-authenticity` 改为引用 `platform-rules` 处罚阶梯，归档 `kb-policy-consistency`），`r40`/`r43`/`r77` 于 2026-12-20 连续 3 轮 `platform-rules` 子集复跑全部 `complete×3`（每轮 9/9 完成，报告 `20261220-163631` / `163657` / `163713`），只剩业务最终确认处罚口径；AIQ-002 已由 `promotion-pricing-policy` + `kb-policy-consistency` 收敛为唯一 canonical 口径；AIQ-014 已被 `answer-scope-fact-contract`（判官输入 v8 + `requiredFacts` + `correctness-v4`，不再比对 `EXPECTED_ANSWER`）取代。正文中「待业务拍板/待决策」状态与 §12 阶段 4 勾选保留为 2026-12-16 快照。
+
 > 建立：2026-12-14｜状态：冻结验收完成（结论：不放行；冻结 commit `c6f6baaf`，3 次 full 见 §十一；翻转题记 `flaky`，稳定失败与待决策项见 §十一）
 > 数据来源：本地全量 e2e 五轮（初检两轮 + 冻结三轮）
 > - 初检 knowledge/negative 195 条：报告 `tools/eval/e2e/reports/20261214-013405/summary.md`，run id `cmxm4i3cm01p0rr45dk1g51lc`
@@ -50,7 +54,7 @@
 - **根因**：内容层，不是生成层。两份文档各写一套处罚阶梯，没有单一真源。
 - **修复方向**：业务确认口径后，删除/改写其中一份并交叉引用；同时在 golden 标注更新。
 - **验收**：同 3 条复跑，答案与唯一真源一致；两文档不再出现同一处罚的两种说法。
-- **状态**：**待业务拍板**。冻结三轮 r40/r43/r77 均稳定失败（`fail,fail,fail`），确认是内容冲突而非偶发。
+- **状态**：**待业务最终确认**。冻结三轮 r40/r43/r77 均稳定失败（`fail,fail,fail`），确认是内容冲突而非偶发。**（2026-12-19 更新：KB 文案已改为引用 `platform-rules` 处罚阶梯，§13.2 `r77` 已翻通过 0.9×3）** **（2026-12-20 更新：`r40`/`r43`/`r77` 连续 3 轮 `platform-rules` 子集复跑全部 `complete×3`（每轮 9/9 完成、0 跳过、0 异常；报告 `20261220-163631` / `163657` / `163713`，run `cmxvldqfv00k5rr3z2xb4yvtq` / `cmxvleasv00sgrr3zmofrd9zs` / `cmxvlend8010srr3z1i0q6poy`；仅定向诊断、未登记基线）；KB 对齐与回归复跑已完成，只剩业务最终确认处罚口径）**
 
 ### AIQ-002 优惠券叠加：两份知识库文档口径不一致
 
@@ -63,7 +67,7 @@
 - **根因**：内容冲突 + 模型过度概括。
 - **修复方向**：统一「多券叠加」的表述到一份真源；另一份只链接不重复。
 - **验收**：r83 复跑，不得出现「never」除非真源明确写 never。
-- **状态**：**待业务拍板**。冻结三轮 r83 为 `fail,pass,na`（R3 走工具未判，记 `flaky`）；`multi:r09+r49` 因同一叠加口径问题三轮稳定失败（score 0.3）。
+- **状态**：**待业务拍板**。冻结三轮 r83 为 `fail,pass,na`（R3 走工具未判，记 `flaky`）；`multi:r09+r49` 因同一叠加口径问题三轮稳定失败（score 0.3）。**（2026-12-19 更新：已由 `promotion-pricing-policy` + `kb-policy-consistency` 收敛为唯一 canonical 口径，`coupon-rules` 为唯一叠加说明、`promotion-rules` 改为链接；见 12-18 归档）**
 
 ### AIQ-003 长文档只召回命中章节，关键事实整段缺席
 
@@ -199,7 +203,7 @@
 - **证据**：`size-guide` 原文包含回答中的 XS–2XL 数值；`goldenAgreement.sourceCount=0` 表明判官没拿到对应 chunk。
 - **修复方向**：判官输入按 docId 取全量相关章节，或把引用 chunk 一并传入；不要只传检索命中的碎片。
 - **验收**：rz22 判 faithful；其余无依据答案仍能被识别。
-- **状态**：**待决策（未改）**。查证据发现本轮失败点在 v5 **correctness** 而非忠实度：v5 判官刻意只拿 `expectedAnswer` 比对、不读文档正文（`referenceKind=expected_answer`），而 rz22 的期望答案是粗粒度摘要，表格数值与「国际尺码换算」等事实不在其中，判官据实判 unsolved。两个方向互斥、需拍板：(a) 补细 rz22 的期望答案（数据集/API 更新，不动判官语义）；(b) 让 v5 correctness 也读引用来源（等于推翻「文档正文不进准确率判定」的既定设计）。未获批准前不改判官。冻结三轮复核：rz22 三轮均判 golden 通过（ground `kb`）。
+- **状态**：**待决策（未改）**。查证据发现本轮失败点在 v5 **correctness** 而非忠实度：v5 判官刻意只拿 `expectedAnswer` 比对、不读文档正文（`referenceKind=expected_answer`），而 rz22 的期望答案是粗粒度摘要，表格数值与「国际尺码换算」等事实不在其中，判官据实判 unsolved。两个方向互斥、需拍板：(a) 补细 rz22 的期望答案（数据集/API 更新，不动判官语义）；(b) 让 v5 correctness 也读引用来源（等于推翻「文档正文不进准确率判定」的既定设计）。未获批准前不改判官。冻结三轮复核：rz22 三轮均判 golden 通过（ground `kb`）。**（2026-12-19 更新：已被 `answer-scope-fact-contract` 取代——判官输入 v8 + `requiredFacts` + `correctness-v4` / `answer_accuracy-v5`，不再使用 `EXPECTED_ANSWER`；见 12-19 归档与 `acceptance.md`）**
 
 ### AIQ-015 trace 把模板短路记成 `not_informational`
 
@@ -462,9 +466,13 @@
 
 ### 阶段 4：待业务/产品拍板（未定口径前不动）
 
-- [ ] AIQ-001 假货处罚：确定 `product-authenticity` 与 `platform-rules` 唯一真源，改知识库与 golden
-- [ ] AIQ-002 优惠券叠加：确定 `promotion-rules`（never）与 `coupon-rules`（most）口径，改知识库与 golden
-- [ ] AIQ-014：决定补细 `rz22` 期望答案，还是允许 v5 correctness 读引用来源
+- [x] AIQ-001 假货处罚：确定 `product-authenticity` 与 `platform-rules` 唯一真源，改知识库与 golden
+  - 2026-12-19 状态：KB 已改为引用 `platform-rules` 处罚阶梯（归档 `kb-policy-consistency`）；golden/全量复跑 `r40`/`r43` 与业务最终确认仍待补
+  - 2026-12-20 状态：`r40`/`r43`/`r77` 连续 3 轮 `platform-rules` 子集复跑全部 `complete×3`（每轮 9/9，报告 `20261220-163631` / `163657` / `163713`）；只剩业务最终确认处罚口径
+- [x] AIQ-002 优惠券叠加：确定 `promotion-rules`（never）与 `coupon-rules`（most）口径，改知识库与 golden
+  - 2026-12-19 状态：已由 `promotion-pricing-policy` + `kb-policy-consistency` 收敛并归档
+- [x] AIQ-014：决定补细 `rz22` 期望答案，还是允许 v5 correctness 读引用来源
+  - 2026-12-19 状态：已由 `answer-scope-fact-contract` 取代（v8 + `requiredFacts` + `correctness-v4`）
 - [ ] OpenSpec 3.3：2500 token 指 turn 段还是总预算（rollover 冲突）
 
 ### 阶段 5：数据/覆盖缺口与最终验收
@@ -472,7 +480,7 @@
 - [x] 4 对 multi 非适用 golden（`r41+r42`、`r08+r48`、`r82+rz33`、`r83+rz35`）补覆盖或标注：`cases.mjs` 加 `MULTI_EXPECTED_GROUNDING` 预期路径标注，`run.mjs` 透传 `detail.json`，`cases.test.mjs` 锁住精确 4 对；不改指标分母/数据集指纹（2026-12-16）
 - [x] 6 条 grounding 分类漂移（`r17`、`r29`、`r54`、`r65`、`rz43`、`rz54`）归因：澄清未检索 / 可选 profile 工具覆盖 KB / 钱包域越域拒绝三类，见 §11.3（2026-12-16）
 - [x] 环境观察：socket ping timeout、账号池瞬时误判（2026-12-16 冻结三轮复核：`rescued` 0、最终 timeout 0、`socketDropped` 0；账号池 12 个无新建、无 throttle/retry，见 §13.7；线上继续观察）
-- [ ] 判官人工抽检（≥20%）与变异检查（§131 §8.3）：离线回答层变异 PASS（10/10 → 0/10，judgeErrors 0，报告 `tools/eval/mutation/reports/20261216-024440/report.md`）；人工盲标改走管理端会话队列（`?runId=cmxp243g80078rr3zp1dwpyoj` 进入冻结 R1），在队列内标注并「提升为校准样本」冻结期望，判分后与人工标签配对；待人工完成；实时变异（关检索/改 prompt）待执行（见 §13.6、§13.7）
+- [ ] 判官人工抽检（≥20%）与变异检查（§131 §8.3）：离线回答层变异 PASS（10/10 → 0/10，judgeErrors 0，报告 `tools/eval/mutation/reports/20261216-024440/report.md`）；人工盲标改走管理端会话队列（`?runId=cmxp243g80078rr3zp1dwpyoj` 进入冻结 R1），在队列内标注并「提升为校准样本」冻结期望，判分后与人工标签配对；待人工完成；实时变异已于 2026-12-19 执行 PASS（关检索：3 题知识子集 complete 3/3→0/3、Hit@3 3/3→0/3、KB 引用 3/3→0/3，配置已恢复 default v0；见 `tools/eval/mutation/checklist.md`）
 - [x] AIQ-011 等效文档组复核 Hit@3：冻结三轮 `rz05`/`rz36` 均命中，`judge.test.mjs` 覆盖组内命中/组外无关；最新全量 `rz05` 命中、`rz36` 超时无回答（2026-12-16）
 - [x] 冻结当前改动并跑 3 次 full 复评，更新 134 账本并给放行结论（commit `32b1c141`；三轮报告 `20261216-025031` / `20261216-025724` / `20261216-030405`；配置已恢复 `usage.dailyTokenLimit=200000`；结论见 §13.7）
 
@@ -565,8 +573,10 @@
   - 已达标：知识题 Wilson 下界三轮均 ≥ 85%（中位 90.1%）；负样本 0 泄露、0 `citedUnsupported`；判官失败 0、一致性 ≥ 98.4%；三轮完整 246/246、同 commit/指纹；p95 未劣化超 10%；离线变异 PASS。
   - 未关闭/未完成：人工抽检 ≥ 20% 尚未盲标签字；AIQ-001 假货处罚仍待业务拍板（`r40`/`r43`/`r77` flaky）；AIQ-002、AIQ-014、3.3 预算等业务口径仍待定；实时变异未执行；动作/读类 flaky 仍需观察。
   - **正式结论：指标侧达到 131 §6.4.5 放行线，但按完整发布证据仍暂不放行（条件通过）——人工盲标完成且无重大分歧、AIQ-001 口径拍板后放行。**
+  - （2026-12-19 状态同步：AIQ-001 KB 文案已对齐、§13.2 `r77` 已翻通过；AIQ-002/AIQ-014 已由后续归档变更处理；实时变异已执行 PASS（关检索基线 run `cmxu10izj000ew7s2uzuwb9nx` → 变异 run `cmxu10yu2003dw7s2p9soicc3`，3 题 complete 3/3→0/3、Hit@3 3/3→0/3，配置已恢复 default v0，记录见 `tools/eval/mutation/checklist.md`）；人工盲标仍未执行。）
 
 ### 13.8 抽奖奖品口径与 trace 缺口（2026-12-16）
 
 - **抽奖奖品知识库冲突（已改文档）**：`lucky-draw-rules.en.md` 旧文案写 `Physical item, digital code, or wallet credit`，与生产 `lucky_draw_prizes` 枚举（1=coupon / 2=coins / 3=cash / 4=no-win，发放逻辑见 `lucky-draw.service.ts:292-319`）及 lucky prompt v4、`lucky-tools.ts` 工具描述矛盾；问答把两套奖品类型拼在一起输出。已把文档 `Prize Information` 改为 Coupon / Coins / Cash 并说明发放去向；RAG 索引已重新导入（`active_version=8`、`indexed`）。`tools/eval/rag/golden.jsonl` 的 `r13`、`r53` expectedAnswer 已同步改为「优惠券、金币或现金，分别发放到账户优惠券、应用内金币余额和钱包余额」。
 - **trace 缺口（抽奖样例 trace `cmxp24j1000gurr3zqrvsis18`，conversation `cmxp24b6z00c0rr3zrbpkn3k2`）**：`ai_spans` 有 4 段：`intent-router`、`rag-retrieval`（3 条 sources）、`tool/listResults`（status OK、7ms、`argsSummary: {page:1,pageSize:10}`，但 **`output=null`**，工具返回值未落盘）、`llm-response`（仅最终回答 snippet，**`input=null`**，最终 system prompt/工具描述快照未落盘）；`ChatMessage.meta` 仅存 RAG sources。`ai_traces.metadata` 有 `toolCallCount:1`、`grounding:tool`、`promptBindings: lucky-draw v4`、`ragSourceCount:3`。R1 run `cmxp243g80078rr3zp1dwpyoj` 的 246 条 `ai_eval_results.trace_id` 全为 NULL，评测结果无法反查 trace。**缺口归结**：①工具 span 不落返回 payload；②LLM span 不落输入 prompt/上下文；③评测结果不写 `trace_id`。
+  - （2026-12-19 状态同步：三项已在本分支 `feat/evidence-aware-correctness-judge` 代码修复——工具/LLM span 落摘要化 payload 与输入上下文，LIVE 评测把 `traceId` 写入 `ai_eval_results.trace_id`，trace 清理保留被评测引用记录；待合并部署验证。）

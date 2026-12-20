@@ -2,65 +2,41 @@
 title: VIP Benefits & Membership
 domain: user
 docId: vip-benefits
-keywords: [vip, membership, tier, benefits, privilege, premium, gold, silver, bronze,会员, 等级, 权益]
+keywords: [vip, membership, tier, benefits, privilege, premium, vip level, 会员, 等级, 权益]
 locale: en
 contentType: policy
 priority: P0
+owner: ai-customer
+effectiveDate: 2026-12-18
+truthType: policy
 ---
 
 # VIP Benefits & Membership
 
-## Membership Tiers
+> Policy owner: **ai-customer** · Effective date: **2026-12-18**. This document states the current system behavior for the VIP level field. Any future VIP program or benefit must be announced through official App channels or customer support.
 
-| Tier | Requirements | Duration |
-|:-----|:-------------|:---------|
-| **Bronze** | Sign up & complete KYC Level 1 | Lifetime |
-| **Silver** | 5+ orders within 6 months | 6 months |
-| **Gold** | 20+ orders OR ₱50,000+ spending in 6 months | 6 months |
-| **Platinum** | 50+ orders OR ₱200,000+ spending in 6 months | 12 months |
-| **Diamond** | Invitation only (top 1% spenders) | 12 months |
+## Current VIP Level Field
 
-## Tier Benefits
+- Your profile includes a stored **`vipLevel`** number (default **0**). Display labels are:
+  - **0 — Normal**
+  - **1 — VIP1**
+  - **2 — VIP2**
+  - **3 — VIP3**
+- The value is part of your account profile data returned by the profile tool and shown in the admin user view. It is **a stored field only**.
 
-| Benefit | Bronze | Silver | Gold | Platinum | Diamond |
-|:--------|:------:|:------:|:----:|:--------:|:-------:|
-| Free Shipping | ❌ | ✅ (₱500+ orders) | ✅ (any order) | ✅ (any order) | ✅ (any order) |
-| Extra Discount | ❌ | 3% off | 5% off | 8% off | 12% off |
-| Priority Support | ❌ | ❌ | ✅ | ✅ | ✅ (24/7 dedicated) |
-| Birthday Voucher | ❌ | ❌ | ₱100 | ₱300 | ₱500 |
-| Exclusive Flash Access | ❌ | ❌ | ❌ | ✅ (15min early) | ✅ (30min early) |
-| Cashback Rate | 0.5% | 1% | 1.5% | 2% | 3% |
-| Free Return Shipping | ❌ | ❌ | ✅ | ✅ | ✅ |
-| Dedicated Account Manager | ❌ | ❌ | ❌ | ❌ | ✅ |
+## Membership Rules and Benefits Currently Implemented
 
-## Promotion & Demotion Rules
+The current system does **not** implement or publish any active VIP tier program:
 
-### Upgrade
-- Tier upgrades are **automatic** when requirements are met.
-- Benefits take effect **immediately** after upgrade.
-- Upgrade evaluation runs **daily**.
+- **No qualification or progression rules:** there are no implemented order-count, spending, sign-up, invitation, membership-fee, upgrade, downgrade, renewal, expiry, or progress-bar rules.
+- **No implemented tier benefits:** there is no implemented VIP discount, cashback, free shipping, birthday voucher, priority customer support, early flash sale access, free return shipping, dedicated account manager, or VIP-exclusive event.
+- **No automatic evaluation:** the system does not run a daily or periodic evaluation to change a user's `vipLevel`.
 
-### Renewal
-- Silver/Gold tiers expire after the duration period.
-- You must meet the requirements again during the evaluation window to renew.
-- If requirements are **not met**, you are downgraded one tier.
+Treat any benefit that is not officially announced in the App as unavailable. The assistant must not promise or invent VIP discounts, cashback, free shipping, priority service, qualification thresholds, membership fees, or validity periods from the `vipLevel` value alone.
 
-### Downgrade
-- **Gold → Silver**: If spending falls below threshold during evaluation period.
-- **Silver → Bronze**: If fewer than 5 orders in the evaluation period.
-- **Diamond/Platinum**: Invitation-only tiers are reviewed quarterly.
+## How to Check Your Profile
 
-## How to Check Your Tier
+- Use the profile tool or App profile page to view your `vipLevel` value and label (Normal, VIP1, VIP2, or VIP3).
+- If you have questions about a specific promotion or account status, see [Contact Support](../common/contact-support.en.md).
 
-1. Go to **Account → My VIP**.
-2. Your current tier, progress to next tier, and remaining duration are displayed.
-3. Progress bar shows: orders completed / orders needed, or amount spent / amount needed.
-
-## VIP-Exclusive Events
-
-| Event | Eligible Tiers | Frequency |
-|:------|:--------------|:----------|
-| Flash Sale Pre-access | Platinum & Diamond | Weekly |
-| Double Cashback Days | Gold & above | Monthly |
-| VIP Lucky Draw | Silver & above | Quarterly |
-| Anniversary Gift | All tiers | Annually |
+See also [Account Guide](account-guide.en.md).

@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
@@ -22,6 +23,13 @@ import { isPrismaUniqueConstraintError } from '@api/common/prisma/prisma-error';
 import { Role } from '@lucky/shared';
 import { redactPiiText } from '@api/common/utils/pii-redaction';
 import { redactJudgeRawCapture } from '@api/common/ai/judge-raw-output';
+import {
+  isAnswerVerdictDecided,
+  isAnswerVerdictPassing,
+  isJudgeErrorVerdict,
+  normalizeExternalAnswerVerdict,
+  type ExternalAnswerVerdict,
+} from '@api/common/ai/correctness-verdict';
 import {
   addUsageSnapshot,
   emptyUsageSnapshot,
@@ -46,12 +54,19 @@ import type {
 import {
   buildJudgeInputFromMapping,
   classifyJudgeError,
+  isEvidenceJudgeInputMapping,
+  isV8JudgeInputMapping,
 } from '@api/admin/rag/judge-input-spec';
+import { resolveJudgeEvidence } from '@api/admin/rag/judge-evidence';
+import type { RagService } from '@api/admin/rag/rag.service';
 import { BUILTIN_JUDGE_INPUT_MAPPING } from '@api/admin/rag/variable-mapping.definitions';
 import { EvalAssignmentJudgeService } from './eval-assignment-judge.service';
 import { EvalRuleDispatchService } from './eval-rule-dispatch.service';
 import { EvalScoreService } from './eval-score.service';
-import { EvalDatasetVersionService } from './eval-dataset-version.service';
+import {
+  EvalDatasetVersionService,
+  parseDatasetVersionSnapshot,
+} from './eval-dataset-version.service';
 import {
   computeModelAgreement,
   JudgeModelAgreement,
@@ -65,8 +80,12 @@ import {
 } from './ai-eval-judge.service';
 import {
   EXTERNAL_METRIC_FAMILY,
+  EXTERNAL_METRIC_FAMILY_V4,
+  EXTERNAL_METRIC_FAMILY_V5,
+  externalMetricFamilyForSpecVersion,
   INTERNAL_METRIC_FAMILY,
   INTERNAL_METRIC_SPEC_VERSION,
+  judgePromptVersionForJudgeSpecVersion,
 } from './judge-spec';
 import { PRELABEL_LABELER } from './annotation-labels';
 import {
@@ -87,6 +106,13 @@ import {
   validateEvalCase,
   validateEvalSchema,
 } from './eval-schema';
+import {
+  datasetContractVersionOfSnapshot,
+  EvalRequiredFactsContractVersion,
+  hasNonEmptyRequiredFacts,
+  requiredFactsFingerprintOfSnapshot,
+} from './required-facts';
+import { collectRequiredFactsPublishIssues } from './required-facts-provenance';
 import {
   CreateExternalRunDto,
   ExternalEvalCaseSnapshotDto,
@@ -158,6 +184,7 @@ interface EvaluatorAttemptStats {
   attempts: number;
   success: number;
   failed: number;
+  failedKinds: Record<string, number>;
 }
 
 export interface EvaluatorStatSummary {
@@ -165,6 +192,8 @@ export interface EvaluatorStatSummary {
   attempts: number;
   success: number;
   failed: number;
+  /** 有失败时按判官错误分类计数（如 evidence_unavailable）。 */
+  failedKinds?: Record<string, number>;
   /** 本次运行有成功判分 → available；全部失败 → unavailable。 */
   status: 'available' | 'unavailable';
 }
@@ -513,12 +542,15 @@ export function resolveEvalCodeVersion(
 /** 注入令牌：避免评测服务直接依赖客服 graph 的庞大运行时依赖。 */
 export const AI_EVAL_LIVE_AI = 'AI_EVAL_LIVE_AI';
 
+/** v6 判官证据装配使用的 RAG 读取入口；测试可直接注入替身。 */
+export const EVAL_JUDGE_EVIDENCE_RAG = 'EVAL_JUDGE_EVIDENCE_RAG';
+
 /**
  * 指标定义版本。真源是 tools/eval/e2e/metrics-spec.mjs 的 METRIC_SPEC_VERSION
  * 与同目录 METRICS.md；本常量只是服务端镜像，新增 harness 测试锁死两者一致。
  * 只有同一版本下的运行才能登记为基线，否则数字不可直接比较。
  */
-export const CURRENT_METRIC_SPEC_VERSION = '4';
+export const CURRENT_METRIC_SPEC_VERSION = '8';
 
 /** 基线准入的判官失败率上限；可用 EVAL_MAX_JUDGE_ERROR_RATE 覆盖。 */
 export const DEFAULT_MAX_JUDGE_ERROR_RATE = 0.02;
@@ -577,7 +609,10 @@ interface RunMetaSnapshot {
   metricFamily: string;
   metricSpecVersion: string | null;
   judgeSpecVersion: string | null;
+  judgePromptVersion: string | null;
+  datasetContractVersion: EvalRequiredFactsContractVersion | null;
   datasetHash: string | null;
+  requiredFactsFingerprint: string | null;
   datasetVersionId: string | null;
   variableMappingVersionId: string | null;
   startedAt: Date | null;
@@ -648,7 +683,15 @@ export interface LiveAiRunner {
     userId: string,
     debug?: boolean,
     sessionId?: string,
-    options?: { usageCollector?: LlmUsageCollector },
+    options?: {
+      usageCollector?: LlmUsageCollector;
+      trace?: {
+        conversationId: string;
+        triggerMessageId?: string | null;
+        source?: string;
+        metadata?: Record<string, any>;
+      };
+    },
   ): Promise<{
     agentOutput: string;
     pendingConfirm?: Record<string, any> | null;
@@ -656,6 +699,8 @@ export interface LiveAiRunner {
     sources?: RagCitation[];
     /** 本轮检索元信息；老实现可能不返回，按 null 处理 */
     retrievalMeta?: RetrievalMeta | null;
+    /** 本轮 trace 落库后的 id；未开启/写入失败时为 null */
+    traceId?: string | null;
   }>;
 }
 
@@ -678,12 +723,19 @@ interface AnswerBaselineSnapshot {
 /** run.datasetSnapshot 的结构；hash 存的是 harness 传来的 datasetFingerprint。 */
 interface ExternalDatasetSnapshot {
   hash: string;
+  /** 数据集事实契约版本；旧快照缺失时由 cases 派生。 */
+  datasetContractVersion?: EvalRequiredFactsContractVersion;
+  contractStatus?: 'verified' | 'exempt';
+  requiredFactsFingerprint?: string | null;
+  /** harness/服务端钉住的正确性提示词版本；旧快照缺省时按 judgeSpecVersion 配对派生。 */
+  judgePromptVersion?: string | null;
   cases: Array<{
     caseId: string;
     kind?: string;
     question: string;
     expectedDocIds: string[];
     lang?: string;
+    requiredFacts?: unknown;
   }>;
 }
 
@@ -715,6 +767,9 @@ export class AiEvalDatasetService {
     private readonly assignments: EvalAssignmentJudgeService,
     private readonly scores: EvalScoreService,
     private readonly datasetVersions: EvalDatasetVersionService,
+    @Optional()
+    @Inject(EVAL_JUDGE_EVIDENCE_RAG)
+    private readonly rag?: RagService,
   ) {}
 
   /** 审计 best-effort：写失败不能回滚已经提交的业务状态。 */
@@ -1027,6 +1082,7 @@ export class AiEvalDatasetService {
       tags: unknown;
       expected: unknown;
       expectedAnswer: string | null;
+      requiredFacts: unknown;
       metadata: unknown;
       externalKey: string | null;
       source: string | null;
@@ -1057,6 +1113,7 @@ export class AiEvalDatasetService {
         tags: row.tags,
         expected: row.expected,
         expectedAnswer: row.expectedAnswer,
+        requiredFacts: row.requiredFacts ?? null,
         metadata: row.metadata,
         externalKey: currentById.get(row.caseId)?.externalKey ?? null,
         source: currentById.get(row.caseId)?.source ?? 'clone',
@@ -1073,6 +1130,7 @@ export class AiEvalDatasetService {
         tags: row.tags,
         expected: row.expected,
         expectedAnswer: row.expectedAnswer,
+        requiredFacts: row.requiredFacts ?? null,
         metadata: row.metadata,
         externalKey: row.externalKey ?? null,
         source: row.source ?? 'clone',
@@ -1120,6 +1178,7 @@ export class AiEvalDatasetService {
               tags: (row.tags ?? []) as any,
               expected: (row.expected ?? null) as any,
               expectedAnswer: row.expectedAnswer ?? null,
+              requiredFacts: (row.requiredFacts ?? null) as any,
               metadata: (row.metadata ?? null) as any,
               source: row.source ?? 'clone',
             },
@@ -1134,6 +1193,7 @@ export class AiEvalDatasetService {
               tags: (createdCase.tags ?? null) as any,
               expected: (createdCase.expected ?? null) as any,
               expectedAnswer: createdCase.expectedAnswer ?? null,
+              requiredFacts: (createdCase.requiredFacts ?? null) as any,
               metadata: (createdCase.metadata ?? null) as any,
               validFrom: createdCase.createdAt,
             },
@@ -1186,6 +1246,7 @@ export class AiEvalDatasetService {
       question?: string;
       answer?: string;
       expectedAnswer?: string | null;
+      requiredFacts?: unknown;
       expect?: unknown;
       expected?: unknown;
       metadata?: unknown;
@@ -1379,6 +1440,7 @@ export class AiEvalDatasetService {
           expect: (item.expect ?? {}) as any,
           expected: (item.expected ?? null) as any,
           expectedAnswer: item.expectedAnswer ?? null,
+          requiredFacts: (item.requiredFacts ?? null) as any,
           metadata: (item.metadata ?? null) as any,
           sourceFeedbackId: item.sourceFeedbackId ?? null,
           source: item.source ?? null,
@@ -1405,6 +1467,7 @@ export class AiEvalDatasetService {
               tags: true,
               expected: true,
               expectedAnswer: true,
+              requiredFacts: true,
               metadata: true,
               version: true,
               createdAt: true,
@@ -1422,6 +1485,7 @@ export class AiEvalDatasetService {
           tags: (row.tags ?? null) as any,
           expected: (row.expected ?? null) as any,
           expectedAnswer: row.expectedAnswer ?? null,
+          requiredFacts: (row.requiredFacts ?? null) as any,
           metadata: (row.metadata ?? null) as any,
           validFrom: row.createdAt,
         })),
@@ -1550,6 +1614,10 @@ export class AiEvalDatasetService {
               row.expectedAnswer !== undefined
                 ? row.expectedAnswer
                 : existing.expectedAnswer,
+            requiredFacts:
+              row.requiredFacts !== undefined
+                ? row.requiredFacts
+                : existing.requiredFacts,
             metadata: (row.metadata !== undefined
               ? row.metadata
               : existing.metadata) as any,
@@ -1576,6 +1644,7 @@ export class AiEvalDatasetService {
               tags: merged.tags,
               expected: merged.expected,
               expectedAnswer: merged.expectedAnswer ?? null,
+              requiredFacts: (merged.requiredFacts ?? null) as any,
               metadata: merged.metadata,
               validFrom: now,
             },
@@ -1584,6 +1653,7 @@ export class AiEvalDatasetService {
             where: { id: existing.id },
             data: {
               ...merged,
+              requiredFacts: (merged.requiredFacts ?? null) as any,
               version: nextVersion,
               validFrom: now,
               validTo: null,
@@ -1602,6 +1672,7 @@ export class AiEvalDatasetService {
             expect: (row.expect ?? {}) as any,
             expected: (row.expected ?? null) as any,
             expectedAnswer: row.expectedAnswer ?? null,
+            requiredFacts: (row.requiredFacts ?? null) as any,
             metadata: (row.metadata ?? null) as any,
             tags: (row.tags ?? []) as any,
             source: 'import',
@@ -1617,6 +1688,7 @@ export class AiEvalDatasetService {
             tags: (createdCase.tags ?? null) as any,
             expected: (createdCase.expected ?? null) as any,
             expectedAnswer: createdCase.expectedAnswer ?? null,
+            requiredFacts: (createdCase.requiredFacts ?? null) as any,
             metadata: (createdCase.metadata ?? null) as any,
             validFrom: createdCase.createdAt,
           },
@@ -1642,6 +1714,7 @@ export class AiEvalDatasetService {
     expect?: unknown;
     expected?: unknown;
     expectedAnswer?: string | null;
+    requiredFacts?: unknown;
     metadata?: unknown;
     tags?: unknown;
   }): string {
@@ -1653,6 +1726,7 @@ export class AiEvalDatasetService {
         expect: row.expect ?? {},
         expected: row.expected ?? null,
         expectedAnswer: row.expectedAnswer ?? null,
+        requiredFacts: row.requiredFacts ?? null,
         metadata: row.metadata ?? null,
         tags: row.tags ?? [],
       }),
@@ -1797,6 +1871,7 @@ export class AiEvalDatasetService {
           expect: true,
           expected: true,
           expectedAnswer: true,
+          requiredFacts: true,
           metadata: true,
           tags: true,
           isDeleted: true,
@@ -1884,6 +1959,10 @@ export class AiEvalDatasetService {
             entry.row.expectedAnswer !== undefined
               ? entry.row.expectedAnswer
               : existing.expectedAnswer,
+          requiredFacts:
+            entry.row.requiredFacts !== undefined
+              ? entry.row.requiredFacts
+              : existing.requiredFacts,
           metadata:
             entry.row.metadata !== undefined
               ? entry.row.metadata
@@ -1979,6 +2058,7 @@ export class AiEvalDatasetService {
         expect: row.expect,
         expected: row.expected,
         expectedAnswer: row.expectedAnswer,
+        requiredFacts: row.requiredFacts,
         metadata: row.metadata,
         tags: row.tags,
       })),
@@ -1991,6 +2071,7 @@ export class AiEvalDatasetService {
         expect: row.expect,
         expected: row.expected,
         expectedAnswer: row.expectedAnswer,
+        requiredFacts: row.requiredFacts,
         metadata: row.metadata,
         tags: row.tags,
       })),
@@ -2025,6 +2106,7 @@ export class AiEvalDatasetService {
       expect?: Record<string, any>;
       expected?: string | Record<string, any>;
       expectedAnswer?: string;
+      requiredFacts?: unknown;
       metadata?: Record<string, any>;
       tags?: string[];
     },
@@ -2082,6 +2164,10 @@ export class AiEvalDatasetService {
           dto.expectedAnswer !== undefined
             ? dto.expectedAnswer
             : existing.expectedAnswer,
+        requiredFacts:
+          dto.requiredFacts !== undefined
+            ? dto.requiredFacts
+            : existing.requiredFacts,
         expect: mergedExpect,
         expected: dto.expected !== undefined ? dto.expected : existing.expected,
         metadata: dto.metadata !== undefined ? dto.metadata : existing.metadata,
@@ -2125,6 +2211,7 @@ export class AiEvalDatasetService {
           tags: (merged.tags ?? null) as any,
           expected: (merged.expected ?? null) as any,
           expectedAnswer: merged.expectedAnswer ?? null,
+          requiredFacts: (merged.requiredFacts ?? null) as any,
           metadata: (merged.metadata ?? null) as any,
           validFrom: now,
         },
@@ -2138,6 +2225,7 @@ export class AiEvalDatasetService {
           tags: (merged.tags ?? null) as any,
           expected: (merged.expected ?? null) as any,
           expectedAnswer: merged.expectedAnswer ?? null,
+          requiredFacts: (merged.requiredFacts ?? null) as any,
           metadata: (merged.metadata ?? null) as any,
           version: nextVersion,
           validFrom: now,
@@ -2633,6 +2721,120 @@ export class AiEvalDatasetService {
     }
 
     const summary = (run.summary ?? {}) as Record<string, any>;
+    // 跨指标族的数字分母不同，不能登记到同一基线口径下。
+    // 回滚态允许旧族 v4（规范 6）登记，但族与版本必须成对一致。
+    const runMetricFamily =
+      typeof summary.metricFamily === 'string'
+        ? summary.metricFamily
+        : 'unknown';
+    const knownExternalFamily =
+      runMetricFamily === EXTERNAL_METRIC_FAMILY ||
+      runMetricFamily === EXTERNAL_METRIC_FAMILY_V5 ||
+      runMetricFamily === EXTERNAL_METRIC_FAMILY_V4;
+    if (!knownExternalFamily) {
+      throw new BadRequestException(
+        `metricFamily ${runMetricFamily} differs from current ` +
+          `${EXTERNAL_METRIC_FAMILY}; cross-family comparison is not allowed ` +
+          'for baseline promotion',
+      );
+    }
+    // 当前 spec 8（v6）与保留的回滚/历史口径 spec 7（v5）、spec 6（v4）允许登记；
+    // 族与版本必须成对一致，更旧版本拒绝。
+    const allowedSpecVersions = [
+      CURRENT_METRIC_SPEC_VERSION,
+      '7',
+      '6',
+    ];
+    if (
+      !run.metricSpecVersion ||
+      !allowedSpecVersions.includes(run.metricSpecVersion)
+    ) {
+      throw new BadRequestException(
+        `metricSpecVersion ${run.metricSpecVersion} != current ` +
+          `${CURRENT_METRIC_SPEC_VERSION}; results are not comparable`,
+      );
+    }
+    const expectedFamily = externalMetricFamilyForSpecVersion(
+      run.metricSpecVersion,
+    );
+    if (runMetricFamily !== expectedFamily) {
+      throw new BadRequestException(
+        `metricFamily ${runMetricFamily} differs from current ` +
+          `${expectedFamily} for metricSpecVersion ${run.metricSpecVersion}; ` +
+          'cross-family comparison is not allowed for baseline promotion',
+      );
+    }
+    // 判官输入/提示词必须按内置配对表成对出现（design D4/D6）。
+    const snapshotObj = (run.datasetSnapshot ?? null) as {
+      hash?: unknown;
+      contractStatus?: unknown;
+      contractVersion?: unknown;
+      datasetContractVersion?: unknown;
+      judgePromptVersion?: unknown;
+      cases?: unknown;
+    } | null;
+    const expectedPrompt = run.judgeSpecVersion?.trim()
+      ? judgePromptVersionForJudgeSpecVersion(run.judgeSpecVersion)
+      : null;
+    const reportedPrompt =
+      typeof summary.judgePromptVersion === 'string'
+        ? summary.judgePromptVersion
+        : typeof snapshotObj?.judgePromptVersion === 'string'
+          ? snapshotObj.judgePromptVersion
+          : null;
+    if (run.judgeSpecVersion?.trim()) {
+      if (!expectedPrompt) {
+        throw new BadRequestException(
+          `judgeSpecVersion ${run.judgeSpecVersion} is not a known judge ` +
+            'input spec; cannot verify judge prompt pairing',
+        );
+      }
+      // 当前契约运行必须使用 v9 / correctness-v5 与 required_facts_v2 数据集。
+      if (runMetricFamily === EXTERNAL_METRIC_FAMILY) {
+        if (
+          run.judgeSpecVersion !== 'v9' ||
+          expectedPrompt !== 'correctness-v5'
+        ) {
+          throw new BadRequestException(
+            `judgeSpecVersion ${run.judgeSpecVersion} pairs with ` +
+              `${expectedPrompt}; ${EXTERNAL_METRIC_FAMILY} baseline requires ` +
+              'v9 paired with correctness-v5',
+          );
+        }
+      }
+      if (runMetricFamily === EXTERNAL_METRIC_FAMILY_V5) {
+        if (
+          run.judgeSpecVersion !== 'v8' ||
+          expectedPrompt !== 'correctness-v4'
+        ) {
+          throw new BadRequestException(
+            `judgeSpecVersion ${run.judgeSpecVersion} pairs with ` +
+              `${expectedPrompt ?? 'none'}; ${EXTERNAL_METRIC_FAMILY_V5} ` +
+              'baseline requires v8 paired with correctness-v4',
+          );
+        }
+      }
+      if (reportedPrompt && reportedPrompt !== expectedPrompt) {
+        throw new BadRequestException(
+          `judgePromptVersion ${reportedPrompt} does not match ` +
+            `${expectedPrompt} for judgeSpecVersion ${run.judgeSpecVersion}; ` +
+            'judge input/prompt pairing is inconsistent',
+        );
+      }
+    }
+    const datasetContractVersion = datasetContractVersionOfSnapshot(
+      run.datasetSnapshot,
+    );
+    if (
+      runMetricFamily === EXTERNAL_METRIC_FAMILY &&
+      datasetContractVersion !== 'required_facts_v2'
+    ) {
+      throw new BadRequestException(
+        `datasetContractVersion ${datasetContractVersion} is not ` +
+          'required_facts_v2; legacy datasets cannot be promoted as ' +
+          `${EXTERNAL_METRIC_FAMILY} baseline`,
+      );
+    }
     // 降级数据产出的运行不能当基线：来源本身可能缺行或过期。
     if (summary.datasetDegraded === true) {
       const reason =
@@ -2668,6 +2870,7 @@ export class AiEvalDatasetService {
 
     const snapshot = (run.datasetSnapshot ?? null) as {
       hash?: unknown;
+      contractStatus?: unknown;
     } | null;
     const missing: string[] = [];
     if (!run.codeVersion?.trim()) missing.push('codeVersion');
@@ -2686,13 +2889,12 @@ export class AiEvalDatasetService {
         `Cannot promote: missing ${missing.join(', ')}`,
       );
     }
-    if (run.metricSpecVersion !== CURRENT_METRIC_SPEC_VERSION) {
+    if (snapshot?.contractStatus === 'exempt') {
       throw new BadRequestException(
-        `metricSpecVersion ${run.metricSpecVersion} != current ` +
-          `${CURRENT_METRIC_SPEC_VERSION}; results are not comparable`,
+        'Dataset contract is exempt (requiredFactsContractExemption); ' +
+          'contract-unverified runs cannot be promoted as baseline',
       );
     }
-
     // 快照必须与数据集当前基线同源：hash 不同说明用例集变了，
     // 两条 run 的数字不能相减，登记后会把「换了题」读成「变好了/变差了」。
     const snapshotHash =
@@ -2700,8 +2902,80 @@ export class AiEvalDatasetService {
     const currentBaseline = await this.prisma.aiEvalRun.findFirst({
       where: { isBaseline: true, datasetId: run.datasetId },
       orderBy: { finishedAt: 'desc' },
-      select: { id: true, datasetSnapshot: true },
+      select: {
+        id: true,
+        summary: true,
+        judgeSpecVersion: true,
+        datasetSnapshot: true,
+      },
     });
+    if (currentBaseline) {
+      const baselineSummary = (currentBaseline.summary ?? {}) as Record<
+        string,
+        any
+      >;
+      const baselineFamily =
+        typeof baselineSummary.metricFamily === 'string'
+          ? baselineSummary.metricFamily
+          : 'unknown';
+      if (baselineFamily !== runMetricFamily) {
+        throw new BadRequestException(
+          `metricFamily ${runMetricFamily} differs from baseline ` +
+            `${baselineFamily}; cross-family comparison is not allowed for ` +
+            'baseline promotion',
+        );
+      }
+      if (
+        runMetricFamily === EXTERNAL_METRIC_FAMILY ||
+        runMetricFamily === EXTERNAL_METRIC_FAMILY_V5
+      ) {
+        const baselineContractVersion =
+          typeof baselineSummary.datasetContractVersion === 'string'
+            ? baselineSummary.datasetContractVersion
+            : datasetContractVersionOfSnapshot(
+                currentBaseline.datasetSnapshot,
+              );
+        if (datasetContractVersion !== baselineContractVersion) {
+          throw new BadRequestException(
+            `datasetContractVersion ${datasetContractVersion} differs from ` +
+              `baseline ${baselineContractVersion}; the fact contract changed ` +
+              'and results are not comparable',
+          );
+        }
+        const baselineSpec =
+          typeof currentBaseline.judgeSpecVersion === 'string'
+            ? currentBaseline.judgeSpecVersion
+            : typeof baselineSummary.judgeSpecVersion === 'string'
+              ? baselineSummary.judgeSpecVersion
+              : null;
+        const baselinePrompt =
+          typeof baselineSummary.judgePromptVersion === 'string'
+            ? baselineSummary.judgePromptVersion
+            : judgePromptVersionForJudgeSpecVersion(baselineSpec);
+        if (
+          baselinePrompt &&
+          reportedPrompt &&
+          baselinePrompt !== reportedPrompt
+        ) {
+          throw new BadRequestException(
+            `judgePromptVersion ${reportedPrompt} differs from baseline ` +
+              `${baselinePrompt}; judge prompt pairing changed and results ` +
+              'are not comparable',
+          );
+        }
+        if (
+          baselineSpec &&
+          run.judgeSpecVersion &&
+          baselineSpec !== run.judgeSpecVersion
+        ) {
+          throw new BadRequestException(
+            `judgeSpecVersion ${run.judgeSpecVersion} differs from baseline ` +
+              `${baselineSpec}; judge input spec changed and results are not ` +
+              'comparable',
+          );
+        }
+      }
+    }
     const currentBaselineHash =
       (currentBaseline?.datasetSnapshot as { hash?: unknown } | null)?.hash ??
       null;
@@ -2715,6 +2989,67 @@ export class AiEvalDatasetService {
           `${currentBaselineHash}; the case set changed and results are not ` +
           'comparable',
       );
+    }
+    // 参照事实变化即使题目与 hash 暂未变，准确率也不可直接相减。
+    const runFactsFingerprint = requiredFactsFingerprintOfSnapshot(
+      run.datasetSnapshot,
+    );
+    const baselineFactsFingerprint = requiredFactsFingerprintOfSnapshot(
+      currentBaseline?.datasetSnapshot,
+    );
+    // requiredFacts 是 v5 口径才引入的参照；回滚态旧族 v4 保持原校验行为。
+    if (
+      (runMetricFamily === EXTERNAL_METRIC_FAMILY ||
+        runMetricFamily === EXTERNAL_METRIC_FAMILY_V5) &&
+      currentBaseline &&
+      runFactsFingerprint !== baselineFactsFingerprint
+    ) {
+      throw new BadRequestException(
+        `requiredFacts fingerprint ${runFactsFingerprint ?? 'missing'} ` +
+          `differs from baseline ${baselineFactsFingerprint ?? 'missing'}; ` +
+          'the required facts changed and results are not comparable',
+      );
+    }
+    // 契约 v2 数据集：登记前重新解析一次来源，知识库激活新版本后旧来源
+    // 变为过期/错配时拒绝登记，并列出可读的用例/字段原因。
+    if (datasetContractVersion === 'required_facts_v2') {
+      const rawCases = Array.isArray(snapshotObj?.cases)
+        ? (snapshotObj!.cases as Array<Record<string, unknown>>)
+        : [];
+      const provenanceCases = rawCases.map((item) => {
+        const kind = typeof item.kind === 'string' ? item.kind : undefined;
+        const expectedDocIds = Array.isArray(item.expectedDocIds)
+          ? (item.expectedDocIds as string[])
+          : [];
+        return {
+          id: String(item.caseId ?? ''),
+          kind,
+          tags: kind ? [kind] : [],
+          expected: expectedDocIds,
+          expectedDocIds,
+          requiredFacts: item.requiredFacts,
+        };
+      });
+      const issues = await collectRequiredFactsPublishIssues(
+        provenanceCases,
+        this.prisma as any,
+      );
+      if (issues.length > 0) {
+        const readable = issues
+          .slice(0, 5)
+          .map(
+            (issue) =>
+              `${issue.caseId}${issue.factId ? `/${issue.factId}` : ''} ` +
+              `${issue.code}: ${issue.reason}`,
+          )
+          .join('; ');
+        const suffix =
+          issues.length > 5 ? ` (+${issues.length - 5} more)` : '';
+        throw new BadRequestException(
+          `Dataset sources are stale or invalid (${issues.length} issue(s)): ` +
+            `${readable}${suffix}; refresh the dataset sources before promoting`,
+        );
+      }
     }
 
     // 最低样本量：小样本的高准确率不可信。
@@ -4311,17 +4646,18 @@ export class AiEvalDatasetService {
     };
   }
 
-  /** 运行属于哪个指标族：显式 summary 优先，老数据按 mode 兜底。 */
+  /** 运行属于哪个指标族：显式 summary 优先，老数据按 mode 与指标版本兜底。 */
   private metricFamilyOf(run: {
     summary?: unknown;
     mode?: string | null;
+    metricSpecVersion?: string | null;
   }): string {
     const summary = (run.summary ?? {}) as Record<string, unknown>;
     if (typeof summary.metricFamily === 'string') {
       return summary.metricFamily;
     }
     return run.mode === 'EXTERNAL'
-      ? EXTERNAL_METRIC_FAMILY
+      ? externalMetricFamilyForSpecVersion(run.metricSpecVersion)
       : INTERNAL_METRIC_FAMILY;
   }
 
@@ -4355,7 +4691,18 @@ export class AiEvalDatasetService {
           : null,
       judgeSpecVersion:
         typeof run.judgeSpecVersion === 'string' ? run.judgeSpecVersion : null,
+      judgePromptVersion:
+        typeof summary.judgePromptVersion === 'string'
+          ? summary.judgePromptVersion
+          : judgePromptVersionForJudgeSpecVersion(run.judgeSpecVersion),
+      datasetContractVersion:
+        typeof summary.datasetContractVersion === 'string'
+          ? (summary.datasetContractVersion as EvalRequiredFactsContractVersion)
+          : datasetContractVersionOfSnapshot(run.datasetSnapshot),
       datasetHash: typeof hash === 'string' && hash.trim() !== '' ? hash : null,
+      requiredFactsFingerprint: requiredFactsFingerprintOfSnapshot(
+        run.datasetSnapshot,
+      ),
       datasetVersionId:
         typeof run.datasetVersionId === 'string' && run.datasetVersionId.trim()
           ? run.datasetVersionId
@@ -4405,8 +4752,29 @@ export class AiEvalDatasetService {
     ) {
       reasons.push('judgeSpecVersion mismatch');
     }
+    if (
+      a.judgePromptVersion &&
+      b.judgePromptVersion &&
+      a.judgePromptVersion !== b.judgePromptVersion
+    ) {
+      reasons.push('judgePromptVersion mismatch');
+    }
+    if (
+      a.datasetContractVersion &&
+      b.datasetContractVersion &&
+      a.datasetContractVersion !== b.datasetContractVersion
+    ) {
+      reasons.push('datasetContractVersion mismatch');
+    }
     if (a.datasetHash && b.datasetHash && a.datasetHash !== b.datasetHash) {
       reasons.push('datasetSnapshot.hash mismatch');
+    }
+    if (
+      a.requiredFactsFingerprint &&
+      b.requiredFactsFingerprint &&
+      a.requiredFactsFingerprint !== b.requiredFactsFingerprint
+    ) {
+      reasons.push('requiredFacts fingerprint mismatch');
     }
     if (a.scope && b.scope && a.scope !== b.scope) {
       reasons.push('scope mismatch');
@@ -4446,7 +4814,7 @@ export class AiEvalDatasetService {
     family: string,
   ): CaseOutcome {
     if (!result || result.judgeErrorKind) return 'undecided';
-    return family === EXTERNAL_METRIC_FAMILY
+    return family.startsWith('answer_accuracy')
       ? outcomeFromAnswerVerdict(result.answerVerdict)
       : outcomeFromVerdict(result.verdict);
   }
@@ -4455,7 +4823,7 @@ export class AiEvalDatasetService {
     result: { verdict?: string | null; answerVerdict?: string | null },
     family: string,
   ): string | null {
-    return family === EXTERNAL_METRIC_FAMILY
+    return family.startsWith('answer_accuracy')
       ? (result.answerVerdict ?? null)
       : (result.verdict ?? null);
   }
@@ -4713,7 +5081,7 @@ export class AiEvalDatasetService {
     const [providedVersion, mappingVersion] = await Promise.all([
       this.prisma.evalDatasetVersion.findFirst({
         where: { id: input.datasetVersionId, datasetId: dataset.id },
-        select: { id: true },
+        select: { id: true, cases: true },
       }),
       this.prisma.evalVariableMappingVersion.findUnique({
         where: { id: input.variableMappingVersionId },
@@ -4739,15 +5107,28 @@ export class AiEvalDatasetService {
       input.baselineRunId,
     );
 
+    const snapshotCases = input.cases.map((item) => ({
+      caseId: item.caseId,
+      ...(item.kind ? { kind: item.kind } : {}),
+      question: redactPiiText(item.question) ?? '',
+      expectedDocIds: item.expectedDocIds ?? [],
+      ...(item.lang ? { lang: item.lang } : {}),
+      ...(item.requiredFacts != null
+        ? { requiredFacts: item.requiredFacts }
+        : {}),
+    }));
+    const versionMeta = parseDatasetVersionSnapshot(datasetVersion.cases);
     const snapshot: ExternalDatasetSnapshot = {
       hash: input.datasetFingerprint,
-      cases: input.cases.map((item) => ({
-        caseId: item.caseId,
-        ...(item.kind ? { kind: item.kind } : {}),
-        question: redactPiiText(item.question) ?? '',
-        expectedDocIds: item.expectedDocIds ?? [],
-        ...(item.lang ? { lang: item.lang } : {}),
-      })),
+      datasetContractVersion: versionMeta.contractVersion,
+      contractStatus: versionMeta.contractStatus,
+      requiredFactsFingerprint:
+        requiredFactsFingerprintOfSnapshot({ cases: snapshotCases }) ??
+        versionMeta.requiredFactsFingerprint,
+      judgePromptVersion:
+        input.judgePromptVersion ??
+        judgePromptVersionForJudgeSpecVersion(input.judgeSpecVersion),
+      cases: snapshotCases,
     };
 
     // 运行开始时取一次语料指纹。收尾时再取一次，用两次结果判断语料是否稳定。
@@ -4847,10 +5228,21 @@ export class AiEvalDatasetService {
           knowledgeSnapshot: knowledgeSnapshot as any,
           summary: {
             mode: 'EXTERNAL',
+            metricFamily: externalMetricFamilyForSpecVersion(
+              run.metricSpecVersion,
+            ),
             datasetFingerprint: snapshot.hash,
+            datasetContractVersion:
+              datasetContractVersionOfSnapshot(run.datasetSnapshot),
+            requiredFactsFingerprint: requiredFactsFingerprintOfSnapshot(
+              run.datasetSnapshot,
+            ),
             codeVersion: run.codeVersion,
             gateMode: run.gateMode,
             judgeSpecVersion: run.judgeSpecVersion,
+            judgePromptVersion:
+              snapshot.judgePromptVersion ??
+              judgePromptVersionForJudgeSpecVersion(run.judgeSpecVersion),
             metricSpecVersion: run.metricSpecVersion,
             error: dto.error ?? 'external run failed',
           },
@@ -4878,7 +5270,10 @@ export class AiEvalDatasetService {
       if (!caseId) {
         throw new BadRequestException(`unknown caseId: ${item.caseId}`);
       }
-      if (item.answerVerdict === 'judge_error' && !item.judgeErrorKind) {
+      const answerVerdict =
+        normalizeExternalAnswerVerdict(item.answerVerdict) ??
+        item.answerVerdict;
+      if (isJudgeErrorVerdict(answerVerdict) && !item.judgeErrorKind) {
         throw new BadRequestException(
           `judge_error requires judgeErrorKind (case ${item.caseId})`,
         );
@@ -4886,7 +5281,7 @@ export class AiEvalDatasetService {
       return {
         runId,
         caseId,
-        answerVerdict: item.answerVerdict,
+        answerVerdict,
         answerScore: item.answerScore ?? this.defaultAnswerScore(item),
         grounding: item.grounding ?? 'unknown',
         judgeErrorKind: item.judgeErrorKind ?? null,
@@ -4895,6 +5290,25 @@ export class AiEvalDatasetService {
         reason: item.reason,
         traceId: item.traceId ?? null,
         latencyMs: item.latencyMs ?? null,
+        ...(item.retrievalEvidence
+          ? {
+              retrievalEvidence: {
+                attempted: item.retrievalEvidence.attempted,
+                skipReason: item.retrievalEvidence.skipReason ?? null,
+                timedOut: item.retrievalEvidence.timedOut === true,
+                hitCount: item.retrievalEvidence.hitCount,
+                chunks: item.retrievalEvidence.chunks.map((chunk) => ({
+                  chunkId: chunk.chunkId,
+                  documentId: chunk.documentId,
+                  title: chunk.title ?? '',
+                  domain: chunk.domain ?? '',
+                  score: Number.isFinite(chunk.score)
+                    ? Number(chunk.score.toFixed(4))
+                    : 0,
+                })),
+              } as Prisma.InputJsonValue,
+            }
+          : {}),
       };
     });
 
@@ -4924,6 +5338,9 @@ export class AiEvalDatasetService {
           rawTruncated: attempt.rawTruncated ?? false,
           judgeVersion: attempt.judgeVersion ?? run.judgeSpecVersion,
           judgeInputHash: attempt.judgeInputHash ?? item.judgeInputHash ?? null,
+          missingFactIds: attempt.missingFactIds ?? null,
+          gapFactIds: attempt.gapFactIds ?? null,
+          omittedSupportingFactIds: attempt.omittedSupportingFactIds ?? null,
         }),
       );
     });
@@ -5037,6 +5454,9 @@ export class AiEvalDatasetService {
                 : undefined) as any,
               tags: (item.kind ? [item.kind] : []) as any,
               source: 'e2e',
+              ...(item.requiredFacts != null
+                ? { requiredFacts: item.requiredFacts as any }
+                : {}),
               metadata: {
                 e2eCaseId: item.caseId,
                 datasetFingerprint: fingerprint,
@@ -5074,7 +5494,7 @@ export class AiEvalDatasetService {
   }
 
   private defaultAnswerScore(item: ExternalEvalResultDto): number {
-    return item.answerVerdict === 'correct' ? 1 : 0;
+    return isAnswerVerdictPassing(item.answerVerdict) ? 1 : 0;
   }
 
   /**
@@ -5096,16 +5516,30 @@ export class AiEvalDatasetService {
     },
     results: ExternalEvalResultDto[],
   ): Promise<Record<string, any>> {
-    const counts = { correct: 0, incorrect: 0, judge_error: 0 };
+    const counts: Record<ExternalAnswerVerdict, number> = {
+      correct: 0,
+      incomplete: 0,
+      incorrect: 0,
+      reference_gap: 0,
+      missing_reference: 0,
+      judge_error: 0,
+    };
     const grounding: Record<string, number> = {};
     const judgeErrorKindCounts = new Map<string, number>();
     let judgeAttempted = 0;
     let judgeFailures = 0;
     for (const item of results) {
-      counts[item.answerVerdict] += 1;
+      const answerVerdict =
+        normalizeExternalAnswerVerdict(item.answerVerdict) ??
+        item.answerVerdict;
+      counts[answerVerdict] += 1;
       const kind = item.grounding ?? 'unknown';
       grounding[kind] = (grounding[kind] ?? 0) + 1;
-      if (item.answerVerdict !== 'judge_error') {
+      // missing_reference 没有调用判官：不进判官错误率分母，也不进准确率分母。
+      if (answerVerdict === 'missing_reference') {
+        continue;
+      }
+      if (!isJudgeErrorVerdict(answerVerdict)) {
         judgeAttempted += 1;
         continue;
       }
@@ -5139,12 +5573,32 @@ export class AiEvalDatasetService {
       agreementRows.length > 0
         ? Number((unanimous / agreementRows.length).toFixed(4))
         : null;
-    const judged = counts.correct + counts.incorrect;
+    // 答案指标族 answer_accuracy-v6（规范版本 8）：
+    // - mustHaveCompleteness = correct / (correct + incomplete)
+    // - mustHaveGroundedCorrectRate = correct / (correct + incomplete + incorrect)
+    // - referenceGapRate = reference_gap / (可判定 + reference_gap)
+    // 放行只看 must_have 判定；supportingCoverage / factCoverage /
+    // omittedSupportingFactIds 仅诊断，不进放行与基线判定。
+    // reference_gap / missing_reference / judge_error 都不进两个准确率分母。
+    const judged = counts.correct + counts.incomplete + counts.incorrect;
     const accuracy =
       judged > 0 ? Number((counts.correct / judged).toFixed(4)) : null;
+    const completenessBase = counts.correct + counts.incomplete;
+    const answerCompleteness =
+      completenessBase > 0
+        ? Number((counts.correct / completenessBase).toFixed(4))
+        : null;
+    const referenceGapRate =
+      judged + counts.reference_gap > 0
+        ? Number(
+            (counts.reference_gap / (judged + counts.reference_gap)).toFixed(4),
+          )
+        : null;
     // 调用过判官却一条判定都没拿到：判官整体不可用，不能让 0/0 冒充结论。
-    // 全部 not_applicable / harness 时 judgeAttempted=0，不算不可用。
-    const judgeUnavailable = judgeAttempted > 0 && judged === 0;
+    // 全部 not_applicable / harness 时 judgeAttempted=0，不算不可用；
+    // 全是 reference_gap 说明判官给出了成功判定，也不算不可用。
+    const judgeUnavailable =
+      judgeAttempted > 0 && judged + counts.reference_gap === 0;
     // 覆盖率：分母是本次入库条数（含跳过与不适用），零条时无定义 → null。
     const coverage =
       results.length > 0 ? Number((judged / results.length).toFixed(4)) : null;
@@ -5158,13 +5612,33 @@ export class AiEvalDatasetService {
     // 否则如实写 not_computable，不拿重复采样冒充模型间一致。
     const judgeModelAgreement = await this.computeRunAgreement(run.id);
 
+    // 族随运行钉住的指标规范版本走：8 → v6（当前契约），7 → v5，
+    // 6 → v4（回滚）。各族共用分层分母，但不能互相比较。
+    const metricFamily = externalMetricFamilyForSpecVersion(
+      run.metricSpecVersion,
+    );
+    // 统一运行上下文：版本组合来自同一处派生，避免报告出现
+    // judgeSpecVersion=v7 + judgePromptVersion=correctness-v3 之类的漂移。
+    const judgePromptVersion =
+      snapshot?.judgePromptVersion ??
+      judgePromptVersionForJudgeSpecVersion(run.judgeSpecVersion);
+    const datasetContractVersion = datasetContractVersionOfSnapshot(
+      run.datasetSnapshot,
+    );
     const summary: Record<string, any> = {
       mode: 'EXTERNAL',
       // 族随数字走：消费方按它拒绝跨族相减，不用猜 accuracy 与 passRate 谁是谁。
-      metricFamily: EXTERNAL_METRIC_FAMILY,
+      metricFamily,
       total: results.length,
       correct: counts.correct,
+      incomplete: counts.incomplete,
       incorrect: counts.incorrect,
+      referenceGap: counts.reference_gap,
+      kbGapCount: counts.reference_gap,
+      missingReference: counts.missing_reference,
+      answerCompleteness,
+      groundedCorrectRate: accuracy,
+      referenceGapRate,
       judgeError: counts.judge_error,
       accuracy,
       // 已判条数 + 覆盖率：未判/跳过同样计入 total，避免「准确率很高但其实大半没判」。
@@ -5183,57 +5657,319 @@ export class AiEvalDatasetService {
       answerVerdicts: counts,
       grounding,
       datasetFingerprint: snapshot?.hash ?? null,
+      requiredFactsFingerprint: requiredFactsFingerprintOfSnapshot(
+        run.datasetSnapshot,
+      ),
+      datasetContractVersion,
       codeVersion: run.codeVersion,
       gateMode: run.gateMode,
       judgeSpecVersion: run.judgeSpecVersion,
+      judgePromptVersion,
       metricSpecVersion: run.metricSpecVersion,
       datasetVersionId: run.datasetVersionId ?? null,
       variableMappingVersionId: run.variableMappingVersionId ?? null,
       baselineRunId: run.baselineRunId,
     };
 
+    if (metricFamily === EXTERNAL_METRIC_FAMILY) {
+      // answer_accuracy-v6（spec 8）：
+      // 放行指标只按 must_have 判定；complete/incomplete 已由 correctness-v5
+      // 按 must_have 给出，因此与 answerCompleteness/groundedCorrectRate 同分母。
+      const diagnostics = this.externalV6Diagnostics(results, snapshot);
+      summary.mustHaveCompleteness = answerCompleteness;
+      summary.mustHaveGroundedCorrectRate = accuracy;
+      summary.hitAt3 = diagnostics.hitAt3;
+      summary.supportingCoverage = diagnostics.supportingCoverage;
+      summary.factCoverage = diagnostics.factCoverage;
+      summary.omittedSupportingFactIds = diagnostics.omittedSupportingFactIds;
+    }
+
     if (!run.baselineRunId) return summary;
 
-    const baseline = await this.loadAnswerBaseline(run.baselineRunId);
-    if (!baseline) return summary;
+    const baselineLookup = await this.loadAnswerBaseline(
+      run.baselineRunId,
+      summary.requiredFactsFingerprint,
+      metricFamily,
+      {
+        datasetContractVersion,
+        judgeSpecVersion: run.judgeSpecVersion,
+        judgePromptVersion,
+      },
+    );
+    if (!baselineLookup) return summary;
+    if ('incomparableReason' in baselineLookup) {
+      return {
+        ...summary,
+        baselineIncomparableReason: baselineLookup.incomparableReason,
+      };
+    }
 
     return {
       ...summary,
-      ...this.buildAnswerComparison(results, baseline),
+      ...this.buildAnswerComparison(results, baselineLookup.baseline),
+    };
+  }
+
+  /**
+   * answer_accuracy-v6 的诊断指标与检索命中（不进放行/基线判定）。
+   * - supportingCoverage / factCoverage：分母为已判定用例（correct/incomplete/incorrect）
+   *   的契约事实；分母为 0 时写 null（报告显示 N/A）。
+   * - omittedSupportingFactIds：逐用例可见，来自 correctness-v5 判官尝试。
+   * - hitAt3：有 expectedDocIds 且上报了 retrievalEvidence 的用例，前 3 条来源命中。
+   */
+  private externalV6Diagnostics(
+    results: ExternalEvalResultDto[],
+    snapshot: ExternalDatasetSnapshot | null,
+  ): {
+    hitAt3: number | null;
+    supportingCoverage: number | null;
+    factCoverage: number | null;
+    omittedSupportingFactIds: Array<{ caseId: string; factIds: string[] }>;
+  } {
+    const caseById = new Map<
+      string,
+      ExternalDatasetSnapshot['cases'][number]
+    >();
+    for (const item of snapshot?.cases ?? []) {
+      caseById.set(item.caseId, item);
+    }
+    const equivalentGroups: string[][] = [
+      ['coupon-rules', 'coupon-faq'],
+      ['order-troubleshooting', 'order-management'],
+    ];
+    const expandExpected = (expectedDocIds: string[]): Set<string> => {
+      const expected = new Set(expectedDocIds);
+      for (const group of equivalentGroups) {
+        if (group.some((docId) => expected.has(docId))) {
+          for (const docId of group) expected.add(docId);
+        }
+      }
+      return expected;
+    };
+    const factIdsOf = (value: unknown): string[] =>
+      Array.isArray(value)
+        ? [...new Set(value.filter((v): v is string => typeof v === 'string'))]
+        : [];
+
+    let supportingTotal = 0;
+    let supportingCovered = 0;
+    let factTotal = 0;
+    let factCovered = 0;
+    let hitEligible = 0;
+    let hitCount = 0;
+    const omittedSupportingFactIds: Array<{
+      caseId: string;
+      factIds: string[];
+    }> = [];
+
+    for (const item of results) {
+      const attempts = item.judgeAttempts ?? [];
+      const omitted = new Set<string>();
+      const missing = new Set<string>();
+      const gaps = new Set<string>();
+      for (const attempt of attempts) {
+        for (const id of factIdsOf(attempt.omittedSupportingFactIds)) {
+          omitted.add(id);
+        }
+        for (const id of factIdsOf(attempt.missingFactIds)) missing.add(id);
+        for (const id of factIdsOf(attempt.gapFactIds)) gaps.add(id);
+      }
+      if (omitted.size > 0) {
+        omittedSupportingFactIds.push({
+          caseId: item.caseId,
+          factIds: [...omitted].sort(),
+        });
+      }
+
+      const snapshotCase = caseById.get(item.caseId);
+      const expectedDocIds = snapshotCase?.expectedDocIds ?? [];
+      const evidence = item.retrievalEvidence;
+      if (expectedDocIds.length > 0 && evidence) {
+        hitEligible += 1;
+        const expected = expandExpected(expectedDocIds);
+        const hit = evidence.chunks
+          .slice(0, 3)
+          .some((chunk) => expected.has(chunk.documentId));
+        if (hit) hitCount += 1;
+      }
+
+      const answerVerdict =
+        normalizeExternalAnswerVerdict(item.answerVerdict) ??
+        item.answerVerdict;
+      const judged =
+        answerVerdict === 'correct' ||
+        answerVerdict === 'incomplete' ||
+        answerVerdict === 'incorrect';
+      if (!judged) continue;
+      const facts = Array.isArray(snapshotCase?.requiredFacts)
+        ? (snapshotCase!.requiredFacts as Array<Record<string, unknown>>)
+        : [];
+      if (facts.length === 0) continue;
+      const v2 = facts.every(
+        (fact) =>
+          fact &&
+          typeof fact === 'object' &&
+          (fact.essentiality === 'must_have' ||
+            fact.essentiality === 'supporting'),
+      );
+      if (!v2) continue;
+      // incomplete 但既没有 missing 也没有 gap 记录时，无法逐条归因：
+      // 保守地按全部未覆盖计，避免把未知情况算成已覆盖。
+      const unattributedIncomplete =
+        answerVerdict === 'incomplete' && missing.size === 0 && gaps.size === 0;
+      for (const fact of facts) {
+        const factId = typeof fact.factId === 'string' ? fact.factId : '';
+        const supporting = fact.essentiality === 'supporting';
+        let covered = false;
+        if (answerVerdict === 'correct') {
+          covered = !omitted.has(factId);
+        } else if (answerVerdict === 'incomplete') {
+          covered =
+            !unattributedIncomplete &&
+            !missing.has(factId) &&
+            !gaps.has(factId) &&
+            !omitted.has(factId);
+        } else {
+          covered = false;
+        }
+        factTotal += 1;
+        if (covered) factCovered += 1;
+        if (supporting) {
+          supportingTotal += 1;
+          if (covered) supportingCovered += 1;
+        }
+      }
+    }
+
+    const ratioOrNull = (covered: number, total: number): number | null =>
+      total > 0 ? Number((covered / total).toFixed(4)) : null;
+    return {
+      hitAt3: ratioOrNull(hitCount, hitEligible),
+      supportingCoverage: ratioOrNull(supportingCovered, supportingTotal),
+      factCoverage: ratioOrNull(factCovered, factTotal),
+      omittedSupportingFactIds,
     };
   }
 
   private async loadAnswerBaseline(
     runId: string,
-  ): Promise<AnswerBaselineSnapshot | null> {
+    currentFactsFingerprint: string | null,
+    metricFamily: string,
+    currentContext?: {
+      datasetContractVersion: EvalRequiredFactsContractVersion;
+      judgeSpecVersion: string | null;
+      judgePromptVersion: string | null;
+    },
+  ): Promise<
+    { baseline: AnswerBaselineSnapshot } | { incomparableReason: string } | null
+  > {
     const baseline = await this.prisma.aiEvalRun.findUnique({
       where: { id: runId },
       select: {
         summary: true,
+        judgeSpecVersion: true,
+        datasetSnapshot: true,
         results: { select: { caseId: true, answerVerdict: true } },
       },
     });
     if (!baseline) return null;
+    const summary = (baseline.summary ?? {}) as Record<string, any>;
+    // 跨族/旧口径对比会拿两套分母相减，统一拒绝并给出可读原因。
+    // 缺 metricFamily 的历史运行无法证明与当前口径同源，按旧口径处理。
+    const baselineFamily =
+      typeof summary.metricFamily === 'string'
+        ? summary.metricFamily
+        : 'unknown';
+    if (baselineFamily !== metricFamily) {
+      const reason = `cross-family comparison: ${metricFamily} vs ${baselineFamily}`;
+      this.logger.warn(
+        `[eval] baseline ${runId}: ${reason}; skip answer comparison`,
+      );
+      return { incomparableReason: reason };
+    }
+    // requiredFacts 契约（v5/v6 口径）才引入的参照；旧族 v4 保持原比较行为。
+    const factsContractFamily =
+      metricFamily === EXTERNAL_METRIC_FAMILY ||
+      metricFamily === EXTERNAL_METRIC_FAMILY_V5;
+    if (factsContractFamily && currentContext) {
+      const baselineContractVersion =
+        typeof summary.datasetContractVersion === 'string'
+          ? summary.datasetContractVersion
+          : datasetContractVersionOfSnapshot(baseline.datasetSnapshot);
+      if (currentContext.datasetContractVersion !== baselineContractVersion) {
+        const reason =
+          `datasetContractVersion mismatch: ` +
+          `${currentContext.datasetContractVersion} vs ${baselineContractVersion}; ` +
+          'the fact contract changed and results are not comparable';
+        this.logger.warn(
+          `[eval] baseline ${runId}: ${reason}; skip answer comparison`,
+        );
+        return { incomparableReason: reason };
+      }
+      const baselineFactsFingerprint = requiredFactsFingerprintOfSnapshot(
+        baseline.datasetSnapshot,
+      );
+      if (currentFactsFingerprint !== baselineFactsFingerprint) {
+        const reason =
+          `requiredFacts fingerprint mismatch: ` +
+          `${currentFactsFingerprint ?? 'unknown'} vs ` +
+          `${baselineFactsFingerprint ?? 'unknown'}; ` +
+          'the required facts changed and results are not comparable';
+        this.logger.warn(
+          `[eval] baseline ${runId}: ${reason}; skip answer comparison`,
+        );
+        return { incomparableReason: reason };
+      }
+      const baselineSpec =
+        typeof baseline.judgeSpecVersion === 'string'
+          ? baseline.judgeSpecVersion
+          : typeof summary.judgeSpecVersion === 'string'
+            ? summary.judgeSpecVersion
+            : null;
+      const baselinePrompt =
+        typeof summary.judgePromptVersion === 'string'
+          ? summary.judgePromptVersion
+          : judgePromptVersionForJudgeSpecVersion(baselineSpec);
+      const currentPrompt =
+        currentContext.judgePromptVersion ??
+        judgePromptVersionForJudgeSpecVersion(currentContext.judgeSpecVersion);
+      if (
+        currentPrompt &&
+        baselinePrompt &&
+        currentPrompt !== baselinePrompt
+      ) {
+        const reason =
+          `judgePromptVersion mismatch: ${currentPrompt} vs ${baselinePrompt}; ` +
+          'the judge prompt changed and results are not comparable';
+        this.logger.warn(
+          `[eval] baseline ${runId}: ${reason}; skip answer comparison`,
+        );
+        return { incomparableReason: reason };
+      }
+      if (
+        currentContext.judgeSpecVersion &&
+        baselineSpec &&
+        currentContext.judgeSpecVersion !== baselineSpec
+      ) {
+        const reason =
+          `judgeSpecVersion mismatch: ${currentContext.judgeSpecVersion} vs ` +
+          `${baselineSpec}; the judge input spec changed and results are not comparable`;
+        this.logger.warn(
+          `[eval] baseline ${runId}: ${reason}; skip answer comparison`,
+        );
+        return { incomparableReason: reason };
+      }
+    }
     const verdictByCase = new Map<string, string | null>();
     for (const item of baseline.results) {
       verdictByCase.set(item.caseId, item.answerVerdict);
     }
-    const summary = (baseline.summary ?? {}) as Record<string, any>;
-    // 跨族对比会拿两套指标相减（accuracy 减 passRate），宁可不算。
-    // 老 run 没有 metricFamily 字段，但 accuracy 语义从未变过，仍可对比。
-    if (
-      typeof summary.metricFamily === 'string' &&
-      summary.metricFamily !== EXTERNAL_METRIC_FAMILY
-    ) {
-      this.logger.warn(
-        `[eval] baseline ${runId} belongs to metric family ${summary.metricFamily}; ` +
-          'skip cross-family answer comparison',
-      );
-      return null;
-    }
     return {
-      accuracy: typeof summary.accuracy === 'number' ? summary.accuracy : null,
-      verdictByCase,
+      baseline: {
+        accuracy:
+          typeof summary.accuracy === 'number' ? summary.accuracy : null,
+        verdictByCase,
+      },
     };
   }
 
@@ -5244,23 +5980,25 @@ export class AiEvalDatasetService {
     // 只有「判过」的两端才有可比性：judge_error / null 既不是通过也不是失败，
     // 拿来对比会把判官故障记成回归（或修复），污染 newFailures/fixed。
     const isDecided = (verdict: string | null | undefined): boolean =>
-      verdict === 'correct' || verdict === 'incorrect';
+      isAnswerVerdictDecided(verdict);
+    const isPassing = (verdict: string | null | undefined): boolean =>
+      isAnswerVerdictPassing(verdict);
 
     let newFailures = 0;
     let fixed = 0;
     for (const item of results) {
       const previous = baseline.verdictByCase.get(item.caseId);
       if (!isDecided(previous) || !isDecided(item.answerVerdict)) continue;
-      const wasCorrect = previous === 'correct';
-      const isCorrect = item.answerVerdict === 'correct';
+      const wasCorrect = isPassing(previous);
+      const isCorrect = isPassing(item.answerVerdict);
       if (wasCorrect && !isCorrect) newFailures += 1;
       if (!wasCorrect && isCorrect) fixed += 1;
     }
-    const judged = results.filter(
-      (item) => item.answerVerdict !== 'judge_error',
+    const judged = results.filter((item) =>
+      isDecided(item.answerVerdict),
     ).length;
-    const correct = results.filter(
-      (item) => item.answerVerdict === 'correct',
+    const correct = results.filter((item) =>
+      isPassing(item.answerVerdict),
     ).length;
     const accuracy = judged > 0 ? Number((correct / judged).toFixed(4)) : null;
     const delta =
@@ -5368,6 +6106,7 @@ export class AiEvalDatasetService {
         // 检索证据只对 LIVE 有：STORED 复用的是历史回答，当时的检索现场已不可得。
         // undefined 表示不写该列（SQL NULL），保留历史行「未记录」的语义。
         let retrievalEvidence: Prisma.InputJsonValue | undefined;
+        let liveSources: RagCitation[] = [];
         let liveError: string | null = null;
 
         // 采集器按用例创建：本条实测值要作为下一条预算预测的样本。
@@ -5386,15 +6125,19 @@ export class AiEvalDatasetService {
             answer = live.answer;
             actualAnswer = live.answer;
             pendingConfirm = live.pendingConfirm;
+            liveSources = live.sources;
             retrievalEvidence = buildRetrievalEvidence(
               live.sources,
               live.retrievalMeta,
             ) as unknown as Prisma.InputJsonValue;
-            // eval 不再伪造 traceId：testChat 不写 trace，留 null 比悬空 id 诚实。
-            traceId = null;
+            // 评测链路 trace 以 source=evaluation 落库，result.trace_id 回链到它；
+            // 写入失败（TraceService 兜底返回 null）时如实留 null，不伪造 id。
+            traceId = live.traceId ?? null;
           } catch (err: any) {
             // 单条用例的 AI 故障不拖垮整次评测：执行错误单独记账并继续下一条。
             liveError = String(err?.message ?? err).slice(0, 200);
+            // testChat 在失败前若已落 trace，会把 traceId 挂在错误上。
+            if (typeof err?.traceId === 'string') traceId = err.traceId;
             this.logger.warn(
               `[eval] live case ${item.id} failed in run ${runId}: ${liveError}`,
             );
@@ -5459,6 +6202,7 @@ export class AiEvalDatasetService {
             caseId: item.id,
             answer,
             caseFields: this.dispatchCaseFields(item),
+            sources: liveSources,
             stats: evaluatorStats,
           });
         }
@@ -5767,6 +6511,8 @@ export class AiEvalDatasetService {
   private dispatchCaseFields(item: {
     question: string;
     expectedAnswer?: string | null;
+    requiredFacts?: unknown;
+    expected?: unknown;
     tags?: unknown;
     metadata?: unknown;
     source?: string | null;
@@ -5777,10 +6523,20 @@ export class AiEvalDatasetService {
       !Array.isArray(item.metadata)
         ? (item.metadata as Record<string, unknown>)
         : {};
+    const expectedDocIds = Array.isArray(item.expected)
+      ? item.expected
+      : Array.isArray(metadata.expectedDocIds)
+        ? metadata.expectedDocIds
+        : [];
     return {
       ...metadata,
       question: item.question,
       expectedAnswer: item.expectedAnswer ?? null,
+      requiredFacts: item.requiredFacts ?? null,
+      expectedDocIds: expectedDocIds.filter(
+        (docId): docId is string =>
+          typeof docId === 'string' && docId.trim().length > 0,
+      ),
       tags: item.tags ?? null,
       source: item.source ?? null,
     };
@@ -5797,6 +6553,8 @@ export class AiEvalDatasetService {
     caseId: string;
     answer: string;
     caseFields: Record<string, unknown>;
+    /** LIVE 回答实际引用的来源；STORED 没有检索现场。 */
+    sources?: RagCitation[];
     stats: Map<string, EvaluatorAttemptStats>;
   }): Promise<void> {
     let dispatches;
@@ -5823,19 +6581,84 @@ export class AiEvalDatasetService {
           attempts: 0,
           success: 0,
           failed: 0,
+          failedKinds: {},
         };
         stat.attempts += 1;
         input.stats.set(evaluatorVersionId, stat);
+
+        const rawMapping = assignment.evaluatorVersion.variableMapping;
+        const resultFields: Record<string, unknown> = { answer: input.answer };
+        // v8：契约必答事实缺失时零模型调用标 missing_reference，不混入判官失败。
+        if (
+          isV8JudgeInputMapping(rawMapping) &&
+          !hasNonEmptyRequiredFacts(input.caseFields.requiredFacts)
+        ) {
+          stat.failed += 1;
+          stat.failedKinds.missing_reference =
+            (stat.failedKinds.missing_reference ?? 0) + 1;
+          this.logger.warn(
+            `[eval] requiredFacts missing for case ${input.caseId} ` +
+              `assignment ${assignment.assignmentId}; marked missing_reference`,
+          );
+          continue;
+        }
+        if (isEvidenceJudgeInputMapping(rawMapping)) {
+          const expectedDocIds = Array.isArray(input.caseFields.expectedDocIds)
+            ? (input.caseFields.expectedDocIds as unknown[]).filter(
+                (docId): docId is string =>
+                  typeof docId === 'string' && docId.trim().length > 0,
+              )
+            : [];
+          const sources = input.sources ?? [];
+          const citedChunkIds = sources
+            .map((source) => source.chunkId)
+            .filter(
+              (chunkId): chunkId is string =>
+                typeof chunkId === 'string' && chunkId.trim().length > 0,
+            );
+          const citedDocIds = sources
+            .map((source) => source.docId)
+            .filter(
+              (docId): docId is string =>
+                typeof docId === 'string' && docId.trim().length > 0,
+            );
+          const resolution = this.rag
+            ? await resolveJudgeEvidence(this.rag, {
+                expectedDocIds,
+                citedChunkIds,
+                citedDocIds,
+              })
+            : {
+                golden: [],
+                cited: [],
+                goldenRequested: expectedDocIds.length > 0,
+                missingCitedSources:
+                  citedChunkIds.length +
+                  (expectedDocIds.length === 0 ? citedDocIds.length : 0),
+              };
+          if (resolution.goldenRequested && resolution.golden.length === 0) {
+            stat.failed += 1;
+            stat.failedKinds.evidence_unavailable =
+              (stat.failedKinds.evidence_unavailable ?? 0) + 1;
+            this.logger.warn(
+              `[eval] golden evidence unavailable for case ${input.caseId} ` +
+                `assignment ${assignment.assignmentId}`,
+            );
+            continue;
+          }
+          resultFields.referenceSources = resolution.golden;
+          resultFields.citedSources = resolution.cited;
+          resultFields.missingCitedSources = resolution.missingCitedSources;
+        }
 
         let judgeInput: string;
         try {
           judgeInput = buildJudgeInputFromMapping(
             // 未显式声明映射的版本沿用内置 v5：与现有判官输入逐字节一致。
-            assignment.evaluatorVersion.variableMapping ??
-              BUILTIN_JUDGE_INPUT_MAPPING,
+            rawMapping ?? BUILTIN_JUDGE_INPUT_MAPPING,
             {
               case: input.caseFields,
-              result: { answer: input.answer },
+              result: resultFields,
             },
           ).input;
         } catch (err: any) {
@@ -5863,7 +6686,11 @@ export class AiEvalDatasetService {
           input: judgeInput,
         });
         if (outcome.status === 'scored') stat.success += 1;
-        else stat.failed += 1;
+        else {
+          stat.failed += 1;
+          stat.failedKinds[outcome.kind] =
+            (stat.failedKinds[outcome.kind] ?? 0) + 1;
+        }
       }
     }
   }
@@ -5879,6 +6706,9 @@ export class AiEvalDatasetService {
         attempts: stat.attempts,
         success: stat.success,
         failed: stat.failed,
+        ...(Object.keys(stat.failedKinds).length > 0
+          ? { failedKinds: { ...stat.failedKinds } }
+          : {}),
         status: stat.success > 0 ? 'available' : 'unavailable',
       }));
   }
@@ -5936,6 +6766,9 @@ export class AiEvalDatasetService {
     rawTruncated?: boolean;
     judgeVersion?: string | null;
     judgeInputHash?: string | null;
+    missingFactIds?: string[] | null;
+    gapFactIds?: string[] | null;
+    omittedSupportingFactIds?: string[] | null;
   }) {
     const raw = redactJudgeRawCapture(
       input.rawOutput ?? '',
@@ -5954,6 +6787,9 @@ export class AiEvalDatasetService {
       rawTruncated: raw.rawTruncated,
       judgeVersion: input.judgeVersion ?? null,
       judgeInputHash: input.judgeInputHash ?? null,
+      missingFactIds: input.missingFactIds ?? null,
+      gapFactIds: input.gapFactIds ?? null,
+      omittedSupportingFactIds: input.omittedSupportingFactIds ?? null,
     };
   }
 
@@ -6262,7 +7098,8 @@ export class AiEvalDatasetService {
 
   /**
    * 实时评测适配器：走真实 AI 客服 graph（testChat），不复用 SSE/落库链路。
-   * 每条用例独立 thread，避免上下文互相污染；testChat 不写 trace，结果 traceId 留空。
+   * 每条用例独立 thread，避免上下文互相污染；trace 以 source=evaluation 落库，
+   * 返回 traceId 供 ai_eval_results.trace_id 回链。
    */
   private async runLiveCase(
     runId: string,
@@ -6274,6 +7111,7 @@ export class AiEvalDatasetService {
     pendingConfirm: Record<string, any> | null;
     sources: RagCitation[];
     retrievalMeta: RetrievalMeta | null;
+    traceId: string | null;
   }> {
     const userId = resolveLiveEvalUserId();
     if (!userId) {
@@ -6285,12 +7123,22 @@ export class AiEvalDatasetService {
     const result = await runWithContext({ userId }, () =>
       this.aiCustomer.testChat(question, userId, false, sessionId, {
         usageCollector,
+        trace: {
+          // ai_trace.conversationId 是 VarChar(64)，sessionId 可能超长，截断后仍按 run/case 唯一。
+          conversationId: sessionId.slice(0, 64),
+          source: 'evaluation',
+          metadata: { evalRunId: runId, evalCaseId: caseId },
+        },
       }),
     );
     const answer =
       typeof result?.agentOutput === 'string' ? result.agentOutput : '';
     if (!answer.trim()) {
-      throw new Error('live AI returned an empty answer');
+      const err = new Error('live AI returned an empty answer') as Error & {
+        traceId?: string | null;
+      };
+      err.traceId = result?.traceId ?? null;
+      throw err;
     }
     return {
       answer,
@@ -6298,6 +7146,7 @@ export class AiEvalDatasetService {
       // 检索证据随回答一起带出：失败归因需要知道「有没有查库、命中几条」。
       sources: result?.sources ?? [],
       retrievalMeta: result?.retrievalMeta ?? null,
+      traceId: result?.traceId ?? null,
     };
   }
 

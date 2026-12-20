@@ -1,7 +1,7 @@
 # 128 — 检索 specific 路径与文档归并 SDD
 
 > 状态：已实现并本地验证（2026-12-11）；OpenSpec change `rag-retrieval-specific-path` 已归档（`openspec/changes/archive/2026-12-11-rag-retrieval-specific-path/`），delta 已同步主 spec `openspec/specs/ai-customer/rag-retrieval/spec.md`
-> 关联：计划 `/Users/porter/.claude/plans/eager-swinging-tide.md` 的 Change 2；Change 1 见 [#127](./127-知识库章节级入库-SDD.md)，Change 3（broad 文档模式）、Change 4（入库健壮性）未开工
+> 关联：计划 `/Users/porter/.claude/plans/eager-swinging-tide.md` 的 Change 2；Change 1 见 [#127](./127-知识库章节级入库-SDD.md)，Change 3 见 [#129](./129-泛问题文档模式-SDD.md)，Change 4（入库健壮性）已随 `c7488fc7` 实现并归档（`openspec/changes/archive/2026-12-11-rag-ingest-robustness/`）
 
 ---
 
@@ -77,7 +77,7 @@ Change 1 把入库单元改成 section + 子 chunk 后，检索侧仍是旧形�
 
 ## 8. 验证结果
 
-本地 Docker（db/redis/meili/backend，Jina embedding + rerank），详见归档目录 `verification.md`：
+本地 Docker（db/redis/meili/backend；当时验证环境为 Jina embedding + rerank，属历史记录——现行口径为线上 InfinityProvider bge-m3 远程 embedding（本地无需运行 embedding 模型）+ Jina reranker，Jina embedding 回退已移除），详见归档目录 `verification.md`：
 
 - `ano ang rules ng platform?`：全文命中 40（改造前 0），每层 40、合并池 59 进重排，groups 16，首条 platform-rules。
 - 6 题正样本全部首条命中（platform-rules ×4、coupon-rules、refund-policy）；`ano ang weather bukas?` 返回空，门卫 `below_floor` 拦下。

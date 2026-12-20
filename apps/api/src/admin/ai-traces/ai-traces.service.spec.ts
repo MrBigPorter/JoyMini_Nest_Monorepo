@@ -19,6 +19,9 @@ function makeService() {
     conversation: {
       findMany: jest.fn().mockResolvedValue([]),
     },
+    aiEvalResult: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   };
   return { service: new TraceService(prisma), prisma };
 }
@@ -37,6 +40,37 @@ describe('TraceService', () => {
     });
     expect(prisma.aiScore.deleteMany).toHaveBeenCalledWith({
       where: { createdAt: { lt: expect.any(Date) }, source: 'LLM' },
+    });
+    delete process.env.AI_TRACE_RETENTION_DAYS;
+  });
+
+  it('purgeExpired 保留仍被评测结果引用的 trace 与 score', async () => {
+    const { service, prisma } = makeService();
+    prisma.aiEvalResult.findMany.mockResolvedValue([
+      { traceId: 'trace-eval-1' },
+      { traceId: null },
+    ]);
+    prisma.aiTrace.deleteMany.mockResolvedValue({ count: 1 });
+    prisma.aiScore.deleteMany.mockResolvedValue({ count: 1 });
+    process.env.AI_TRACE_RETENTION_DAYS = '30';
+
+    await service.purgeExpired();
+
+    expect(prisma.aiTrace.deleteMany).toHaveBeenCalledWith({
+      where: {
+        createdAt: { lt: expect.any(Date) },
+        OR: [
+          { source: { not: 'evaluation' } },
+          { id: { notIn: ['trace-eval-1'] } },
+        ],
+      },
+    });
+    expect(prisma.aiScore.deleteMany).toHaveBeenCalledWith({
+      where: {
+        createdAt: { lt: expect.any(Date) },
+        source: 'LLM',
+        OR: [{ traceId: null }, { traceId: { notIn: ['trace-eval-1'] } }],
+      },
     });
     delete process.env.AI_TRACE_RETENTION_DAYS;
   });

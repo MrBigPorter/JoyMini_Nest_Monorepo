@@ -20,6 +20,9 @@ import {
   caseSourceLabel,
   datasetCategoryOf,
   errorMessage,
+  isLegacyRequiredFactsCase,
+  requiredFactEssentialityLabel,
+  requiredFactSourceSummary,
 } from '@/components/ai-ops/dataset-governance/dataset-governance-lib';
 import { useAuthStore } from '@/store/useAuthStore';
 import { canTriageFeedback, useAiOpsRole } from '@/lib/ai-ops-permissions';
@@ -1070,6 +1073,8 @@ export function EvalPanel() {
       answer: item.answer ?? '',
     };
     if (item.expectedAnswer != null) value.expectedAnswer = item.expectedAnswer;
+    if (Array.isArray(item.requiredFacts) && item.requiredFacts.length > 0)
+      value.requiredFacts = item.requiredFacts;
     if (item.expect !== undefined) value.expect = item.expect;
     if (item.expected !== undefined && item.expected !== null)
       value.expected = item.expected;
@@ -1095,6 +1100,10 @@ export function EvalPanel() {
           expectedAnswer:
             typeof value.expectedAnswer === 'string'
               ? value.expectedAnswer
+              : undefined,
+          requiredFacts:
+            Array.isArray(value.requiredFacts) && value.requiredFacts.length > 0
+              ? value.requiredFacts
               : undefined,
           expect:
             value.expect && typeof value.expect === 'object'
@@ -1122,6 +1131,11 @@ export function EvalPanel() {
         if (value.externalKey) payload.externalKey = value.externalKey;
         if (typeof value.expectedAnswer === 'string' && value.expectedAnswer)
           payload.expectedAnswer = value.expectedAnswer;
+        if (
+          Array.isArray(value.requiredFacts) &&
+          value.requiredFacts.length > 0
+        )
+          payload.requiredFacts = value.requiredFacts;
         if (value.expect && typeof value.expect === 'object')
           payload.expect = value.expect;
         if (value.expected !== undefined) payload.expected = value.expected;
@@ -1541,6 +1555,7 @@ export function EvalPanel() {
                             : '新增用例'}
                       </h3>
                       <SchemaCaseForm
+                        key={`${caseForm.mode}-${caseForm.caseId ?? 'new'}`}
                         schema={
                           ds.inputSchema ?? selectedMeta?.inputSchema ?? null
                         }
@@ -1638,6 +1653,58 @@ export function EvalPanel() {
                               {c.expectedAnswer ? (
                                 <div className="mt-1 text-gray-500">
                                   预期答案：{c.expectedAnswer}
+                                </div>
+                              ) : null}
+                              {Array.isArray(c.requiredFacts) &&
+                              c.requiredFacts.length > 0 ? (
+                                <div className="mt-1 space-y-1 text-gray-500">
+                                  <div>
+                                    必答事实
+                                    {isLegacyRequiredFactsCase(c.requiredFacts)
+                                      ? '（历史契约 v1 / legacy_v1，只读，需显式逐条确认迁移）：'
+                                      : '（契约 v2）：'}
+                                  </div>
+                                  <ul className="space-y-0.5">
+                                    {c.requiredFacts.map(
+                                      (fact: any, factIndex: number) => {
+                                        const sourceRefs = Array.isArray(
+                                          fact?.sourceRefs,
+                                        )
+                                          ? fact.sourceRefs
+                                          : [];
+                                        return (
+                                          <li
+                                            key={`${fact?.factId ?? 'fact'}-${factIndex}`}
+                                          >
+                                            <div>
+                                              [
+                                              {requiredFactEssentialityLabel(
+                                                fact?.essentiality,
+                                              )}
+                                              ]{' '}
+                                              {fact?.factId
+                                                ? `${fact.factId}：`
+                                                : ''}
+                                              {fact?.factText ?? ''}
+                                            </div>
+                                            {sourceRefs.map(
+                                              (ref: any, refIndex: number) => (
+                                                <div
+                                                  key={refIndex}
+                                                  className="pl-2 text-[11px] text-gray-400"
+                                                >
+                                                  来源 {refIndex + 1}：
+                                                  {requiredFactSourceSummary(
+                                                    ref,
+                                                  ) || '无字段'}
+                                                </div>
+                                              ),
+                                            )}
+                                          </li>
+                                        );
+                                      },
+                                    )}
+                                  </ul>
                                 </div>
                               ) : null}
                               {Array.isArray(c.tags) && c.tags.length > 0 ? (
@@ -2739,7 +2806,8 @@ export function EvalPanel() {
                 const isLowScore =
                   verdict === 'unsolved' ||
                   verdict === 'partial' ||
-                  r.answerVerdict === 'incorrect';
+                  r.answerVerdict === 'incorrect' ||
+                  r.answerVerdict === 'incomplete';
                 return (
                   <div
                     key={r.id}
