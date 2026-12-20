@@ -84,7 +84,8 @@ The courier will attempt delivery **3 times**:
 | Need internet to pay | ❌ | ✅ | ✅ |
 | Can use vouchers | ✅ | ✅ | ✅ |
 | Cashback eligible | ❌ | ✅ | ✅ |
-| Return shipping covered | ✅ | ✅ | ✅ |
+
+> Return shipping is not a payment-method benefit. See [Return Shipping FAQ](return-shipping-faq.en.md); whether any return arrangement, cost handling, or refund adjustment applies is confirmed by support for your specific order.
 
 ## Still Have Questions?
 

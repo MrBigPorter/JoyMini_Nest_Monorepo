@@ -279,13 +279,13 @@ describe('钱包与 KYC 政策接地（P4a）', () => {
 describe('订单与售后政策接地（P4b）', () => {
   const orderManagement = readKnowledgeDoc('order/order-management.en.md');
   const refundPolicy = readKnowledgeDoc('order/refund-policy.en.md');
-  const returnShippingFaq = readKnowledgeDoc(
-    'order/return-shipping-faq.en.md',
-  );
+  const returnShippingFaq = readKnowledgeDoc('order/return-shipping-faq.en.md');
   const orderTroubleshooting = readKnowledgeDoc(
     'order/order-troubleshooting.en.md',
   );
   const contactSupport = readKnowledgeDoc('common/contact-support.en.md');
+  const codPayment = readKnowledgeDoc('order/cod-payment.en.md');
+  const productFaq = readKnowledgeDoc('product/product-faq.en.md');
   const orderDocs = [
     orderManagement,
     refundPolicy,
@@ -339,6 +339,40 @@ describe('订单与售后政策接地（P4b）', () => {
     );
   });
 
+  it('COD 文档不承诺退货运费覆盖，退货口径只引用 Return Shipping FAQ', () => {
+    expect(codPayment).not.toMatch(/Return shipping covered/i);
+    expect(codPayment).not.toMatch(/free return shipping/i);
+    expect(codPayment).toContain(
+      '[Return Shipping FAQ](return-shipping-faq.en.md)',
+    );
+    expect(returnShippingFaq).toMatch(
+      /does not publish a fixed return-shipping cost table/i,
+    );
+  });
+
+  it('product-faq 退货口径与 canonical 一致，不保留固定时限或运费承诺', () => {
+    const forbidden: Array<[string, RegExp]> = [
+      ['7 天退货政策', /7[- ]day return/i],
+      ['固定 7 天申请', /within \*\*7 days/i],
+      ['固定 48 小时申请', /\b48 hours\b/i],
+      ['退货运费可能适用', /Return shipping may apply/i],
+      ['固定退货品类排除', /non-returnable|underwear|swimwear/i],
+      ['自动退货换货或全额退款承诺', /return and replacement|full refund/i],
+      ['闪购无退货承诺', /No returns \(unless damaged\)/i],
+      ['可退货或最终销售暗示', /returnable|final sale/i],
+    ];
+    for (const [name, pattern] of forbidden) {
+      expect({ name, matched: pattern.test(productFaq) }).toEqual({
+        name,
+        matched: false,
+      });
+    }
+    expect(productFaq).toMatch(/self-service return flow/i);
+    expect(productFaq).toMatch(/no fixed return window/i);
+    expect(productFaq).toContain('../order/refund-policy.en.md');
+    expect(productFaq).toContain('../order/return-shipping-faq.en.md');
+  });
+
   it('订单售后文档不写死未实现承诺、固定时效或动态数值', () => {
     const forbidden: Array<[string, RegExp]> = [
       ['7 天自动完成', /7 days|seven days/i],
@@ -348,16 +382,34 @@ describe('订单与售后政策接地（P4b）', () => {
       ['固定 24/48 小时', /\b24 hours\b|\b48 hours\b/i],
       ['固定工作日', /business days/i],
       ['10% 补偿券', /10% compensation|compensation coupon/i],
-      ['退货面单/取件/上门', /return label|return shipping label|prepaid|courier pickup|drop-off|self-arranged/i],
+      [
+        '退货面单/取件/上门',
+        /return label|return shipping label|prepaid|courier pickup|drop-off|self-arranged/i,
+      ],
       ['固定快递公司', /J&T|LBC|Ninja Van/i],
       ['固定金额', /₱\s?[\d,]+/],
-      ['固定支付渠道清单', /GCash|PayMaya|Cash on Delivery|\bCOD\b|Credit\/Debit Card|Bank Transfer/i],
-      ['自助取消步骤', /Click \*\*Cancel\*\*|Request Return|Request Return\/Refund|How to Cancel an Order/i],
+      [
+        '固定支付渠道清单',
+        /GCash|PayMaya|Cash on Delivery|\bCOD\b|Credit\/Debit Card|Bank Transfer/i,
+      ],
+      [
+        '自助取消步骤',
+        /Click \*\*Cancel\*\*|Request Return|Request Return\/Refund|How to Cancel an Order/i,
+      ],
       ['手动确认收货', /manually confirm receipt/i],
       ['评价入口', /Write Review|\*\*Completed\*\* tab/i],
-      ['固定退货金额表', /Item not received|Item defective\/damaged|Changed mind|Late delivery/i],
-      ['固定扣款退款时限', /temporary holds|5-12 business days|3-5 business days/i],
-      ['固定申请时限', /return within 24 hours|Request a \*\*return\*\* within/i],
+      [
+        '固定退货金额表',
+        /Item not received|Item defective\/damaged|Changed mind|Late delivery/i,
+      ],
+      [
+        '固定扣款退款时限',
+        /temporary holds|5-12 business days|3-5 business days/i,
+      ],
+      [
+        '固定申请时限',
+        /return within 24 hours|Request a \*\*return\*\* within/i,
+      ],
     ];
     for (const doc of orderDocs) {
       for (const [name, pattern] of forbidden) {
@@ -377,9 +429,7 @@ describe('订单与售后政策接地（P4b）', () => {
  * 渠道/税费/禁入限制，也没有 VIP 等级计算与权益兑现；文档不得保留这些承诺。
  */
 describe('抽奖与 VIP 政策接地（P4c）', () => {
-  const luckyDrawRules = readKnowledgeDoc(
-    'lucky-draw/lucky-draw-rules.en.md',
-  );
+  const luckyDrawRules = readKnowledgeDoc('lucky-draw/lucky-draw-rules.en.md');
   const vipBenefits = readKnowledgeDoc('user/vip-benefits.en.md');
 
   it.each([
@@ -406,20 +456,36 @@ describe('抽奖与 VIP 政策接地（P4c）', () => {
     expect(luckyDrawRules).toMatch(/Thanks for participating\*\* instead/i);
     expect(luckyDrawRules).toMatch(/no prizes configured/i);
     expect(luckyDrawRules).toMatch(/weighted by the quantity\/entries/i);
-    expect(luckyDrawRules).toMatch(/winner's order\*\* status becomes \*\*Ready to Ship\*\*/i);
-    expect(luckyDrawRules).toMatch(/other human members' orders\*\* status becomes \*\*Completed\*\*/i);
+    expect(luckyDrawRules).toMatch(
+      /winner's order\*\* status becomes \*\*Ready to Ship\*\*/i,
+    );
+    expect(luckyDrawRules).toMatch(
+      /other human members' orders\*\* status becomes \*\*Completed\*\*/i,
+    );
     expect(luckyDrawRules).toMatch(/automatically cancelled and refunded/i);
   });
 
   it('抽奖文档不保留旧售票抽奖与未实现规则', () => {
     const forbidden: Array<[string, RegExp]> = [
-      ['售卖抽奖票', /Each item has a \*\*ticket price\*\*|Purchase \*\*tickets\*\* for the item|Buy lucky draw tickets/i],
-      ['票价与未中奖退款', /Non-winners get their ticket price refunded|Refund is \*\*automatic\*\*|Refund goes to \*\*wallet balance\*\*/i],
+      [
+        '售卖抽奖票',
+        /Each item has a \*\*ticket price\*\*|Purchase \*\*tickets\*\* for the item|Buy lucky draw tickets/i,
+      ],
+      [
+        '票价与未中奖退款',
+        /Non-winners get their ticket price refunded|Refund is \*\*automatic\*\*|Refund goes to \*\*wallet balance\*\*/i,
+      ],
       ['KYC/年龄限制', /KYC Level|18 years or older|18\+/i],
       ['一人一号', /One account per person/i],
       ['支付渠道', /\b(GCash|PayMaya)\b/i],
-      ['固定售票与开奖时效', /24\s*[-–]\s*72 hours|Ticket Sales Period|Conducted within 1 hour|Via SMS \+ in-app/],
-      ['48 小时领奖与重抽', /48 hours|claim within|new draw is held|Unclaimed Prizes/i],
+      [
+        '固定售票与开奖时效',
+        /24\s*[-–]\s*72 hours|Ticket Sales Period|Conducted within 1 hour|Via SMS \+ in-app/,
+      ],
+      [
+        '48 小时领奖与重抽',
+        /48 hours|claim within|new draw is held|Unclaimed Prizes/i,
+      ],
       ['税费', /Winners are responsible for any applicable taxes/i],
       ['员工与机器人禁入', /employees and their relatives|bot participation/i],
       ['票数上限', /Maximum ticket purchase|100 tickets/i],
@@ -440,7 +506,9 @@ describe('抽奖与 VIP 政策接地（P4c）', () => {
     expect(vipBenefits).toContain('**2 — VIP2**');
     expect(vipBenefits).toContain('**3 — VIP3**');
     expect(vipBenefits).toMatch(/stored field only/i);
-    expect(vipBenefits).toMatch(/does \*\*not\*\* implement or publish any active VIP tier program/i);
+    expect(vipBenefits).toMatch(
+      /does \*\*not\*\* implement or publish any active VIP tier program/i,
+    );
     expect(vipBenefits).toMatch(/No qualification or progression rules/i);
     expect(vipBenefits).toMatch(/No implemented tier benefits/i);
     expect(vipBenefits).toMatch(/No automatic evaluation/i);
@@ -449,13 +517,31 @@ describe('抽奖与 VIP 政策接地（P4c）', () => {
 
   it('VIP 文档不保留旧五档等级、权益矩阵与未实现承诺', () => {
     const forbidden: Array<[string, RegExp]> = [
-      ['旧五档等级', /## Membership Tiers|\*\*(Bronze|Silver|Gold|Platinum|Diamond)\*\*/],
-      ['订单/消费门槛', /(5\+|20\+|50\+) orders|₱50,000|₱200,000|top 1% spenders|Invitation only/i],
+      [
+        '旧五档等级',
+        /## Membership Tiers|\*\*(Bronze|Silver|Gold|Platinum|Diamond)\*\*/,
+      ],
+      [
+        '订单/消费门槛',
+        /(5\+|20\+|50\+) orders|₱50,000|₱200,000|top 1% spenders|Invitation only/i,
+      ],
       ['固定有效期', /Lifetime|within 6 months|12 months/],
-      ['权益矩阵', /\| (Free Shipping|Extra Discount|Priority Support|Birthday Voucher|Exclusive Flash Access|Cashback Rate|Free Return Shipping|Dedicated Account Manager) \|/],
-      ['固定百分比/金额', /\b(3%|5%|8%|12%|0\.5%|1%|1\.5%|2%|3% off)\b|₱\s?[\d,]+/i],
-      ['升级续期降级规则', /\*\*Renewal\*\*|Upgrade evaluation runs|downgraded one tier|reviewed quarterly/],
-      ['App 进度入口与专属活动', /Account → My VIP|## VIP-Exclusive Events|Flash Sale Pre-access|Double Cashback Days|VIP Lucky Draw|Anniversary Gift/],
+      [
+        '权益矩阵',
+        /\| (Free Shipping|Extra Discount|Priority Support|Birthday Voucher|Exclusive Flash Access|Cashback Rate|Free Return Shipping|Dedicated Account Manager) \|/,
+      ],
+      [
+        '固定百分比/金额',
+        /\b(3%|5%|8%|12%|0\.5%|1%|1\.5%|2%|3% off)\b|₱\s?[\d,]+/i,
+      ],
+      [
+        '升级续期降级规则',
+        /\*\*Renewal\*\*|Upgrade evaluation runs|downgraded one tier|reviewed quarterly/,
+      ],
+      [
+        'App 进度入口与专属活动',
+        /Account → My VIP|## VIP-Exclusive Events|Flash Sale Pre-access|Double Cashback Days|VIP Lucky Draw|Anniversary Gift/,
+      ],
       ['24/7 客服', /24\/7/],
       ['KYC Level', /KYC Level/i],
     ];
@@ -533,7 +619,10 @@ describe('知识库治理与漂移检查（P4d）', () => {
   });
 
   it('示例：未豁免文档回流 KYC Level 或 24/7 被拦截', () => {
-    for (const body of ['Complete KYC Level 1 first.', 'Support is available 24/7.']) {
+    for (const body of [
+      'Complete KYC Level 1 first.',
+      'Support is available 24/7.',
+    ]) {
       const issues = validateKnowledgeGovernance(
         [{ path: 'common/example.en.md', content: validDoc(body) }],
         [],
@@ -545,7 +634,8 @@ describe('知识库治理与漂移检查（P4d）', () => {
   });
 
   it('示例：非 canonical 文档重复规则矩阵被拦截', () => {
-    const body = '## Stacking Rules\n\n| Scenario | Can Stack? |\n| --- | --- |';
+    const body =
+      '## Stacking Rules\n\n| Scenario | Can Stack? |\n| --- | --- |';
     const issues = validateKnowledgeGovernance(
       [{ path: 'product/example.en.md', content: validDoc(body) }],
       [],
@@ -561,16 +651,17 @@ describe('知识库治理与漂移检查（P4d）', () => {
       [doc, { path: 'common/b.en.md', content: validDoc() }],
       [],
     );
-    expect(issues.map((issue) => issue.rule)).toContain(
-      'duplicateBusinessKey',
-    );
+    expect(issues.map((issue) => issue.rule)).toContain('duplicateBusinessKey');
   });
 
   it('历史豁免显式登记、指向真实文档且不跳过元数据', () => {
     const docs = collectKnowledgeDocs(__dirname);
     const paths = new Set(docs.map((doc) => doc.path));
     for (const exemption of LEGACY_GOVERNANCE_EXEMPTIONS) {
-      expect({ path: exemption.path, exists: paths.has(exemption.path) }).toEqual({
+      expect({
+        path: exemption.path,
+        exists: paths.has(exemption.path),
+      }).toEqual({
         path: exemption.path,
         exists: true,
       });
@@ -586,10 +677,7 @@ describe('知识库治理与漂移检查（P4d）', () => {
         [
           {
             path: exemptedDoc!.path,
-            content: exemptedDoc!.content.replace(
-              'owner: ai-customer\n',
-              '',
-            ),
+            content: exemptedDoc!.content.replace('owner: ai-customer\n', ''),
           },
         ],
         LEGACY_GOVERNANCE_EXEMPTIONS,
