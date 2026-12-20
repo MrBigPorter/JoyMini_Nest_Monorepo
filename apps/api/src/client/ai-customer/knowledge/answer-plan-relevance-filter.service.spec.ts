@@ -22,12 +22,13 @@ const CANDIDATES = [
 ];
 
 describe('AnswerPlanRelevanceFilterService', () => {
-  it('候选渲染使用短别名且不暴露内部 factId', () => {
+  it('候选按章节分组渲染、使用短别名且不暴露内部 factId', () => {
     const rendered = renderAnswerPlanFilterCandidates(CANDIDATES);
 
+    expect(rendered).toContain('## Section: Refund > Timing');
+    expect(rendered).toContain('## Section: Refund > Fees');
     expect(rendered).toContain('[F1] Condition: 退款审核通过后');
     expect(rendered).toContain('Conclusion: 1-3 个工作日原路退回');
-    expect(rendered).toContain('section: Refund > Timing');
     expect(rendered).toContain('[F2]');
     expect(rendered).not.toContain('fact-timing');
     expect(rendered).not.toContain('fact-fee');
@@ -55,9 +56,10 @@ describe('AnswerPlanRelevanceFilterService', () => {
   });
 
   it('空选择合法但由服务降级；未知、重复与畸形输出可重试', () => {
-    expect(
-      parseAnswerPlanFilterOutput('{"selected":[]}', CANDIDATES),
-    ).toEqual({ ok: true, factIds: [] });
+    expect(parseAnswerPlanFilterOutput('{"selected":[]}', CANDIDATES)).toEqual({
+      ok: true,
+      factIds: [],
+    });
 
     for (const raw of [
       'not json',
@@ -165,7 +167,29 @@ describe('AnswerPlanRelevanceFilterService', () => {
     expect(runModel).toHaveBeenCalledTimes(2);
   });
 
-  it('空选择直接降级，不注入全量候选', async () => {
+  it('首次空选择带提示重试一次，第二次合法即成功', async () => {
+    const runModel = jest
+      .fn()
+      .mockResolvedValueOnce('{"selected":[]}')
+      .mockResolvedValueOnce('{"selected":["F2"]}');
+    const service = new AnswerPlanRelevanceFilterService({} as any, {
+      runModel,
+    });
+
+    const result = await service.filterRelevantFacts({
+      question: '退款手续费多少？',
+      candidates: CANDIDATES,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(runModel).toHaveBeenCalledTimes(2);
+    expect(runModel.mock.calls[0][0].retryDirective).toBe('');
+    expect(runModel.mock.calls[1][0].retryDirective).toContain(
+      'selected no facts',
+    );
+  });
+
+  it('连续两次空选择才降级，不注入全量候选', async () => {
     const runModel = jest.fn(async () => '{"selected":[]}');
     const service = new AnswerPlanRelevanceFilterService({} as any, {
       runModel,
@@ -177,7 +201,7 @@ describe('AnswerPlanRelevanceFilterService', () => {
     });
 
     expect(result).toEqual({ ok: false, reason: 'empty_selection' });
-    expect(runModel).toHaveBeenCalledTimes(1);
+    expect(runModel).toHaveBeenCalledTimes(2);
   });
 
   it.each([

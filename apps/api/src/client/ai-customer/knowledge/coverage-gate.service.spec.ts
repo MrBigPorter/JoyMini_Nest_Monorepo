@@ -1,4 +1,5 @@
 import {
+  COVERAGE_CHECK_SYSTEM_PROMPT,
   COVERAGE_CHECKER_VERSION,
   CoverageCheckError,
   CoverageGateService,
@@ -38,6 +39,21 @@ const PLAN: Pick<AnswerPlan, 'factIds' | 'facts'> = {
 };
 
 const llmConfig = { type: 'online' as const, model: 'deepseek-chat' };
+
+describe('COVERAGE_CHECK_SYSTEM_PROMPT', () => {
+  it('要求语义等价覆盖并明确重复事实不因措辞不同判缺失', () => {
+    expect(COVERAGE_CHECK_SYSTEM_PROMPT).toContain('same meaning');
+    expect(COVERAGE_CHECK_SYSTEM_PROMPT).toContain(
+      'Do not require exact wording',
+    );
+    expect(COVERAGE_CHECK_SYSTEM_PROMPT).toContain(
+      'covering either one satisfies both',
+    );
+    expect(COVERAGE_CHECK_SYSTEM_PROMPT).toContain(
+      'distinct condition or outcome is genuinely missing',
+    );
+  });
+});
 
 describe('parseCoverageCheckOutput', () => {
   it('解析逐 factId 结论并按计划顺序稳定输出', () => {

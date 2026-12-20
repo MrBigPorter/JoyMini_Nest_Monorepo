@@ -307,9 +307,8 @@ export class AnswerPlanService {
           selectedIds.add(factId);
         }
         if (selectedIds.size === 0) return null;
-        facts = candidateFacts.filter((fact) =>
-          selectedIds.has(fact.factId),
-        );
+        facts = candidateFacts.filter((fact) => selectedIds.has(fact.factId));
+        if (facts.length === 0) return null;
       } catch (err: any) {
         this.logger.warn(
           `[answer-plan] relevance filter failed, skip plan: ${err?.message ?? err}`,

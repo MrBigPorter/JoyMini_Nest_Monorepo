@@ -32,9 +32,12 @@ const ANSWER_PLAN_FILTER_PROMPT = ChatPromptTemplate.fromMessages([
       '- Candidate facts from the knowledge base, each with a short label, condition, conclusion, and section.',
       'Selection rules:',
       '- Select every candidate fact needed to completely answer the question, including:',
-      '  - all relevant steps and all alternative routes/channels the facts describe;',
+      '  - all relevant steps and all alternative routes, channels, and entry points (do not select only the first one);',
       '  - all relevant table rows AND columns (do not select only one column);',
-      '  - relevant outcomes, timelines, notification methods, anonymity statements, and escalation/urgent-contact guidance when they directly answer the question.',
+      '  - all outcome branches, statuses, conditions, and results (do not select only one outcome or one status);',
+      '  - relevant timelines, notification methods, anonymity statements, guarantee/remedy/compensation consequences, and escalation/urgent-contact guidance when they directly answer the question.',
+      '- When any fact from a section is selected, also select the other directly relevant facts in that same section that give its parallel steps, branches, outcomes, channels, or consequences; never select unrelated topics in that section.',
+      '- For questions about guarantees, authenticity, eligibility, or safety, include both the guarantee or assurance statement itself (what is guaranteed and how it is ensured) and what happens when the condition is not met or the guarantee is violated (remedy, compensation, or reporting).',
       '- Skip facts unrelated to the question (other topics, other policies, other documents) and facts that merely add background.',
       '- Only select short labels that appear in the candidate list. Do not invent facts or labels.',
       '- If several granular facts together express one directly relevant point, select all of those granular facts.',
@@ -75,13 +78,17 @@ export function buildAnswerPlanFilterAliases(
 export function renderAnswerPlanFilterCandidates(
   candidates: AnswerPlanFilterFact[],
 ): string {
-  return buildAnswerPlanFilterAliases(candidates)
-    .map(({ alias, fact }) => {
-      const section = fact.sourceSectionPath
-        ? ` | section: ${fact.sourceSectionPath}`
-        : '';
-      return `- [${alias}] Condition: ${fact.condition} | Conclusion: ${fact.conclusion}${section}`;
-    })
+  const groups = new Map<string, string[]>();
+  for (const { alias, fact } of buildAnswerPlanFilterAliases(candidates)) {
+    const section = fact.sourceSectionPath?.trim() || 'Unsectioned';
+    const lines = groups.get(section) ?? [];
+    lines.push(
+      `- [${alias}] Condition: ${fact.condition} | Conclusion: ${fact.conclusion}`,
+    );
+    groups.set(section, lines);
+  }
+  return [...groups.entries()]
+    .map(([section, lines]) => `## Section: ${section}\n${lines.join('\n')}`)
     .join('\n');
 }
 
@@ -148,7 +155,8 @@ export function parseAnswerPlanFilterOutput(
       };
     }
     const label = item.trim();
-    const factId = aliasToFactId.get(label) ?? (candidateIds.has(label) ? label : undefined);
+    const factId =
+      aliasToFactId.get(label) ?? (candidateIds.has(label) ? label : undefined);
     if (!factId) {
       return {
         ok: false,
@@ -226,14 +234,13 @@ function classifyFilterFailure(error: unknown): AnswerPlanFilterFailureReason {
     }
   }
   const text = parts.join(' ').toLowerCase();
-  if (/rate.?limit|429|too many requests|quota/.test(text)) return 'rate_limited';
+  if (/rate.?limit|429|too many requests|quota/.test(text))
+    return 'rate_limited';
   if (/timeout|timed out|etimedout|abort|deadline/.test(text)) return 'timeout';
   return 'unavailable';
 }
 
-export class AnswerPlanRelevanceFilterService
-  implements AnswerPlanRelevanceFilter
-{
+export class AnswerPlanRelevanceFilterService implements AnswerPlanRelevanceFilter {
   private readonly logger = new Logger(AnswerPlanRelevanceFilterService.name);
   private readonly runModel: (
     input: AnswerPlanFilterModelInput,
@@ -258,9 +265,7 @@ export class AnswerPlanRelevanceFilterService
   }): Promise<AnswerPlanFilterResult> {
     const question =
       typeof input?.question === 'string' ? input.question.trim() : '';
-    const candidates = Array.isArray(input?.candidates)
-      ? input.candidates
-      : [];
+    const candidates = Array.isArray(input?.candidates) ? input.candidates : [];
     if (!question) return { ok: false, reason: 'empty_question' };
     if (candidates.length === 0) return { ok: false, reason: 'no_candidates' };
     if (candidates.length > ANSWER_PLAN_FILTER_MAX_CANDIDATES) {
@@ -271,17 +276,25 @@ export class AnswerPlanRelevanceFilterService
     }
 
     const candidateFacts = renderAnswerPlanFilterCandidates(candidates);
-    const retryDirective =
+    const invalidOutputRetryDirective =
       'Your previous output was invalid. Return ONLY the strict JSON object described above, using short labels copied from Candidate Facts and no extra text.';
+    const emptySelectionRetryDirective =
+      'Your previous response selected no facts. Candidate facts are available; select every fact needed to answer the customer question using short labels from Candidate Facts. Do not return an empty array unless the question is unrelated to every candidate.';
     let lastFailure: AnswerPlanFilterFailureReason = 'invalid_output';
 
     for (let attempt = 0; attempt < 2; attempt++) {
+      const retryDirective =
+        attempt === 0
+          ? ''
+          : lastFailure === 'empty_selection'
+            ? emptySelectionRetryDirective
+            : invalidOutputRetryDirective;
       let raw: string;
       try {
         raw = await this.runModel({
           question,
           candidateFacts,
-          retryDirective: attempt === 0 ? '' : retryDirective,
+          retryDirective,
         });
       } catch (error) {
         const reason = classifyFilterFailure(error);
@@ -294,6 +307,13 @@ export class AnswerPlanRelevanceFilterService
       const parsed = parseAnswerPlanFilterOutput(String(raw ?? ''), candidates);
       if (parsed.ok) {
         if (parsed.factIds.length === 0) {
+          if (attempt === 0) {
+            lastFailure = 'empty_selection';
+            this.logger.warn(
+              '[answer-plan-filter] model selected no facts (attempt 1/2); retry',
+            );
+            continue;
+          }
           this.logger.warn(
             '[answer-plan-filter] model selected no facts; skip plan',
           );

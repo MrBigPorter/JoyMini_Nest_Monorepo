@@ -9,15 +9,19 @@
    - `buildRagDocumentsDetailed` 返回文本与每个未被截断结果对应的交付 hit；`prepareRagContext` 在 `fitTextSegments` 截断 turn 段时清空交付 hit，避免计划要求提示词中看不到的事实。
 3. **事实计划与筛选**
    - `selectAnswerPlanFacts` 支持 `chunkIds` 与任意结果形态的 `includedSections`：完整章节按 `sourceSectionPath` 匹配，部分章节按 `sourceChunkId` 匹配；broad 空 `includedSections` 仍表示全文档。
-   - 新增 `AnswerPlanRelevanceFilterService`，复用 `CoverageGateService` 的 LLM 配置、短别名、严格 JSON 解析与失败分类模式。只输入用户问题与候选事实，temperature 0，畸形输出最多重试一次；候选/选中数量设上限。
+   - 新增 `AnswerPlanRelevanceFilterService`，复用 `CoverageGateService` 的 LLM 配置、短别名、严格 JSON 解析与失败分类模式。只输入用户问题与候选事实（按 `sourceSectionPath` 分组展示，提示词要求覆盖步骤/替代入口、表格行列、状态/结果分支、时效/通知/保证/补救与升级渠道；保证/真实性类问题同时包含保证声明本身及违约后果），temperature 0。候选/选中数量设上限；无效输出或空选择最多重试一次，重试仍失败则降级。
+   - 计划只包含筛选选中的事实，不做同章节确定性补全（避免把同章节无关 FAQ/时间表拖入必答计划，导致覆盖闸门 fail-closed）；并列分支由筛选提示词约束。
+   - 回答提示词要求所有标记（步骤/替代入口、表格行列、结果分支、时效/通知/保证/补救、升级渠道）逐项覆盖。
    - `AnswerPlanService.planForQuestion` 接受可选筛选器；筛选失败返回 null 并记录日志，调用方沿用旧 RAG prompt 且不调用闸门。
-4. **编排与开关**
+4. **覆盖校验语义等价**
+   - `CoverageGateService` 校验器提示词明确：语义等价、同义改写、翻译或等价状态/结果名称均视为已覆盖；不同章节/文档中表达同一规则的重复事实，回答覆盖任一表述即同时满足；缺失独立条件或结论时仍判未覆盖。补写/重查/fail-closed 状态机与 `coverage-check-v1` 不变。
+5. **编排与开关**
    - `AiCustomerService` 用同一 `llmConfig` 实例化筛选器，经 `buildCustomerGraph → createOrchestratorNode → handleRagQuery` 传递；仅在总开关开启时注入。
    - 不改变 `buildRagPrompt(plan)`、`CoverageGateService.enforce` 与 `answerPlan` trace 元数据字段。
 
 ## 失败与边界
 
 - 多实例：无内存状态；每次读取激活版本 ready 事实集，planId 可复现。
-- 外部依赖失败：筛选器超时/限流/不可用/畸形/空选择均降级为无计划（旧 prompt），不 fail-closed；已有闸门失败语义不变。
+- 外部依赖失败：筛选器超时/限流/不可用直接降级，畸形或空选择重试一次后仍失败降级为无计划（旧 prompt），不 fail-closed；已有闸门失败语义不变。
 - 回滚：关闭 `switches.answerFactContractEnabled` 即回到旧链路，无 schema/迁移/配置写入。
 - 截断：只对完整交付且未被截断的结果规划事实。

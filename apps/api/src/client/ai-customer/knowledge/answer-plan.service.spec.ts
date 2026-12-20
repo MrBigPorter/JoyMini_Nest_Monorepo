@@ -3,6 +3,7 @@ import {
   buildAnswerPlan,
   selectAnswerPlanFacts,
   type ActiveFactSetRow,
+  type AnswerPlanFact,
 } from './answer-plan.service';
 
 const FACTS = [
@@ -195,6 +196,87 @@ describe('AnswerPlanService', () => {
     expect(plan?.facts.map((fact) => fact.factId)).toEqual(['f-refund-fee']);
   });
 
+  it('计划只包含相关性筛选选中的事实，不自动扩展同章节未选事实', async () => {
+    const factSet: ActiveFactSetRow = {
+      documentId: 'doc-refund',
+      documentVersion: 2,
+      facts: [
+        {
+          factId: 'f-approved',
+          condition: '审核通过',
+          conclusion: '订单与退款状态变为 Refunded',
+          sourceChunkId: 'chunk-outcomes',
+          sourceSectionPath: 'Refund > Review Outcomes',
+          ordinal: 0,
+        },
+        {
+          factId: 'f-rejected',
+          condition: '审核拒绝',
+          conclusion: '退款状态变为 Refund failed',
+          sourceChunkId: 'chunk-outcomes',
+          sourceSectionPath: 'Refund > Review Outcomes',
+          ordinal: 1,
+        },
+        {
+          factId: 'f-wallet',
+          condition: '钱包支付且审核通过',
+          conclusion: '金额退回钱包',
+          sourceChunkId: 'chunk-outcomes',
+          sourceSectionPath: 'Refund > Review Outcomes',
+          ordinal: 2,
+        },
+        {
+          factId: 'f-review-time',
+          condition: '所有用户',
+          conclusion: '没有固定审核时限',
+          sourceChunkId: 'chunk-outcomes',
+          sourceSectionPath: 'Refund > Review Outcomes',
+          ordinal: 3,
+        },
+        {
+          factId: 'f-other',
+          condition: '其他主题',
+          conclusion: '不相关',
+          sourceChunkId: 'chunk-other',
+          sourceSectionPath: 'Refund > Other',
+          ordinal: 4,
+        },
+      ],
+    };
+    const { service } = makeService({
+      factSets: [factSet],
+    });
+    const filterRelevantFacts = jest.fn(async ({ candidates }: any) => ({
+      ok: true as const,
+      facts: candidates
+        .filter((fact: any) =>
+          ['f-review-time', 'f-other'].includes(fact.factId),
+        )
+        .map((fact: any) => ({
+          factId: fact.factId,
+          condition: fact.condition,
+          conclusion: fact.conclusion,
+          sourceSectionPath: fact.sourceSectionPath,
+        })),
+    }));
+
+    const plan = await service.planForQuestion({
+      question: '退款多久到账？',
+      retrievedHits: [
+        {
+          chunkId: 'chunk-outcomes',
+          chunkIds: ['chunk-outcomes', 'chunk-other'],
+          documentId: 'doc-refund',
+          resultKind: 'chunk',
+          includedSections: ['Refund > Review Outcomes', 'Refund > Other'],
+        },
+      ],
+      relevanceFilter: { filterRelevantFacts } as any,
+    });
+
+    expect(plan?.factIds).toEqual(['f-review-time', 'f-other']);
+  });
+
   it('相关性筛选降级、空选择、抛出或返回外部事实时都不生成计划', async () => {
     const hit = {
       chunkId: 'chunk-refund',
@@ -202,9 +284,18 @@ describe('AnswerPlanService', () => {
       resultKind: 'chunk' as const,
     };
     const cases = [
-      { filterRelevantFacts: jest.fn(async () => ({ ok: false, reason: 'timeout' })) },
+      {
+        filterRelevantFacts: jest.fn(async () => ({
+          ok: false,
+          reason: 'timeout',
+        })),
+      },
       { filterRelevantFacts: jest.fn(async () => ({ ok: true, facts: [] })) },
-      { filterRelevantFacts: jest.fn(async () => { throw new Error('boom'); }) },
+      {
+        filterRelevantFacts: jest.fn(async () => {
+          throw new Error('boom');
+        }),
+      },
       {
         filterRelevantFacts: jest.fn(async () => ({
           ok: true,

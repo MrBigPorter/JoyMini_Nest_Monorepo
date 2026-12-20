@@ -45,23 +45,23 @@ export type CoverageCheckParseResult =
   | { ok: true; result: CoverageCheckResult }
   | { ok: false; reason: string };
 
+export const COVERAGE_CHECK_SYSTEM_PROMPT = [
+  'You verify whether a customer-support draft answer covers a required fact plan.',
+  'For EVERY fact in the Required Facts Plan, decide:',
+  '- "covered": the draft answer states the fact\'s condition and conclusion with the same meaning, even if worded differently, rephrased, translated, or expressed using an equivalent status/outcome label. Do not require exact wording.',
+  '- "not_covered": the draft answer omits a distinct required condition or conclusion, contradicts it, or only vaguely hints at it.',
+  'Evaluate each fact independently.',
+  'If two required facts express the same or overlapping rule in different words (for example, duplicate definitions in different sections or documents), covering either one satisfies both; do not mark one not_covered solely because the draft used the other wording. Still mark a fact not_covered if its distinct condition or outcome is genuinely missing.',
+  'The draft answer may include additional facts supported by the knowledge base; extra facts are allowed and MUST NOT affect coverage.',
+  'Output ONLY valid JSON with this exact shape, and include every short fact label exactly once:',
+  '{{"verdicts":[{{"factId":"F1","status":"covered"|"not_covered"}}]}}',
+  'Use the bracketed short label (e.g. F1, F2) from the Required Facts Plan as factId; do NOT copy any long identifier.',
+  'No markdown, no code fences, no explanation.',
+].join('\n');
+
 /** 提示词中的 JSON 示例必须转义大括号，避免被当作模板变量。 */
 const COVERAGE_CHECK_PROMPT = ChatPromptTemplate.fromMessages([
-  [
-    'system',
-    [
-      'You verify whether a customer-support draft answer covers a required fact plan.',
-      'For EVERY fact in the Required Facts Plan, decide:',
-      '- "covered": the draft answer explicitly and accurately states the fact, including its relevant condition and conclusion.',
-      '- "not_covered": the draft answer omits the fact, contradicts it, or only vaguely hints at it.',
-      'Evaluate each fact independently.',
-      'The draft answer may include additional facts supported by the knowledge base; extra facts are allowed and MUST NOT affect coverage.',
-      'Output ONLY valid JSON with this exact shape, and include every short fact label exactly once:',
-      '{{"verdicts":[{{"factId":"F1","status":"covered"|"not_covered"}}]}}',
-      'Use the bracketed short label (e.g. F1, F2) from the Required Facts Plan as factId; do NOT copy any long identifier.',
-      'No markdown, no code fences, no explanation.',
-    ].join('\n'),
-  ],
+  ['system', COVERAGE_CHECK_SYSTEM_PROMPT],
   [
     'human',
     [
