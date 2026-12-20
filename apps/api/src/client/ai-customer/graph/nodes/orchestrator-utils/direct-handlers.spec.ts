@@ -293,7 +293,6 @@ describe('direct-handlers · 同轮上下文覆盖', () => {
   });
 });
 
-
 describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -454,13 +453,7 @@ describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
     const enforceSpy = jest.spyOn(gate, 'enforce');
     answerPlanService.planForQuestion.mockResolvedValueOnce(null);
 
-    await handleRagQuery(
-      state(),
-      {} as any,
-      ragService as any,
-      null,
-      options,
-    );
+    await handleRagQuery(state(), {} as any, ragService as any, null, options);
 
     expect(answerPlanService.planForQuestion).toHaveBeenCalledWith({
       question: '退款多久到账',
@@ -537,7 +530,7 @@ describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
     // 两种降级都 fail-closed：不发布草稿、不带引用、转人工兜底。
     for (const result of [missingResult, timeoutResult]) {
       const messages = result.messages ?? [];
-    const last = messages[messages.length - 1] as any;
+      const last = messages[messages.length - 1] as any;
       expect(last.content).not.toBe('答案：5-8 个工作日。');
       expect(result.ragSources).toEqual([]);
       expect(result.transferToHuman).toBe(true);
@@ -549,5 +542,42 @@ describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
     expect(timeoutResult.answerPlan?.degradedReason).not.toBe(
       missingResult.answerPlan?.degradedReason,
     );
+  });
+});
+
+describe('回答出口语言指令注入', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (getAiConfig as jest.Mock).mockReset();
+  });
+
+  const zhState = () =>
+    ({ messages: [new HumanMessage('退款多久到账？')], userMemory: '' }) as any;
+
+  const lastRenderedInput = () => {
+    const calls = invokeMock.mock.calls as any[];
+    return JSON.stringify(calls[calls.length - 1]?.[0]);
+  };
+
+  it('RAG 主路径按本轮中文问句注入中文指令', async () => {
+    const ragService = { retrieve: jest.fn(async () => [chunk]) };
+    await handleRagQuery(zhState(), {} as any, ragService as any, null, {
+      prefetchedResults: [chunk],
+    });
+
+    expect(lastRenderedInput()).toContain('Reply in Simplified Chinese');
+  });
+
+  it('RAG 无检索兜底注入中文指令', async () => {
+    const ragService = { retrieve: jest.fn(async () => []) };
+    await handleRagQuery(zhState(), {} as any, ragService as any, null);
+
+    expect(lastRenderedInput()).toContain('Reply in Simplified Chinese');
+  });
+
+  it('General Chat 注入中文指令', async () => {
+    await handleGeneralChat(zhState(), {} as any);
+
+    expect(lastRenderedInput()).toContain('Reply in Simplified Chinese');
   });
 });

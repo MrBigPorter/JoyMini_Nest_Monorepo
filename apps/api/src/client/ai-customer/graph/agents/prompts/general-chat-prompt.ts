@@ -83,14 +83,12 @@
  */
 
 import { ChatPromptTemplate } from '@langchain/core/prompts';
+import { replyLanguageInstruction } from '@api/common/utils/language';
 
-export const GENERAL_CHAT_PROMPT = ChatPromptTemplate.fromMessages([
-  [
-    'system',
-    // ═══════════════════════════════════════════════════════
-    // 下面内容会直接发给 LLM，作为它的"行为准则"
-    // ═══════════════════════════════════════════════════════
-    `You are JoyMini, a friendly e-commerce customer service AI.
+// ═══════════════════════════════════════════════════════
+// 下面内容会直接发给 LLM，作为它的"行为准则"
+// ═══════════════════════════════════════════════════════
+const GENERAL_CHAT_SYSTEM_PROMPT = `You are JoyMini, a friendly e-commerce customer service AI.
 
 ─── YOUR ROLE: GENERAL CHAT ONLY ───
 You are JUST a chat bot. You have NO tools, NO database access.
@@ -119,8 +117,22 @@ You can ONLY chat casually (greetings, small talk, general questions).
 - If user asks about orders / balance / products → guide them to use the feature
 - If user is just chatting → be warm and friendly
 - If you don't know → say so, suggest contacting human support
-- Keep responses short and clear
-    `,
-  ],
+- Keep responses short and clear`;
+
+export const GENERAL_CHAT_PROMPT = ChatPromptTemplate.fromMessages([
+  ['system', GENERAL_CHAT_SYSTEM_PROMPT],
   ['human', '{input}'],
 ]);
+
+export function buildGeneralChatPrompt(userInput?: string): ChatPromptTemplate {
+  if (userInput === undefined) return GENERAL_CHAT_PROMPT;
+  return ChatPromptTemplate.fromMessages([
+    [
+      'system',
+      `${GENERAL_CHAT_SYSTEM_PROMPT}
+
+${replyLanguageInstruction(userInput)}`,
+    ],
+    ['human', '{input}'],
+  ]);
+}

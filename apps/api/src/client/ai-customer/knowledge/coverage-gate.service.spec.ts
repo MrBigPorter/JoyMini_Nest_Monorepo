@@ -392,6 +392,30 @@ describe('CoverageGateService.enforce', () => {
     expect(repairInput.missingFacts).not.toContain('退款审核通过后');
     expect(repairInput.question).toBe(QUESTION);
     expect(repairInput.draftAnswer).toBe(DRAFT);
+    expect(repairInput.languageInstruction).toContain(
+      'Reply in Simplified Chinese',
+    );
+  });
+
+  it('补写目标语言来自用户问题，不跟随英文草稿', async () => {
+    const runRepair = jest.fn(
+      async (_input: CoverageRepairModelInput) => '中文回答',
+    );
+    const service = new CoverageGateService(llmConfig, {
+      runModel: jest.fn(),
+      runRepair,
+    });
+
+    await service.repairMissingFacts({
+      plan: PLAN,
+      missingFactIds: ['f-refund-fee'],
+      question: '退款多久到账？',
+      draftAnswer: 'Your refund will arrive soon.',
+    });
+
+    expect(runRepair.mock.calls[0][0].languageInstruction).toContain(
+      'Reply in Simplified Chinese',
+    );
   });
 
   it('补写后仍缺项：degraded_missing_facts，不发布草稿且只补写一次', async () => {

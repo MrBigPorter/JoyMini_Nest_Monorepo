@@ -175,7 +175,8 @@ export function pairMultiTurn(items, { maxPairs = 20 } = {}) {
             ? { requiredFacts: second.requiredFacts }
             : {}),
           domain: first.domain === second.domain ? first.domain : "mixed",
-          lang: first.lang,
+          // 判官只看最后一轮（第二轮）回答，语言断言也必须按第二轮问句的语言。
+          lang: second.lang ?? first.lang,
           sourceType: "paired-golden",
           pairing: key,
           ...(expectedGrounding

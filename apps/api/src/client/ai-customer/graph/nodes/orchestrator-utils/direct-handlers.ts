@@ -30,10 +30,10 @@ import type {
 } from '@api/client/ai-customer/knowledge/coverage-gate.service';
 import { handoffReply } from '@api/client/ai-customer/ai-failure-handler';
 import {
+  buildRagFallbackPrompt,
   buildRagPrompt,
-  RAG_FALLBACK_PROMPT,
 } from '@api/client/ai-customer/graph/agents/prompts/rag-prompt';
-import { GENERAL_CHAT_PROMPT } from '@api/client/ai-customer/graph/agents/prompts/general-chat-prompt';
+import { buildGeneralChatPrompt } from '@api/client/ai-customer/graph/agents/prompts/general-chat-prompt';
 import {
   formatContextSummary,
   safeEstimateText,
@@ -113,7 +113,9 @@ export async function handleGeneralChat(
   );
   reportContextBudget(report, logger);
   const model = createLlmFromConfig(llmConfig, { temperature: 0.7 });
-  const chain = GENERAL_CHAT_PROMPT.pipe(model).pipe(new StringOutputParser());
+  const chain = buildGeneralChatPrompt(userInput)
+    .pipe(model)
+    .pipe(new StringOutputParser());
   const result = await chain.invoke({ input: userInput, conversationContext });
   return {
     messages: [...state.messages, new AIMessage(result)],
@@ -214,7 +216,10 @@ export function buildRagDocumentsDetailed(
       assembled: sections !== null,
       fullTokens: safeEstimateText(r.content ?? '').tokens,
       sections: sections ?? [],
-      prefix: typeof r.contentSectionPrefix === 'string' ? r.contentSectionPrefix : '',
+      prefix:
+        typeof r.contentSectionPrefix === 'string'
+          ? r.contentSectionPrefix
+          : '',
       separator:
         typeof r.contentSectionSeparator === 'string'
           ? r.contentSectionSeparator
@@ -269,10 +274,15 @@ export function buildRagDocumentsDetailed(
         plans[index] = { kind: 'sections', ...packed };
         return safeEstimateText(packed.text).tokens;
       }
-      const firstContent = item.sections[0]?.content ?? item.result.content ?? '';
+      const firstContent =
+        item.sections[0]?.content ?? item.result.content ?? '';
       const truncated = truncateRagTextToTokenBudget(firstContent, budget);
       if (truncated.text) {
-        plans[index] = { kind: 'truncated', text: truncated.text, delivered: false };
+        plans[index] = {
+          kind: 'truncated',
+          text: truncated.text,
+          delivered: false,
+        };
         return budget;
       }
       plans[index] = { kind: 'omitted' };
@@ -494,9 +504,7 @@ function toSectionDeliveredHit(
     ...new Set(
       delivered
         .flatMap((section) => section.chunkIds ?? [])
-        .filter(
-          (id): id is string => typeof id === 'string' && id.length > 0,
-        ),
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
     ),
   ];
   if (includedSections.length === 0 && chunkIds.length === 0) return null;
@@ -760,9 +768,9 @@ export async function handleRagQuery(
     });
     reportContextBudget(fallbackContext.report, logger);
     const model = createLlmFromConfig(llmConfig, { temperature: 0.3 });
-    const chain = RAG_FALLBACK_PROMPT.pipe(model).pipe(
-      new StringOutputParser(),
-    );
+    const chain = buildRagFallbackPrompt(userInput)
+      .pipe(model)
+      .pipe(new StringOutputParser());
     const result = await chain.invoke({
       input: userInput,
       memory: joinContextSegments(fallbackContext.segments),
@@ -813,7 +821,9 @@ export async function handleRagQuery(
   }
 
   const model = createLlmFromConfig(llmConfig, { temperature: 0 });
-  const chain = buildRagPrompt(plan).pipe(model).pipe(new StringOutputParser());
+  const chain = buildRagPrompt(plan, userInput)
+    .pipe(model)
+    .pipe(new StringOutputParser());
   const draft = await chain.invoke({
     input: userInput,
     documents: prepared.documents,

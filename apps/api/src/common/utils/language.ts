@@ -7,6 +7,7 @@ export type DetectedLanguage = 'zh' | 'en' | 'mixed' | 'unknown';
 
 const CJK = /[一-鿿]/g;
 const LATIN = /[a-zA-Z]/g;
+const LATIN_WORD = /[a-zA-Z]+/g;
 
 export function detectLanguage(text: string): DetectedLanguage {
   const compact = text.replace(/\s+/g, '');
@@ -22,19 +23,40 @@ export function detectLanguage(text: string): DetectedLanguage {
 }
 
 /**
+ * mixed 输入按「中文字数 vs 英文词数」确定性取主导语言：
+ * 中文单字信息密度高，一个英文产品名（如 GCash）不应把中文问句判成英文。
+ * 并列时沿用默认中文。
+ */
+function resolveMixedLanguage(text: string): 'zh' | 'en' {
+  const cjk = (text.match(CJK) ?? []).length;
+  const latinWords = (text.match(LATIN_WORD) ?? []).length;
+  return cjk >= latinWords ? 'zh' : 'en';
+}
+
+/**
  * 给 Agent 的固定语言指令。放在 system prompt 最后，优先级高于
- * 各业务 Agent 自己的英文示例。
+ * 各业务 Agent 自己的英文示例，也高于英文知识文档的默认语言。
  */
 export function replyLanguageInstruction(text: string): string {
   const language = detectLanguage(text);
-  switch (language) {
-    case 'zh':
-      return '## Reply Language\nReply in Simplified Chinese. Do not answer in English.';
-    case 'en':
-      return '## Reply Language\nReply in English. Do not answer in Chinese.';
-    case 'mixed':
-      return '## Reply Language\nThe user mixed Chinese and English. Reply in the dominant language of their latest message; if unclear, use Chinese.';
-    default:
-      return "## Reply Language\nReply in the same language as the user's latest message. If it cannot be determined, use the conversation locale, then English.";
+  if (
+    language === 'zh' ||
+    (language === 'mixed' && resolveMixedLanguage(text) === 'zh')
+  ) {
+    return [
+      '## Reply Language',
+      'Reply in Simplified Chinese.',
+      '- Write the entire answer in Simplified Chinese, even if the policy documents, tool results, or earlier turns are in English.',
+      '- Do not answer in English. Proper nouns, product names, and codes may stay in their original form.',
+    ].join('\n');
   }
+  if (language === 'en' || language === 'mixed') {
+    return [
+      '## Reply Language',
+      'Reply in English.',
+      '- Write the entire answer in English, even if the policy documents, tool results, or earlier turns are in Chinese.',
+      '- Do not answer in Chinese. Proper nouns, product names, and codes may stay in their original form.',
+    ].join('\n');
+  }
+  return "## Reply Language\nReply in the same language as the user's latest message. If there is no clear language signal, reply in English.";
 }

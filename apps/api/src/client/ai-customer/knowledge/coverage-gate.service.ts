@@ -6,6 +6,7 @@ import {
   createLlmFromConfig,
 } from '@api/client/ai-customer/graph/llm-factory';
 import type { LlmProviderConfig } from '@api/client/ai-customer/graph/llm-factory';
+import { replyLanguageInstruction } from '@api/common/utils/language';
 import type { AnswerPlan, AnswerPlanFact } from './answer-plan.service';
 
 /**
@@ -239,10 +240,11 @@ const COVERAGE_REPAIR_PROMPT = ChatPromptTemplate.fromMessages([
       'Add ONLY the missing required facts listed below to the draft answer.',
       'Rules:',
       '- State every missing fact explicitly and accurately, including its condition and conclusion.',
-      '- Preserve every fact already present in the draft answer.',
+      '- Preserve every fact already present in the draft answer (translate wording if needed).',
       '- Do NOT introduce facts outside the missing list.',
       '- Do NOT contradict the draft answer or the missing facts.',
-      '- Answer in the same language as the draft answer.',
+      '- Write the complete answer in the required reply language, even if the draft or facts are in another language.',
+      '{languageInstruction}',
       'Output ONLY the complete revised answer text. No preamble, no explanation, no markdown fences.',
     ].join('\n'),
   ],
@@ -289,6 +291,7 @@ export interface CoverageRepairModelInput {
   missingFacts: string;
   question: string;
   draftAnswer: string;
+  languageInstruction: string;
 }
 
 export interface CoverageGateDeps {
@@ -492,6 +495,7 @@ export class CoverageGateService {
       missingFacts: renderCoverageFacts(missingPlan),
       question: input.question,
       draftAnswer: input.draftAnswer,
+      languageInstruction: replyLanguageInstruction(input.question),
     });
     return String(raw ?? '').trim();
   }
