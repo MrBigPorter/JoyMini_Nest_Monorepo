@@ -51,7 +51,10 @@ import type {
   AnswerPlanTurnMetadata,
   CoverageGateService,
 } from '@api/client/ai-customer/knowledge/coverage-gate.service';
-import type { AnswerPlanService, AnswerPlanRelevanceFilter } from '@api/client/ai-customer/knowledge/answer-plan.service';
+import type {
+  AnswerPlanService,
+  AnswerPlanRelevanceFilter,
+} from '@api/client/ai-customer/knowledge/answer-plan.service';
 import {
   RAG_PROMPT,
   RAG_FALLBACK_PROMPT,
@@ -315,6 +318,10 @@ export const createOrchestratorNode = (
     /**
      * 答案事实契约开关（默认关闭）。关闭时不传 Planner/闸门，handleRagQuery
      * 的 options 与旧链路逐字一致；热读取配置中心，切换无需重启。
+     *
+     * 已搁置（2026-12-20）：方向 A 定向诊断净负（同批 complete 14/15 → 9/15），
+     * 按退出判据保留代码但保持关闭；不要再靠改筛选 prompt 重启，如要上线走方向 B
+     * （用 golden must_have/supporting 标注校准 requiredness），见 docs/AI-joymini/138。
      */
     const answerFactContractEnabled =
       getAiConfig('switches.answerFactContractEnabled') === true;
@@ -323,9 +330,7 @@ export const createOrchestratorNode = (
         ? {
             answerPlanService,
             coverageGateService,
-            ...(answerPlanRelevanceFilter
-              ? { answerPlanRelevanceFilter }
-              : {}),
+            ...(answerPlanRelevanceFilter ? { answerPlanRelevanceFilter } : {}),
           }
         : {};
 

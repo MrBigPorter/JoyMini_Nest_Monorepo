@@ -254,7 +254,7 @@ export const AI_CONFIG_DEFINITIONS: readonly AiConfigDefinition[] = [
     group: 'switches',
     label: '答案事实契约开关',
     description:
-      '开启后运行时启用 AnswerPlan 与覆盖闸门，新判官调用在未显式指定版本时默认使用输入 v8 / correctness-v4；关闭时沿用旧回答链路与 v7 / correctness-v3 默认口径。指标族仍按运行自身持久化版本读取，历史运行不重算。',
+      '开启后运行时启用 AnswerPlan 与覆盖闸门，新判官调用在未显式指定版本时默认使用输入 v8 / correctness-v4；关闭时沿用旧回答链路与 v7 / correctness-v3 默认口径。指标族仍按运行自身持久化版本读取，历史运行不重算。已搁置（2026-12-20）：方向 A 定向诊断未达退出判据，保持关闭、不再打筛选 prompt 补丁；如要重启走方向 B 校准 requiredness（见 docs/AI-joymini/138 文档）。',
     type: 'boolean',
     defaultValue: false,
     env: 'AI_ANSWER_FACT_CONTRACT_ENABLED',
