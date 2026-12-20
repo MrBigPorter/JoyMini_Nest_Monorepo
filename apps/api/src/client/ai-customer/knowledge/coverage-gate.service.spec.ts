@@ -418,25 +418,14 @@ describe('CoverageGateService.enforce', () => {
     );
   });
 
-  it('补写后仍缺项：degraded_missing_facts，不发布草稿且只补写一次', async () => {
-    const runModel = jest
-      .fn(async (_input: CoverageCheckModelInput) => '')
-      .mockResolvedValueOnce(
-        JSON.stringify({
-          verdicts: [
-            { factId: 'f-refund-time', status: 'covered' },
-            { factId: 'f-refund-fee', status: 'not_covered' },
-          ],
-        }),
-      )
-      .mockResolvedValueOnce(
-        JSON.stringify({
-          verdicts: [
-            { factId: 'f-refund-time', status: 'covered' },
-            { factId: 'f-refund-fee', status: 'not_covered' },
-          ],
-        }),
-      );
+  it('补写后仍缺项：最多补写两次，达到上限仍缺项则 degraded_missing_facts', async () => {
+    const missingFee = JSON.stringify({
+      verdicts: [
+        { factId: 'f-refund-time', status: 'covered' },
+        { factId: 'f-refund-fee', status: 'not_covered' },
+      ],
+    });
+    const runModel = jest.fn(async () => missingFee);
     const runRepair = jest.fn(async () => '仍没有手续费说明的回答');
     const service = new CoverageGateService(llmConfig, {
       runModel,
@@ -454,13 +443,70 @@ describe('CoverageGateService.enforce', () => {
       published: false,
       finalAnswer: null,
       missingFactIds: ['f-refund-fee'],
-      repairAttempts: 1,
+      repairAttempts: 2,
       degradedReason: 'missing_facts',
       checkerVersion: COVERAGE_CHECKER_VERSION,
     });
     expect(outcome.finalAnswer).toBeNull();
-    expect(runModel).toHaveBeenCalledTimes(2);
-    expect(runRepair).toHaveBeenCalledTimes(1);
+    expect(runModel).toHaveBeenCalledTimes(3);
+    expect(runRepair).toHaveBeenCalledTimes(2);
+  });
+
+  it('两轮补写分别补齐不同缺项：第二次补写后通过并记为 repaired(2)', async () => {
+    const missingFee = JSON.stringify({
+      verdicts: [
+        { factId: 'f-refund-time', status: 'covered' },
+        { factId: 'f-refund-fee', status: 'not_covered' },
+      ],
+    });
+    const missingTime = JSON.stringify({
+      verdicts: [
+        { factId: 'f-refund-time', status: 'not_covered' },
+        { factId: 'f-refund-fee', status: 'covered' },
+      ],
+    });
+    const allCovered = JSON.stringify({
+      verdicts: [
+        { factId: 'f-refund-time', status: 'covered' },
+        { factId: 'f-refund-fee', status: 'covered' },
+      ],
+    });
+    const runModel = jest
+      .fn()
+      .mockResolvedValueOnce(missingFee)
+      .mockResolvedValueOnce(missingTime)
+      .mockResolvedValueOnce(allCovered);
+    const runRepair = jest
+      .fn()
+      .mockResolvedValueOnce('第一次补写后的回答')
+      .mockResolvedValueOnce('第二次补写后的完整回答');
+    const service = new CoverageGateService(llmConfig, {
+      runModel,
+      runRepair,
+    });
+
+    const outcome = await service.enforce({
+      plan: PLAN,
+      question: QUESTION,
+      draftAnswer: DRAFT,
+    });
+
+    expect(outcome).toMatchObject({
+      gateStatus: 'repaired',
+      published: true,
+      finalAnswer: '第二次补写后的完整回答',
+      missingFactIds: [],
+      repairAttempts: 2,
+      degradedReason: null,
+      checkerVersion: COVERAGE_CHECKER_VERSION,
+    });
+    expect(runModel).toHaveBeenCalledTimes(3);
+    expect(runRepair).toHaveBeenCalledTimes(2);
+    expect(runRepair.mock.calls[0][0].missingFacts).toContain('[f-refund-fee]');
+    expect(runRepair.mock.calls[1][0].missingFacts).toContain(
+      '[f-refund-time]',
+    );
+    expect(runRepair.mock.calls[1][0].draftAnswer).toBe('第一次补写后的回答');
   });
 
   it('selectMissingFactPlan 只保留缺失事实且保持计划顺序', () => {
@@ -758,7 +804,7 @@ describe('buildAnswerPlanTurnMetadata · 轮次元数据映射', () => {
       gateStatus: 'degraded_missing_facts',
       degradedReason: 'missing_facts',
       missingFactIds: ['f-refund-fee'],
-      repairAttempts: 1,
+      repairAttempts: 2,
     });
     expect(failureMeta).toMatchObject({
       gateStatus: 'degraded_checker_timeout',

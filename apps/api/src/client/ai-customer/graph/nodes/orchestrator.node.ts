@@ -1497,20 +1497,19 @@ export const createOrchestratorNode = (
       (forcedKnowledgeAvailable || legacyKnowledgeFallback)
     ) {
       try {
-        const knowledgeOptions = {
+        const baseKnowledgeOptions = {
           queryRewriteService,
           prefetchedResults: prefetchedRag ?? undefined,
-          ...answerScopeServices,
         };
         if (keepAgentOutputs) {
-          // 补充知识：工具事实已可回答，KB 草稿发布失败只撤下补充内容，
-          // 不把整轮升级为转人工，保留降级元数据供 trace 观测。
+          // 补充知识：工具事实已可回答，不运行知识库必答计划/覆盖闸门，
+          // 沿用无计划 RAG prompt；补充失败只撤下补充内容，不升级转人工。
           const knowledge = await generateKnowledgeAnswer(
             state,
             llmConfig,
             ragRetrievalService,
             null,
-            knowledgeOptions,
+            baseKnowledgeOptions,
             nextContextState,
           );
           answerPlanMeta = knowledge.answerPlan ?? answerPlanMeta;
@@ -1534,7 +1533,7 @@ export const createOrchestratorNode = (
             llmConfig,
             ragRetrievalService,
             null,
-            knowledgeOptions,
+            { ...baseKnowledgeOptions, ...answerScopeServices },
             nextContextState,
           );
           const lastMessage =

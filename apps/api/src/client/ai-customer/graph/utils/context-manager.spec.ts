@@ -7,10 +7,7 @@ import {
   groupMessages,
   trimContextToBudget,
 } from './context-manager';
-import {
-  MAX_INJECTED_SLOT_CHARS,
-  MAX_INJECTED_SLOT_KEYS,
-} from './slot-schema';
+import { MAX_INJECTED_SLOT_CHARS, MAX_INJECTED_SLOT_KEYS } from './slot-schema';
 
 const human = (content: string) => ({ type: 'human', content });
 const ai = (content: string, toolCalls?: any[]) => ({
@@ -186,9 +183,7 @@ describe('context-manager · 结构化摘要', () => {
       corrections: [],
       unresolved: [],
     });
-    const line = summary
-      .split('\n')
-      .find((item) => item.startsWith('slots '));
+    const line = summary.split('\n').find((item) => item.startsWith('slots '));
     const payload = JSON.parse(line!.slice(line!.indexOf('{')));
 
     expect(Object.keys(payload)).toHaveLength(MAX_INJECTED_SLOT_KEYS);
@@ -208,9 +203,7 @@ describe('context-manager · 结构化摘要', () => {
       corrections: [],
       unresolved: [],
     });
-    const line = summary
-      .split('\n')
-      .find((item) => item.startsWith('slots '))!;
+    const line = summary.split('\n').find((item) => item.startsWith('slots '))!;
     const payload = JSON.parse(line.slice(line.indexOf('{')));
 
     expect(line.length).toBeLessThanOrEqual(
@@ -240,16 +233,16 @@ describe('context-manager · 结构化摘要', () => {
 });
 
 describe('context-manager · RAG 必答计划 token 预算', () => {
-  it('由现有 RAG 预算推导：effective - basePrompt - nonTurn - minDocs', () => {
+  it('必答计划优先使用文档与计划共享预算，不再先扣固定 minDocs', () => {
     const result = computeRagPlanTokenBudget({
       basePromptTokens: 1_400,
       nonTurnTokens: 300,
     });
 
     expect(result.effectiveInputBudget).toBe(4_600);
-    expect(result.minDocsTokens).toBe(2_500);
+    expect(result).not.toHaveProperty('minDocsTokens');
     expect(result.availableForDocsAndPlan).toBe(2_900);
-    expect(result.planTokenBudget).toBe(400);
+    expect(result.planTokenBudget).toBe(2_900);
   });
 
   it('nonTurn 越大计划预算越小，且不会小于 0', () => {
@@ -266,8 +259,8 @@ describe('context-manager · RAG 必答计划 token 预算', () => {
       nonTurnTokens: 1_000,
     });
 
-    expect(small.planTokenBudget).toBe(1_000);
-    expect(large.planTokenBudget).toBe(300);
+    expect(small.planTokenBudget).toBe(3_500);
+    expect(large.planTokenBudget).toBe(2_800);
     expect(large.planTokenBudget).toBeLessThan(small.planTokenBudget);
     expect(exhausted.planTokenBudget).toBe(0);
   });

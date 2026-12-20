@@ -519,7 +519,7 @@ describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
       factIds: ['f-refund-fee', 'f-refund-time'],
       gateStatus: 'degraded_missing_facts',
       missingFactIds: ['f-refund-fee'],
-      repairAttempts: 1,
+      repairAttempts: 2,
       degradedReason: 'missing_facts',
       checkerVersion: 'coverage-check-v1',
     });
@@ -586,7 +586,7 @@ describe('handleRagQuery · 覆盖闸门元数据与可观测性', () => {
         factIds: ['f-refund-fee', 'f-refund-time'],
         gateStatus: 'degraded_missing_facts',
         missingFactIds: ['f-refund-fee'],
-        repairAttempts: 1,
+        repairAttempts: 2,
         degradedReason: 'missing_facts',
         checkerVersion: 'coverage-check-v1',
       },
@@ -635,7 +635,7 @@ describe('回答出口语言指令注入', () => {
   });
 });
 
-describe('handleRagQuery · 计划容量预算与 core 溢出分批', () => {
+describe('handleRagQuery · 计划容量预算与 required 溢出分批', () => {
   const state = () =>
     ({ messages: [new HumanMessage('退款多久到账')], userMemory: '' }) as any;
 
@@ -675,7 +675,7 @@ describe('handleRagQuery · 计划容量预算与 core 溢出分批', () => {
     invokeMock.mockResolvedValue({ content: '答案：5-8 个工作日。' });
   });
 
-  it('计划 token 与容量预算写入上下文预算日志，supporting 丢弃数可见', async () => {
+  it('计划 token 与容量预算写入上下文预算日志，必答/supporting 计数可见', async () => {
     const facts = makeFacts(2);
     const plan = {
       planId: 'plan-budget',
@@ -686,8 +686,10 @@ describe('handleRagQuery · 计划容量预算与 core 溢出分批', () => {
       budget: {
         planTokenBudget: 1_000,
         planTokensUsed: 120,
-        droppedSupportingFactIds: ['f-dropped-1', 'f-dropped-2'],
-        coreOverflow: false,
+        requiredFactCount: 2,
+        supportingFactCount: 2,
+        supportingFactIds: ['f-supporting-1', 'f-supporting-2'],
+        requiredOverflow: false,
       },
     };
     const answerPlanService = {
@@ -718,9 +720,12 @@ describe('handleRagQuery · 计划容量预算与 core 溢出分批', () => {
       expect(budget.plan).toMatchObject({
         planTokenBudget: expect.any(Number),
         planTokensUsed: expect.any(Number),
-        planDroppedSupportingFacts: 2,
+        planRequiredFactCount: 2,
+        planSupportingFactCount: 2,
+        planRequiredOverflow: false,
         planOverflowBatches: 0,
       });
+      expect(budget.plan).not.toHaveProperty('planDroppedSupportingFacts');
       expect(budget.plan.planTokenBudget).toBeGreaterThan(0);
       expect(budget.plan.planTokensUsed).toBeGreaterThan(0);
     } finally {
@@ -728,8 +733,55 @@ describe('handleRagQuery · 计划容量预算与 core 溢出分批', () => {
     }
   });
 
-  it('core 超预算时分批生成草稿并合并，闸门收到完整 core 计划', async () => {
-    const facts = makeFacts(20);
+  it('必答计划超大时优先计划、文档按剩余预算重建', async () => {
+    const facts = makeFacts(12);
+    const plan = {
+      planId: 'plan-docs-budget',
+      questionFingerprint: 'fp-docs-budget',
+      knowledgeVersionId: 'kv-1',
+      factIds: facts.map((fact) => fact.factId),
+      facts,
+    };
+    const answerPlanService = {
+      planForQuestion: jest.fn(async () => plan),
+    };
+    const gate = makeGate(plan.factIds, '答案：5-8 个工作日。');
+    const hugeChunk = {
+      ...chunk,
+      content: 'Delivery timeline details. '.repeat(400),
+    };
+    const logSpy = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    try {
+      await handleRagQuery(
+        state(),
+        {} as any,
+        { retrieve: jest.fn(async () => [hugeChunk]) } as any,
+        null,
+        {
+          prefetchedResults: [hugeChunk],
+          answerPlanService: answerPlanService as any,
+          coverageGateService: gate,
+        },
+      );
+
+      const budgetLines = logSpy.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('"event":"context.budget"'));
+      const budget = JSON.parse(budgetLines[budgetLines.length - 1]);
+      const docsBudget =
+        budget.plan.planTokenBudget - budget.plan.planTokensUsed;
+      expect(budget.segments.turn).toBeLessThanOrEqual(docsBudget);
+      expect(budget.segments.turn).toBeLessThan(budget.plan.planTokenBudget);
+      expect(gate.enforce).toHaveBeenCalledTimes(1);
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('required 超预算时分批生成草稿并合并，闸门收到完整 required 计划', async () => {
+    const facts = makeFacts(120);
     const plan = {
       planId: 'plan-overflow',
       questionFingerprint: 'fp-overflow',
@@ -739,8 +791,10 @@ describe('handleRagQuery · 计划容量预算与 core 溢出分批', () => {
       budget: {
         planTokenBudget: 600,
         planTokensUsed: 99999,
-        droppedSupportingFactIds: ['f-supporting'],
-        coreOverflow: true,
+        requiredFactCount: 120,
+        supportingFactCount: 0,
+        supportingFactIds: [],
+        requiredOverflow: true,
       },
     };
     const answerPlanService = {
@@ -782,8 +836,8 @@ describe('handleRagQuery · 计划容量预算与 core 溢出分批', () => {
     expect(result.answerPlan?.planId).toBe('plan-overflow');
   });
 
-  it('core 溢出分批并发有上限，草稿按批次顺序合并', async () => {
-    const facts = makeFacts(40);
+  it('required 溢出分批并发有上限，草稿按批次顺序合并', async () => {
+    const facts = makeFacts(400);
     const plan = {
       planId: 'plan-overflow-parallel',
       questionFingerprint: 'fp-overflow-parallel',
@@ -793,8 +847,10 @@ describe('handleRagQuery · 计划容量预算与 core 溢出分批', () => {
       budget: {
         planTokenBudget: 600,
         planTokensUsed: 99999,
-        droppedSupportingFactIds: [],
-        coreOverflow: true,
+        requiredFactCount: 400,
+        supportingFactCount: 0,
+        supportingFactIds: [],
+        requiredOverflow: true,
       },
     };
     const answerPlanService = {

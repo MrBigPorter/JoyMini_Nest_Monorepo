@@ -47,9 +47,13 @@ export interface ContextBudgetReport {
   planTokenBudget?: number;
   /** 完整必答计划渲染文本的 token 估算。 */
   planTokensUsed?: number;
-  /** 因容量不足未进入计划的 supporting 事实数。 */
-  planDroppedSupportingFacts?: number;
-  /** core 超预算时分批生成+合并的批次数；未溢出为 0。 */
+  /** 进入必答计划的 required 事实数。 */
+  planRequiredFactCount?: number;
+  /** 单独记账、不进入必答计划的 supporting 事实数。 */
+  planSupportingFactCount?: number;
+  /** required 渲染 token 超出单次调用容量时为 true。 */
+  planRequiredOverflow?: boolean;
+  /** required 超预算时分批生成+合并的批次数；未溢出为 0。 */
   planOverflowBatches?: number;
 }
 
@@ -459,7 +463,9 @@ export function reportContextBudget(
       ? {
           planTokenBudget: report.planTokenBudget,
           planTokensUsed: report.planTokensUsed,
-          planDroppedSupportingFacts: report.planDroppedSupportingFacts,
+          planRequiredFactCount: report.planRequiredFactCount,
+          planSupportingFactCount: report.planSupportingFactCount,
+          planRequiredOverflow: report.planRequiredOverflow,
           planOverflowBatches: report.planOverflowBatches,
         }
       : undefined;

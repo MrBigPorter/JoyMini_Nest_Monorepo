@@ -24,8 +24,10 @@ export interface AnswerPlanFact {
 export interface AnswerPlanBudgetMeta {
   planTokenBudget: number;
   planTokensUsed: number;
-  droppedSupportingFactIds: string[];
-  coreOverflow: boolean;
+  requiredFactCount: number;
+  supportingFactCount: number;
+  supportingFactIds: string[];
+  requiredOverflow: boolean;
 }
 
 export interface AnswerPlan {
@@ -54,7 +56,7 @@ export type AnswerPlanFilterFact = Pick<
   'factId' | 'condition' | 'conclusion' | 'sourceSectionPath'
 >;
 
-export type AnswerPlanFactPriority = 'core' | 'supporting';
+export type AnswerPlanFactPriority = 'required' | 'supporting';
 
 export interface AnswerPlanFilteredFact extends AnswerPlanFilterFact {
   priority: AnswerPlanFactPriority;
@@ -235,15 +237,15 @@ export interface PackAnswerPlanFactsInput {
 
 export interface PackAnswerPlanFactsResult {
   facts: AnswerPlanFact[];
-  droppedSupportingFactIds: string[];
-  coreOverflow: boolean;
+  supportingFactIds: string[];
+  requiredOverflow: boolean;
   planTokensUsed: number;
 }
 
 /**
- * 按 token 预算有序装入事实：先放全部 core（必答核心），再按候选顺序放
- * supporting，直到下一个 fact 会超出预算为止。core 本身超出预算时不丢 core，
- * 标记 coreOverflow 交由生成层分批处理；supporting 全部不进入计划。
+ * 只把 required 事实装入必答计划；supporting 事实单独记账，永不进入计划。
+ * required 绝不因 token 预算被丢弃：required 渲染 token 超过预算时标记
+ * requiredOverflow，交由生成层按预算分批生成草稿，覆盖闸门校验完整必答集。
  */
 export function packAnswerPlanFacts(
   input: PackAnswerPlanFactsInput,
@@ -254,63 +256,27 @@ export function packAnswerPlanFacts(
   const selectedCandidates = input.candidates.filter((fact) =>
     priorityById.has(fact.factId),
   );
-  const coreFacts = selectedCandidates.filter(
-    (fact) => priorityById.get(fact.factId) === 'core',
+  const requiredFacts = selectedCandidates.filter(
+    (fact) => priorityById.get(fact.factId) !== 'supporting',
   );
   const supportingFacts = selectedCandidates.filter(
     (fact) => priorityById.get(fact.factId) === 'supporting',
   );
+  const requiredTokens = estimateAnswerPlanTokens(requiredFacts);
+  const requiredOverflow =
+    input.planTokenBudget !== undefined &&
+    requiredTokens > input.planTokenBudget;
 
-  if (input.planTokenBudget === undefined) {
-    return {
-      facts: selectedCandidates,
-      droppedSupportingFactIds: [],
-      coreOverflow: false,
-      planTokensUsed: estimateAnswerPlanTokens(selectedCandidates),
-    };
-  }
-
-  const coreTokens = estimateAnswerPlanTokens(coreFacts);
-  if (coreTokens > input.planTokenBudget) {
-    return {
-      facts: coreFacts,
-      droppedSupportingFactIds: supportingFacts.map((fact) => fact.factId),
-      coreOverflow: true,
-      planTokensUsed: coreTokens,
-    };
-  }
-
-  const included = [...coreFacts];
-  const droppedSupportingFactIds: string[] = [];
-  let supportingBlocked = false;
-  for (const fact of supportingFacts) {
-    if (supportingBlocked) {
-      droppedSupportingFactIds.push(fact.factId);
-      continue;
-    }
-    const next = [...included, fact];
-    if (estimateAnswerPlanTokens(next) <= input.planTokenBudget) {
-      included.push(fact);
-    } else {
-      supportingBlocked = true;
-      droppedSupportingFactIds.push(fact.factId);
-    }
-  }
-
-  const includedIds = new Set(included.map((fact) => fact.factId));
-  const facts = selectedCandidates.filter((fact) =>
-    includedIds.has(fact.factId),
-  );
   return {
-    facts,
-    droppedSupportingFactIds,
-    coreOverflow: false,
-    planTokensUsed: estimateAnswerPlanTokens(facts),
+    facts: requiredFacts,
+    supportingFactIds: supportingFacts.map((fact) => fact.factId),
+    requiredOverflow,
+    planTokensUsed: requiredTokens,
   };
 }
 
 /**
- * 把 core 事实按章节/事实切分为每批渲染 token 不超过预算的批次。
+ * 把 required 事实按章节/事实切分为每批渲染 token 不超过预算的批次。
  * 优先整节成批，不拆散章节；单节已超预算时才在节内按事实贪心切分。
  */
 export function splitAnswerPlanFactsByTokenBudget(
@@ -487,7 +453,8 @@ export class AnswerPlanService {
           selectedIds.add(factId);
           selected.push({
             factId,
-            priority: fact.priority === 'supporting' ? 'supporting' : 'core',
+            priority:
+              fact.priority === 'supporting' ? 'supporting' : 'required',
           });
         }
         if (selectedIds.size === 0) return null;
@@ -503,17 +470,14 @@ export class AnswerPlanService {
             input.planTokenBudget ??
             estimateAnswerPlanTokens(packed.facts),
           planTokensUsed: packed.planTokensUsed,
-          droppedSupportingFactIds: packed.droppedSupportingFactIds,
-          coreOverflow: packed.coreOverflow,
+          requiredFactCount: packed.facts.length,
+          supportingFactCount: packed.supportingFactIds.length,
+          supportingFactIds: packed.supportingFactIds,
+          requiredOverflow: packed.requiredOverflow,
         };
-        if (
-          packed.droppedSupportingFactIds.length > 0 ||
-          packed.coreOverflow
-        ) {
-          this.logger.log(
-            `[answer-plan] budget packing: facts=${packed.facts.length}, tokens=${packed.planTokensUsed}/${budgetMeta.planTokenBudget}, droppedSupporting=${packed.droppedSupportingFactIds.length}, coreOverflow=${packed.coreOverflow}`,
-          );
-        }
+        this.logger.log(
+          `[answer-plan] budget packing: facts=${packed.facts.length}, tokens=${packed.planTokensUsed}/${budgetMeta.planTokenBudget}, required=${budgetMeta.requiredFactCount}, supporting=${budgetMeta.supportingFactCount}, requiredOverflow=${packed.requiredOverflow}`,
+        );
       } catch (err: any) {
         this.logger.warn(
           `[answer-plan] relevance filter failed, skip plan: ${err?.message ?? err}`,
@@ -525,7 +489,7 @@ export class AnswerPlanService {
         candidates: candidateFacts,
         selected: candidateFacts.map((fact) => ({
           factId: fact.factId,
-          priority: 'core' as const,
+          priority: 'required' as const,
         })),
         planTokenBudget: input.planTokenBudget,
       });
@@ -534,8 +498,10 @@ export class AnswerPlanService {
       budgetMeta = {
         planTokenBudget: input.planTokenBudget,
         planTokensUsed: packed.planTokensUsed,
-        droppedSupportingFactIds: packed.droppedSupportingFactIds,
-        coreOverflow: packed.coreOverflow,
+        requiredFactCount: packed.facts.length,
+        supportingFactCount: packed.supportingFactIds.length,
+        supportingFactIds: packed.supportingFactIds,
+        requiredOverflow: packed.requiredOverflow,
       };
     }
 

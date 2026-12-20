@@ -74,10 +74,9 @@ export interface RagPlanTokenBudget {
   effectiveInputBudget: number;
   basePromptTokens: number;
   nonTurnTokens: number;
-  minDocsTokens: number;
   /** 留给「文档 + 必答计划」的总预算。 */
   availableForDocsAndPlan: number;
-  /** 必答计划可用的 token 预算（先从总预算扣掉现有 turn 文档下限）。 */
+  /** 必答计划可用的 token 预算；必答优先，文档使用剩余预算。 */
   planTokenBudget: number;
 }
 
@@ -86,7 +85,7 @@ export interface RagPlanTokenBudget {
  *
  *   effective = inputTokenBudget - safetyMargin
  *   available = max(0, effective - basePrompt - nonTurn)
- *   planBudget = max(0, available - segmentBudgets.turn)
+ *   planBudget = available（不再先扣固定文档下限，必答优先、文档用剩余预算）
  */
 export function computeRagPlanTokenBudget(input: {
   userInput?: string;
@@ -100,7 +99,6 @@ export function computeRagPlanTokenBudget(input: {
   const basePromptTokens =
     input.basePromptTokens ??
     estimateRagBasePromptTokens(input.userInput ?? '');
-  const minDocsTokens = profile.segmentBudgets.turn;
   const availableForDocsAndPlan = Math.max(
     0,
     effectiveInputBudget - basePromptTokens - input.nonTurnTokens,
@@ -109,12 +107,8 @@ export function computeRagPlanTokenBudget(input: {
     effectiveInputBudget,
     basePromptTokens,
     nonTurnTokens: input.nonTurnTokens,
-    minDocsTokens,
     availableForDocsAndPlan,
-    planTokenBudget: Math.max(
-      0,
-      availableForDocsAndPlan - minDocsTokens,
-    ),
+    planTokenBudget: availableForDocsAndPlan,
   };
 }
 

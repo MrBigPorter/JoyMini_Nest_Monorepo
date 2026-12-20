@@ -897,8 +897,12 @@ export async function generateKnowledgeAnswer(
     }
     prepared.report.planTokenBudget = planCapacity.planTokenBudget;
     prepared.report.planTokensUsed = planTokens;
-    prepared.report.planDroppedSupportingFacts =
-      plan.budget?.droppedSupportingFactIds.length ?? 0;
+    prepared.report.planRequiredFactCount =
+      plan.budget?.requiredFactCount ?? plan.facts.length;
+    prepared.report.planSupportingFactCount =
+      plan.budget?.supportingFactIds.length ?? 0;
+    prepared.report.planRequiredOverflow =
+      plan.budget?.requiredOverflow ?? needsBatch;
     prepared.report.planOverflowBatches = overflowBatches;
   }
   reportContextBudget(prepared.report, logger);
@@ -925,7 +929,7 @@ export async function generateKnowledgeAnswer(
       },
     );
     logger.log(
-      `[orchestrator] RAG plan overflow: core facts generated in ${drafts.length} batches then merged`,
+      `[orchestrator] RAG plan overflow: required facts generated in ${drafts.length} batches then merged`,
     );
     const mergeChain = buildRagMergePrompt(userInput)
       .pipe(model)

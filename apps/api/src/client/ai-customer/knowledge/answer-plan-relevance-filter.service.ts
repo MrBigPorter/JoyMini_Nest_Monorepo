@@ -18,47 +18,42 @@ import type {
  * 只接收用户问题与候选事实（来自实际进入提示词的章节/分块），不接触评测
  * 参照字段。输出短别名 JSON，再由候选列表映射回真实 factId 并保持候选顺序。
  */
-export const ANSWER_PLAN_FILTER_VERSION = 'answer-plan-filter-v3';
+export const ANSWER_PLAN_FILTER_VERSION = 'answer-plan-filter-v4';
 export const ANSWER_PLAN_FILTER_MAX_CANDIDATES = 200;
 
+/**
+ * 事实级筛选的 system 提示词。导出以便单测钉住 topic 边界规则，防止边界回归
+ * （promotion 完整机制必答、contact 渠道并必答原子化）。
+ */
+export const ANSWER_PLAN_FILTER_SYSTEM_PROMPT = [
+  'You select the FACTS that are REQUIRED for a complete, accurate customer-support answer to the user question, and optionally the FACTS that are SUPPORTING evidence.',
+  'Input:',
+  '- The customer question.',
+  '- Candidate facts grouped under section headings. Each fact has a bracketed label (F1, F2, ...). Select facts ONLY by their F labels; section headings are context, not selectable labels.',
+  'Classify every candidate fact into one of two sets:',
+  '- required: facts that MUST be covered because removing them would make the answer incomplete or misleading — the direct rules, steps, channels, fees, time limits, eligibility, outcome branches, exceptions, and constraints that shape user expectations (for example online-only status, availability hours, required preparation). If the question asks for all channels/steps/amounts, list all of them in required.',
+  '- supporting: same-topic background, definitions, other campaigns, general FAQ, boundaries or comparisons that were not asked about. Supporting facts are optional evidence and do NOT enter the required contract.',
+  'Topic boundaries (apply at FACT level):',
+  '- Do NOT mark a fact required merely because it sits in the same section or main document as a required fact. Never default an entire section or chapter to required.',
+  '- contacting support / reaching a human agent: when any contact channel is asked about (phone, in-app chat, email), ALL support channels and their availability/online-status constraints are co-required together — do NOT select only the literally named channel and demote the others to supporting; general troubleshooting is supporting.',
+  '- promotions, sale events, campaigns, coupons, discounts, or vouchers: required facts are the COMPLETE mechanism of the promotion asked about — its rules, limits, eligibility, and how it combines with coupons, coins, or other offers when the source presents them as one rule set. Do NOT treat a fact as supporting merely because it names a different offer (e.g. Flash Sale) if the source presents it as part of the same promotion mechanism; only genuinely unrelated promotions and generic FAQ are supporting.',
+  '- refunds, returns, product authenticity, privacy/KYC, seller reporting: required facts are the rules that directly answer the asked aspect (timing, eligibility, amount, steps, outcome, fees, verification requirements); background, comparisons, unrelated policy chapters, and unasked edge cases are supporting.',
+  '- Do NOT let unrelated topics, other products, other policies, or unrelated documents enter required. Do NOT select anything required merely because it appears in the same document.',
+  'At least one candidate fact MUST be in required. Every candidate fact must appear at most once across both arrays. A fact cannot be in both arrays.',
+  'Output ONLY valid JSON with this exact shape:',
+  '{{"required":["F1","F3"],"supporting":["F2"]}}',
+  'Use the bracketed fact labels from Candidate Facts only. No markdown, no code fences, no explanation.',
+].join('\n');
+
 const ANSWER_PLAN_FILTER_PROMPT = ChatPromptTemplate.fromMessages([
-  [
-    'system',
-    [
-      'You select knowledge-base sections whose facts are needed for a complete, accurate customer-support answer to the user question.',
-      'Input:',
-      '- The customer question.',
-      '- Candidate sections. Each section has a bracketed label (S1, S2, ...) and a heading path, then its facts with bracketed labels (F1, F2, ...).',
-      'Step 1 — Identify the question topic and the main document that governs it.',
-      'Step 2 — Select ALL sections that govern that topic. A section governs the topic when its heading or facts state a rule, protection, sharing/use practice, step, requirement, fee, limit, status, channel, outcome, exception, guarantee, or remedy for that topic. When one document is the main answer source, do not select only one of its sections: include the sections that together give the complete answer (steps, what happens next with timeline/notification, escalation, fees/limits, exceptions, and FAQ for that topic).',
-      'Step 3 — Self-check before answering: re-read every candidate section heading. Include every section on the same topic even if it is in another document or another part of the policy. Follow these topic rules:',
-      '- privacy or personal-data safety: MUST include Data Security AND Data Sharing (and privacy contact if present). Do NOT add verification/KYC sections unless the question asks about verification;',
-      '- KYC or document verification: MUST include Accepted IDs AND How to Verify (and Verification Status or Rejection Reasons if present). Do NOT add Privacy Policy sections unless the question asks about privacy;',
-      '- contacting support / reaching a human agent: select How to Reach Us, What to Prepare, and Frequently Asked Questions from Contact Support. Skip the Common Issues table, Privacy Policy, and Order Troubleshooting unless asked;',
-      '- reporting a seller or listing: select How to Report, What Happens After You Report, Anonymous Reporting, and Escalation. Skip What If I\'m the Seller Being Reported and False Reporting unless asked; select What Can Be Reported only when the question asks what can be reported;',
-      '- refunds (timing, status, eligibility, amount, how to apply, review outcome): you MUST select EVERY section of Refund Policy (When You Can Apply, How to Apply, Review Outcomes, Refund Amount, Refunds for Special Flows, and What This Flow Does Not Include). NEVER select only Review Outcomes. Skip Withdrawal Guide, Order Troubleshooting, and Contact Support unless asked;',
-      '- return or return shipping: select all sections of Return Shipping FAQ (return/exchange flow, wrong/missing/damaged item, who pays return shipping, exchange, multiple items, never arrives, still need help). Add Refund Policy sections only when asking about refund eligibility or amount. Skip Order Troubleshooting and Contact Support unless needed;',
-      '- product authenticity or genuine seller: select all sections of Product Authenticity (authenticity guarantee, how we ensure authenticity, how to verify authenticity, what to do if you suspect a fake, seller authenticity policy, tips for buyers, FAQ). Skip Product FAQ, Reviews & Ratings, Promotion, and other documents unless asked;',
-      '- promotions, sale events, campaigns, coupons, discounts, or vouchers: select all sections of Promotion & Sale Events that state promotion types, how promotions work, important rules, common questions, or terms. Select coupon sections only when the question is about coupons, vouchers, stacking, or coupon problems; otherwise skip Coupon FAQ;',
-      '- a payment method, COD, fee, or limit question: include sections that state availability/eligibility, how it works, fees/limits, and important notes or restrictions for that method. Skip comparisons with other payment methods and conditional edge-case sections (for example not at home, change of mind, returns) unless the question asks about them;',
-      'Do NOT select generic policy/account sections (what we collect, how we use data, rights, retention, cookies, marketing, account settings, profile, security tips, where to find the policy) unless the question specifically asks about that topic.',
-      'Do NOT select unrelated topics, other products, other policies, or sections from unrelated documents. Do NOT select a section merely because it appears in the same document.',
-      'Classify each selected section by priority:',
-      '- core: sections that directly give the answer to the question — rules, steps, fees, time limits, outcome branches, guarantees, remedies; the complete required answer.',
-      '- supporting: sections on the same topic that add comparisons, edge cases, background, or supplementary FAQ; included when capacity allows.',
-      'When a section is selected, ALL of its facts are included: every table row, status, channel, step, condition, fee, limit, restriction, requirement, and outcome branch.',
-      'Output ONLY valid JSON with this exact shape:',
-      '{{"core":["S1"],"supporting":["S2"]}}',
-      'Use the bracketed short section label from Candidate Sections only. Each label must appear exactly once across both arrays. No markdown, no code fences, no explanation.',
-    ].join('\n'),
-  ],
+  ['system', ANSWER_PLAN_FILTER_SYSTEM_PROMPT],
   [
     'human',
     [
       '## Customer Question',
       '{question}',
       '',
-      '## Candidate Sections',
+      '## Candidate Facts',
       '{candidateFacts}',
       '{retryDirective}',
     ].join('\n'),
@@ -71,12 +66,11 @@ export interface AnswerPlanFilterCandidateAlias {
 }
 
 export interface AnswerPlanFilterSection {
-  alias: string;
   section: string;
   facts: AnswerPlanFilterFact[];
 }
 
-/** 候选事实短别名（F1、F2…），仅用于渲染；模型按章节短别名选择。 */
+/** 候选事实短别名（F1、F2…），仅用于渲染与解析。 */
 export function buildAnswerPlanFilterAliases(
   candidates: AnswerPlanFilterFact[],
 ): AnswerPlanFilterCandidateAlias[] {
@@ -90,12 +84,11 @@ export function buildAnswerPlanFilterSections(
   candidates: AnswerPlanFilterFact[],
 ): AnswerPlanFilterSection[] {
   const groups = new Map<string, AnswerPlanFilterSection>();
-  const aliases = buildAnswerPlanFilterAliases(candidates);
-  for (const { alias, fact } of aliases) {
+  for (const fact of candidates) {
     const section = fact.sourceSectionPath?.trim() || 'Unsectioned';
     let group = groups.get(section);
     if (!group) {
-      group = { alias: `S${groups.size + 1}`, section, facts: [] };
+      group = { section, facts: [] };
       groups.set(section, group);
     }
     group.facts.push(fact);
@@ -111,12 +104,12 @@ export function renderAnswerPlanFilterCandidates(
     aliases.map(({ alias, fact }) => [fact.factId, alias]),
   );
   return buildAnswerPlanFilterSections(candidates)
-    .map(({ alias, section, facts }) => {
+    .map(({ section, facts }) => {
       const lines = facts.map(
         (fact) =>
           `- [${factAliasById.get(fact.factId)}] Condition: ${fact.condition} | Conclusion: ${fact.conclusion}`,
       );
-      return `## [${alias}] Section: ${section}\n${lines.join('\n')}`;
+      return `## Section: ${section}\n${lines.join('\n')}`;
     })
     .join('\n');
 }
@@ -125,7 +118,7 @@ export type AnswerPlanFilterParseResult =
   | {
       ok: true;
       factIds: string[];
-      coreFactIds: string[];
+      requiredFactIds: string[];
       supportingFactIds: string[];
     }
   | { ok: false; reason: string; retryable: boolean };
@@ -137,11 +130,11 @@ function stripCodeFence(raw: string): string {
 }
 
 /**
- * 严格解析章节级筛选输出。
+ * 严格解析事实级筛选输出。
  *
- * `core` / `supporting` 必须同时存在且均为字符串数组，只能包含候选章节短别名；
- * 同一别名不可重复，也不可同时出现在两个数组中。选中章节内全部事实都会进入
- * 计划，返回按候选顺序排列的 factId 及各自归属。空数组合法，由调用方判定为降级。
+ * `required` / `supporting` 必须同时存在且均为字符串数组，只能包含候选事实短别名
+ * （F1..Fn）；同一别名不可重复，也不可同时出现在两个数组中，`required` 必须非空。
+ * 返回按候选顺序排列的 factId 及各自归属。
  */
 export function parseAnswerPlanFilterOutput(
   raw: string,
@@ -166,9 +159,9 @@ export function parseAnswerPlanFilterOutput(
     };
   }
 
-  const record = parsed as { core?: unknown; supporting?: unknown };
-  if (!Array.isArray(record.core)) {
-    return { ok: false, reason: 'core must be an array', retryable: true };
+  const record = parsed as { required?: unknown; supporting?: unknown };
+  if (!Array.isArray(record.required)) {
+    return { ok: false, reason: 'required must be an array', retryable: true };
   }
   if (!Array.isArray(record.supporting)) {
     return {
@@ -177,15 +170,25 @@ export function parseAnswerPlanFilterOutput(
       retryable: true,
     };
   }
+  const extraKeys = Object.keys(parsed as Record<string, unknown>).filter(
+    (key) => key !== 'required' && key !== 'supporting',
+  );
+  if (extraKeys.length > 0) {
+    return {
+      ok: false,
+      reason: `unexpected output keys: ${extraKeys.join(', ')}`,
+      retryable: true,
+    };
+  }
 
-  const sectionAliasToSection = new Map(
-    buildAnswerPlanFilterSections(candidates).map((entry) => [
-      entry.alias,
-      entry,
+  const factAliasToId = new Map(
+    buildAnswerPlanFilterAliases(candidates).map(({ alias, fact }) => [
+      alias,
+      fact.factId,
     ]),
   );
-  const seenSectionAliases = new Set<string>();
-  const coreFactIdSet = new Set<string>();
+  const seenAliases = new Set<string>();
+  const requiredFactIdSet = new Set<string>();
   const supportingFactIdSet = new Set<string>();
 
   const validateGroup = (
@@ -196,51 +199,58 @@ export function parseAnswerPlanFilterOutput(
       if (typeof item !== 'string' || !item.trim()) {
         return {
           ok: false,
-          reason: 'section labels must be non-empty strings',
+          reason: 'fact labels must be non-empty strings',
           retryable: true,
         };
       }
       const label = item.trim();
-      const section = sectionAliasToSection.get(label);
-      if (!section) {
+      const factId = factAliasToId.get(label);
+      if (!factId) {
         return {
           ok: false,
-          reason: `unknown section label: ${label}`,
+          reason: `unknown fact label: ${label}`,
           retryable: true,
         };
       }
-      if (seenSectionAliases.has(label)) {
+      if (seenAliases.has(label)) {
         return {
           ok: false,
-          reason: `duplicate section label: ${label}`,
+          reason: `duplicate fact label: ${label}`,
           retryable: true,
         };
       }
-      seenSectionAliases.add(label);
-      for (const fact of section.facts) target.add(fact.factId);
+      seenAliases.add(label);
+      target.add(factId);
     }
     return null;
   };
 
-  const coreError = validateGroup(record.core, coreFactIdSet);
-  if (coreError) return coreError;
+  const requiredError = validateGroup(record.required, requiredFactIdSet);
+  if (requiredError) return requiredError;
+  if (requiredFactIdSet.size === 0) {
+    return {
+      ok: false,
+      reason: 'required must not be empty',
+      retryable: true,
+    };
+  }
   const supportingError = validateGroup(record.supporting, supportingFactIdSet);
   if (supportingError) return supportingError;
 
   // 始终按候选顺序返回，保证计划顺序稳定、与模型输出顺序无关。
   const factIds: string[] = [];
-  const coreFactIds: string[] = [];
+  const requiredFactIds: string[] = [];
   const supportingFactIds: string[] = [];
   for (const fact of candidates) {
-    if (coreFactIdSet.has(fact.factId)) {
+    if (requiredFactIdSet.has(fact.factId)) {
       factIds.push(fact.factId);
-      coreFactIds.push(fact.factId);
+      requiredFactIds.push(fact.factId);
     } else if (supportingFactIdSet.has(fact.factId)) {
       factIds.push(fact.factId);
       supportingFactIds.push(fact.factId);
     }
   }
-  return { ok: true, factIds, coreFactIds, supportingFactIds };
+  return { ok: true, factIds, requiredFactIds, supportingFactIds };
 }
 
 export interface AnswerPlanFilterModelInput {
@@ -330,9 +340,9 @@ export class AnswerPlanRelevanceFilterService implements AnswerPlanRelevanceFilt
 
     const candidateFacts = renderAnswerPlanFilterCandidates(candidates);
     const invalidOutputRetryDirective =
-      'Your previous output was invalid. Return ONLY the strict JSON object {"core":[...],"supporting":[...]} described above, with every section label appearing exactly once across both arrays and no extra text.';
+      'Your previous output was invalid. Return ONLY the strict JSON object {"required":[...],"supporting":[...]} described above, using fact labels (F1, F2, ...) that appear exactly once across both arrays, with at least one required fact and no extra text.';
     const emptySelectionRetryDirective =
-      'Your previous response selected no sections. Candidate sections are available; select every section whose facts are needed to answer the customer question into core or supporting using short section labels from Candidate Sections. Do not return empty arrays unless the question is unrelated to every candidate.';
+      'Your previous response selected no required facts. Candidate facts are available; select the facts that are needed to answer the customer question into required, and optional same-topic evidence into supporting, using fact labels (F1, F2, ...) from Candidate Facts. required must contain at least one fact.';
     let lastFailure: AnswerPlanFilterFailureReason = 'invalid_output';
 
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -359,36 +369,39 @@ export class AnswerPlanRelevanceFilterService implements AnswerPlanRelevanceFilt
 
       const parsed = parseAnswerPlanFilterOutput(String(raw ?? ''), candidates);
       if (parsed.ok) {
-        if (parsed.factIds.length === 0) {
-          if (attempt === 0) {
-            lastFailure = 'empty_selection';
-            this.logger.warn(
-              '[answer-plan-filter] model selected no sections (attempt 1/2); retry',
-            );
-            continue;
-          }
-          this.logger.warn(
-            '[answer-plan-filter] model selected no sections; skip plan',
-          );
-          return { ok: false, reason: 'empty_selection' };
-        }
-        const coreIds = new Set(parsed.coreFactIds);
+        const requiredIds = new Set(parsed.requiredFactIds);
         const supportingIds = new Set(parsed.supportingFactIds);
         return {
           ok: true,
           facts: candidates
             .filter(
               (fact) =>
-                coreIds.has(fact.factId) || supportingIds.has(fact.factId),
+                requiredIds.has(fact.factId) || supportingIds.has(fact.factId),
             )
             .map((fact) => ({
               factId: fact.factId,
               condition: fact.condition,
               conclusion: fact.conclusion,
               sourceSectionPath: fact.sourceSectionPath,
-              priority: coreIds.has(fact.factId) ? 'core' : 'supporting',
+              priority: requiredIds.has(fact.factId)
+                ? 'required'
+                : 'supporting',
             })),
         };
+      }
+
+      if (parsed.reason === 'required must not be empty') {
+        if (attempt === 0) {
+          lastFailure = 'empty_selection';
+          this.logger.warn(
+            '[answer-plan-filter] model selected no required facts (attempt 1/2); retry',
+          );
+          continue;
+        }
+        this.logger.warn(
+          '[answer-plan-filter] model selected no required facts; skip plan',
+        );
+        return { ok: false, reason: 'empty_selection' };
       }
 
       lastFailure = 'invalid_output';

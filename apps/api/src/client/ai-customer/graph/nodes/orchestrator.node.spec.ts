@@ -462,7 +462,24 @@ describe('orchestrator · 答案事实契约开关', () => {
     answerPlanRelevanceFilter as any,
   );
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { handleRagQuery } = require('./orchestrator-utils/direct-handlers');
+  const {
+    handleRagQuery,
+    retrieveKnowledge,
+    generateKnowledgeAnswer,
+  } = require('./orchestrator-utils/direct-handlers');
+  const ragChunk = {
+    chunkId: 'c1',
+    chunkIndex: 0,
+    content: 'Coupons can be claimed daily.',
+    documentId: 'd1',
+    title: 'Coupon FAQ',
+    domain: 'coupon',
+    docId: 'coupon-faq',
+    keywords: [],
+    priority: 'P0',
+    contentType: 'faq',
+    score: 0.9,
+  };
 
   const switchEntry = (value: boolean) => ({
     getEntrySync: (key: string) =>
@@ -509,6 +526,69 @@ describe('orchestrator · 答案事实契约开关', () => {
     await node(
       makeState('怎么退款', [{ label: 'rag', score: 0.95 }], { intent: 'rag' }),
     );
+    const options = (handleRagQuery as jest.Mock).mock.calls[0][4];
+    expect(options).toMatchObject({
+      answerPlanService,
+      coverageGateService,
+      answerPlanRelevanceFilter,
+    });
+  });
+
+  it('开关开启且有工具事实时，知识补充路径不注入 Planner/覆盖闸门', async () => {
+    setAiConfigRuntime(switchEntry(true));
+    retrieveKnowledge.mockResolvedValue([ragChunk]);
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: { content: '您有 2 张可领取优惠券。', error: undefined },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+    generateKnowledgeAnswer.mockResolvedValue({
+      answer: '优惠券领取规则如下。',
+      ragSources: [{ chunkId: 'c1', docId: 'coupon-faq' }],
+      answerPlan: null,
+      failClosedReason: null,
+      promptName: 'rag',
+    });
+
+    const result = await node(
+      makeState(
+        '帮我看看有哪些优惠券可以领',
+        [{ label: 'coupon', score: 0.95 }],
+        { intent: 'coupon' },
+      ),
+    );
+
+    expect(generateKnowledgeAnswer).toHaveBeenCalledTimes(1);
+    const options = (generateKnowledgeAnswer as jest.Mock).mock.calls[0][4];
+    expect(options).not.toHaveProperty('answerPlanService');
+    expect(options).not.toHaveProperty('coverageGateService');
+    expect(options).not.toHaveProperty('answerPlanRelevanceFilter');
+    expect(handleRagQuery).not.toHaveBeenCalled();
+    expect(answerPlanService.planForQuestion).not.toHaveBeenCalled();
+    expect(coverageGateService.enforce).not.toHaveBeenCalled();
+    expect(result.transferToHuman).toBe(false);
+    expect(result.ragSources).toEqual([{ chunkId: 'c1', docId: 'coupon-faq' }]);
+  });
+
+  it('开关开启且无可用工具事实时，知识替换路径仍注入 Planner/覆盖闸门', async () => {
+    setAiConfigRuntime(switchEntry(true));
+    retrieveKnowledge.mockResolvedValue([ragChunk]);
+    (runStandardAgent as jest.Mock).mockResolvedValue({
+      result: { content: '这个不在我的服务范围', error: undefined },
+      tools: [],
+      contextMessagesCount: 0,
+    });
+
+    await node(
+      makeState(
+        '帮我看看有哪些优惠券可以领',
+        [{ label: 'coupon', score: 0.95 }],
+        { intent: 'coupon' },
+      ),
+    );
+
+    expect(generateKnowledgeAnswer).not.toHaveBeenCalled();
+    expect(handleRagQuery).toHaveBeenCalledTimes(1);
     const options = (handleRagQuery as jest.Mock).mock.calls[0][4];
     expect(options).toMatchObject({
       answerPlanService,

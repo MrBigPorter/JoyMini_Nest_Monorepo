@@ -16,6 +16,7 @@ import type { AnswerPlan, AnswerPlanFact } from './answer-plan.service';
  * 补写、降级状态机与依赖失败分账由上层调用方处理。
  */
 export const COVERAGE_CHECKER_VERSION = 'coverage-check-v1';
+export const COVERAGE_MAX_REPAIR_ATTEMPTS = 2;
 
 export type CoverageFactStatus = 'covered' | 'not_covered';
 
@@ -535,19 +536,20 @@ export class CoverageGateService {
   }
 
   /**
-   * 发布前完整闸门：首次校验 → 缺项时一次受约束补写 → 二次校验。
+   * 发布前完整闸门：首次校验 → 缺项时最多 COVERAGE_MAX_REPAIR_ATTEMPTS 次
+   * 受约束补写 → 每轮重新校验。
    *
-   * 补写后仍缺项返回 published=false，调用方走澄清/转人工，不发布草稿；
-   * 校验依赖失败（不可用/超时/限流）一律 fail-closed，不标记覆盖通过。
+   * 达到补写上限仍缺项返回 published=false，调用方走澄清/转人工，不发布草稿；
+   * 校验依赖失败（不可用/超时/限流/畸形）一律 fail-closed，不标记覆盖通过。
    */
   async enforce(input: {
     plan: Pick<AnswerPlan, 'factIds' | 'facts'>;
     question: string;
     draftAnswer: string;
   }): Promise<CoverageGateOutcome> {
-    let first: CoverageCheckResult;
+    let checkResult: CoverageCheckResult;
     try {
-      first = await this.check({
+      checkResult = await this.check({
         plan: input.plan,
         question: input.question,
         answer: input.draftAnswer,
@@ -555,7 +557,7 @@ export class CoverageGateService {
     } catch (err) {
       return this.checkerFailureOutcome(err, 0);
     }
-    if (first.missingFactIds.length === 0) {
+    if (checkResult.missingFactIds.length === 0) {
       return {
         gateStatus: 'passed',
         published: true,
@@ -563,64 +565,72 @@ export class CoverageGateService {
         missingFactIds: [],
         repairAttempts: 0,
         degradedReason: null,
-        checkerVersion: first.checkerVersion,
-        verdicts: first.verdicts,
+        checkerVersion: checkResult.checkerVersion,
+        verdicts: checkResult.verdicts,
       };
     }
 
-    let repairedAnswer: string;
-    try {
-      repairedAnswer = await this.repairMissingFacts({
-        plan: input.plan,
-        missingFactIds: first.missingFactIds,
-        question: input.question,
-        draftAnswer: input.draftAnswer,
-      });
-    } catch {
-      return {
-        gateStatus: 'degraded_missing_facts',
-        published: false,
-        finalAnswer: null,
-        missingFactIds: first.missingFactIds,
-        repairAttempts: 1,
-        degradedReason: 'missing_facts',
-        checkerVersion: COVERAGE_CHECKER_VERSION,
-        verdicts: first.verdicts,
-      };
-    }
+    let currentAnswer = input.draftAnswer;
+    let repairAttempts = 0;
+    while (
+      checkResult.missingFactIds.length > 0 &&
+      repairAttempts < COVERAGE_MAX_REPAIR_ATTEMPTS
+    ) {
+      repairAttempts += 1;
+      let repairedAnswer: string;
+      try {
+        repairedAnswer = await this.repairMissingFacts({
+          plan: input.plan,
+          missingFactIds: checkResult.missingFactIds,
+          question: input.question,
+          draftAnswer: currentAnswer,
+        });
+      } catch {
+        return {
+          gateStatus: 'degraded_missing_facts',
+          published: false,
+          finalAnswer: null,
+          missingFactIds: checkResult.missingFactIds,
+          repairAttempts,
+          degradedReason: 'missing_facts',
+          checkerVersion: COVERAGE_CHECKER_VERSION,
+          verdicts: checkResult.verdicts,
+        };
+      }
+      currentAnswer = repairedAnswer;
 
-    let second: CoverageCheckResult;
-    try {
-      second = await this.check({
-        plan: input.plan,
-        question: input.question,
-        answer: repairedAnswer,
-      });
-    } catch (err) {
-      return this.checkerFailureOutcome(err, 1);
-    }
-    if (second.missingFactIds.length === 0) {
-      return {
-        gateStatus: 'repaired',
-        published: true,
-        finalAnswer: repairedAnswer,
-        missingFactIds: [],
-        repairAttempts: 1,
-        degradedReason: null,
-        checkerVersion: second.checkerVersion,
-        verdicts: second.verdicts,
-      };
+      try {
+        checkResult = await this.check({
+          plan: input.plan,
+          question: input.question,
+          answer: currentAnswer,
+        });
+      } catch (err) {
+        return this.checkerFailureOutcome(err, repairAttempts);
+      }
+      if (checkResult.missingFactIds.length === 0) {
+        return {
+          gateStatus: 'repaired',
+          published: true,
+          finalAnswer: currentAnswer,
+          missingFactIds: [],
+          repairAttempts,
+          degradedReason: null,
+          checkerVersion: checkResult.checkerVersion,
+          verdicts: checkResult.verdicts,
+        };
+      }
     }
 
     return {
       gateStatus: 'degraded_missing_facts',
       published: false,
       finalAnswer: null,
-      missingFactIds: second.missingFactIds,
-      repairAttempts: 1,
+      missingFactIds: checkResult.missingFactIds,
+      repairAttempts,
       degradedReason: 'missing_facts',
-      checkerVersion: second.checkerVersion,
-      verdicts: second.verdicts,
+      checkerVersion: checkResult.checkerVersion,
+      verdicts: checkResult.verdicts,
     };
   }
 }

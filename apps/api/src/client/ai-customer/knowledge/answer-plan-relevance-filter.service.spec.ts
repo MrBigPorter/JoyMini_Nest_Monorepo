@@ -1,5 +1,7 @@
 import {
   ANSWER_PLAN_FILTER_MAX_CANDIDATES,
+  ANSWER_PLAN_FILTER_SYSTEM_PROMPT,
+  ANSWER_PLAN_FILTER_VERSION,
   AnswerPlanRelevanceFilterService,
   parseAnswerPlanFilterOutput,
   renderAnswerPlanFilterCandidates,
@@ -21,19 +23,47 @@ const CANDIDATES = [
 ];
 
 describe('AnswerPlanRelevanceFilterService', () => {
-  it('候选按章节分组渲染、使用章节短别名且不暴露内部 factId', () => {
+  it('筛选器版本为事实级 v4', () => {
+    expect(ANSWER_PLAN_FILTER_VERSION).toBe('answer-plan-filter-v4');
+  });
+
+  it('promotion 边界规则对齐 golden：完整机制必答，不因其它活动名 demote', () => {
+    // 根因 1（r80/r06/rz29/rz30）：旧规则把 Flash Sale 先到先得、结算组合判为 supporting。
+    expect(ANSWER_PLAN_FILTER_SYSTEM_PROMPT).toContain(
+      'COMPLETE mechanism of the promotion asked about',
+    );
+    expect(ANSWER_PLAN_FILTER_SYSTEM_PROMPT).toContain(
+      'Do NOT treat a fact as supporting merely because it names a different offer',
+    );
+    expect(ANSWER_PLAN_FILTER_SYSTEM_PROMPT).not.toContain(
+      'rules for other promotions',
+    );
+  });
+
+  it('contact 边界规则：任一渠道询问时所有渠道并必答原子化', () => {
+    // 根因 2（r41/rz24）：旧规则让模型只留被点名的那条渠道，demote chat/email。
+    expect(ANSWER_PLAN_FILTER_SYSTEM_PROMPT).toContain(
+      'ALL support channels and their availability/online-status constraints are co-required together',
+    );
+    expect(ANSWER_PLAN_FILTER_SYSTEM_PROMPT).toContain(
+      'do NOT select only the literally named channel',
+    );
+  });
+
+  it('候选按章节分组渲染、使用事实短别名且不暴露内部 factId', () => {
     const rendered = renderAnswerPlanFilterCandidates(CANDIDATES);
 
-    expect(rendered).toContain('## [S1] Section: Refund > Timing');
-    expect(rendered).toContain('## [S2] Section: Refund > Fees');
+    expect(rendered).toContain('## Section: Refund > Timing');
+    expect(rendered).toContain('## Section: Refund > Fees');
     expect(rendered).toContain('[F1] Condition: 退款审核通过后');
     expect(rendered).toContain('Conclusion: 1-3 个工作日原路退回');
     expect(rendered).toContain('[F2]');
+    expect(rendered).not.toContain('[S1]');
     expect(rendered).not.toContain('fact-timing');
     expect(rendered).not.toContain('fact-fee');
   });
 
-  it('解析 core/supporting 章节短别名，选中章节内全部事实并按候选顺序返回', () => {
+  it('解析事实级 required/supporting 短别名并按候选顺序返回', () => {
     const candidates = [
       {
         factId: 'fact-timing',
@@ -57,49 +87,83 @@ describe('AnswerPlanRelevanceFilterService', () => {
 
     expect(
       parseAnswerPlanFilterOutput(
-        '```json\n{"core":["S2"],"supporting":["S1"]}\n```',
+        '```json\n{"required":["F3"],"supporting":["F1","F2"]}\n```',
         candidates,
       ),
     ).toEqual({
       ok: true,
       factIds: ['fact-timing', 'fact-timing-alt', 'fact-fee'],
-      coreFactIds: ['fact-fee'],
+      requiredFactIds: ['fact-fee'],
       supportingFactIds: ['fact-timing', 'fact-timing-alt'],
     });
     expect(
       parseAnswerPlanFilterOutput(
-        JSON.stringify({ core: ['S1'], supporting: [] }),
+        JSON.stringify({ required: ['F1'], supporting: [] }),
         candidates,
       ),
     ).toEqual({
       ok: true,
-      factIds: ['fact-timing', 'fact-timing-alt'],
-      coreFactIds: ['fact-timing', 'fact-timing-alt'],
+      factIds: ['fact-timing'],
+      requiredFactIds: ['fact-timing'],
       supportingFactIds: [],
     });
   });
 
-  it('空选择合法但由服务降级；未知、重复、缺失字段与畸形输出可重试', () => {
-    expect(
-      parseAnswerPlanFilterOutput('{"core":[],"supporting":[]}', CANDIDATES),
-    ).toEqual({
+  it('事实级选择不因同章节其他事实而自动扩展 required', () => {
+    const candidates = [
+      {
+        factId: 'fact-timing',
+        condition: '退款审核通过后',
+        conclusion: '1-3 个工作日原路退回',
+        sourceSectionPath: 'Refund > Timing',
+      },
+      {
+        factId: 'fact-timing-alt',
+        condition: '节假日退款',
+        conclusion: '顺延到工作日',
+        sourceSectionPath: 'Refund > Timing',
+      },
+    ];
+    const parsed = parseAnswerPlanFilterOutput(
+      JSON.stringify({ required: ['F1'], supporting: [] }),
+      candidates,
+    );
+
+    expect(parsed).toEqual({
       ok: true,
-      factIds: [],
-      coreFactIds: [],
+      factIds: ['fact-timing'],
+      requiredFactIds: ['fact-timing'],
       supportingFactIds: [],
     });
+  });
+
+  it('required 必须非空；未知、重复、重叠、旧章节字段与畸形输出可重试', () => {
+    expect(
+      parseAnswerPlanFilterOutput(
+        '{"required":[],"supporting":[]}',
+        CANDIDATES,
+      ),
+    ).toMatchObject({ ok: false, retryable: true });
+    expect(
+      parseAnswerPlanFilterOutput(
+        '{"required":[],"supporting":["F1"]}',
+        CANDIDATES,
+      ),
+    ).toMatchObject({ ok: false, retryable: true });
 
     for (const raw of [
       'not json',
       '[]',
-      '{"core":"S1","supporting":[]}',
-      '{"core":["S1"]}',
-      '{"core":[],"supporting":"S2"}',
-      '{"core":["S3"],"supporting":[]}',
-      '{"core":["S1","S1"],"supporting":[]}',
-      '{"core":["S1"],"supporting":["S1"]}',
-      '{"core":[1],"supporting":[]}',
-      '{"sections":["S1"]}',
+      '{"required":"F1","supporting":[]}',
+      '{"required":["F1"]}',
+      '{"required":["F1"],"supporting":"F2"}',
+      '{"required":["S1"],"supporting":[]}',
+      '{"required":["F3"],"supporting":[]}',
+      '{"required":["F1","F1"],"supporting":[]}',
+      '{"required":["F1"],"supporting":["F1"]}',
+      '{"required":[1],"supporting":[]}',
+      '{"core":["S1"],"supporting":["S2"]}',
+      '{"sections":["F1"]}',
     ]) {
       const parsed = parseAnswerPlanFilterOutput(raw, CANDIDATES);
       expect(parsed.ok).toBe(false);
@@ -107,7 +171,7 @@ describe('AnswerPlanRelevanceFilterService', () => {
     }
   });
 
-  it('选中章节事实数超过 40 条仍成功，不再按条数拒绝', () => {
+  it('选中事实数超过 40 条仍成功，不再按条数拒绝', () => {
     const candidates = Array.from({ length: 41 }, (_, i) => ({
       factId: `f-${i}`,
       condition: `c-${i}`,
@@ -115,22 +179,25 @@ describe('AnswerPlanRelevanceFilterService', () => {
       sourceSectionPath: null,
     }));
     const parsed = parseAnswerPlanFilterOutput(
-      JSON.stringify({ core: ['S1'], supporting: [] }),
+      JSON.stringify({
+        required: candidates.map((_, i) => `F${i + 1}`),
+        supporting: [],
+      }),
       candidates,
     );
 
     expect(parsed).toEqual({
       ok: true,
       factIds: candidates.map((fact) => fact.factId),
-      coreFactIds: candidates.map((fact) => fact.factId),
+      requiredFactIds: candidates.map((fact) => fact.factId),
       supportingFactIds: [],
     });
   });
 
-  it('成功筛选只把问题与候选事实交给模型，并返回带优先级的选中事实子集', async () => {
+  it('成功筛选只把问题与候选事实交给模型，并返回 required/supporting 事实子集', async () => {
     const runModel = jest.fn(
       async (_input: any): Promise<string> =>
-        '{"core":["S2"],"supporting":["S1"]}',
+        '{"required":["F2"],"supporting":["F1"]}',
     );
     const service = new AnswerPlanRelevanceFilterService({} as any, {
       runModel,
@@ -161,20 +228,20 @@ describe('AnswerPlanRelevanceFilterService', () => {
           condition: '银行转账退款',
           conclusion: '手续费为 0',
           sourceSectionPath: 'Refund > Fees',
-          priority: 'core',
+          priority: 'required',
         },
       ],
     });
     expect(runModel).toHaveBeenCalledTimes(1);
     const input = runModel.mock.calls[0][0];
     expect(input.question).toBe('退款手续费多少？');
-    expect(input.candidateFacts).toContain('[S2] Section: Refund > Fees');
+    expect(input.candidateFacts).toContain('## Section: Refund > Fees');
     expect(input.candidateFacts).not.toContain('expectedAnswer');
     expect(input.candidateFacts).not.toContain('requiredFacts');
     expect(input.retryDirective).toBe('');
   });
 
-  it('模型返回 41 条事实仍成功，不再降级为 too_many_selected', async () => {
+  it('模型返回 41 条 required 事实仍成功，不再降级为 too_many_selected', async () => {
     const candidates = Array.from({ length: 41 }, (_, i) => ({
       factId: `f-${i}`,
       condition: `c-${i}`,
@@ -182,7 +249,10 @@ describe('AnswerPlanRelevanceFilterService', () => {
       sourceSectionPath: null,
     }));
     const runModel = jest.fn(async () =>
-      JSON.stringify({ core: ['S1'], supporting: [] }),
+      JSON.stringify({
+        required: candidates.map((_, i) => `F${i + 1}`),
+        supporting: [],
+      }),
     );
     const service = new AnswerPlanRelevanceFilterService({} as any, {
       runModel,
@@ -196,7 +266,9 @@ describe('AnswerPlanRelevanceFilterService', () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.facts).toHaveLength(41);
-      expect(result.facts.every((fact) => fact.priority === 'core')).toBe(true);
+      expect(result.facts.every((fact) => fact.priority === 'required')).toBe(
+        true,
+      );
     }
     expect(runModel).toHaveBeenCalledTimes(1);
   });
@@ -205,7 +277,7 @@ describe('AnswerPlanRelevanceFilterService', () => {
     const runModel = jest
       .fn()
       .mockResolvedValueOnce('not json')
-      .mockResolvedValueOnce('{"core":["S1"],"supporting":[]}');
+      .mockResolvedValueOnce('{"required":["F1"],"supporting":[]}');
     const service = new AnswerPlanRelevanceFilterService({} as any, {
       runModel,
     });
@@ -235,11 +307,11 @@ describe('AnswerPlanRelevanceFilterService', () => {
     expect(runModel).toHaveBeenCalledTimes(2);
   });
 
-  it('首次空选择带提示重试一次，第二次合法即成功', async () => {
+  it('首次空 required 带纠偏提示重试一次，第二次合法即成功', async () => {
     const runModel = jest
       .fn()
-      .mockResolvedValueOnce('{"core":[],"supporting":[]}')
-      .mockResolvedValueOnce('{"core":["S2"],"supporting":[]}');
+      .mockResolvedValueOnce('{"required":[],"supporting":["F1"]}')
+      .mockResolvedValueOnce('{"required":["F2"],"supporting":[]}');
     const service = new AnswerPlanRelevanceFilterService({} as any, {
       runModel,
     });
@@ -253,12 +325,12 @@ describe('AnswerPlanRelevanceFilterService', () => {
     expect(runModel).toHaveBeenCalledTimes(2);
     expect(runModel.mock.calls[0][0].retryDirective).toBe('');
     expect(runModel.mock.calls[1][0].retryDirective).toContain(
-      'selected no sections',
+      'selected no required facts',
     );
   });
 
-  it('连续两次空选择才降级，不注入全量候选', async () => {
-    const runModel = jest.fn(async () => '{"core":[],"supporting":[]}');
+  it('连续两次空 required 才降级，不注入全量候选', async () => {
+    const runModel = jest.fn(async () => '{"required":[],"supporting":["F1"]}');
     const service = new AnswerPlanRelevanceFilterService({} as any, {
       runModel,
     });
@@ -298,7 +370,7 @@ describe('AnswerPlanRelevanceFilterService', () => {
   });
 
   it('候选数超过上限时不调用模型', async () => {
-    const runModel = jest.fn(async () => '{"core":["S1"],"supporting":[]}');
+    const runModel = jest.fn(async () => '{"required":["F1"],"supporting":[]}');
     const service = new AnswerPlanRelevanceFilterService({} as any, {
       runModel,
     });

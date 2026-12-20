@@ -107,7 +107,7 @@ export function buildRagPrompt(
 export const RAG_MERGE_PROMPT_VERSION = 'rag-merge-v1';
 
 /**
- * core 必答事实超出单次生成预算时，把各批草稿合成一条统一回答。
+ * required 必答事实超出单次生成预算时，把各批草稿合成一条统一回答。
  * 只做合并与去重，不新增信息；事实完整性由合并后的覆盖闸门最终把关。
  */
 export function buildRagMergePrompt(userInput?: string): ChatPromptTemplate {
