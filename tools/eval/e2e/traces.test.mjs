@@ -412,3 +412,85 @@ test("parseAnswerPlan + applyGrounding：读取 answerPlan 并区分缺项与依
   assert.equal(timeoutCase.answerPlan.degradedReason, "checker_timeout");
   assert.equal(legacyCase.answerPlan, null);
 });
+
+test("applyGrounding：action/read 非 golden 路径也附着 answerPlan 与 groundingGate", () => {
+  const actionPlan = {
+    planId: "plan-action",
+    gateStatus: "degraded_missing_facts",
+    missingFactIds: ["f-1"],
+    repairAttempts: 1,
+    degradedReason: "missing_facts",
+  };
+  const readPlan = { planId: "plan-read", gateStatus: "passed" };
+  const action = {
+    id: "action:claim_coupon",
+    kind: "action",
+    status: "ok",
+    rounds: [
+      { reply: { messageId: "m-action-plan", content: "券列表" } },
+      {
+        reply: {
+          messageId: "m-action-fallback",
+          content: "人工客服暂时不在线",
+        },
+      },
+    ],
+    judge: { pass: false, taskJudge: { verdict: "unsolved" } },
+  };
+  const read = {
+    id: "read:order_by_id",
+    kind: "read",
+    status: "ok",
+    rounds: [{ reply: { messageId: "m-read", content: "订单状态" } }],
+    judge: { answered: true, taskJudge: { verdict: "solved" } },
+  };
+  const map = new Map([
+    [
+      "m-action-plan",
+      {
+        intent: "coupon",
+        flow: "COUPON_QUERY",
+        ragSourceCount: 1,
+        tools: ["getCoupons"],
+        grounding: "tool",
+        groundingGate: { mode: "shadow", decision: "degrade" },
+        answerPlan: actionPlan,
+      },
+    ],
+    [
+      "m-action-fallback",
+      {
+        intent: "coupon",
+        flow: "COUPON_QUERY",
+        ragSourceCount: 0,
+        tools: [],
+        grounding: "fallback",
+        groundingGate: { mode: "shadow", decision: "allow" },
+        answerPlan: null,
+      },
+    ],
+    [
+      "m-read",
+      {
+        intent: "order",
+        flow: "ORDER_QUERY",
+        ragSourceCount: 0,
+        tools: ["getOrder"],
+        grounding: "tool",
+        groundingGate: { mode: "shadow", decision: "allow" },
+        answerPlan: readPlan,
+      },
+    ],
+  ]);
+
+  const [actionOut, readOut] = applyGrounding([action, read], map);
+  assert.deepEqual(actionOut.answerPlan, actionPlan);
+  assert.deepEqual(actionOut.groundingGate, {
+    mode: "shadow",
+    decision: "allow",
+  });
+  assert.equal("goldenAgreement" in actionOut.judge, false);
+  assert.equal(actionOut.judge.taskJudge.verdict, "unsolved");
+  assert.deepEqual(readOut.answerPlan, readPlan);
+  assert.equal(readOut.judge.answered, true);
+});

@@ -148,6 +148,21 @@ export function lastReplyMessageId(testCase) {
 }
 
 /**
+ * 用例最后一次真正进入覆盖闸门的 answerPlan。
+ * 动作/多轮用例后续可能接兜底或转人工轮次（answerPlan=null），
+ * 不能只看最后一轮，否则前面的缺项降级会被汇总漏掉。
+ */
+function lastAnswerPlanOf(testCase, groundingByMessageId) {
+  const rounds = testCase?.rounds ?? [];
+  for (let index = rounds.length - 1; index >= 0; index -= 1) {
+    const messageId = rounds[index]?.reply?.messageId;
+    const trace = messageId ? groundingByMessageId?.get(messageId) : null;
+    if (trace?.answerPlan) return trace.answerPlan;
+  }
+  return null;
+}
+
+/**
  * 给用例补上 `grounding`，并按依据来源修正 `goldenAgreement` 是否可判。
  *
  * 纯函数：返回新数组，不改入参。分类优先级 **fallback > tool > kb > none**
@@ -160,11 +175,22 @@ export function lastReplyMessageId(testCase) {
  */
 export function applyGrounding(cases, groundingByMessageId) {
   return (cases ?? []).map((item) => {
-    // 只有知识/多轮这类做了 golden 判定的用例才需要标依据来源
-    if (!item?.judge || !("goldenAgreement" in item.judge)) return item;
     const messageId = lastReplyMessageId(item);
     const trace = messageId ? groundingByMessageId?.get(messageId) : null;
-    if (!trace) return item;
+    const answerPlan = lastAnswerPlanOf(item, groundingByMessageId);
+    if (!trace && !answerPlan) return item;
+
+    const traceMetadata = {
+      groundingGate: trace?.groundingGate ?? null,
+      answerPlan,
+    };
+
+    // action/read 等非 golden 路径没有 goldenAgreement，但仍附着 trace 元数据，
+    // 否则覆盖闸门汇总会漏掉非知识路径的缺项降级/依赖失败。
+    // 只有知识/多轮这类做了 golden 判定的用例才需要标依据来源并改写 judge。
+    if (!trace || !item?.judge || !("goldenAgreement" in item.judge)) {
+      return { ...item, ...traceMetadata };
+    }
 
     const last = item.rounds?.at(-1);
     const content = String(last?.reply?.content ?? "");
@@ -183,10 +209,10 @@ export function applyGrounding(cases, groundingByMessageId) {
     // inferred 是按 traces/spans 反推的旧口径，两者混用时报告要标注。
     const grounding = {
       ...trace,
+      ...traceMetadata,
       kind,
       source: declared ? "trace_metadata" : "inferred",
     };
-    const groundingGate = trace.groundingGate ?? null;
 
     let goldenAgreement;
     if (kind === "kb") {
@@ -220,8 +246,7 @@ export function applyGrounding(cases, groundingByMessageId) {
     return {
       ...item,
       grounding,
-      groundingGate,
-      answerPlan: trace.answerPlan ?? null,
+      ...traceMetadata,
       judge: {
         ...item.judge,
         grounding,

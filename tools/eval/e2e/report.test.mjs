@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { formatRate, percentile, rate, renderSummary, summarize, wilson } from "./report.mjs";
+import { applyGrounding } from "./traces.mjs";
 
 test("wilson：区间夹住点估计且落在 [0,1]", () => {
   const interval = wilson(8, 10);
@@ -972,4 +973,67 @@ test("summarize + renderSummary：incomplete 展示 missingFactIds、reference_g
     text,
     /知识问答 · verdict 分层（complete \/ incomplete \/ incorrect \/ reference_gap） \| 1 \/ 1 \/ 0 \/ 1/,
   );
+});
+
+test("summarize：coverageGate 汇总包含 action/read 非知识路径", () => {
+  const cases = [
+    knowledgeCase({
+      id: "knowledge:k",
+      answerPlan: { gateStatus: "repaired" },
+    }),
+    {
+      id: "action:claim_coupon",
+      kind: "action",
+      status: "ok",
+      action: "claim_coupon",
+      rounds: [
+        { reply: { messageId: "m-action-plan", content: "券列表" } },
+        {
+          reply: {
+            messageId: "m-action-fallback",
+            content: "人工客服暂时不在线",
+          },
+        },
+      ],
+      judge: { pass: false, taskJudge: { verdict: "unsolved" } },
+    },
+    {
+      id: "read:order_by_id",
+      kind: "read",
+      status: "ok",
+      rounds: [{ reply: { messageId: "m-read", content: "订单状态" } }],
+      judge: { answered: true, taskJudge: { verdict: "solved" } },
+    },
+  ];
+  const grounding = new Map([
+    [
+      "m-action-plan",
+      {
+        groundingGate: { mode: "shadow", decision: "degrade" },
+        answerPlan: { gateStatus: "degraded_missing_facts" },
+      },
+    ],
+    [
+      "m-action-fallback",
+      {
+        groundingGate: { mode: "shadow", decision: "allow" },
+        answerPlan: null,
+      },
+    ],
+    [
+      "m-read",
+      {
+        groundingGate: { mode: "shadow", decision: "allow" },
+        answerPlan: { gateStatus: "passed" },
+      },
+    ],
+  ]);
+
+  const summary = summarize(applyGrounding(cases, grounding));
+  assert.deepEqual(summary.coverageGate, {
+    passed: 1,
+    repaired: 1,
+    degradedMissingFacts: 1,
+    degradedCheckerFailures: 0,
+  });
 });
