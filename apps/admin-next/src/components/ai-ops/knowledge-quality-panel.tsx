@@ -75,6 +75,7 @@ import {
   FEEDBACK_PAGE_SIZE,
   HARNESS_DATASET_PREFIX,
   PARSE_CHECK_LABELS,
+  formatKnowledgeFlags,
   RESOLUTION_LABELS,
   RESOLUTION_OPTIONS,
   REVIEW_STATUS_LABELS,
@@ -521,7 +522,7 @@ export function RagPanel() {
                     </td>
                     <td className="px-3 py-2">{doc.score ?? '-'}</td>
                     <td className="px-3 py-2 text-gray-600 dark:text-gray-300">
-                      {doc.flags ?? '无标记'}
+                      {formatKnowledgeFlags(doc.flags) ?? '无标记'}
                     </td>
                     <td className="px-3 py-2">
                       {doc.parseChecks ? (
@@ -628,7 +629,7 @@ export function RagPanel() {
                     </td>
                     <td className="px-3 py-2">{flag.score ?? '-'}</td>
                     <td className="px-3 py-2 text-gray-600 dark:text-gray-300">
-                      {flag.flags ?? '-'}
+                      {formatKnowledgeFlags(flag.flags) ?? '-'}
                     </td>
                     <td className="px-3 py-2">{reviewState(flag)}</td>
                     <td className="px-3 py-2">

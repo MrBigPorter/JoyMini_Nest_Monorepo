@@ -99,7 +99,26 @@ const FAILURE_KIND_LABELS: Record<string, string> = {
   PROMPT: '提示词问题',
   PRODUCT_GAP: '产品流程缺口',
   LANGUAGE: '语言不一致',
-  UNKNOWN: '未知',
+  UNKNOWN: '待判断',
+};
+
+/**
+ * 每种故障类型的下一步行动提示（运营 SOP）。
+ * 纯展示用，不改变按钮可用性与状态机；判定依据见 docs/AI-joymini/113 §6 / §9.2。
+ */
+const FAILURE_KIND_NEXT_STEP: Record<string, string> = {
+  MODEL_ERROR: '确认原因后加入回归；修复后标记「已修复待验证」',
+  SERVICE_ERROR: '非回答质量问题，可批量排除；另查服务日志',
+  EXPECTED_TRANSFER: '用户或政策要求转人工，无需处理，可排除',
+  UNEXPECTED_TRANSFER: '确认后加入回归，排查转人工判定',
+  USER_ABANDONED: '弱信号，先认领并查看上下文，判断是否回答未解决问题',
+  REPEATED_QUESTION: '先认领查看上下文，确认是否答非所问；可加入回归',
+  KNOWLEDGE_GAP: '补充知识库文档并重跑后，再加入回归',
+  ROUTING: '排查意图识别与路由规则，修复后加入回归',
+  PROMPT: '调整对应提示词约束，修复后加入回归',
+  PRODUCT_GAP: '提产品/流程改造需求，不进回归',
+  LANGUAGE: '排查语言识别与回答语言约束，修复后加入回归',
+  UNKNOWN: '先认领并查看上下文，判断类型后再分诊',
 };
 
 const RESOLUTION_LABELS: Record<string, string> = {
@@ -170,6 +189,25 @@ const PARSE_CHECK_LABELS: Record<string, string> = {
   encoding: '编码',
   emptyContent: '内容',
 };
+
+/** 后端 quality_flags 标记 → 运营中文；未知 code 保留原文，避免隐藏信息。 */
+const KNOWLEDGE_FLAG_LABELS: Record<string, string> = {
+  truncation: '截断',
+  low_retention: '保留率偏低',
+  encoding_issue: '编码异常',
+  empty_content: '内容为空',
+};
+
+/** 把后端逗号分隔的 quality_flags 翻成中文并用「、」连接；空值返回 null。 */
+function formatKnowledgeFlags(flags: string | null | undefined): string | null {
+  if (!flags) return null;
+  const codes = flags
+    .split(',')
+    .map((code) => code.trim())
+    .filter(Boolean);
+  if (codes.length === 0) return null;
+  return codes.map((code) => KNOWLEDGE_FLAG_LABELS[code] ?? code).join('、');
+}
 
 /** 转人工原因翻译成运营语言；未知值原样展示，避免隐藏信息。 */
 const TRANSFER_REASON_LABELS: Record<string, string> = {
@@ -691,6 +729,7 @@ export {
   VERDICT_LABELS,
   SIGNAL_LABELS,
   FAILURE_KIND_LABELS,
+  FAILURE_KIND_NEXT_STEP,
   RESOLUTION_LABELS,
   CASE_OUTCOME_LABELS,
   DIFF_CLASS_LABELS,
@@ -698,6 +737,8 @@ export {
   FEEDBACK_PAGE_SIZE,
   BATCH_EXCLUDE_SKIP_REASON,
   PARSE_CHECK_LABELS,
+  KNOWLEDGE_FLAG_LABELS,
+  formatKnowledgeFlags,
   TRANSFER_REASON_LABELS,
   DECISION_LABELS,
   FAILURE_KIND_OPTIONS,

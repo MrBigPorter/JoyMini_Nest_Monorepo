@@ -69,6 +69,7 @@ import {
   EVAL_PAGE_SIZE,
   EvidencePanel,
   FAILURE_KIND_LABELS,
+  FAILURE_KIND_NEXT_STEP,
   FAILURE_KIND_OPTIONS,
   FEEDBACK_PAGE_SIZE,
   HARNESS_DATASET_PREFIX,
@@ -231,10 +232,11 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
     refresh: refreshSummary,
     refreshAsync: refreshSummaryAsync,
   } = useRequest(
-    () => chatApi.getFeedbackSummary({
-      ...dayRange,
-      traffic: trafficFilter || 'business',
-    }),
+    () =>
+      chatApi.getFeedbackSummary({
+        ...dayRange,
+        traffic: trafficFilter || 'business',
+      }),
     {
       refreshDeps: [fromDate, toDate, trafficFilter],
     },
@@ -1310,6 +1312,11 @@ export function FeedbackPanel({ onGoToEval }: { onGoToEval: () => void }) {
                   </td>
                   <td className="whitespace-nowrap px-3 py-2">
                     {labelOf(FAILURE_KIND_LABELS, item.failureKind)}
+                    {FAILURE_KIND_NEXT_STEP[item.failureKind ?? 'UNKNOWN'] ? (
+                      <div className="mt-0.5 max-w-[240px] whitespace-normal text-[11px] text-gray-500">
+                        {FAILURE_KIND_NEXT_STEP[item.failureKind ?? 'UNKNOWN']}
+                      </div>
+                    ) : null}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2">
                     {feedbackOutcomeLabel(item)}

@@ -661,6 +661,36 @@ describe('AiQualityPage', () => {
     expect(mockGetFeedbackSummary).toHaveBeenCalled();
   });
 
+  it('反馈行按故障类型展示下一步行动提示', () => {
+    render(<AiQualityPage />);
+
+    const row = screen
+      .getByText('我的券怎么还不发')
+      .closest('tr') as HTMLElement;
+    expect(within(row).getByText('误转')).toBeTruthy();
+    expect(
+      within(row).getByText('确认后加入回归，排查转人工判定'),
+    ).toBeTruthy();
+  });
+
+  it('UNKNOWN 归因显示为待判断并给出行动提示', () => {
+    wireFeedback({
+      listData: {
+        list: [{ ...feedback, failureKind: 'UNKNOWN' }],
+        total: 1,
+      },
+    });
+    render(<AiQualityPage />);
+
+    const row = screen
+      .getByText('我的券怎么还不发')
+      .closest('tr') as HTMLElement;
+    expect(within(row).getByText('待判断')).toBeTruthy();
+    expect(
+      within(row).getByText('先认领并查看上下文，判断类型后再分诊'),
+    ).toBeTruthy();
+  });
+
   it('opens on the TODO queue so the pending KPI matches the list total', () => {
     render(<AiQualityPage />);
 
@@ -4085,6 +4115,42 @@ describe('AiQualityPage', () => {
       expect(await screen.findByText(/rerank：开/)).toBeTruthy();
       expect(screen.getByText(/相关性门卫：通过/)).toBeTruthy();
       expect(screen.queryByText(/top score above floor/)).toBeNull();
+    });
+
+    it('知识质量标记渲染为中文，未知标记保留原文', () => {
+      mockUseRequest.mockReturnValue(
+        makeUseRequest({
+          ...stats,
+          recentUpdated: [
+            {
+              documentId: 'doc-1',
+              title: '退换货政策',
+              score: 75,
+              flags: 'truncation,low_retention,legacy_code',
+              activeVersion: 2,
+              version: 3,
+              updatedAt: '2026-01-03T00:00:00.000Z',
+              parseChecks,
+            },
+          ],
+          recentFlags: [
+            {
+              documentId: 'doc-2',
+              title: '尺码表',
+              score: 50,
+              flags: 'encoding_issue,empty_content',
+              parsedAt: '2026-01-02T00:00:00.000Z',
+            },
+          ],
+        }),
+      );
+      render(<AiQualityPage />);
+      openTab('知识质量');
+
+      expect(screen.getByText('截断、保留率偏低、legacy_code')).toBeTruthy();
+      expect(screen.getByText('编码异常、内容为空')).toBeTruthy();
+      expect(screen.queryByText('low_retention')).toBeNull();
+      expect(screen.queryByText('encoding_issue')).toBeNull();
     });
   });
 
